@@ -220,8 +220,19 @@ if either property breaks.
 
 Class: **capability**. Objective: `/lsp` with `preview apply|clear|refresh|show`, `server`,
 `cache`, `repair`, `review`, and its siblings, proving a three-segment path.
-Depends on the consolidation decision D1 for which LSP workflows survive.
-Exit: `/lsp preview apply` narrows twice and runs; a recorded frame shows both steps.
+Depends on the consolidation workstream's M003, which makes `/lsp` one id with **flat**
+forms: it deletes the nine unserved rows and folds the ten diagnostics plus D1's seven agent
+workflows. This milestone then **adds the second level** by grouping those flat forms under
+`preview`/`server`/`cache`/`repair`/`review`. The two are sequential — neither may hold
+`command_catalog.rs` while the other does.
+Exit: `/lsp cache clear` narrows twice and runs, with a recorded frame showing both steps;
+and a catalog assertion that `/lsp preview apply` exists as a three-segment form whose leaf
+carries an effect row. The frame uses `cache clear` because `/lsp-cache-clear` is served
+today, while `preview apply` currently executes through `change_review`'s own
+`CoreRequest::LspPreviewApply` construction — the consolidation addendum §7 M003 records
+that, and deleting the flat `preview*` rows there is a duplicate judgement rather than a
+repair. Proving the nesting on a served leaf and asserting the preview form separately keeps
+the frame from measuring a row that has no route yet.
 
 ### 7.5 M005 — Top-level budget
 
@@ -231,6 +242,19 @@ hyphen-free rows, so collapsing the families moves the top level from 160 to rou
 real progress, and the remaining 84 is accepted rather than curated away. (Some hyphenated
 pairs are not families and must not merge: `/stop` beside `/stop-observing`, `/models`
 beside `/models-refresh`.)
+
+**Measurement correction (2026-11-28).** The figures above are the plan's first pass and use
+one method: *builtin* rows (160) split by whether the name contains a hyphen (84/76), with
+first segments counted over the hyphenated subset (17). Re-measured against the derived
+census with a different method — **composer** rows (167: 160 Builtin, 5 Dialog, 2 Template)
+with a hyphen anywhere in the name (89) over first segments (19) — the shape is the same and
+the numbers are not: 89 hyphenated rows, of which **74 belong to the nine migration families**
+(`/lsp` `/terminal` `/chat` `/shell` `/memory` `/plugin` `/research` `/skill` `/habit`) and
+**15 do not** (`/edit-*`, `/expand-all`, `/models-refresh`, `/review-change`,
+`/security-review*`, `/stop-observing`, `/subagent-send`, `/task-del`, `/tool-*`, `/tui-stats`).
+The 15 are not all permanent: `/review-change` and the three `/security-review*` rows are part
+of the consolidation workstream's review merge. Quote the method with the number — 84/17 and
+89/19 are both true of their own measurement and neither is a correction of the other.
 Work: a bare `/` lists top-level commands only — never a sub-command and never a form. After
 M003 and M004 the top level is the command set, and a space reveals that command's children.
 The tier split an earlier revision proposed (`primary`/`extended`) is **withdrawn**: the
@@ -342,17 +366,31 @@ keys (`Tab`, wrap) and the level behaviour.
 7. A leaf missing a required argument prints `accepted args: <hint>`.
 8. The guard proves 1, 2, 5 and 6.
 
+**On the count.** This workstream completes when the *identity* property holds — one id per
+top-level command, its surviving names as forms. That is 6 ids across the six clusters the
+consolidation addendum describes, not the 25 *rows* its §11 records at its own exit. The two
+numbers measure different things and both are correct: 25 rows are what survives before
+families collapse into ids, and 6 ids are what exists afterwards with 25 paths beneath them. A
+closure record states which one it measured.
+
 ## 12. Milestone status
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 schema and shared tree | not started | `plans/implementation/command-hierarchy-and-completion/001-catalog-schema-and-command-tree.md` | — | — |
-| M002 completion UX | not started | `plans/implementation/command-hierarchy-and-completion/002-level-aware-completion.md` | — | M001 |
-| M003 two-level family migration | not started | — | — | M001; consolidation dispositions |
-| M004 LSP three-level | not started | — | — | M003; consolidation D1 |
-| M005 top-level list rule | not started | — | — | M003, M004 |
-| M006 documentation, guard, parity note | not started | — | — | M005 |
+| M001 schema and shared tree | closing | `plans/implementation/command-hierarchy-and-completion/001-catalog-schema-and-command-tree.md` | — | — |
+| M002 completion UX | closing | `plans/implementation/command-hierarchy-and-completion/002-level-aware-completion.md` | — | — |
+| M003 two-level family migration | ready — **no implementation plan** | — | — | consolidation M003/M004 deletions must land first |
+| M004 LSP three-level | ready — **no implementation plan** | — | — | M003; consolidation M003 |
+| M005 top-level list rule | ready — **no implementation plan** | — | — | M003, M004 |
+| M006 documentation, guard, parity note | ready — **no implementation plan** | — | — | M005 |
 
-Nothing here is `ready`: M001 and M002 are drafted for handoff review. The owner resolved
-D1–D5 on 2026-11-28, so M003 can start once the consolidation dispositions for its families
-are recorded; M004 additionally needs the consolidation workstream's `/lsp` decision.
+M001 and M002 have landed and are **closing**: the catalog carries per-form `summary` and
+`capability`, a `command_tree` with a total resolver, and the composer's popup completes that
+tree with `Tab`, wrap and a breadcrumb; `cargo test -p codegg-tui -- completion` and the
+`tui_render` family carry the evidence, and local `scripts/verify.sh quick` is green at
+`01cdd599f`. Neither is `closed` — a landed commit is not closure evidence, and no
+`plans/closure/command-hierarchy-and-completion/00N-status.md` exists. The owner resolved D1–D5
+on 2026-11-28, so M003 is unblocked as a *decision*; what it lacks is a bounded acceptance. Note
+the `no implementation plan` marks: **four** of these six milestone rows (M003–M006) have prose
+here and no handoff document, and a milestone dispatched from roadmap prose has already stalled
+twice elsewhere. Write the plan before starting the writer.

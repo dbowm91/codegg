@@ -266,9 +266,19 @@ longer open; a milestone may proceed without asking again.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 one language-to-server authority | closed | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
-| M002 honest read status | closed | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
-| M003 single service identity | closed | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
-| M004 editor parity for three operations | ready | — | — | M002; recorded model-only |
-| M005 resolution cost | closed | — | — | M001 |
+| M001 one language-to-server authority | closing | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
+| M002 honest read status | closing | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
+| M003 single service identity | closing | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
+| M004 editor parity for three operations | active — disposition recorded, `SignatureHelp` renderer removal outstanding | — **no implementation plan** | — | M002; D4 model-only |
+| M005 resolution cost | closing | — (no separate plan; the work was measured on M001's surface) | — | — |
 | M006 qualification breadth | deferred | — | — | named support targets |
+
+M001–M003 and M005 have landed and are **closing**; none is `closed`, because no
+`plans/closure/daemon-lsp-corrective/00N-status.md` exists and a landed commit is not closure
+evidence. The mapping is now derived over 42 definitions, the denial taxonomy and both status
+folds are total, the second-service fallback is replaced by a refusal, and resolution cost fell
+from 176.5 µs to 7.9 µs per PATH call with the per-read client-map clone cut from 229.8 µs to
+134.8 µs (cold samples recorded as unimproved and unattributed — concurrent builds shared the
+machine). M004 is model-only by owner decision, so the producer-less `SignatureHelp` renderer
+removal is the one code half outstanding; it has no implementation plan. Hosted CI was not run
+for this worktree, so local `scripts/verify.sh quick` green at `01cdd599f` is local evidence.

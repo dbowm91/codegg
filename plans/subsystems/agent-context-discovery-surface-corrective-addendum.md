@@ -352,9 +352,19 @@ This corrective is complete when:
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 one project-memory identity | closed | `plans/implementation/agent-context-discovery-surface-corrective/001-project-memory-identity.md` | — | none |
-| M002 core-owned consolidation | closed | `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md` | — | M001 |
-| M003 deterministic prompt | closed | `plans/implementation/agent-context-discovery-surface-corrective/003-deterministic-memory-prompt.md` | — | M001 |
-| M004 round-trip record format | active | `plans/implementation/agent-context-discovery-surface-corrective/004-round-trip-record-format.md` | — | none |
+| M001 one project-memory identity | closing | `plans/implementation/agent-context-discovery-surface-corrective/001-project-memory-identity.md` | — | none |
+| M002 core-owned consolidation | closing | `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md` | — | M001 |
+| M003 deterministic prompt | closing | `plans/implementation/agent-context-discovery-surface-corrective/003-deterministic-memory-prompt.md` | — | M001 |
+| M004 round-trip record format | closing | `plans/implementation/agent-context-discovery-surface-corrective/004-round-trip-record-format.md` | — | none |
 | M005 one writer per root | ready | `plans/implementation/agent-context-discovery-surface-corrective/005-one-writer-per-memory-root.md` | — | none |
 | M006 authority and bounds | ready | `plans/implementation/agent-context-discovery-surface-corrective/006-truthful-memory-authority-and-bounds.md` | — | M001 |
+
+M001–M004 have landed and are **closing**; none is `closed`, because no
+`plans/closure/agent-context-discovery-surface-corrective/00N-status.md` exists and a landed
+commit is not closure evidence. Reads resolve through one `MemoryReadScope`, consolidation is
+core-owned with the TUI store gone, the prompt selector is deterministic and bounded at 10
+entries / 2 KiB, and the record format carries `format_version` and `content_bytes` with
+escaping, a 4 MiB bound and a directory sync. Evidence: `cargo test -p codegg-core -- memory`
+and `cargo test -p codegg --test agent_loop -- memory`; audit coverage added `memory_consolidate`
+at `01cdd599f`, and local `scripts/verify.sh quick` is green there. M005 and M006 have plans and
+are untouched, so the root, authority and bounds defects described above still stand.

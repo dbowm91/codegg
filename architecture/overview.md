@@ -1464,6 +1464,14 @@ ceiling. The only way to spend the lines a reduction frees is to edit
 `docs/comment-budget.toml`, which shows up in the same diff as the comment
 that took them — so the corpus cannot re-inflate silently.
 
+**The corpus is at its ceiling, so it has no headroom today.** `max_comment_lines` is
+`141044` and R4 checks the global ceiling in *both* directions — the corpus may not grow past
+it, and the recorded ceiling may not sit above the measured corpus — so a passing guard means
+the two are equal, not merely close. A new Rust comment of any length therefore fails R4 until
+either `--bank` raises the ceiling in the same diff or the change deletes comment lines
+elsewhere. That failure reads like a formatting complaint and is not one: it is the ratchet, and
+the fix is to bank deliberately rather than to trim prose to fit.
+
 ## Static guards
 
 Run these after changing execution surfaces or adding workspace crate dependencies:

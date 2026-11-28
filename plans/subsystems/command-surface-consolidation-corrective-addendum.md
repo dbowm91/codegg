@@ -104,8 +104,11 @@ commands open, the keymap, the protocol request families, or any subsystem's run
 
 ## 4. Current state
 
-Derived at the baseline by joining the catalog, the TUI registry, the dispatch arm table
-and the daemon effect table. Figures are row counts, not estimates.
+Derived at baseline `77f32ebe` by joining the catalog, the TUI registry, the dispatch arm
+table and the daemon effect table. Figures are row counts, not estimates. **This table is the
+baseline snapshot, not today's state:** M001's census derived the count independently and M002
+has since served one form, so the effect table now carries 76 rows over 75 identities and 49
+forms remain unserved (§4.2). Every other figure here is unchanged.
 
 | Source | Count |
 |---|---|
@@ -131,27 +134,40 @@ registry have not drifted apart by a missing entry. The drift is in **kind** and
 | `/chat` | 12 | 4 | 1 | 7 | 0 |
 | `/shell` | 7 | 4 | 1 | 2 | 0 |
 | `/plugin` | 7 | 4 | 3 | 0 | 0 |
-| `/memory` | 6 | 5 | 0 | 1 | 0 |
-| **Total** | **71** | **38** | **7** | **26** | **9** |
+| `/memory` | 6 | 6 | 0 | 0 | 0 |
+| **Total** | **71** | **39** | **7** | **25** | **9** |
+
+**Measurement correction (2026-11-28, second pass).** `/memory-consolidate` is now `1/1`:
+Memory M002 gave it an effect-table row and a `MemoryConsolidate` route, so `/memory` is fully
+served and the unserved total is 25, not 26. Row counts are unchanged. Two traps for the next
+reader: `/plugin` is 7 rows only because `/plugins` is counted with its six `/plugin-*` rows
+(a filter that matches the hyphen alone reports 6 and is wrong), and the `/lsp` unserved count
+of 9 is not the unexecutable count of 9 — they are different sets that happen to have the same
+size.
 
 The `/plugin` cluster is healthy: four daemon rows are served, and the three frontend
 rows are the ADR-0057 split. It is listed because it is part of the crowding, not because
 it is broken.
 
-### 4.2 The 50 declared-daemon, unserved forms
+### 4.2 The 49 declared-daemon, unserved forms
 
 **Measurement correction (2026-11-28).** The first pass counted 45. The census built in M001
 derived 50 from the catalog: `/agents` declares five `DaemonEffect` forms (`--all`, `show`,
 `diff`, `validate`, `reload`) that the effect table does not serve and that the original
 inventory omitted. They are real catalog entries at the stated baseline, not a parser
-artifact, and the count below is the corrected one. M002 owns them exactly as it owns the
+artifact, and the corrected baseline count is 50. M002 owns them exactly as it owns the
 other 45; the "six clusters" table in §4.1 is unchanged because `/agents` is outside them.
+
+**Second correction (2026-11-28).** `/memory-consolidate` has left this set: Memory M002
+served it, which is why the heading says 49. The list below is 44 names, and `/agents`
+contributes the other five as forms rather than as listed names — count the forms, not the
+lines, or the total reads 44 and the difference looks like an omission.
 
 `/agent`, `/chat-action-review`, `/chat-action-task`, `/chat-composing`, `/chat-edit`,
 `/chat-redact`, `/chat-reply`, `/chat-send`, `/doctor`, `/habit-dismiss`, `/habits`,
 `/import`, `/loop`, `/lsp-doctor`, `/lsp-preview`, `/lsp-preview-apply`,
 `/lsp-preview-clear`, `/lsp-preview-refresh`, `/lsp-previews`, `/lsp-repair-hunk`,
-`/lsp-review-diff`, `/lsp-security-review`, `/memory-consolidate`, `/new`, `/plan`,
+`/lsp-review-diff`, `/lsp-security-review`, `/new`, `/plan`,
 `/research`, `/research-open`, `/research-runs`, `/research-show`, `/sandbox`, `/search`,
 `/shell-ask`, `/shell-include`, `/skill-promote`, `/skill-proposal`, `/skill-proposals`,
 `/start`, `/terminal`, `/terminal-clear`, `/terminal-create`, `/terminal-detach`,
@@ -317,7 +333,7 @@ silence.
 ### Milestone 2 — Classification truth
 
 Class: **capability**. Objective: no form's declared kind disagrees with its execution path.
-Work: for each of the 50, one of four outcomes — **reclassify** to `FrontendEffect` with a
+Work: for each of the baseline 50, one of four outcomes — **reclassify** to `FrontendEffect` with a
 declared action, **serve** with an effect-table row and a `command.execute` route,
 **delete**, or **fold**. Terminal forms reach the daemon through raw
 `InteractiveProcess*` requests: either give them effect rows or delete them, but stop
@@ -326,8 +342,9 @@ Exit: the exemption table for unserved forms holds **only named route gaps**, ea
 by M007 and each naming the typed request it lacks; every other surviving form is served or
 reclassified, and the daemon effect-table test and the guard agree in both directions.
 
-**Scope note (2026-11-28).** The census found 49 unserved forms, not 45; `/agents` added
-five. 23 of them sit on rows that M003 and M004 delete outright — the nine unexecutable
+**Scope note (2026-11-28).** The census found 50 unserved forms at the baseline, not 45;
+`/agents` added five, and the count is 49 today because Memory M002 has since served
+`/memory-consolidate`. 23 of them sit on rows that M003 and M004 delete outright — the nine unexecutable
 `/lsp-*` rows, the six `/terminal-*` panel verbs, the six `/chat-*` protocol verbs and
 `/shell-ask`/`/shell-include`. Those keep their exemption, owned by M003/M004, until the
 row itself is removed; M002 does not need to invent a disposition for a row that will not
@@ -372,6 +389,26 @@ D1; merge `/security-review*` and `/review*` into one workflow with forms.
 Exit: every surviving row executes; the deleted rows' capabilities are still reachable
 from a panel, a keybinding, or a surviving form; the guard is green with no `/review`
 exemption.
+
+**`/lsp` ownership split with the hierarchy workstream (recorded 2026-11-28).** Both
+addenda claim `/lsp`: this milestone folds the diagnostics into forms, and
+`command-hierarchy-and-completion-roadmap.md` §7.4 describes `/lsp` with `preview`, `server`,
+`cache`, `repair` and `review` groups. The two are sequential, not concurrent, and the split
+is: **this milestone makes `/lsp` one id with flat forms** — it deletes the nine unserved
+rows, folds the ten served diagnostics, folds D1's seven agent workflows, and merges the
+review surface. **Hierarchy M004 then adds the second level** — it groups the resulting flat
+forms under `preview`/`server`/`cache`/`repair`/`review` and proves a three-segment path.
+Neither may run while the other holds `command_catalog.rs`.
+
+**`/lsp-preview-apply` executes today.** §4.3 lists it among the five that read
+`app.lsp_tool`, and that reading is incomplete: the command dispatches to
+`change_review::dispatch_lsp_preview_apply`, which is documented as the single place a
+`CoreRequest::LspPreviewApply` is constructed, and the response is handled. It is
+**unserved**, not broken — the TUI builds the request itself instead of routing it through
+`command.execute`, which is exactly the `unserved_form` defect. So deleting it is a
+duplicate judgement (the same capability is `/review-change`'s apply path), not a repair of
+a dead row; if it survives it needs an effect-table row and no behaviour change. Quote the
+handler when this row is discussed, not the `app.lsp_tool` sighting.
 
 ### Milestone 4 — Session and process clusters
 
@@ -497,8 +534,13 @@ longer open.
 
 1. Every composer row resolves to one catalog identity, is classified by its actual path,
    and can execute in the shipped configuration.
-2. The six clusters are 25 identities, not 71 rows (26 if D2 keeps `/shell-rerun`):
-   `/lsp` 8, `/terminal` 3, `/chat` 3, `/shell` 2, `/memory` 3, `/plugin` 6.
+2. The six clusters are 25 **names**, not 71 rows (26 if D2 keeps `/shell-rerun`):
+   `/lsp` 8, `/terminal` 3, `/chat` 3, `/shell` 2, `/memory` 3, `/plugin` 6. "Identity" in D1
+   means a surviving name, not a `command_id`: after
+   `command-hierarchy-and-completion-roadmap.md` §7.3–§7.4 each cluster is **one** id, so the
+   same six clusters are 6 ids with these 25 paths beneath them. Read the per-cluster numbers
+   here as paths at this workstream's exit; the hierarchy workstream's closure counts ids. A
+   record that mixes them will look like a regression when nothing regressed.
 3. No command answers with a hardcoded not-available notice.
 4. The guard proves 1–3 and self-tests on an injected defect.
 5. Every composer row is enumerated by the guard step added in M005. The popup's own
@@ -508,13 +550,17 @@ longer open.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 census and guard | completed | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
-| M002 classification truth | active | — | — | M001 |
-| M003 diagnostics clusters | ready | — | — | M001; D1 |
-| M004 session and process clusters | ready | — | — | M001, M002; D2, D3, D4; M003 (delete-then-fold) |
-| M005 catalog exemptions | ready | — | — | M003, M004; D5 |
+| M001 census and guard | closing | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
+| M002 classification truth | active | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | — | — |
+| M003 diagnostics clusters | ready — **no implementation plan** | — | — | M002; `/lsp` ownership split with hierarchy M004 |
+| M004 session and process clusters | ready — **no implementation plan** | — | — | M002; M003 (delete-then-fold) |
+| M005 catalog exemptions | ready — **no implementation plan** | — | — | M003, M004 |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |
-| M007 effect route coverage | proposed | — | — | M002 |
+| M007 effect route coverage | proposed — **no implementation plan** | — | — | M002 |
 
 The deletion decisions D1–D5 are accepted (2026-11-28), so M002–M005 are unblocked. M001
-has landed (commit `f6e0ec04`) and changed no user-visible command.
+has landed (commit `f6e0ec04`) and changed no user-visible command, but it is **closing**, not
+`closed`: `plans/closure/command-surface-consolidation-corrective/001-status.md` does not exist,
+and under `plans/003-planning-process.md` a landed commit is not closure evidence. M002's plan is
+the one bounded handoff this workstream currently has; M003, M004, M005 and M007 are written here
+as prose only, and a milestone dispatched from prose has already stalled twice.
