@@ -336,6 +336,16 @@ the effect is daemon-side and an existing typed request already carries it, othe
 **reclassify** to `FrontendEffect` with a recorded one-line reason. No new protocol family,
 and no row is deleted in M002.
 
+**Ownership, not scope (2026-11-28).** Scope and owner count are different numbers and
+conflating them made the exit unmeasurable. M002's *scope* is 26 forms; the manifest now
+assigns **23** to M002, because the three route gaps belong to M007 — an entry names the
+milestone that will remove it, and M002 will not remove them. The transfer also moved the
+twenty-three planned deletions off M002: nine `/lsp-*` to M003 and fourteen
+`/terminal-*`/`/chat-*`/`/shell-*` to M004. The manifest reads M002 23, M003 19, M004 16,
+M005 7, M007 3 over 68 entries, and the census still counts 49 unserved forms because
+re-owning a defect does not fix it. An exit measured over entries another milestone owns
+would never close.
+
 **Carrier check (2026-11-28).** Reading the four handlers that do not fit that rule against
 the actual `CoreRequest` variants splits them, and the split is the milestone's real shape:
 
