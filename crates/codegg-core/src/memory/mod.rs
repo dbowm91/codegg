@@ -316,6 +316,226 @@ fn namespace_to_path(namespace: &str) -> PathBuf {
     namespace.split('/').collect()
 }
 
+pub const PROMPT_MEMORY_MAX_ENTRIES: usize = 10;
+pub const PROMPT_MEMORY_MAX_BYTES: usize = 2 * 1024;
+pub const PROMPT_MEMORY_TITLE_MAX_BYTES: usize = 128;
+pub const PROMPT_MEMORY_SNIPPET_MAX_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptMemoryBudget {
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+pub const DEFAULT_PROMPT_MEMORY_BUDGET: PromptMemoryBudget = PromptMemoryBudget {
+    entries: PROMPT_MEMORY_MAX_ENTRIES,
+    bytes: PROMPT_MEMORY_MAX_BYTES,
+};
+
+impl Default for PromptMemoryBudget {
+    fn default() -> Self {
+        DEFAULT_PROMPT_MEMORY_BUDGET
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PromptMemoryEntry {
+    /// The source tag supplied by the host-resolved MemoryReadScope.
+    pub source: String,
+    pub memory: Memory,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PromptMemorySelection {
+    /// Entries in total selector order, regardless of their rendered group.
+    pub entries: Vec<PromptMemoryEntry>,
+    /// The bounded, sanitized prompt text. Empty means no prompt block.
+    pub rendered: String,
+    /// Records with empty snippets omitted during sanitization.
+    pub dropped_entries: usize,
+}
+
+/// Select deterministic, bounded prompt memories from the already-resolved scope.
+///
+/// Entries are ordered by importance descending, update time descending, then id
+/// ascending. The id is only an ordering key and is never rendered.
+pub fn select_prompt_memories(
+    store: &MemoryStore,
+    scope: &MemoryReadScope,
+    budget: PromptMemoryBudget,
+) -> PromptMemorySelection {
+    if budget.entries == 0 || budget.bytes == 0 {
+        return PromptMemorySelection::default();
+    }
+
+    let namespaces = scope.namespaces(MemoryScopeKind::Both);
+    let mut candidates: Vec<_> = store
+        .memories
+        .lock()
+        .values()
+        .filter(|memory| memory.superseded_by.is_none())
+        .filter_map(|memory| {
+            let source = namespaces
+                .iter()
+                .find(|(_, namespace)| *namespace == memory.namespace)
+                .map(|(source, _)| *source)?;
+            Some((source, memory.clone()))
+        })
+        .collect();
+    candidates.sort_by(|(_, a), (_, b)| {
+        b.importance
+            .total_cmp(&a.importance)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut selected: Vec<(PromptMemoryEntry, String, bool)> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut dropped_entries = 0usize;
+    let mut has_user = false;
+    let mut has_project = false;
+
+    for (source, memory) in candidates {
+        if selected.len() >= budget.entries {
+            break;
+        }
+
+        let title = sanitize_prompt_memory_field(
+            memory.title.as_deref().unwrap_or("(untitled)"),
+            PROMPT_MEMORY_TITLE_MAX_BYTES,
+        );
+        let title = if title.is_empty() {
+            "(untitled)".to_string()
+        } else {
+            title
+        };
+        let snippet =
+            sanitize_prompt_memory_field(&memory.content, PROMPT_MEMORY_SNIPPET_MAX_BYTES);
+        if snippet.is_empty() {
+            dropped_entries += 1;
+            continue;
+        }
+
+        let is_user = source == MemoryReadSource::User;
+        let group_seen = if is_user { has_user } else { has_project };
+        let heading = if group_seen {
+            ""
+        } else if is_user {
+            "## User memory\n"
+        } else {
+            "## Current project memory\n"
+        };
+        let available = budget
+            .bytes
+            .saturating_sub(used_bytes.saturating_add(heading.len()));
+        let Some(line) = render_prompt_memory_line(&title, &snippet, available) else {
+            break;
+        };
+        used_bytes = used_bytes
+            .saturating_add(heading.len())
+            .saturating_add(line.len());
+
+        if is_user {
+            has_user = true;
+        } else {
+            has_project = true;
+        }
+        selected.push((
+            PromptMemoryEntry {
+                source: source.as_str().to_string(),
+                memory,
+            },
+            line,
+            is_user,
+        ));
+    }
+
+    let mut rendered = String::with_capacity(used_bytes);
+    for (is_user, heading) in [
+        (true, "## User memory\n"),
+        (false, "## Current project memory\n"),
+    ] {
+        if selected
+            .iter()
+            .any(|(_, _, entry_is_user)| *entry_is_user == is_user)
+        {
+            rendered.push_str(heading);
+            for (_, line, entry_is_user) in &selected {
+                if *entry_is_user == is_user {
+                    rendered.push_str(line);
+                }
+            }
+        }
+    }
+
+    PromptMemorySelection {
+        entries: selected.into_iter().map(|(entry, _, _)| entry).collect(),
+        rendered,
+        dropped_entries,
+    }
+}
+
+fn sanitize_prompt_memory_field(value: &str, max_bytes: usize) -> String {
+    let mut normalized = String::with_capacity(value.len());
+    let mut pending_space = false;
+    for character in value.chars() {
+        if character.is_control() || character.is_whitespace() {
+            pending_space = !normalized.is_empty();
+            continue;
+        }
+        if pending_space {
+            normalized.push(' ');
+            pending_space = false;
+        }
+        normalized.push(character);
+    }
+    bounded_prompt_field(&normalized.replace("---", "—"), max_bytes)
+}
+
+fn bounded_prompt_field(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+
+    const ELLIPSIS: &str = "…";
+    let mut end = max_bytes.saturating_sub(ELLIPSIS.len());
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = value[..end].to_string();
+    if max_bytes >= ELLIPSIS.len() {
+        bounded.push_str(ELLIPSIS);
+    }
+    bounded
+}
+
+fn render_prompt_memory_line(title: &str, snippet: &str, max_bytes: usize) -> Option<String> {
+    const FIXED_BYTES: usize = "- ".len() + " — ".len() + 1;
+    let field_bytes = max_bytes.checked_sub(FIXED_BYTES)?;
+    let minimum_title_bytes = title.chars().next()?.len_utf8();
+    let minimum_snippet_bytes = snippet.chars().next()?.len_utf8();
+    if field_bytes < minimum_title_bytes + minimum_snippet_bytes {
+        return None;
+    }
+
+    let title_budget = title
+        .len()
+        .min(PROMPT_MEMORY_TITLE_MAX_BYTES)
+        .min(field_bytes - minimum_snippet_bytes);
+    let title = bounded_prompt_field(title, title_budget);
+    if title.is_empty() {
+        return None;
+    }
+    let snippet_budget = field_bytes.saturating_sub(title.len());
+    let snippet = bounded_prompt_field(snippet, snippet_budget);
+    if snippet.is_empty() {
+        return None;
+    }
+
+    let line = format!("- {title} — {snippet}\n");
+    (line.len() <= max_bytes).then_some(line)
+}
+
 impl MemoryStore {
     pub fn new() -> std::io::Result<Self> {
         Self::with_auto_save(true)
@@ -665,37 +885,6 @@ impl MemoryStore {
         }
 
         new_memories
-    }
-
-    pub fn get_memory_summary(&self, namespace: &str, max_memories: usize) -> String {
-        let memories = self.list(namespace);
-        if memories.is_empty() {
-            return String::new();
-        }
-
-        let mut sorted: Vec<_> = memories
-            .into_iter()
-            .filter(|m| m.superseded_by.is_none())
-            .collect();
-        sorted.sort_by(|a, b| {
-            b.importance
-                .partial_cmp(&a.importance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        let summary: Vec<_> = sorted
-            .into_iter()
-            .take(max_memories)
-            .map(|m| {
-                format!(
-                    "- [{}] {}",
-                    m.id,
-                    m.title.as_deref().unwrap_or("(untitled)")
-                )
-            })
-            .collect();
-
-        format!("## Learned Conventions\n{}\n", summary.join("\n"))
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -1157,7 +1346,10 @@ mod tests {
         let messages = [text_message("I prefer concise code.")];
         let created = store.consolidate_session(&messages, &project);
         assert_eq!(created.len(), 1);
-        assert_eq!(created[0].title.as_deref(), Some("Preference: concise code"));
+        assert_eq!(
+            created[0].title.as_deref(),
+            Some("Preference: concise code")
+        );
         assert_eq!(created[0].superseded_by, None);
         assert_eq!(
             store.memories.lock()[&old.id].superseded_by.as_deref(),
@@ -1210,7 +1402,8 @@ mod tests {
         active.importance = 0.0;
         store.add(active);
 
-        let created = store.consolidate_session(&[text_message("I prefer concise code.")], &project);
+        let created =
+            store.consolidate_session(&[text_message("I prefer concise code.")], &project);
         assert_eq!(created.len(), 1);
         let memories = store.memories.lock();
         assert!(!memories.contains_key(&superseded_ids[0]));
@@ -1309,6 +1502,238 @@ mod tests {
         assert!(store
             .get_scoped(&current_id, &scope, MemoryScopeKind::CurrentProject)
             .is_some());
+    }
+
+    fn prompt_memory(
+        id: &str,
+        namespace: String,
+        title: &str,
+        content: &str,
+        importance: f64,
+        updated_at: i64,
+    ) -> Memory {
+        let mut memory = Memory::new(namespace, content);
+        memory.id = id.to_string();
+        memory.title = Some(title.to_string());
+        memory.importance = importance;
+        memory.updated_at = updated_at;
+        memory
+    }
+
+    #[test]
+    fn memory_prompt_selector_orders_by_importance_recency_then_id() {
+        let store = memory_store_for_test();
+        for memory in [
+            prompt_memory("id-c", "user/preferences".to_string(), "C", "c", 0.7, 10),
+            prompt_memory("id-b", "user/preferences".to_string(), "B", "b", 0.7, 10),
+            prompt_memory("id-a", "user/preferences".to_string(), "A", "a", 0.7, 10),
+            prompt_memory(
+                "recent",
+                "user/preferences".to_string(),
+                "Recent",
+                "r",
+                0.7,
+                20,
+            ),
+            prompt_memory(
+                "important",
+                "user/preferences".to_string(),
+                "Important",
+                "i",
+                0.9,
+                1,
+            ),
+        ] {
+            store.add(memory);
+        }
+
+        let selection = select_prompt_memories(
+            &store,
+            &MemoryReadScope::user_only(),
+            DEFAULT_PROMPT_MEMORY_BUDGET,
+        );
+        let ids: Vec<_> = selection
+            .entries
+            .iter()
+            .map(|entry| entry.memory.id.as_str())
+            .collect();
+        assert_eq!(ids, ["important", "recent", "id-a", "id-b", "id-c"]);
+    }
+
+    #[test]
+    fn memory_prompt_selector_merges_user_and_resolved_project_and_excludes_hidden_or_foreign() {
+        let store = memory_store_for_test();
+        let project = project_id("prompt-project");
+        let workspace = Path::new("/workspace/prompt-project");
+        let scope = MemoryReadScope::resolve(Some(&project), Some(workspace));
+        let current_namespace = project_namespace(project.as_str());
+        let path_namespace = project_namespace("/workspace/prompt-project");
+
+        let user = prompt_memory(
+            "user",
+            "user/preferences".to_string(),
+            "User",
+            "pref",
+            0.7,
+            1,
+        );
+        let current = prompt_memory("current", current_namespace, "Current", "project", 0.8, 1);
+        let path = prompt_memory("path", path_namespace, "Path", "compat", 0.6, 1);
+        let foreign = prompt_memory(
+            "foreign",
+            project_namespace("another-project"),
+            "Foreign",
+            "not in scope",
+            1.0,
+            1,
+        );
+        let mut superseded = prompt_memory(
+            "superseded",
+            project_namespace(project.as_str()),
+            "Hidden",
+            "old memory",
+            1.0,
+            2,
+        );
+        superseded.superseded_by = Some("replacement".to_string());
+        for memory in [user, current, path, foreign, superseded] {
+            store.add(memory);
+        }
+
+        let selection = select_prompt_memories(&store, &scope, DEFAULT_PROMPT_MEMORY_BUDGET);
+        let selected: Vec<_> = selection
+            .entries
+            .iter()
+            .map(|entry| entry.memory.id.as_str())
+            .collect();
+        assert_eq!(selected, ["current", "user", "path"]);
+        assert_eq!(selection.entries[0].source, "current_project");
+        assert_eq!(selection.entries[2].source, "current_project_path");
+        assert!(selection.rendered.contains("## User memory\n"));
+        assert!(selection.rendered.contains("## Current project memory\n"));
+        assert!(!selection.rendered.contains("foreign"));
+        assert!(!selection.rendered.contains("superseded"));
+    }
+
+    #[test]
+    fn memory_prompt_selector_caps_entries_at_ten() {
+        let store = memory_store_for_test();
+        for index in 0..11 {
+            store.add(prompt_memory(
+                &format!("id-{index:02}"),
+                "user/preferences".to_string(),
+                "Preference",
+                "short snippet",
+                0.5,
+                1,
+            ));
+        }
+        let selection = select_prompt_memories(
+            &store,
+            &MemoryReadScope::user_only(),
+            DEFAULT_PROMPT_MEMORY_BUDGET,
+        );
+        assert_eq!(selection.entries.len(), PROMPT_MEMORY_MAX_ENTRIES);
+        assert_eq!(
+            selection
+                .rendered
+                .lines()
+                .filter(|line| line.starts_with("- "))
+                .count(),
+            10
+        );
+    }
+
+    #[test]
+    fn memory_prompt_selector_enforces_two_kibibytes_at_utf8_boundaries() {
+        let store = memory_store_for_test();
+        for index in 0..10 {
+            store.add(prompt_memory(
+                &format!("id-{index:02}"),
+                "user/preferences".to_string(),
+                "T",
+                &"🧠".repeat(300),
+                0.5,
+                1,
+            ));
+        }
+        let selection = select_prompt_memories(
+            &store,
+            &MemoryReadScope::user_only(),
+            DEFAULT_PROMPT_MEMORY_BUDGET,
+        );
+        assert!(selection.rendered.len() <= PROMPT_MEMORY_MAX_BYTES);
+        assert!(selection
+            .rendered
+            .is_char_boundary(selection.rendered.len()));
+        let last_entry_line = selection.rendered.lines().last().unwrap();
+        let snippet = last_entry_line.split_once(" — ").unwrap().1;
+        assert!(
+            snippet.ends_with('…'),
+            "the final snippet should be truncated"
+        );
+        assert_eq!(snippet.trim_end_matches('…').len() % "🧠".len(), 0);
+    }
+
+    #[test]
+    fn memory_prompt_selector_sanitizes_newlines_controls_and_record_delimiters() {
+        let store = memory_store_for_test();
+        store.add(prompt_memory(
+            "private-record-id",
+            "user/preferences".to_string(),
+            "Title\n--- record",
+            "first line\r\n--- second\trow",
+            0.5,
+            1,
+        ));
+        let selection = select_prompt_memories(
+            &store,
+            &MemoryReadScope::user_only(),
+            DEFAULT_PROMPT_MEMORY_BUDGET,
+        );
+        assert!(selection
+            .rendered
+            .contains("- Title — record — first line — second row"));
+        assert!(!selection.rendered.contains("---"));
+        assert!(!selection.rendered.contains("private-record-id"));
+        assert!(selection
+            .rendered
+            .lines()
+            .all(|line| !line.chars().any(char::is_control)));
+        assert_eq!(selection.entries.len(), 1);
+    }
+
+    #[test]
+    fn memory_prompt_selector_is_stable_across_ten_insertion_orders() {
+        let records: Vec<_> = (0..11)
+            .map(|index| {
+                prompt_memory(
+                    &format!("id-{index:02}"),
+                    "user/preferences".to_string(),
+                    &format!("Title {index}"),
+                    &format!("stable snippet {index}"),
+                    0.7,
+                    1234,
+                )
+            })
+            .collect();
+        let mut expected: Option<String> = None;
+        for shift in 0..10 {
+            let store = memory_store_for_test();
+            for offset in 0..records.len() {
+                store.add(records[(offset + shift) % records.len()].clone());
+            }
+            let selection = select_prompt_memories(
+                &store,
+                &MemoryReadScope::user_only(),
+                DEFAULT_PROMPT_MEMORY_BUDGET,
+            );
+            if let Some(expected) = expected.as_ref() {
+                assert_eq!(&selection.rendered, expected);
+            } else {
+                expected = Some(selection.rendered);
+            }
+        }
     }
 
     #[test]

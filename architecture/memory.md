@@ -82,10 +82,19 @@ background task after publishing `TurnCompleted`, when enabled.
 
 ### Retrieval
 
-`get_memory_summary(namespace, max_memories)` returns a Markdown
-summary of the top N non-superseded memories sorted by importance,
-formatted as `- [id] title`. This is injected into the system prompt
-at session start.
+The turn resolves one MemoryReadScope from its durable ProjectId and
+executor-bound workspace root. The prompt selector reads only the scope's user and
+current-project sources (including read-only path compatibility namespaces), and
+excludes superseded records. It orders records by importance descending, update
+time descending, then id ascending; ids are an ordering key and are not rendered.
+
+The selector emits one heading per non-empty group and one line per memory:
+`- <title> — <bounded snippet>`. Control characters and whitespace runs are
+flattened, --- delimiters are replaced, and title/snippet fields are bounded
+at UTF-8 character boundaries. The rendered block is capped at 10 entries and
+2 KiB, including headings and line breaks. The optional prompt block uses the
+constant label `memory:user-and-current-project`, independent of the selected
+records, so unchanged memory state produces byte-identical prompt content.
 
 ## Key Types & APIs
 
@@ -133,7 +142,7 @@ Key methods:
 | `save()` | :511 | Persist to disk with flock |
 | `migrate_project_namespace(identity)` | :278 | Migrate legacy MD5 namespace |
 | `consolidate_session(messages, &ProjectId)` | :587 | Extract patterns into the durable project namespace |
-| `get_memory_summary(ns, max)` | :480 | Markdown summary for prompt injection |
+| `select_prompt_memories(store, scope, budget)` | — | Deterministic, bounded user/project prompt selection |
 
 `MemoryReadScope` (`:101`) and `MemoryScopeKind` (`:94`) are the host-derived
 namespace scope the model may select from; the model can never supply a

@@ -400,7 +400,10 @@ mod tests {
             topic_key_from_title("Naming: Concise Code"),
             "naming::concise code"
         );
-        assert_eq!(topic_key_from_title("Custom: Whole Title"), "custom: whole title");
+        assert_eq!(
+            topic_key_from_title("Custom: Whole Title"),
+            "custom: whole title"
+        );
     }
 
     #[test]

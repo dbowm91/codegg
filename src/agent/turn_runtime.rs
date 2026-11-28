@@ -7,6 +7,27 @@ use crate::core::session_tool_contracts::SessionToolContractStore;
 use crate::error::AppError;
 use crate::provider::{ChatRequest, ProviderRequestContext, ResponseFormat};
 
+const MEMORY_PROMPT_BLOCK_LABEL: &str = "memory:user-and-current-project";
+
+fn build_memory_prompt_block(
+    store: &codegg_core::memory::MemoryStore,
+    scope: &codegg_core::memory::MemoryReadScope,
+) -> Option<crate::agent::prompt::PromptBlock> {
+    let selection = codegg_core::memory::select_prompt_memories(
+        store,
+        scope,
+        codegg_core::memory::DEFAULT_PROMPT_MEMORY_BUDGET,
+    );
+    if selection.rendered.is_empty() {
+        return None;
+    }
+    Some(crate::agent::prompt::PromptBlock::optional(
+        crate::agent::prompt::PromptBlockKind::MemorySummary,
+        MEMORY_PROMPT_BLOCK_LABEL,
+        &selection.rendered,
+    ))
+}
+
 /// Task-aware metadata for assembling LSP context for a single turn.
 ///
 /// Pass-through of workflow metadata that the LSP context pipeline
@@ -656,6 +677,11 @@ impl TurnRuntime for DefaultTurnRuntime {
         let task_tool_runtime = subagent_pool
             .as_ref()
             .map(crate::agent::task_tool_runtime::TaskToolRuntime::from_subagent_pool);
+        let memory_prompt_scope = codegg_core::memory::MemoryReadScope::resolve(
+            project_id.as_ref(),
+            Some(&execution.workspace_root),
+        )
+        .with_session_id(session_id.clone());
         let memory_project_identity = project_id
             .as_ref()
             .map(|project| project.as_str().to_owned())
@@ -742,30 +768,10 @@ impl TurnRuntime for DefaultTurnRuntime {
             )
             .await;
 
-        // ── Memory context ───────────────────────────────────────────
-        let memory_context = memory_store
+        // ── Memory prompt block ───────────────────────────────────────
+        let memory_prompt_block = memory_store
             .as_ref()
-            .map(|store| {
-                let all_memories = store.list("user/preferences");
-                if all_memories.is_empty() {
-                    String::new()
-                } else {
-                    let summary: String = all_memories
-                        .iter()
-                        .take(10)
-                        .map(|m| {
-                            format!(
-                                "- [{}] {}",
-                                m.id,
-                                m.title.as_deref().unwrap_or("(untitled)")
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    format!("\n\n## Learned Preferences\n{}\n", summary)
-                }
-            })
-            .unwrap_or_default();
+            .and_then(|store| build_memory_prompt_block(store, &memory_prompt_scope));
 
         // ── System prompt assembly ───────────────────────────────────
         let agents = crate::protocol_conversions::dtos_to_agents(agents_dto.clone())?;
@@ -912,12 +918,8 @@ impl TurnRuntime for DefaultTurnRuntime {
                 session_scratch.display()
             ),
         ));
-        if !memory_context.trim().is_empty() {
-            runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
-                crate::agent::prompt::PromptBlockKind::MemorySummary,
-                "memory:user-preferences",
-                &memory_context,
-            ));
+        if let Some(memory_block) = memory_prompt_block {
+            runtime_blocks.push(memory_block);
         }
         if let Some(bundle) = security_bundle.as_ref() {
             runtime_blocks.push(crate::agent::prompt::PromptBlock::required(
@@ -1908,6 +1910,28 @@ mod tier_resolution_tests {
             infer_workflow_from_input(&input),
             egglsp::workflow_recipes::LspWorkflowRecipe::ReviewDiff
         );
+    }
+
+    #[test]
+    fn memory_prompt_block_is_byte_identical_for_unchanged_state_across_turns() {
+        let store = codegg_core::memory::MemoryStore::default();
+        let mut memory =
+            codegg_core::memory::Memory::new("user/preferences", "prefers stable prompt assembly");
+        memory.id = "stable-memory".to_string();
+        memory.title = Some("Prompt stability".to_string());
+        memory.importance = 0.9;
+        memory.updated_at = 42;
+        store.add(memory);
+        let scope = codegg_core::memory::MemoryReadScope::user_only();
+
+        let first_turn_block = super::build_memory_prompt_block(&store, &scope).unwrap();
+        let second_turn_block = super::build_memory_prompt_block(&store, &scope).unwrap();
+        assert_eq!(first_turn_block.source_id, super::MEMORY_PROMPT_BLOCK_LABEL);
+        assert_eq!(
+            first_turn_block.content.as_bytes(),
+            second_turn_block.content.as_bytes()
+        );
+        assert_eq!(first_turn_block, second_turn_block);
     }
 
     #[test]
