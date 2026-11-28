@@ -99,6 +99,13 @@ async fn upgrading_from_the_single_key_shape_preserves_rows_and_lifts_the_constr
         .execute(&pool)
         .await
         .expect("seed version 69");
+    // v69 already includes the workspace table introduced by migration v22.
+    sqlx::query(
+        "CREATE TABLE workspace (id TEXT PRIMARY KEY, canonical_root TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, time_created INTEGER NOT NULL, time_last_opened INTEGER NOT NULL, time_archived INTEGER)",
+    )
+    .execute(&pool)
+    .await
+    .expect("create v69 workspace table");
     sqlx::query("CREATE TABLE agent_run (run_id TEXT PRIMARY KEY)")
         .execute(&pool)
         .await

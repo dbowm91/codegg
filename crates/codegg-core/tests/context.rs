@@ -35,6 +35,7 @@ fn make_workspace(root: impl Into<PathBuf>, name: &str) -> WorkspaceRecord {
     let now = Utc::now();
     WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: root.into(),
         display_name: name.to_string(),
         created_at: now,

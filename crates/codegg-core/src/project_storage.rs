@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::identity::{ProjectId, RepositoryId, WorkspaceId};
 use crate::repository_lineage::{inspect_repository_lineage, RepositoryLineageEvidence};
-use crate::workspace::WorkspaceRecord;
+use crate::workspace::{RemoteHostRef, TargetRoot, WorkspaceRecord, WorkspaceTarget};
 
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 256;
 pub const MAX_LINEAGE_VALUE_LENGTH: usize = 512;
@@ -556,7 +556,7 @@ impl ProjectStorage {
         // may bind a workspace the registry has not persisted yet. Keep the
         // row present so the binding is never an orphan.
         sqlx::query(
-            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, 'local', '', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         )
         .bind(workspace.id.as_str())
         .bind(workspace.canonical_root.to_string_lossy().as_ref())
@@ -603,6 +603,11 @@ impl ProjectStorage {
         evidence: &RepositoryLineageEvidence,
         source: &str,
     ) -> Result<WorkspaceReconciliation, ProjectStorageError> {
+        if !workspace.target.is_local() {
+            return Err(ProjectStorageError::InvalidValue(
+                "remote workspace reconciliation is unavailable".to_string(),
+            ));
+        }
         for attempt in 0..3 {
             match self
                 .reconcile_workspace_once(workspace, evidence, source)
@@ -630,7 +635,7 @@ impl ProjectStorage {
         let source = bounded_text(source, MAX_LINEAGE_VALUE_LENGTH, "binding source")?;
 
         sqlx::query(
-            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, 'local', '', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         )
         .bind(workspace.id.as_str())
         .bind(workspace.canonical_root.to_string_lossy().as_ref())
@@ -718,6 +723,11 @@ impl ProjectStorage {
         workspace: &WorkspaceRecord,
         source: &str,
     ) -> Result<WorkspaceReconciliation, ProjectStorageError> {
+        if !workspace.target.is_local() {
+            return Err(ProjectStorageError::InvalidValue(
+                "remote workspace reconciliation is unavailable".to_string(),
+            ));
+        }
         let evidence = inspect_repository_lineage(&workspace.canonical_root)
             .map_err(|error| ProjectStorageError::InvalidValue(error.to_string()))?;
         self.reconcile_workspace(workspace, &evidence, source).await
@@ -878,7 +888,7 @@ impl ProjectStorage {
     ) -> Result<WorkspaceInspection, ProjectStorageError> {
         let binding = self.workspace_binding(workspace_id).await?;
         let workspace = sqlx::query(
-            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
+            "SELECT id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
         )
         .bind(workspace_id.as_str())
         .fetch_optional(&self.pool)
@@ -1403,9 +1413,37 @@ fn diagnostic_from_row(
 fn workspace_from_row(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<WorkspaceRecord, ProjectStorageError> {
+    let target_kind: String = row.get("target_kind");
+    let host_ref: String = row.get("host_ref");
+    let root: String = row.get("canonical_root");
+    let target = match target_kind.as_str() {
+        "local" if host_ref.is_empty() => WorkspaceTarget::Local,
+        "local" => {
+            return Err(ProjectStorageError::InvalidValue(
+                "local workspace has a non-empty host reference".to_string(),
+            ));
+        }
+        "ssh" => WorkspaceTarget::Ssh {
+            host: RemoteHostRef::parse(&host_ref).map_err(identity_error)?,
+            root: TargetRoot::new(root.clone()).map_err(|_| {
+                ProjectStorageError::InvalidValue("invalid remote target root".to_string())
+            })?,
+        },
+        _ => {
+            return Err(ProjectStorageError::InvalidValue(
+                "invalid workspace target kind".to_string(),
+            ));
+        }
+    };
+    let canonical_root = if target.is_local() {
+        PathBuf::from(root)
+    } else {
+        PathBuf::new()
+    };
     Ok(WorkspaceRecord {
         id: WorkspaceId::parse(row.get::<String, _>("id").as_str()).map_err(identity_error)?,
-        canonical_root: PathBuf::from(row.get::<String, _>("canonical_root")),
+        target,
+        canonical_root,
         display_name: row.get("display_name"),
         created_at: timestamp(row.get("time_created"), "workspace.time_created")?,
         last_opened_at: timestamp(row.get("time_last_opened"), "workspace.time_last_opened")?,
@@ -1476,6 +1514,7 @@ mod tests {
         let now = Utc::now();
         WorkspaceRecord {
             id: WorkspaceId::new(),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: name.to_string(),
             created_at: now,

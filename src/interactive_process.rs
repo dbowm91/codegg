@@ -635,6 +635,8 @@ impl InteractiveProcessService {
         let cwd = ctx
             .resolve_relative_cwd(spec.cwd.as_deref())
             .await
+            .map_err(|error| InteractiveError::WorkspacePolicy(error.to_string()))?
+            .into_local_path()
             .map_err(|error| InteractiveError::WorkspacePolicy(error.to_string()))?;
         let sandbox_spec = build_m004_pty_spec(&spec, ctx, &cwd)?;
         if !is_supported() {

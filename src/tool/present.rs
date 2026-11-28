@@ -1166,6 +1166,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("workspace root");
         let workspace = Arc::new(codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::parse(WORKSPACE).expect("workspace id"),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root,
             display_name: "present-test".to_string(),
             created_at: chrono::Utc::now(),

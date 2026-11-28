@@ -863,6 +863,7 @@ impl CoreDaemon {
                 // every daemon-owned execution path inside the turn.
                 let workspace_record = codegg_core::workspace::WorkspaceRecord {
                     id: runtime.workspace_id.clone(),
+                    target: codegg_core::workspace::WorkspaceTarget::Local,
                     canonical_root: runtime.workspace_root.clone(),
                     display_name: runtime
                         .workspace_root

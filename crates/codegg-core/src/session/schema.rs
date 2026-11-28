@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::{Connection, SqlitePool};
 
 use crate::error::StorageError;
 
@@ -311,11 +311,17 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 95 {
         migrate_and_record(pool, 95).await?;
     }
+    if current_version < 96 {
+        migrate_and_record(pool, 96).await?;
+    }
 
     Ok(())
 }
 
 async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), StorageError> {
+    if version == 96 {
+        return migrate_v96_and_record(pool).await;
+    }
     let mut tx = pool
         .begin()
         .await
@@ -418,6 +424,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             93 => migrate_v93(&mut tx).await?,
             94 => migrate_v94(&mut tx).await?,
             95 => migrate_v95(&mut tx).await?,
+            96 => migrate_v96(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -448,6 +455,59 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             // `tx` rolls back on drop; no explicit ROLLBACK needed.
             Err(e)
         }
+    }
+}
+
+async fn migrate_v96_and_record(pool: &SqlitePool) -> Result<(), StorageError> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+
+    let migration_result = async {
+        let mut tx = connection
+            .begin()
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+        let result = async {
+            migrate_v96(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO migration_version (id, version) VALUES (1, 96) \
+                 ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+            Ok::<(), StorageError>(())
+        }
+        .await;
+
+        match result {
+            Ok(()) => tx
+                .commit()
+                .await
+                .map_err(|error| StorageError::Migration(error.to_string())),
+            Err(error) => {
+                drop(tx);
+                Err(error)
+            }
+        }
+    }
+    .await;
+
+    let restore_result = sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *connection)
+        .await
+        .map(|_| ())
+        .map_err(|error| StorageError::Migration(error.to_string()));
+
+    match migration_result {
+        Err(error) => Err(error),
+        Ok(()) => restore_result,
     }
 }
 
@@ -533,6 +593,50 @@ async fn migrate_v94(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .execute(&mut **tx)
     .await
     .map_err(|e| StorageError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// Remote workspace targets are text-only; the local uniqueness constraint is
+/// replaced with a target-qualified key. Foreign keys are disabled only on the
+/// dedicated migration connection while the parent table is rebuilt; the
+/// surrounding migration transaction preserves rollback atomicity.
+async fn migrate_v96(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    for statement in [
+        r#"
+        CREATE TABLE workspace_v96 (
+            id TEXT PRIMARY KEY,
+            target_kind TEXT NOT NULL DEFAULT 'local' CHECK (target_kind IN ('local', 'ssh')),
+            host_ref TEXT NOT NULL DEFAULT '',
+            canonical_root TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_last_opened INTEGER NOT NULL,
+            time_archived INTEGER,
+            CHECK (
+                (target_kind = 'local' AND host_ref = '') OR
+                (target_kind = 'ssh' AND host_ref <> '')
+            )
+        )
+        "#,
+        r#"
+        INSERT INTO workspace_v96 (
+            id, target_kind, host_ref, canonical_root, display_name,
+            time_created, time_last_opened, time_archived
+        )
+        SELECT id, 'local', '', canonical_root, display_name,
+               time_created, time_last_opened, time_archived
+        FROM workspace
+        "#,
+        "DROP TABLE workspace",
+        "ALTER TABLE workspace_v96 RENAME TO workspace",
+        "CREATE UNIQUE INDEX idx_workspace_target_root_unique ON workspace(target_kind, host_ref, canonical_root)",
+        "CREATE INDEX idx_workspace_archived ON workspace(time_archived)",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+    }
     Ok(())
 }
 
@@ -4198,6 +4302,33 @@ mod migration_upgrade_tests {
             .expect("open migration fixture database")
     }
 
+    async fn open_pool_with_foreign_keys(path: &Path) -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .expect("open foreign-key-enabled migration fixture database")
+    }
+
+    async fn apply_through_v95(pool: &SqlitePool) {
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=95 {
+            migrate_and_record(pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{}: {}", version, error));
+        }
+    }
+
     async fn apply_through_v77(pool: &SqlitePool, with_origin: bool) {
         sqlx::query(
             "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
@@ -4374,7 +4505,7 @@ mod migration_upgrade_tests {
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 95,
+            version, 96,
             "the layout marker tracks the highest migration"
         );
 
@@ -4387,6 +4518,188 @@ mod migration_upgrade_tests {
         .expect("recount the ledger table");
         assert_eq!(reapplied, 1, "the re-run creates no second table");
 
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v95_workspace_rebuild_preserves_rows_foreign_keys_indexes_and_target_uniqueness() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("workspace migration fixture directory");
+        let path = directory.path().join("v95-populated.db");
+        let pool = open_pool_with_foreign_keys(&path).await;
+        apply_through_v95(&pool).await;
+        for (id, root, name, archived) in [
+            ("local-a", "/work/a", "A", None),
+            ("local-b", "/work/b", "B", Some(123_i64)),
+        ] {
+            sqlx::query(
+                "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, 10, 20, ?)",
+            )
+            .bind(id)
+            .bind(root)
+            .bind(name)
+            .bind(archived)
+            .execute(&pool)
+            .await
+            .expect("seed v95 workspace row");
+        }
+        sqlx::query(
+            "CREATE TABLE workspace_v96_fk_probe (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id) ON DELETE CASCADE)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create populated foreign-key probe");
+        sqlx::query(
+            "INSERT INTO workspace_v96_fk_probe (id, workspace_id) VALUES ('probe-1', 'local-a')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed foreign-key probe row");
+
+        let before: Vec<(String, String, String, i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("capture populated v95 workspace rows");
+        assert_eq!(before.len(), 2, "fixture is populated before migration");
+        let foreign_keys_before: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys_before, 1);
+
+        migrate(&pool)
+            .await
+            .expect("upgrade populated v95 database");
+
+        let after: Vec<(String, String, String, i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("read migrated workspace rows");
+        assert_eq!(
+            after, before,
+            "ids, local roots, names and timestamps are preserved"
+        );
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(marker, 96);
+        let probe: String = sqlx::query_scalar(
+            "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("preserve referencing row");
+        assert_eq!(probe, "local-a");
+        let fk_rows = sqlx::query("PRAGMA foreign_key_list(workspace_v96_fk_probe)")
+            .fetch_all(&pool)
+            .await
+            .expect("read preserved foreign key");
+        assert_eq!(fk_rows.len(), 1);
+        assert_eq!(fk_rows[0].get::<String, _>("table"), "workspace");
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the rebuilt database has no foreign-key violations"
+        );
+        let foreign_keys_after: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys_after, 1);
+
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'workspace' ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(indexes.iter().any(|name| name == "idx_workspace_archived"));
+        assert!(indexes
+            .iter()
+            .any(|name| name == "idx_workspace_target_root_unique"));
+
+        let duplicate_local = sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('local-duplicate', 'local', '', '/work/a', 'dup', 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_local.is_err(),
+            "local root uniqueness remains enforced"
+        );
+        sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-a', 'ssh', 'host-a', '/srv/project', 'remote-a', 30, 30)",
+        )
+        .execute(&pool)
+        .await
+        .expect("first remote target inserts");
+        let duplicate_remote = sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-a-duplicate', 'ssh', 'host-a', '/srv/project', 'duplicate', 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(duplicate_remote.is_err(), "same host/root target is unique");
+        sqlx::query(
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened) VALUES ('remote-b', 'ssh', 'host-b', '/srv/project', 'remote-b', 30, 30)",
+        )
+        .execute(&pool)
+        .await
+        .expect("different hosts may use the same remote root");
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_v96_workspace_rebuild_rolls_back_and_restores_foreign_keys() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("workspace rollback fixture directory");
+        let path = directory.path().join("v95-rollback.db");
+        let pool = open_pool_with_foreign_keys(&path).await;
+        apply_through_v95(&pool).await;
+        sqlx::query(
+            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened) VALUES ('local-kept', '/work/kept', 'kept', 10, 20)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed v95 row");
+        sqlx::query("CREATE TABLE workspace_v96 (collision INTEGER)")
+            .execute(&pool)
+            .await
+            .expect("force the first v96 DDL statement to fail");
+
+        assert!(migrate(&pool).await.is_err(), "v96 must fail closed");
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(marker, 95, "failed migration leaves the v95 marker");
+        let root: String =
+            sqlx::query_scalar("SELECT canonical_root FROM workspace WHERE id = 'local-kept'")
+                .fetch_one(&pool)
+                .await
+                .expect("original workspace row remains intact");
+        assert_eq!(root, "/work/kept");
+        let columns = sqlx::query("PRAGMA table_info(workspace)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(columns
+            .iter()
+            .all(|row| row.get::<String, _>("name") != "target_kind"));
+        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys, 1, "foreign-key enforcement is restored");
         pool.close().await;
     }
 }

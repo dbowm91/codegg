@@ -923,6 +923,7 @@ mod tests {
         let now = chrono::Utc::now();
         let workspace = codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: tokio::fs::canonicalize("/tmp").await.unwrap(),
             display_name: "Core test workspace".to_string(),
             created_at: now,

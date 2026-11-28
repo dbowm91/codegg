@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **95**
-- Migrations: **95**
+- Layout version: **96**
+- Migrations: **96**
 - Tables: **122**
-- Indexes: **223**
+- Indexes: **224**
 
 ## Migrations
 
@@ -117,6 +117,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v93 | none |
 | v94 | 1 table, 1 index |
 | v95 | 1 table, 1 index |
+| v96 | 1 index |
 
 ## Tables
 
@@ -3100,7 +3101,9 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- | --- | --- | --- |
 | `canonical_root` | TEXT | NOT NULL | 0 | - |
 | `display_name` | TEXT | NOT NULL | 0 | - |
+| `host_ref` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 1 | - |
+| `target_kind` | TEXT | NOT NULL | 0 | - |
 | `time_archived` | INTEGER | NULL | 0 | - |
 | `time_created` | INTEGER | NOT NULL | 0 | - |
 | `time_last_opened` | INTEGER | NOT NULL | 0 | - |
@@ -3110,6 +3113,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | Index | Introduced |
 | --- | --- |
 | `idx_workspace_archived` | v22 |
+| `idx_workspace_target_root_unique` | v96 |
 
 ### `workspace_project_binding`
 
