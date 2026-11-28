@@ -991,6 +991,7 @@ dependencies = [
  "md5 0.8.0",
  "once_cell",
  "parking_lot",
+ "proptest",
  "rand 0.9.4",
  "regex",
  "rustix 1.1.4",

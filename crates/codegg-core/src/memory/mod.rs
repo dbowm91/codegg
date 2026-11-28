@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const PROJECT_NAMESPACE_DOMAIN: &[u8] = b"codegg-memory-namespace-v1\0";
+const MEMORY_FORMAT_VERSION: u32 = 1;
+const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Truncate a UTF-8 string without splitting a code point.
 pub fn bounded_utf8(value: &str, limit: usize) -> String {
@@ -603,7 +605,51 @@ impl MemoryStore {
     }
 
     fn load_memories_from_file(&self, path: &PathBuf, namespace: &str) -> std::io::Result<()> {
-        let content = fs::read_to_string(path)?;
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "skipping unreadable memory file");
+                return Ok(());
+            }
+        };
+        let file_bytes = match file.metadata() {
+            Ok(metadata) => metadata.len(),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "skipping unreadable memory file");
+                return Ok(());
+            }
+        };
+        if file_bytes > MAX_FILE_BYTES as u64 {
+            tracing::warn!(
+                path = %path.display(),
+                bytes = file_bytes,
+                max_bytes = MAX_FILE_BYTES,
+                "skipping oversized memory file"
+            );
+            return Ok(());
+        }
+
+        let mut bytes = Vec::with_capacity(file_bytes as usize);
+        if let Err(error) = file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes) {
+            tracing::warn!(path = %path.display(), error = %error, "skipping unreadable memory file");
+            return Ok(());
+        }
+        if bytes.len() > MAX_FILE_BYTES {
+            tracing::warn!(
+                path = %path.display(),
+                bytes = bytes.len(),
+                max_bytes = MAX_FILE_BYTES,
+                "skipping oversized memory file"
+            );
+            return Ok(());
+        }
+        let content = match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = %error, "skipping non-UTF-8 memory file");
+                return Ok(());
+            }
+        };
         let memories = parse_memories_file(&content, namespace);
 
         let mut memories_lock = self.memories.lock();
@@ -927,27 +973,33 @@ impl MemoryStore {
             let mut content = String::new();
 
             for memory in memories {
-                let uri_str = match &memory.uri {
-                    Some(u) => format!("\"{}\"", u.replace('"', "\\\"")),
-                    None => "null".to_string(),
-                };
-                let superseded_by_str = match &memory.superseded_by {
-                    Some(s) => format!("\"{}\"", s.replace('"', "\\\"")),
-                    None => "null".to_string(),
-                };
+                let title = escape_frontmatter_value(memory.title.as_deref().unwrap_or(""));
+                let uri = memory
+                    .uri
+                    .as_deref()
+                    .map(escape_frontmatter_value)
+                    .unwrap_or_else(|| "null".to_string());
+                let superseded_by = memory
+                    .superseded_by
+                    .as_deref()
+                    .map(escape_frontmatter_value)
+                    .unwrap_or_else(|| "null".to_string());
 
                 content.push_str(&format!(
-                    "---\nid: {}\ntitle: {:?}\nuri: {}\ncreated_at: {}\nupdated_at: {}\nimportance: {:.2}\naccess_count: {}\nsuperseded_by: {}\n---\n{}\n\n",
+                    "---\nformat_version: {}\ncontent_bytes: {}\nid: {}\ntitle: {}\nuri: {}\ncreated_at: {}\nupdated_at: {}\nimportance: {:.2}\naccess_count: {}\nsuperseded_by: {}\n---\n",
+                    MEMORY_FORMAT_VERSION,
+                    memory.content.len(),
                     memory.id,
-                    memory.title.as_deref().unwrap_or(""),
-                    uri_str,
+                    title,
+                    uri,
                     memory.created_at,
                     memory.updated_at,
                     memory.importance,
                     memory.access_count,
-                    superseded_by_str,
-                    memory.content
+                    superseded_by,
                 ));
+                content.push_str(&memory.content);
+                content.push_str("\n\n");
             }
 
             // Durable temp write (fsync) before rename so a crash
@@ -957,6 +1009,7 @@ impl MemoryStore {
             file.sync_all()?;
             drop(file);
             fs::rename(&temp_path, &index_path)?;
+            fs::File::open(&namespace_dir)?.sync_all()?;
         }
 
         Ok(())
@@ -974,41 +1027,274 @@ fn is_safe_namespace_single_component(component: &str) -> bool {
 fn parse_memories_file(content: &str, default_namespace: &str) -> Vec<Memory> {
     let mut memories = Vec::new();
     let content_len = content.len();
-    let mut pos = 0;
+    let mut cursor = 0;
 
-    while pos < content_len {
-        let Some(block_start) = content[pos..].find("---\n").map(|o| pos + o) else {
+    while cursor < content_len {
+        let Some(record_start) = find_record_start(content, cursor) else {
             break;
         };
-        let block_start = block_start + 4;
-
-        let Some(frontmatter_end) = content[block_start..].find("\n---") else {
+        let Some(header_start) = record_start.checked_add(4) else {
             break;
         };
-        let frontmatter_end = block_start + frontmatter_end;
+        let Some((frontmatter_end, body_start)) = find_frontmatter_close(content, header_start)
+        else {
+            tracing::warn!("skipping memory record with an incomplete header");
+            break;
+        };
+        let Some(frontmatter) = content.get(header_start..frontmatter_end) else {
+            tracing::warn!("skipping memory record with an invalid header range");
+            break;
+        };
+        let (format_version, content_bytes) = match record_format(frontmatter) {
+            Ok(fields) => fields,
+            Err(()) => {
+                tracing::warn!("skipping memory record with an invalid format declaration");
+                break;
+            }
+        };
 
-        let next_delim = content[frontmatter_end..]
-            .find("\n\n---\n")
-            .map(|o| frontmatter_end + o);
-        let content_end = next_delim.unwrap_or(content_len);
+        match (format_version, content_bytes) {
+            (Some(version), Some(byte_count)) => {
+                let Some(body_end) = body_start.checked_add(byte_count) else {
+                    tracing::warn!(
+                        format_version = version,
+                        "skipping memory record with an invalid content length"
+                    );
+                    break;
+                };
+                let Some(actual_content) = content.get(body_start..body_end) else {
+                    tracing::warn!(format_version = version, "skipping truncated memory record");
+                    break;
+                };
+                let next_cursor = match next_record_after_body(content, body_end) {
+                    Ok(next_cursor) => next_cursor,
+                    Err(()) => {
+                        tracing::warn!(
+                            format_version = version,
+                            "skipping memory record with an invalid separator"
+                        );
+                        break;
+                    }
+                };
 
-        let frontmatter = &content[block_start..frontmatter_end];
-        let actual_content = content[frontmatter_end + 5..content_end].trim();
+                if version != MEMORY_FORMAT_VERSION {
+                    tracing::warn!(
+                        format_version = version,
+                        supported_version = MEMORY_FORMAT_VERSION,
+                        "skipping memory record with unsupported format version"
+                    );
+                } else if let Some(memory) = parse_frontmatter_with_escaping(
+                    frontmatter,
+                    actual_content,
+                    default_namespace,
+                    true,
+                ) {
+                    memories.push(memory);
+                } else {
+                    tracing::warn!(format_version = version, "skipping malformed memory record");
+                }
 
-        if let Some(memory) = parse_frontmatter(frontmatter, actual_content, default_namespace) {
-            memories.push(memory);
-        }
-
-        pos = content_end;
-        while pos < content_len && content[pos..].starts_with('\n') {
-            pos += 1;
+                cursor = next_cursor.unwrap_or(content_len);
+            }
+            (None, None) => {
+                // Legacy files have no declared length, so this is the sole path
+                // that infers a boundary from the historical delimiter.
+                let Some(body_tail) = content.get(body_start..) else {
+                    tracing::warn!("skipping legacy memory record with an invalid content range");
+                    break;
+                };
+                if let Some(relative_end) = body_tail.find("\n\n---\n") {
+                    let Some(body_end) = body_start.checked_add(relative_end) else {
+                        break;
+                    };
+                    let Some(actual_content) = content.get(body_start..body_end) else {
+                        tracing::warn!(
+                            "skipping legacy memory record with an invalid content range"
+                        );
+                        break;
+                    };
+                    if let Some(memory) =
+                        parse_frontmatter(frontmatter, actual_content, default_namespace)
+                    {
+                        memories.push(memory);
+                    } else {
+                        tracing::warn!("skipping malformed legacy memory record");
+                    }
+                    let Some(next_cursor) = body_end.checked_add(2) else {
+                        break;
+                    };
+                    cursor = next_cursor;
+                } else {
+                    let body_end = if body_tail.ends_with("\n\n") {
+                        body_tail.len().saturating_sub(2)
+                    } else {
+                        body_tail.len()
+                    };
+                    let Some(actual_content) = body_tail.get(..body_end) else {
+                        tracing::warn!(
+                            "skipping legacy memory record with an invalid content range"
+                        );
+                        break;
+                    };
+                    if let Some(memory) =
+                        parse_frontmatter(frontmatter, actual_content, default_namespace)
+                    {
+                        memories.push(memory);
+                    } else {
+                        tracing::warn!("skipping malformed legacy memory record");
+                    }
+                    cursor = content_len;
+                }
+            }
+            _ => {
+                tracing::warn!("skipping memory record with an incomplete format declaration");
+                break;
+            }
         }
     }
 
     memories
 }
 
+fn find_record_start(content: &str, from: usize) -> Option<usize> {
+    content
+        .get(from..)?
+        .find("---\n")
+        .map(|offset| from + offset)
+}
+
+fn find_frontmatter_close(content: &str, from: usize) -> Option<(usize, usize)> {
+    let mut search_from = from;
+    loop {
+        let relative = content.get(search_from..)?.find("\n---")?;
+        let delimiter_start = search_from.checked_add(relative)?;
+        let delimiter_end = delimiter_start.checked_add(4)?;
+        let after_delimiter = content.get(delimiter_end..)?;
+        if after_delimiter.is_empty() {
+            return Some((delimiter_start, delimiter_end));
+        }
+        if after_delimiter.starts_with('\n') {
+            return Some((delimiter_start, delimiter_end.checked_add(1)?));
+        }
+        search_from = delimiter_end;
+    }
+}
+
+fn record_format(frontmatter: &str) -> Result<(Option<u32>, Option<usize>), ()> {
+    let mut format_version = None;
+    let mut content_bytes = None;
+    for line in frontmatter.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "format_version" => {
+                if format_version.is_some() {
+                    return Err(());
+                }
+                format_version = Some(value.trim().parse::<u32>().map_err(|_| ())?);
+            }
+            "content_bytes" => {
+                if content_bytes.is_some() {
+                    return Err(());
+                }
+                content_bytes = Some(value.trim().parse::<usize>().map_err(|_| ())?);
+            }
+            _ => {}
+        }
+    }
+    Ok((format_version, content_bytes))
+}
+
+fn next_record_after_body(content: &str, body_end: usize) -> Result<Option<usize>, ()> {
+    let remainder = content.get(body_end..).ok_or(())?;
+    if remainder.is_empty() || remainder == "\n\n" {
+        return Ok(None);
+    }
+    let Some(after_separator) = remainder.strip_prefix("\n\n") else {
+        return Err(());
+    };
+    if after_separator.is_empty() {
+        return Ok(None);
+    }
+    if after_separator.starts_with("---\n") {
+        return body_end.checked_add(2).map(Some).ok_or(());
+    }
+    Err(())
+}
+
+fn escape_frontmatter_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\r' => escaped.push_str("\\r"),
+            '\n' => escaped.push_str("\\n"),
+            character if character.is_control() => {
+                escaped.push_str(&format!("\\u{{{:x}}}", character as u32));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+fn unescape_frontmatter_value(value: &str) -> Option<String> {
+    let inner = value.strip_prefix('"')?.strip_suffix('"')?;
+    let mut result = String::with_capacity(inner.len());
+    let mut characters = inner.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            if character.is_control() {
+                return None;
+            }
+            result.push(character);
+            continue;
+        }
+        match characters.next()? {
+            '\\' => result.push('\\'),
+            '"' => result.push('"'),
+            'r' => result.push('\r'),
+            'n' => result.push('\n'),
+            't' => result.push('\t'),
+            '0' => result.push('\0'),
+            'u' => {
+                if characters.next()? != '{' {
+                    return None;
+                }
+                let mut digits = String::new();
+                loop {
+                    match characters.next()? {
+                        '}' => break,
+                        digit if digit.is_ascii_hexdigit() => digits.push(digit),
+                        _ => return None,
+                    }
+                }
+                if digits.is_empty() {
+                    return None;
+                }
+                let code_point = u32::from_str_radix(&digits, 16).ok()?;
+                result.push(char::from_u32(code_point)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(result)
+}
+
 fn parse_frontmatter(frontmatter: &str, content: &str, namespace: &str) -> Option<Memory> {
+    parse_frontmatter_with_escaping(frontmatter, content, namespace, false)
+}
+
+fn parse_frontmatter_with_escaping(
+    frontmatter: &str,
+    content: &str,
+    namespace: &str,
+    escaped_values: bool,
+) -> Option<Memory> {
     let mut id = None;
     let mut title = None;
     let mut uri = None;
@@ -1025,11 +1311,22 @@ fn parse_frontmatter(frontmatter: &str, content: &str, namespace: &str) -> Optio
 
             match key {
                 "id" => id = Some(value.to_string()),
-                "title" if !value.is_empty() && value != "\"\"" && value != "null" => {
-                    title = Some(value.trim_matches('"').to_string());
+                "title" if !value.is_empty() && value != "null" => {
+                    let parsed = if escaped_values {
+                        unescape_frontmatter_value(value)?
+                    } else {
+                        value.trim_matches('"').to_string()
+                    };
+                    if !parsed.is_empty() {
+                        title = Some(parsed);
+                    }
                 }
                 "uri" if !value.is_empty() && value != "null" => {
-                    uri = Some(value.trim_matches('"').to_string());
+                    uri = Some(if escaped_values {
+                        unescape_frontmatter_value(value)?
+                    } else {
+                        value.trim_matches('"').to_string()
+                    });
                 }
                 "created_at" => {
                     if let Ok(ts) = value.parse::<i64>() {
@@ -1052,7 +1349,11 @@ fn parse_frontmatter(frontmatter: &str, content: &str, namespace: &str) -> Optio
                     }
                 }
                 "superseded_by" if !value.is_empty() && value != "null" => {
-                    superseded_by = Some(value.trim_matches('"').to_string());
+                    superseded_by = Some(if escaped_values {
+                        unescape_frontmatter_value(value)?
+                    } else {
+                        value.trim_matches('"').to_string()
+                    });
                 }
                 _ => {}
             }
@@ -1073,7 +1374,6 @@ fn parse_frontmatter(frontmatter: &str, content: &str, namespace: &str) -> Optio
         superseded_by,
     })
 }
-
 impl Default for MemoryStore {
     fn default() -> Self {
         Self {
@@ -1119,6 +1419,7 @@ fn flock_unlock(_file: &fs::File) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn test_memory_new() {
@@ -1174,6 +1475,192 @@ mod tests {
         assert_eq!(memories[0].content, "Content of first memory");
         assert_eq!(memories[1].id, "memory2");
         assert_eq!(memories[1].content, "Content of second memory");
+    }
+
+    fn memory_store_at(root: &Path, auto_save: bool) -> MemoryStore {
+        MemoryStore {
+            root: root.to_path_buf(),
+            memories: Mutex::new(HashMap::new()),
+            auto_save: Mutex::new(auto_save),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn memory_record_content_round_trips_exactly(generated_content in any::<String>()) {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let store = memory_store_at(temp_dir.path(), false);
+            let cases = vec![
+                ("empty", String::new()),
+                ("one-byte", "x".to_string()),
+                ("four-kib", "x".repeat(4096)),
+                ("unicode", "héllo 🌍".to_string()),
+                ("crlf", "first\r\nsecond\r\n".to_string()),
+                ("whitespace", " \n leading\ntrailing \t".to_string()),
+                ("blank-delimiter", "before\n\n---\nafter".to_string()),
+                ("delimiter-line", "before\n---\nafter".to_string()),
+                ("delimiter-tail", "content ends in ---".to_string()),
+                ("generated", generated_content),
+            ];
+            let expected: Vec<_> = cases
+                .into_iter()
+                .map(|(name, content)| {
+                    let id = format!("record-{name}");
+                    let mut memory = Memory::new("user/preferences", content.clone());
+                    memory.id = id.clone();
+                    store.add(memory);
+                    (id, content)
+                })
+                .collect();
+
+            store.save().unwrap();
+            let mut loaded = memory_store_at(temp_dir.path(), false);
+            loaded.load_all().unwrap();
+
+            for (id, expected_content) in expected {
+                let actual = loaded.memories.lock().get(&id).unwrap().content.clone();
+                prop_assert_eq!(actual, expected_content, "content mismatch for {}", id);
+            }
+        }
+    }
+
+    #[test]
+    fn memory_record_ending_at_closing_delimiter_loads_without_panicking() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("user/preferences/MEMORY.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "---\nformat_version: 1\ncontent_bytes: 0\nid: panic-input-one\ntitle: \"\"\nuri: null\ncreated_at: 1\nupdated_at: 1\nimportance: 0.5\naccess_count: 0\nsuperseded_by: null\n---",
+        )
+        .unwrap();
+        let mut loaded = memory_store_at(temp_dir.path(), false);
+
+        loaded.load_all().unwrap();
+
+        assert_eq!(loaded.memories.lock()["panic-input-one"].content, "");
+    }
+
+    #[test]
+    fn legacy_final_record_ending_at_closing_delimiter_loads_without_panicking() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("user/preferences/MEMORY.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let contents = concat!(
+            "---\nformat_version: 1\ncontent_bytes: 5\nid: first-record\ntitle: \"\"\nuri: null\ncreated_at: 1\nupdated_at: 1\nimportance: 0.5\naccess_count: 0\nsuperseded_by: null\n---\nfirst\n\n",
+            "---\nid: panic-input-two\ntitle: \"legacy\"\ncreated_at: 1\nupdated_at: 1\n---"
+        );
+        fs::write(&path, contents).unwrap();
+        let mut loaded = memory_store_at(temp_dir.path(), false);
+
+        loaded.load_all().unwrap();
+
+        let memories = loaded.memories.lock();
+        assert_eq!(memories["panic-input-two"].content, "");
+        assert_eq!(memories["first-record"].content, "first");
+    }
+
+    #[test]
+    fn memory_record_titles_and_uris_escape_and_round_trip() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = memory_store_at(temp_dir.path(), false);
+        let title = "An \"example\"\nsecond line\\tail";
+        let uri = "file:///tmp/a \"quote\"\nnext\\path";
+        let mut record = Memory::new("user/preferences", "héllo");
+        record.id = "sample-record".to_string();
+        record.title = Some(title.to_string());
+        record.uri = Some(uri.to_string());
+        record.created_at = 1;
+        record.updated_at = 2;
+        store.add(record);
+        let mut empty_title = Memory::new("user/preferences", "empty title stays absent");
+        empty_title.id = "empty-title".to_string();
+        store.add(empty_title);
+
+        store.save().unwrap();
+        let index_path = temp_dir.path().join("user/preferences/MEMORY.md");
+        let persisted = fs::read_to_string(&index_path).unwrap();
+        assert!(persisted.contains("format_version: 1\ncontent_bytes: 6\nid: sample-record\n"));
+        assert!(persisted.contains(&format!("title: {}\n", escape_frontmatter_value(title))));
+        assert!(persisted.contains(&format!("uri: {}\n", escape_frontmatter_value(uri))));
+
+        let mut loaded = memory_store_at(temp_dir.path(), false);
+        loaded.load_all().unwrap();
+        let memories = loaded.memories.lock();
+        assert_eq!(memories["sample-record"].content, "héllo");
+        assert_eq!(memories["sample-record"].title.as_deref(), Some(title));
+        assert_eq!(memories["sample-record"].uri.as_deref(), Some(uri));
+        assert_eq!(memories["empty-title"].title, None);
+    }
+
+    #[test]
+    fn frontmatter_escape_pair_round_trips_quotes_backslashes_controls_and_unicode() {
+        let value = "quote \" slash \\ newline\nreturn\r tab\t control\u{1} λ";
+        assert_eq!(
+            unescape_frontmatter_value(&escape_frontmatter_value(value)),
+            Some(value.to_string())
+        );
+    }
+
+    #[test]
+    fn legacy_memory_file_loads_and_next_save_adds_version_and_byte_count() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("user/preferences/MEMORY.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            concat!(
+                "---\nid: legacy-memory\ntitle: \"Legacy title\"\nuri: null\ncreated_at: 1\n",
+                "updated_at: 2\nimportance: 0.5\naccess_count: 0\nsuperseded_by: null\n---\nlegacy body\n\n"
+            ),
+        )
+        .unwrap();
+        let mut store = memory_store_at(temp_dir.path(), false);
+
+        store.load_all().unwrap();
+        assert_eq!(
+            store.memories.lock()["legacy-memory"].content,
+            "legacy body"
+        );
+        store.save().unwrap();
+
+        let rewritten = fs::read_to_string(path).unwrap();
+        assert!(rewritten.contains("format_version: 1\ncontent_bytes: 11\nid: legacy-memory\n"));
+    }
+
+    #[test]
+    fn unsupported_memory_format_version_is_skipped_without_hiding_siblings() {
+        let content = concat!(
+            "---\nformat_version: 99\ncontent_bytes: 7\nid: unsupported\ntitle: \"\"\nuri: null\ncreated_at: 1\nupdated_at: 1\nimportance: 0.5\naccess_count: 0\nsuperseded_by: null\n---\nignored\n\n",
+            "---\nformat_version: 1\ncontent_bytes: 8\nid: supported\ntitle: \"\"\nuri: null\ncreated_at: 1\nupdated_at: 1\nimportance: 0.5\naccess_count: 0\nsuperseded_by: null\n---\nretained\n\n"
+        );
+        let memories = parse_memories_file(content, "user/preferences");
+
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].id, "supported");
+        assert_eq!(memories[0].content, "retained");
+    }
+
+    #[test]
+    fn oversized_memory_file_is_skipped_while_sibling_namespace_loads() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let writer = memory_store_at(temp_dir.path(), false);
+        let mut sibling = Memory::new("project/sibling", "still loaded");
+        sibling.id = "valid-sibling".to_string();
+        writer.add(sibling);
+        writer.save().unwrap();
+
+        let oversized_path = temp_dir.path().join("user/preferences/MEMORY.md");
+        fs::create_dir_all(oversized_path.parent().unwrap()).unwrap();
+        fs::write(&oversized_path, vec![b'x'; 5 * 1024 * 1024]).unwrap();
+
+        let mut loaded = memory_store_at(temp_dir.path(), false);
+        loaded.load_all().unwrap();
+
+        assert!(loaded.memories.lock().contains_key("valid-sibling"));
+        assert!(!loaded.memories.lock().contains_key("oversized"));
     }
 
     #[test]

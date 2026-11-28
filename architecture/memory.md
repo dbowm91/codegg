@@ -40,6 +40,21 @@ locking for cross-process safety. Auto-save is enabled by default.
         └── MEMORY.md
 ```
 
+### Record format and durability
+
+Each record is Markdown with YAML frontmatter. `format_version: 1` identifies the format, and
+`content_bytes` is the exact UTF-8 byte length of the raw content that follows the closing
+frontmatter delimiter. Titles and URIs are quoted and escape backslashes, quotes, newlines,
+carriage returns, and other control characters. The body remains human-readable Markdown;
+record boundaries are taken from the declared byte length, so content may contain blank lines
+and `---` without being truncated.
+
+Versionless records use a defensive legacy delimiter scan and are rewritten with the current
+header on the next save. Memory files larger than 4 MiB are skipped with a path-bearing
+warning while other namespace files continue loading. Saves write and `sync_all` the
+same-directory temporary file, rename it over `MEMORY.md`, then open and `sync_all` the
+namespace directory to persist the rename.
+
 ### Namespace System
 
 - `user/preferences` — user-specific preferences
