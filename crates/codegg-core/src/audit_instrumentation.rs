@@ -958,6 +958,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // classification rather than emitting per-poll audit events. Denial
     // *is* audited upstream by `authorize_request`.
     "node_telemetry_read",
+    "memory_consolidate",
     "memory_forget",
     "memory_list",
     "memory_remember",
