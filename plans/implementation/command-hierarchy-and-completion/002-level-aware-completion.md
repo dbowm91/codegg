@@ -21,6 +21,12 @@ M001 supplies the resolver and the ordered tree, and it changes no composer code
 milestone starts from a green tree and a green `quick`. The popup already exists and is
 already the single rendering path; this milestone changes what feeds it.
 
+**Example substitution (2026-11-28).** The catalog declares form children for only two
+commands at this baseline: `/agents` (`--all`, `diff`, `reload`, `show`, `validate`) and
+`/collaborators` (`presence`). `/memory` gains children in M003, which merges its leaf ids
+into forms, so the level proof here uses `/agents` and `/collaborators` and M003's exit
+carries the `/memory ` demonstration. Nothing about the machinery changes.
+
 ## 3. Current implementation evidence
 
 - `App::completion_rows` filters `slash_completions` with
@@ -189,7 +195,8 @@ cargo test -p codegg-tui --test tui_render -- completion
 scripts/verify.sh quick
 ```
 
-plus a `tui-test` receipt for `/memory `, `Tab`, and one wrap at each end.
+plus a `tui-test` receipt for `/agents `/`/collaborators `, `Tab`, and one wrap at
+each end (`/memory ` joins in M003).
 
 ## 12. Documentation updates
 
@@ -198,7 +205,9 @@ behaviour.
 
 ## 13. Acceptance criteria
 
-1. `/memory ` lists memory's children in alphabetical order, not an empty popup.
+1. `/agents ` lists `--all`, `diff`, `reload`, `show`, `validate` in alphabetical order, not
+   an empty popup, and `/collaborators ` lists `presence`; `/memory ` is proved in M003 once
+   the family exists.
 2. A bare `/` lists top-level commands only, with no sub-command among them.
 3. A one-character segment narrows the list without reordering by score.
 4. `Tab` fills the highlighted segment and executes nothing, and is bound only while the

@@ -172,6 +172,15 @@ Verified at the baseline, in the composer's own code:
 Operational note: every milestone that edits the catalog bumps its version once, and no two
 milestones edit `command_catalog.rs` concurrently.
 
+Cross-workstream sequencing (recorded 2026-11-28): **M003 and M004 run after
+`command-surface-consolidation-corrective-addendum.md` §7 M003 and M004 have landed their
+deletions.** That addendum's §4.3 splits the same descriptors' fates between **delete** (a
+row is removed) and **fold** (a row becomes an argument form here). The fold is this
+workstream's work; the delete is not. Running a fold first destroys the ids the delete list
+names, so the deletion stops applying and nothing turns red — cite §4.3's `fold` and `keep`
+rows as the authoritative input, and treat any name it marks `delete` as absent rather than
+absent-minded.
+
 ## 7. Milestones
 
 ### 7.1 M001 — Schema and shared tree
@@ -188,9 +197,9 @@ changes yet.
 Class: **capability**. Objective: the popup becomes level-aware, alphabetical, wrapping,
 and `Tab`-completable.
 Plan: `plans/implementation/command-hierarchy-and-completion/002-level-aware-completion.md`.
-Exit: with `/memory ` the list shows memory's children alphabetically; `Tab` fills the
+Exit: with `/agents ` the list shows its declared children alphabetically; `Tab` fills the
 highlighted segment; down past the last row returns to the first; a recorded frame proves
-each.
+each. The `/memory ` demonstration moves to M003, which creates memory's children.
 
 ### 7.3 M003 — Two-level family migration
 

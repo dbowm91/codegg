@@ -290,6 +290,17 @@ Interface dependency: M002 and M004 both decide terminal-form disposition, so M0
 the classification rule and M004 applies it. Operational: no milestone runs concurrently
 with another on `command_catalog.rs`, because the catalog version is a shared counter.
 
+**Sequencing against the hierarchy workstream (recorded 2026-11-28).** §4.3 uses two
+dispositions that look alike and are not: **delete** removes a row outright, while **fold**
+turns it into an argument form of one surviving identity — which is
+`command-hierarchy-and-completion-roadmap.md` §7.3/§7.4's work, not this workstream's. Both
+edit the same descriptor and the same `(command_id, form)` keys, so **every deletion here
+lands before any fold there.** The fold milestone then reads the post-deletion catalog and
+folds only the names §4.3 marks `fold` or `keep`; a name §4.3 deletes is never resurrected
+as a form. Landing a fold first is the failure this rule prevents: the delete list is
+expressed in top-level command ids, so once those ids are gone the list matches nothing and
+nothing reports that the deletion silently stopped happening.
+
 ## 7. Milestones
 
 ### Milestone 1 — Census and one guard
@@ -308,8 +319,18 @@ declared action, **serve** with an effect-table row and a `command.execute` rout
 **delete**, or **fold**. Terminal forms reach the daemon through raw
 `InteractiveProcess*` requests: either give them effect rows or delete them, but stop
 declaring a path they do not use.
-Exit: the exemption table for unserved forms is empty; the daemon effect-table test and
-the guard agree in both directions.
+Exit: the exemption table for unserved forms is empty **for every surviving row**; the
+daemon effect-table test and the guard agree in both directions.
+
+**Scope note (2026-11-28).** The census found 49 unserved forms, not 45; `/agents` added
+five. 23 of them sit on rows that M003 and M004 delete outright — the nine unexecutable
+`/lsp-*` rows, the six `/terminal-*` panel verbs, the six `/chat-*` protocol verbs and
+`/shell-ask`/`/shell-include`. Those keep their exemption, owned by M003/M004, until the
+row itself is removed; M002 does not need to invent a disposition for a row that will not
+exist. The other 26 forms are classified on evidence from the local handler: **serve** when
+the effect is daemon-side and an existing typed request already carries it, otherwise
+**reclassify** to `FrontendEffect` with a recorded one-line reason. No new protocol family,
+and no row is deleted in M002.
 
 ### Milestone 3 — Diagnostics clusters
 
