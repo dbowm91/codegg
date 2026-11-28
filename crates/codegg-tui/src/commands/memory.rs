@@ -11,6 +11,15 @@ use crate::task_lifecycle::TuiTaskKind;
 #[cfg(test)]
 use codegg::protocol::core::CoreRequest;
 
+fn project_memory_namespaces(
+    project_id: Option<&str>,
+    workspace_root: Option<&std::path::Path>,
+) -> Vec<(&'static str, String)> {
+    let project_id = project_id.and_then(|id| codegg::identity::ProjectId::parse(id).ok());
+    codegg::memory::MemoryReadScope::resolve(project_id.as_ref(), workspace_root)
+        .project_namespaces()
+}
+
 #[allow(dead_code)]
 #[cfg(test)]
 pub(crate) async fn handle_memory_summary(app: &mut App) {
@@ -20,9 +29,11 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
             .warning("Core unavailable — check daemon status with /doctor");
         return;
     };
-    let project_dir = app.active_workspace_root().unwrap_or_default();
+    let workspace_root = app.active_workspace_root();
+    let project_dir = workspace_root.clone().unwrap_or_default();
     let project_dir = project_dir.to_string_lossy().into_owned();
-    let project_namespace = codegg::memory::project_namespace(&project_dir);
+    let project_namespaces =
+        project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
     if let Some(store) = app.memory_store.as_ref() {
         let _ = store.migrate_project_namespace(&project_dir);
     }
@@ -30,12 +41,6 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
         format!("memory-list-{}", uuid::Uuid::new_v4()),
         CoreRequest::MemoryList {
             namespace: "user/preferences".to_string(),
-        },
-    );
-    let req_proj = codegg::core::new_request(
-        format!("memory-list-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemoryList {
-            namespace: project_namespace.clone(),
         },
     );
     let prefs = match core_client.request(req_prefs).await {
@@ -46,29 +51,22 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    let mut proj = match core_client.request(req_proj).await {
-        Ok(CoreResponse::Json { data }) => data
-            .get("memories")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    if proj.is_empty() {
-        let legacy_request = codegg::core::new_request(
+    let mut proj = Vec::new();
+    for (_, namespace) in &project_namespaces {
+        let request = codegg::core::new_request(
             format!("memory-list-{}", uuid::Uuid::new_v4()),
             CoreRequest::MemoryList {
-                namespace: codegg::memory::legacy_project_namespace(&project_dir),
+                namespace: namespace.clone(),
             },
         );
-        proj = match core_client.request(legacy_request).await {
-            Ok(CoreResponse::Json { data }) => data
-                .get("memories")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        if let Ok(CoreResponse::Json { data }) = core_client.request(request).await {
+            proj.extend(
+                data.get("memories")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
     }
     let total = prefs.len() + proj.len();
     if total == 0 {
@@ -96,7 +94,7 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
         }
     }
     if !proj.is_empty() {
-        lines.push(format!("  {} ({}):", project_namespace, proj.len()));
+        lines.push(format!("  project memories ({}):", proj.len()));
         for m in proj.iter().take(5) {
             let id = m
                 .get("id")
@@ -286,8 +284,11 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
 
 pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
     let core_client = app.core_client.clone();
-    let project_dir = app.active_workspace_root().unwrap_or_default();
+    let workspace_root = app.active_workspace_root();
+    let project_dir = workspace_root.clone().unwrap_or_default();
     let project_dir = project_dir.to_string_lossy().into_owned();
+    let project_namespaces =
+        project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
     // M007-D: the scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
@@ -310,7 +311,6 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 });
             };
 
-            let project_namespace = codegg::memory::project_namespace(&project_dir);
             // M007-D: the daemon owns the effect. The memory list is
             // executed as the catalog's `memory` command, and the response
             // the presentation reads is the one the daemon produced.
@@ -330,39 +330,24 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let mut proj = match crate::command_route::send_command(
-                &core_client,
-                scope.clone(),
-                &command_id,
-                "",
-                &project_namespace,
-            )
-            .await
-            {
-                Ok(CoreResponse::Json { data }) => data
-                    .get("memories")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            if proj.is_empty() {
-                proj = match crate::command_route::send_command(
+            let mut proj = Vec::new();
+            for (_, namespace) in &project_namespaces {
+                if let Ok(CoreResponse::Json { data }) = crate::command_route::send_command(
                     &core_client,
                     scope.clone(),
                     &command_id,
                     "",
-                    &codegg::memory::legacy_project_namespace(&project_dir),
+                    namespace,
                 )
                 .await
                 {
-                    Ok(CoreResponse::Json { data }) => data
-                        .get("memories")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
+                    proj.extend(
+                        data.get("memories")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
             }
             let total = prefs.len() + proj.len();
             if total == 0 {
@@ -392,7 +377,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 }
             }
             if !proj.is_empty() {
-                lines.push(format!("  {} ({}):", project_namespace, proj.len()));
+                lines.push(format!("  project memories ({}):", proj.len()));
                 for m in proj.iter().take(5) {
                     let id = m
                         .get("id")

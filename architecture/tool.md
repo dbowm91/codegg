@@ -549,8 +549,10 @@ registered at all.
 ### Conditional: Memory Tools (2 tools)
 
 Registered only when `ToolRegistryOptions.memory_store` is `Some`
-(`src/tool/mod.rs:844-853`); scope derives from
-`MemoryReadScope::for_project(project_identity)`:
+(`src/tool/mod.rs:844-853`); the scope is built once in the session factory by
+`MemoryReadScope::resolve(project_id, workspace_root)`, which admits the user
+namespace, the durable `ProjectId` namespace, the workspace-path namespace and
+their legacy MD5 forms (the last three read-only):
 
 | Tool | Disclosure | Description |
 |------|------------|-------------|

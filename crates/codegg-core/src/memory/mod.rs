@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 const PROJECT_NAMESPACE_DOMAIN: &[u8] = b"codegg-memory-namespace-v1\0";
 
@@ -97,37 +99,191 @@ pub enum MemoryScopeKind {
     Both,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryReadScope {
-    pub current_project: Option<String>,
-    pub legacy_project: Option<String>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryReadSource {
+    User,
+    CurrentProject,
+    CurrentProjectPath,
+    CurrentProjectLegacy,
 }
 
-impl MemoryReadScope {
-    pub fn for_project(project_identity: Option<&str>) -> Self {
-        Self {
-            current_project: project_identity.map(project_namespace),
-            legacy_project: project_identity.map(legacy_project_namespace),
+impl MemoryReadSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::CurrentProject => "current_project",
+            Self::CurrentProjectPath => "current_project_path",
+            Self::CurrentProjectLegacy => "current_project_legacy",
         }
     }
 
-    fn namespaces(&self, kind: MemoryScopeKind) -> Vec<(&'static str, &str)> {
-        let mut result = Vec::new();
-        if matches!(kind, MemoryScopeKind::User | MemoryScopeKind::Both) {
-            result.push(("user", "user/preferences"));
+    fn declaration_order(self) -> u8 {
+        match self {
+            Self::User => 0,
+            Self::CurrentProject => 1,
+            Self::CurrentProjectPath => 2,
+            Self::CurrentProjectLegacy => 3,
         }
-        if matches!(
-            kind,
-            MemoryScopeKind::CurrentProject | MemoryScopeKind::Both
-        ) {
-            if let Some(namespace) = self.current_project.as_deref() {
-                result.push(("current_project", namespace));
-            }
-            if let Some(namespace) = self.legacy_project.as_deref() {
-                result.push(("current_project_legacy", namespace));
+    }
+
+    fn is_compatibility(self) -> bool {
+        matches!(self, Self::CurrentProjectPath | Self::CurrentProjectLegacy)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MemoryReadEntry {
+    source: MemoryReadSource,
+    namespace: String,
+}
+
+/// Host-derived namespaces admitted to model-facing memory reads. The source
+/// tags and namespace set are derived only from the durable project identity
+/// and resolved workspace root, never from tool input.
+#[derive(Debug, Clone)]
+pub struct MemoryReadScope {
+    entries: Vec<MemoryReadEntry>,
+    project_id: Option<String>,
+    session_id: Option<String>,
+    fallback_reads: Arc<AtomicU64>,
+}
+
+impl MemoryReadScope {
+    /// Resolve the fixed read namespace set for a durable project binding.
+    /// A missing root removes only path-derived compatibility entries.
+    pub fn resolve(
+        project_id: Option<&crate::identity::ProjectId>,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        let project_identity = project_id.map(|project| project.as_str().to_owned());
+        let workspace_identity = workspace_root.map(|root| root.to_string_lossy().into_owned());
+        let mut entries = vec![MemoryReadEntry {
+            source: MemoryReadSource::User,
+            namespace: "user/preferences".to_string(),
+        }];
+
+        if let Some(identity) = project_identity.as_deref() {
+            push_read_entry(
+                &mut entries,
+                MemoryReadSource::CurrentProject,
+                project_namespace(identity),
+            );
+        }
+        if let Some(identity) = workspace_identity.as_deref() {
+            push_read_entry(
+                &mut entries,
+                MemoryReadSource::CurrentProjectPath,
+                project_namespace(identity),
+            );
+        }
+        if let Some(identity) = project_identity.as_deref() {
+            push_read_entry(
+                &mut entries,
+                MemoryReadSource::CurrentProjectLegacy,
+                legacy_project_namespace(identity),
+            );
+        }
+        if let Some(identity) = workspace_identity.as_deref() {
+            push_read_entry(
+                &mut entries,
+                MemoryReadSource::CurrentProjectLegacy,
+                legacy_project_namespace(identity),
+            );
+        }
+
+        Self {
+            entries,
+            project_id: project_identity,
+            session_id: None,
+            fallback_reads: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Construct a scope that admits only user preferences.
+    pub fn user_only() -> Self {
+        Self::resolve(None, None)
+    }
+
+    /// Attach host-owned session context for fallback diagnostics.
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Project namespace entries in their fixed resolver order, for
+    /// presentation-only consumers such as the TUI dashboard.
+    pub fn project_namespaces(&self) -> Vec<(&'static str, String)> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.source != MemoryReadSource::User)
+            .map(|entry| (entry.source.as_str(), entry.namespace.clone()))
+            .collect()
+    }
+
+    /// Number of results answered from read-only compatibility namespaces.
+    /// The saturating counter is shared by clones of this scope.
+    pub fn fallback_read_count(&self) -> u64 {
+        self.fallback_reads.load(Ordering::Relaxed)
+    }
+
+    fn namespaces(&self, kind: MemoryScopeKind) -> Vec<(MemoryReadSource, &str)> {
+        self.entries
+            .iter()
+            .filter(|entry| match entry.source {
+                MemoryReadSource::User => {
+                    matches!(kind, MemoryScopeKind::User | MemoryScopeKind::Both)
+                }
+                _ => matches!(
+                    kind,
+                    MemoryScopeKind::CurrentProject | MemoryScopeKind::Both
+                ),
+            })
+            .map(|entry| (entry.source, entry.namespace.as_str()))
+            .collect()
+    }
+
+    fn record_fallback_answers(&self, sources: &[MemoryReadSource]) {
+        if sources.is_empty() {
+            return;
+        }
+
+        let count = sources.len() as u64;
+        let mut current = self.fallback_reads.load(Ordering::Relaxed);
+        loop {
+            let next = current.saturating_add(count);
+            match self.fallback_reads.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
             }
         }
-        result
+        let mut source_scopes = Vec::new();
+        for source in sources.iter().copied() {
+            if source.is_compatibility() && !source_scopes.contains(&source.as_str()) {
+                source_scopes.push(source.as_str());
+            }
+        }
+        tracing::debug!(
+            session_id = ?self.session_id,
+            project_id = ?self.project_id,
+            count,
+            source_scope = %source_scopes.join(","),
+            "memory read answered from compatibility namespace"
+        );
+    }
+}
+
+fn push_read_entry(
+    entries: &mut Vec<MemoryReadEntry>,
+    source: MemoryReadSource,
+    namespace: String,
+) {
+    if !entries.iter().any(|entry| entry.namespace == namespace) {
+        entries.push(MemoryReadEntry { source, namespace });
     }
 }
 
@@ -353,7 +509,7 @@ impl MemoryStore {
                 .to_lowercase();
                 haystack
                     .contains(&query_lower)
-                    .then(|| (source.to_string(), memory.clone()))
+                    .then(|| (source, memory.clone()))
             })
             .collect();
         results.sort_by(|(source_a, a), (source_b, b)| {
@@ -361,15 +517,29 @@ impl MemoryStore {
                 .partial_cmp(&a.importance)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| source_a.cmp(source_b))
+                .then_with(|| {
+                    source_a
+                        .declaration_order()
+                        .cmp(&source_b.declaration_order())
+                })
                 .then_with(|| a.id.cmp(&b.id))
         });
         results.truncate(limit);
+        let fallback_sources: Vec<_> = results
+            .iter()
+            .map(|(source, _)| *source)
+            .filter(|source| source.is_compatibility())
+            .collect();
+        scope.record_fallback_answers(&fallback_sources);
         results
+            .into_iter()
+            .map(|(source, memory)| (source.as_str().to_string(), memory))
+            .collect()
     }
 
-    /// Exact scoped lookup.  Namespace membership is checked before the
-    /// access counter is incremented, so a foreign id cannot be observed.
+    /// Exact scoped lookup. Namespace membership is checked before
+    /// `access_count` is incremented, so a foreign id cannot be observed or
+    /// counted.
     pub fn get_scoped(
         &self,
         id: &str,
@@ -377,18 +547,20 @@ impl MemoryStore {
         scope_kind: MemoryScopeKind,
     ) -> Option<(String, Memory)> {
         let namespaces = scope.namespaces(scope_kind);
-        let source = {
-            let memories = self.memories.lock();
-            let memory = memories.get(id)?;
-            if memory.superseded_by.is_some() {
-                return None;
-            }
-            namespaces
-                .iter()
-                .find(|(_, namespace)| *namespace == memory.namespace)
-                .map(|(source, _)| source.to_string())?
-        };
-        self.get(id).map(|memory| (source, memory))
+        let mut memories = self.memories.lock();
+        let memory = memories.get_mut(id)?;
+        if memory.superseded_by.is_some() {
+            return None;
+        }
+        let source = namespaces
+            .iter()
+            .find(|(_, namespace)| *namespace == memory.namespace)
+            .map(|(source, _)| *source)?;
+        if source.is_compatibility() {
+            scope.record_fallback_answers(&[source]);
+        }
+        memory.access_count += 1;
+        Some((source.as_str().to_string(), memory.clone()))
     }
 
     pub fn delete(&self, id: &str) -> Option<Memory> {
@@ -847,61 +1019,188 @@ mod tests {
             .exists());
     }
 
+    fn project_id(value: &str) -> crate::identity::ProjectId {
+        crate::identity::ProjectId::parse(value).unwrap()
+    }
+
+    fn entries(scope: &MemoryReadScope) -> Vec<(&'static str, String)> {
+        scope
+            .entries
+            .iter()
+            .map(|entry| (entry.source.as_str(), entry.namespace.clone()))
+            .collect()
+    }
+
     #[test]
-    fn scoped_reads_include_current_and_legacy_project_but_not_foreign_data() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let store = MemoryStore {
-            root: temp_dir.path().to_path_buf(),
+    fn memory_read_scope_resolves_exact_binding_shapes_in_order() {
+        let project = project_id("project-current");
+        let workspace = Path::new("/workspace/current");
+        let user = ("user", "user/preferences".to_string());
+
+        let both = MemoryReadScope::resolve(Some(&project), Some(workspace));
+        assert_eq!(
+            entries(&both),
+            vec![
+                user.clone(),
+                ("current_project", project_namespace(project.as_str())),
+                (
+                    "current_project_path",
+                    project_namespace("/workspace/current")
+                ),
+                (
+                    "current_project_legacy",
+                    legacy_project_namespace(project.as_str())
+                ),
+                (
+                    "current_project_legacy",
+                    legacy_project_namespace("/workspace/current")
+                ),
+            ]
+        );
+
+        let without_root = MemoryReadScope::resolve(Some(&project), None);
+        assert_eq!(
+            entries(&without_root),
+            vec![
+                user.clone(),
+                ("current_project", project_namespace(project.as_str())),
+                (
+                    "current_project_legacy",
+                    legacy_project_namespace(project.as_str())
+                ),
+            ]
+        );
+
+        let without_project = MemoryReadScope::resolve(None, Some(workspace));
+        assert_eq!(
+            entries(&without_project),
+            vec![
+                user.clone(),
+                (
+                    "current_project_path",
+                    project_namespace("/workspace/current")
+                ),
+                (
+                    "current_project_legacy",
+                    legacy_project_namespace("/workspace/current")
+                ),
+            ]
+        );
+        assert_eq!(entries(&MemoryReadScope::user_only()), vec![user]);
+    }
+
+    fn memory_store_for_test() -> MemoryStore {
+        MemoryStore {
+            root: PathBuf::new(),
             memories: Mutex::new(HashMap::new()),
             auto_save: Mutex::new(false),
-        };
-        let scope = MemoryReadScope::for_project(Some("/workspace/current"));
-        let current = Memory::new(
-            project_namespace("/workspace/current"),
-            "current convention",
-        );
+        }
+    }
+
+    #[test]
+    fn memory_scoped_search_merges_project_sources_with_one_global_order_and_limit() {
+        let store = memory_store_for_test();
+        let project = project_id("project-current");
+        let scope = MemoryReadScope::resolve(Some(&project), Some(Path::new("/workspace/current")));
+        let current_namespace = project_namespace(project.as_str());
+        let path_namespace = project_namespace("/workspace/current");
+        let legacy_namespace = legacy_project_namespace(project.as_str());
+
+        let mut current = Memory::new(current_namespace, "shared convention");
+        current.importance = 0.9;
+        current.updated_at = 1;
+        let mut path = Memory::new(path_namespace, "shared convention");
+        path.importance = 0.8;
+        path.updated_at = 10;
+        let mut legacy = Memory::new(legacy_namespace, "shared convention");
+        legacy.importance = 0.8;
+        legacy.updated_at = 10;
+        store.add(current);
+        store.add(path);
+        store.add(legacy);
+
+        let results = store.search_scoped("shared", &scope, MemoryScopeKind::CurrentProject, 2);
+        assert_eq!(results.len(), 2, "limit applies to the merged result set");
+        assert_eq!(results[0].0, "current_project");
+        assert_eq!(results[1].0, "current_project_path");
+    }
+
+    #[test]
+    fn memory_scoped_reads_find_each_admitted_namespace_but_not_foreign_or_superseded_records() {
+        let store = memory_store_for_test();
+        let project = project_id("project-current");
+        let scope = MemoryReadScope::resolve(Some(&project), Some(Path::new("/workspace/current")));
+        let current = Memory::new(project_namespace(project.as_str()), "current convention");
         let current_id = current.id.clone();
+        let path = Memory::new(project_namespace("/workspace/current"), "path convention");
+        let path_id = path.id.clone();
         let legacy = Memory::new(
             legacy_project_namespace("/workspace/current"),
             "legacy convention",
         );
-        let foreign = Memory::new(project_namespace("/workspace/other"), "foreign convention");
+        let foreign = Memory::new(project_namespace("project-foreign"), "foreign convention");
         let foreign_id = foreign.id.clone();
+        let mut hidden = Memory::new(project_namespace("/workspace/current"), "hidden convention");
+        hidden.access_count = 4;
+        hidden.superseded_by = Some("replacement-id".to_string());
+        let hidden_id = hidden.id.clone();
+        let mut foreign = foreign;
+        foreign.access_count = 6;
+
         store.add(current);
+        store.add(path);
         store.add(legacy);
         store.add(foreign);
+        store.add(hidden);
 
-        let results = store.search_scoped("convention", &scope, MemoryScopeKind::Both, 8);
-        assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|(_, memory)| memory.id != foreign_id));
-        assert_eq!(
-            store
-                .get_scoped(&current_id, &scope, MemoryScopeKind::CurrentProject)
-                .unwrap()
-                .0,
-            "current_project"
-        );
+        let results = store.search_scoped("convention", &scope, MemoryScopeKind::CurrentProject, 8);
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .any(|(source, memory)| { source == "current_project" && memory.id == current_id }));
+        assert!(results
+            .iter()
+            .any(|(source, memory)| { source == "current_project_path" && memory.id == path_id }));
+        assert!(results.iter().any(|(source, memory)| {
+            source == "current_project_legacy" && memory.content == "legacy convention"
+        }));
+        assert!(results
+            .iter()
+            .all(|(_, memory)| memory.id != foreign_id && memory.id != hidden_id));
+
+        assert!(store
+            .get_scoped(&foreign_id, &scope, MemoryScopeKind::CurrentProject)
+            .is_none());
+        assert!(store
+            .get_scoped(&hidden_id, &scope, MemoryScopeKind::CurrentProject)
+            .is_none());
+        let memories = store.memories.lock();
+        assert_eq!(memories[&foreign_id].access_count, 6);
+        assert_eq!(memories[&hidden_id].access_count, 4);
+        drop(memories);
+
+        assert!(store
+            .get_scoped(&current_id, &scope, MemoryScopeKind::CurrentProject)
+            .is_some());
     }
 
     #[test]
-    fn scoped_reads_exclude_superseded_records() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let store = MemoryStore {
-            root: temp_dir.path().to_path_buf(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(false),
-        };
-        let scope = MemoryReadScope::for_project(Some("/workspace/current"));
-        let replacement = Memory::new(project_namespace("/workspace/current"), "replacement");
-        let mut old = Memory::new(project_namespace("/workspace/current"), "old convention");
-        old.superseded_by = Some(replacement.id.clone());
-        store.add(old.clone());
-        store.add(replacement);
-        assert!(store
-            .search_scoped("convention", &scope, MemoryScopeKind::CurrentProject, 8)
-            .is_empty());
-        assert!(store
-            .get_scoped(&old.id, &scope, MemoryScopeKind::CurrentProject)
-            .is_none());
+    fn memory_compatibility_read_counter_is_shared_and_saturating() {
+        let store = memory_store_for_test();
+        let project = project_id("project-current");
+        let scope = MemoryReadScope::resolve(Some(&project), Some(Path::new("/workspace/current")));
+        let path = Memory::new(project_namespace("/workspace/current"), "path convention");
+        let path_id = path.id.clone();
+        store.add(path);
+
+        assert_eq!(scope.fallback_read_count(), 0);
+        let _ = store.search_scoped("path", &scope, MemoryScopeKind::CurrentProject, 1);
+        assert_eq!(scope.fallback_read_count(), 1);
+        let _ = store.get_scoped(&path_id, &scope, MemoryScopeKind::CurrentProject);
+        assert_eq!(scope.fallback_read_count(), 2);
+        let maxed = scope.clone();
+        maxed.fallback_reads.store(u64::MAX, Ordering::Relaxed);
+        let _ = store.get_scoped(&path_id, &scope, MemoryScopeKind::CurrentProject);
+        assert_eq!(scope.fallback_read_count(), u64::MAX);
     }
 }

@@ -45,10 +45,19 @@ locking for cross-process safety. Auto-save is enabled by default.
 - `user/preferences` — user-specific preferences
 - `project/{sha256_hash}` — project-specific conventions
 
-Project namespaces use domain-separated full SHA-256 digest (not
-truncated). The domain separator is
-`b"codegg-memory-namespace-v1\0"` (`:17`). Legacy MD5-derived
-namespaces are migrated idempotently via
+Project namespaces use domain-separated full SHA-256 digests (not truncated),
+with the separator `b"codegg-memory-namespace-v1\0"`. The model-facing
+`MemoryReadScope` resolves namespaces from the durable `ProjectId` and the
+executor-bound workspace root. It admits the `ProjectId` namespace plus read-only
+compatibility namespaces for the resolved path and the legacy MD5 form of each identity.
+With no workspace root, the path-derived entries are absent; the durable project and
+user scopes remain available. The model selects only `user`, `current_project`,
+or `both`; it cannot supply a namespace or path. Read results identify which
+resolved source answered.
+
+The compatibility namespaces are read-only on the model-facing path. The existing
+transitional consolidation writer still writes the path namespace; changing that writer
+is reserved for M002. Legacy namespace migration remains explicit and idempotent via
 `migrate_project_namespace()`.
 
 ### Consolidation Flow

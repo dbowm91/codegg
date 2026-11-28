@@ -511,8 +511,10 @@ pub struct ToolRegistryOptions {
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     /// Daemon-owned curated memory store used by the bounded read tools.
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
-    /// Stable host-derived project identity used for memory scope.
-    pub project_identity: Option<String>,
+    /// Host-resolved namespace set for bounded memory reads. Production
+    /// session construction supplies this from the durable project id and
+    /// execution workspace root; unscoped constructors remain user-only.
+    pub memory_read_scope: Option<codegg_core::memory::MemoryReadScope>,
     /// Host-owned resolved extension catalog used by read-only discovery.
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
     /// M005 C005: the process admission policy for this execution scope.
@@ -846,9 +848,10 @@ impl ToolRegistry {
             search_runtime.clone(),
         ));
         if let Some(store) = options.memory_store.clone() {
-            let scope = codegg_core::memory::MemoryReadScope::for_project(
-                options.project_identity.as_deref(),
-            );
+            let scope = options
+                .memory_read_scope
+                .clone()
+                .unwrap_or_else(codegg_core::memory::MemoryReadScope::user_only);
             registry.register(crate::tool::memory::MemorySearchTool::new(
                 store.clone(),
                 scope.clone(),
@@ -1671,7 +1674,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })
@@ -1729,7 +1732,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })

@@ -206,7 +206,7 @@ pub fn build_session_tool_registry(
         research_model,
         sandbox_profile,
         memory_store,
-        project_identity,
+        project_identity: _,
         extension_catalog,
         process_admission,
     } = session_context;
@@ -318,7 +318,13 @@ pub fn build_session_tool_registry(
         research_model,
         sandbox_profile,
         memory_store,
-        project_identity,
+        memory_read_scope: Some(
+            codegg_core::memory::MemoryReadScope::resolve(
+                project_id.as_ref(),
+                Some(&execution.workspace_root),
+            )
+            .with_session_id(session_id),
+        ),
         extension_catalog,
         // M005 corrective C005: carry the process admission policy into the
         // registry so the broker's final dispatch and every tool's
