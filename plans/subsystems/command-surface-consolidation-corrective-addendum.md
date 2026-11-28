@@ -285,6 +285,9 @@ One catalog, one effect table, one registry, one guard.
   measures the resulting row count.
 - **M006 (withdrawn)** — dropped here; `plans/subsystems/command-hierarchy-and-completion-roadmap.md`
   §7.2 and §7.5 own the popup's ordering, level behaviour and top-level budget.
+- **M007 (effect route coverage)** — depends on M002, which names the three forms that
+  declare a daemon effect with no typed request. It is the only milestone that adds protocol
+  variants, and it adds them inside existing families.
 
 Interface dependency: M002 and M004 both decide terminal-form disposition, so M002 lands
 the classification rule and M004 applies it. Operational: no milestone runs concurrently
@@ -319,8 +322,9 @@ declared action, **serve** with an effect-table row and a `command.execute` rout
 **delete**, or **fold**. Terminal forms reach the daemon through raw
 `InteractiveProcess*` requests: either give them effect rows or delete them, but stop
 declaring a path they do not use.
-Exit: the exemption table for unserved forms is empty **for every surviving row**; the
-daemon effect-table test and the guard agree in both directions.
+Exit: the exemption table for unserved forms holds **only named route gaps**, each owned
+by M007 and each naming the typed request it lacks; every other surviving form is served or
+reclassified, and the daemon effect-table test and the guard agree in both directions.
 
 **Scope note (2026-11-28).** The census found 49 unserved forms, not 45; `/agents` added
 five. 23 of them sit on rows that M003 and M004 delete outright — the nine unexecutable
@@ -331,6 +335,24 @@ exist. The other 26 forms are classified on evidence from the local handler: **s
 the effect is daemon-side and an existing typed request already carries it, otherwise
 **reclassify** to `FrontendEffect` with a recorded one-line reason. No new protocol family,
 and no row is deleted in M002.
+
+**Carrier check (2026-11-28).** Reading the four handlers that do not fit that rule against
+the actual `CoreRequest` variants splits them, and the split is the milestone's real shape:
+
+- `/chat-send` **is** serveable here. `ChatSend` exists *and* `ChatChannelEnsure` exists, so
+the daemon can resolve the project's channel itself instead of being handed one by the
+frontend. The composition is daemon-internal: no protocol variant, no frontend-held
+identifier. If the capability model turns out to forbid issuing an ensure from inside a
+command route, leave it a route gap rather than fabricating a channel id.
+- `/habit-dismiss`, `/research` and `/doctor` **cannot** be served here: there is no `Habit*`,
+`Research*` or `Doctor*` request at all. They keep `unserved_form` and move to M007.
+
+Do not close the table by reclassifying those three as `FrontendEffect`. Their handlers do
+daemon work — a durable habit store, a research service that creates artifacts, a
+diagnostics bootstrap that connects services — and blessing daemon work as a frontend effect
+is the precise defect `FrontendEffect` exists to prevent. `unserved_form` already says the
+true thing: the form declares a daemon effect and has no route. An honest named gap is worth
+more than a green table.
 
 ### Milestone 3 — Diagnostics clusters
 
@@ -367,6 +389,21 @@ bounded top-level list are owned by
 kept so the numbering does not silently shift.
 
 Class: **polish** (not pursued here).
+
+### Milestone 7 — Effect route coverage
+
+Class: **capability**. Objective: the three forms that declare a daemon effect and have no
+typed request get one, so `unserved_form` reaches zero for surviving rows.
+Work: `/habit-dismiss` needs a habit request (and a decision on whether the durable habit
+store belongs to the daemon at all — if it does not, the form is deleted and the store goes
+with it, since a durable frontend store is the defect M002 refused to bless). `/research`
+needs a request that carries the prompt and returns the answer plus its artifact identity.
+`/doctor` needs a request only if its handler truly connects or starts services; if on
+inspection its work is local reporting, it is reclassified in M002 instead and M007 shrinks.
+Each new request is a variant in an existing family, with a capability, an effect-table row,
+a daemon handler and a test — not a new protocol family.
+Exit: no `unserved_form` exemption remains for a surviving row, and each of the three either
+serves through a typed request or is gone.
 
 ## 8. Cross-cutting requirements
 
@@ -461,12 +498,13 @@ longer open.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 census and guard | not started | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
-| M002 classification truth | not started | — | — | M001 |
-| M003 diagnostics clusters | not started | — | — | M001; D1 |
-| M004 session and process clusters | not started | — | — | M001, M002; D2, D3, D4 |
-| M005 catalog exemptions | not started | — | — | M003, M004; D5 |
+| M001 census and guard | completed | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
+| M002 classification truth | active | — | — | M001 |
+| M003 diagnostics clusters | ready | — | — | M001; D1 |
+| M004 session and process clusters | ready | — | — | M001, M002; D2, D3, D4; M003 (delete-then-fold) |
+| M005 catalog exemptions | ready | — | — | M003, M004; D5 |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |
+| M007 effect route coverage | proposed | — | — | M002 |
 
 The deletion decisions D1–D5 are accepted (2026-11-28), so M002–M005 are unblocked. M001
 has landed (commit `f6e0ec04`) and changed no user-visible command.
