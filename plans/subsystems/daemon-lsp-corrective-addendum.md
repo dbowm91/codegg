@@ -247,9 +247,9 @@ longer open; a milestone may proceed without asking again.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 one language-to-server authority | active | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
-| M002 honest read status | active | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
-| M003 single service identity | ready | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
+| M001 one language-to-server authority | closed | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
+| M002 honest read status | closed | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
+| M003 single service identity | closed | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
 | M004 editor parity for three operations | ready | — | — | M002; recorded model-only |
-| M005 resolution cost | not started | — | — | M001 |
+| M005 resolution cost | closed | — | — | M001 |
 | M006 qualification breadth | deferred | — | — | named support targets |
