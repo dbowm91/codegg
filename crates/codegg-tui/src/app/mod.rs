@@ -11,8 +11,6 @@
 
 #[cfg(test)]
 mod command_argument_tests;
-#[cfg(test)]
-mod slash_completion_tests;
 mod commands;
 #[cfg(test)]
 mod compact_command_tests;
@@ -24,6 +22,8 @@ pub mod present_card;
 mod project_session;
 mod prompt_turn;
 mod render;
+#[cfg(test)]
+mod slash_completion_tests;
 pub mod turn_submit;
 mod types;
 
@@ -9289,7 +9289,11 @@ impl App {
         let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
         let before_cursor = &text[..cursor];
         let Some(slash_pos) = before_cursor.rfind('/').filter(|pos| {
-            *pos == 0 || before_cursor[..*pos].chars().next_back().is_some_and(char::is_whitespace)
+            *pos == 0
+                || before_cursor[..*pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace)
         }) else {
             return SlashCompletionLevel {
                 current: None,
@@ -9486,7 +9490,8 @@ impl App {
             return;
         }
         let current = self.prompt_state.completion_sel % row_count;
-        self.prompt_state.completion_sel = (current as isize + delta).rem_euclid(row_count as isize) as usize;
+        self.prompt_state.completion_sel =
+            (current as isize + delta).rem_euclid(row_count as isize) as usize;
     }
 
     fn complete_slash_segment(&mut self) {
@@ -9494,7 +9499,11 @@ impl App {
         if level.unresolved {
             return;
         }
-        let Some(node) = self.slash_candidate_nodes().get(self.prompt_state.completion_sel).copied() else {
+        let Some(node) = self
+            .slash_candidate_nodes()
+            .get(self.prompt_state.completion_sel)
+            .copied()
+        else {
             return;
         };
         self.complete_slash_candidate(node);
@@ -9510,8 +9519,8 @@ impl App {
         } else {
             node.segment
         };
-        let add_space = !node.children.is_empty()
-            && !suffix.chars().next().is_some_and(char::is_whitespace);
+        let add_space =
+            !node.children.is_empty() && !suffix.chars().next().is_some_and(char::is_whitespace);
         let insertion_end = level.replace_start + segment.len() + usize::from(add_space);
         let new_text = format!(
             "{}{}{}{}",

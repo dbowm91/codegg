@@ -850,12 +850,14 @@ pub(crate) fn start_memory_consolidate(app: &mut App) {
                         .unwrap_or(0);
                     (format!("Consolidated session memories: {count} new"), false)
                 }
-                Ok(CoreResponse::Error { code, message }) => {
-                    (format!("Memory consolidation failed: {message} ({code})"), true)
-                }
-                Ok(CoreResponse::CommandExecute { result }) => {
-                    (format!("Memory consolidation refused: {}", result.summary), true)
-                }
+                Ok(CoreResponse::Error { code, message }) => (
+                    format!("Memory consolidation failed: {message} ({code})"),
+                    true,
+                ),
+                Ok(CoreResponse::CommandExecute { result }) => (
+                    format!("Memory consolidation refused: {}", result.summary),
+                    true,
+                ),
                 Ok(_) => ("Unexpected memory consolidation response".to_string(), true),
                 Err(error) => (format!("Memory consolidation failed: {error}"), true),
             };

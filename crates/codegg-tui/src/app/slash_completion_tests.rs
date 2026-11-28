@@ -60,14 +60,24 @@ fn completion_rows_are_alphabetical_and_prefix_matches_precede_substrings() {
     let nodes = app.slash_candidate_nodes();
     let first_substring = nodes
         .iter()
-        .position(|node| !node.segment.trim_start_matches('/').to_ascii_lowercase().starts_with('s'))
+        .position(|node| {
+            !node
+                .segment
+                .trim_start_matches('/')
+                .to_ascii_lowercase()
+                .starts_with('s')
+        })
         .expect("there are top-level substring matches for s");
-    assert!(nodes[..first_substring]
-        .iter()
-        .all(|node| node.segment.trim_start_matches('/').to_ascii_lowercase().starts_with('s')));
-    assert!(nodes[first_substring..]
-        .iter()
-        .all(|node| node.segment.trim_start_matches('/').to_ascii_lowercase().contains('s')));
+    assert!(nodes[..first_substring].iter().all(|node| node
+        .segment
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+        .starts_with('s')));
+    assert!(nodes[first_substring..].iter().all(|node| node
+        .segment
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+        .contains('s')));
     assert_eq!(slash_segment_order("Alpha", "alpha"), Ordering::Less);
 }
 
@@ -99,7 +109,10 @@ fn completion_tab_completes_without_dispatch_and_only_when_popup_is_open() {
     let mut app = app_with_query("/agents");
     press(&mut app, KeyCode::Tab);
     assert_eq!(app.prompt_state.prompt.get_text(), "/agents ");
-    assert!(app.ui_state.command_mode, "Tab on a parent only opens its level");
+    assert!(
+        app.ui_state.command_mode,
+        "Tab on a parent only opens its level"
+    );
 
     let mut app = app_with_query("/agents ");
     app.prompt_state.show_completions = false;
@@ -117,23 +130,38 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
 
     let mut leaf = app_with_query("/help");
     press(&mut leaf, KeyCode::Enter);
-    assert!(!leaf.ui_state.command_mode, "the leaf command should dispatch");
+    assert!(
+        !leaf.ui_state.command_mode,
+        "the leaf command should dispatch"
+    );
     assert!(leaf.prompt_state.prompt.get_text().is_empty());
 
     let mut unique_partial = app_with_query("/agents sh");
     press(&mut unique_partial, KeyCode::Enter);
-    assert_eq!(unique_partial.prompt_state.prompt.get_text(), "/agents show");
-    assert!(unique_partial.messages_state.messages.messages.iter().any(|message| {
-        message.text_content().contains("accepted args: <name>")
-    }));
+    assert_eq!(
+        unique_partial.prompt_state.prompt.get_text(),
+        "/agents show"
+    );
+    assert!(unique_partial
+        .messages_state
+        .messages
+        .messages
+        .iter()
+        .any(|message| { message.text_content().contains("accepted args: <name>") }));
 
     let mut missing_argument = app_with_query("/agents show");
     press(&mut missing_argument, KeyCode::Enter);
     assert!(missing_argument.ui_state.command_mode);
-    assert_eq!(missing_argument.prompt_state.prompt.get_text(), "/agents show");
-    assert!(missing_argument.messages_state.messages.messages.iter().any(|message| {
-        message.text_content().contains("accepted args: <name>")
-    }));
+    assert_eq!(
+        missing_argument.prompt_state.prompt.get_text(),
+        "/agents show"
+    );
+    assert!(missing_argument
+        .messages_state
+        .messages
+        .messages
+        .iter()
+        .any(|message| { message.text_content().contains("accepted args: <name>") }));
 
     let mut ambiguous = app_with_query("/a");
     let unchanged = ambiguous.prompt_state.prompt.get_text();

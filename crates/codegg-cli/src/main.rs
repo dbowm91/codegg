@@ -5093,12 +5093,12 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
             Some(subagent_pool),
             Some(memory_store),
         )
-        .with_lsp_service(codegg::lsp::configured_service(&config).unwrap_or_else(
-            |error| {
+        .with_lsp_service(
+            codegg::lsp::configured_service(&config).unwrap_or_else(|error| {
                 eprintln!("Invalid LSP process admission configuration: {error}");
                 std::process::exit(1);
-            },
-        ))
+            }),
+        )
         .with_memory_auto_consolidate(
             config
                 .experimental

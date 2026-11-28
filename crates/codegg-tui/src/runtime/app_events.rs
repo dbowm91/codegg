@@ -322,7 +322,6 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
                     app.session_state.reasoning_tokens += rt;
                 }
 
-
                 if let Some(ref notif_mgr) = app.notification_manager {
                     let notif_type = crate::components::notification::NotificationType::Success;
                     let body = format!("Agent finished: {}", stop_reason);

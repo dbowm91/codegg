@@ -77,17 +77,23 @@ impl CoreDaemon {
                 let Some(pool) = self.pool.clone() else {
                     return Ok(CoreResponse::Error {
                         code: "missing_pool".to_string(),
-                        message: "Memory consolidation requires durable session storage".to_string(),
+                        message: "Memory consolidation requires durable session storage"
+                            .to_string(),
                     });
                 };
                 let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
                 let binding = match storage.session_binding(&session_id).await {
                     Ok(Some(binding))
-                        if binding.status == codegg_core::project_storage::BindingStatus::Resolved => binding,
+                        if binding.status
+                            == codegg_core::project_storage::BindingStatus::Resolved =>
+                    {
+                        binding
+                    }
                     Ok(_) => {
                         return Ok(CoreResponse::Error {
                             code: "memory_project_unbound".to_string(),
-                            message: "The session has no resolved durable project binding".to_string(),
+                            message: "The session has no resolved durable project binding"
+                                .to_string(),
                         });
                     }
                     Err(error) => {

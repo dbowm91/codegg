@@ -2552,9 +2552,7 @@ fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
         app.prompt_state.completion_type = CompletionType::Slash;
         app.prompt_state.show_completions = true;
         app.prompt_state.prompt.set_text(query.into());
-        app.prompt_state
-            .prompt
-            .set_cursor_at_column(0, query.len());
+        app.prompt_state.prompt.set_cursor_at_column(0, query.len());
         let buffer = assert_render_ok(&mut app, 120, 32);
         let rendered = text_in_buffer(&buffer);
         assert!(
@@ -2584,9 +2582,7 @@ fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
     app.prompt_state.completion_type = CompletionType::Slash;
     app.prompt_state.show_completions = true;
     app.prompt_state.prompt.set_text(query.into());
-    app.prompt_state
-        .prompt
-        .set_cursor_at_column(0, query.len());
+    app.prompt_state.prompt.set_cursor_at_column(0, query.len());
     let buffer = assert_render_ok(&mut app, 120, 32);
     let rendered = text_in_buffer(&buffer);
     assert!(
