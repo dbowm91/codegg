@@ -1,5 +1,5 @@
 pub fn extension_to_language_id(ext: &str) -> Option<&'static str> {
-    match ext {
+    match ext.to_ascii_lowercase().as_str() {
         "rs" => Some("rust"),
         "go" => Some("go"),
         "py" => Some("python"),
@@ -71,7 +71,6 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str> {
         "dockerfile" => Some("dockerfile"),
         "md" => Some("markdown"),
         "r" => Some("r"),
-        "R" => Some("r"),
         "zig" => Some("zig"),
         "nim" => Some("nim"),
         "v" => Some("v"),
@@ -86,19 +85,21 @@ pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str> {
     crate::server::find_server_for_language(lang_id).map(|def| def.id)
 }
 
+const SPECIAL_FILENAMES: &[(&str, &str)] =
+    &[("Dockerfile", "dockerfile"), ("Makefile", "makefile")];
+
 pub fn detect_language(path: &str) -> Option<&'static str> {
     let filename = path.rsplit('/').next().unwrap_or(path);
     let filename = filename.rsplit('\\').next().unwrap_or(filename);
 
-    let ext = if let Some(idx) = filename.rfind('.') {
-        &filename[idx + 1..]
-    } else {
-        match filename.to_lowercase().as_str() {
-            "dockerfile" => return extension_to_language_id("dockerfile"),
-            "makefile" => return extension_to_language_id("makefile"),
-            _ => return None,
-        }
-    };
+    if let Some((_, language_id)) = SPECIAL_FILENAMES
+        .iter()
+        .find(|(special, _)| filename.eq_ignore_ascii_case(special))
+    {
+        return Some(language_id);
+    }
+
+    let (_, ext) = filename.rsplit_once('.')?;
     extension_to_language_id(ext)
 }
 
@@ -134,7 +135,44 @@ mod tests {
     }
 
     #[test]
-    fn detect_language_dockerfile() {
-        assert_eq!(detect_language("Dockerfile"), Some("dockerfile"));
+    fn detect_language_special_filenames_are_ascii_case_insensitive_and_authoritative() {
+        for (filename, language, server) in [
+            ("Dockerfile", "dockerfile", "dockerfile-language-server"),
+            ("Makefile", "makefile", "makefile-language-server"),
+        ] {
+            assert_eq!(detect_language(filename), Some(language));
+            assert_eq!(
+                language_id_to_server_id(language),
+                Some(server),
+                "special filename must route through the canonical server mapping"
+            );
+            assert_eq!(
+                detect_language(&filename.to_ascii_uppercase()),
+                Some(language)
+            );
+            assert_eq!(
+                detect_language(&filename.to_ascii_lowercase()),
+                Some(language)
+            );
+        }
+        assert_eq!(detect_language("/repo/DoCkErFiLe"), Some("dockerfile"));
+        assert_eq!(detect_language(r"C:\repo\mAkEfIlE"), Some("makefile"));
+        assert_eq!(detect_language("GNUmakefile"), None);
+    }
+
+    #[test]
+    fn detect_language_extensions_are_ascii_case_insensitive() {
+        assert_eq!(detect_language("src/Main.RS"), Some("rust"));
+        assert_eq!(detect_language("src/module.Py"), Some("python"));
+        assert_eq!(
+            detect_language(r"C:\repo\thing.TSX"),
+            Some("typescriptreact")
+        );
+        assert_eq!(
+            language_id_to_server_id("typescriptreact"),
+            Some("typescript-language-server")
+        );
+        assert_eq!(detect_language("src/source.R"), Some("r"));
+        assert_eq!(detect_language("src/unknown.EXT"), None);
     }
 }

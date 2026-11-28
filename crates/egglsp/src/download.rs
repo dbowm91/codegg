@@ -1,4 +1,8 @@
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use tokio::sync::{Mutex, OnceCell};
 
 use eggfetch_core::{Client, Timeout};
 use tokio::fs;
@@ -39,18 +43,43 @@ pub async fn ensure_server_binary(server: &LspServerDef) -> Result<std::path::Pa
     download_server(server, spec, &cache).await
 }
 
+type PathLookupKey = (String, Option<String>);
+type PathLookupCell = Arc<OnceCell<Option<std::path::PathBuf>>>;
+
+static PATH_LOOKUPS: OnceLock<Mutex<HashMap<PathLookupKey, PathLookupCell>>> = OnceLock::new();
+
+fn path_lookup_cache() -> &'static Mutex<HashMap<PathLookupKey, PathLookupCell>> {
+    PATH_LOOKUPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 async fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
+    find_in_path_for_path(cmd, std::env::var("PATH").ok()).await
+}
+
+async fn find_in_path_for_path(cmd: &str, path_var: Option<String>) -> Option<std::path::PathBuf> {
+    let key = (cmd.to_owned(), path_var.clone());
+    let lookup = {
+        let mut lookups = path_lookup_cache().lock().await;
+        lookups
+            .entry(key)
+            .or_insert_with(|| Arc::new(OnceCell::new()))
+            .clone()
+    };
+
+    lookup
+        .get_or_init(|| async { scan_path_uncached(cmd, path_var.as_deref()).await })
+        .await
+        .clone()
+}
+
+async fn scan_path_uncached(cmd: &str, path_var: Option<&str>) -> Option<std::path::PathBuf> {
     if std::path::Path::new(cmd).is_absolute() {
-        let p = std::path::PathBuf::from(cmd);
-        if is_executable(&p).await {
-            return Some(p);
-        }
-        return None;
+        let path = std::path::PathBuf::from(cmd);
+        return is_executable(&path).await.then_some(path);
     }
 
-    let path_var = std::env::var("PATH").ok()?;
-    let paths = std::env::split_paths(&path_var);
-    for dir in paths {
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
         let candidate = dir.join(cmd);
         if is_executable(&candidate).await {
             return Some(candidate);
@@ -346,6 +375,93 @@ mod tests {
     use std::io::Write;
 
     #[tokio::test]
+    async fn path_lookup_memoizes_hits_and_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path_var = tmp.path().to_string_lossy().into_owned();
+
+        let missing = format!("m005-missing-{}", std::process::id());
+        assert!(find_in_path_for_path(&missing, Some(path_var.clone()))
+            .await
+            .is_none());
+        let missing_path = tmp.path().join(&missing);
+        std::fs::write(&missing_path, "binary").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&missing_path, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        assert!(
+            find_in_path_for_path(&missing, Some(path_var.clone()))
+                .await
+                .is_none(),
+            "a memoized PATH miss must not scan the directory again"
+        );
+
+        let present = format!("m005-present-{}", std::process::id());
+        let present_path = tmp.path().join(&present);
+        std::fs::write(&present_path, "binary").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&present_path, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        assert_eq!(
+            find_in_path_for_path(&present, Some(path_var.clone())).await,
+            Some(present_path.clone())
+        );
+        std::fs::remove_file(&present_path).unwrap();
+        assert_eq!(
+            find_in_path_for_path(&present, Some(path_var)).await,
+            Some(present_path),
+            "a memoized PATH hit must not scan the directory again"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "local M005 measurement; requires installed LSP binaries"]
+    async fn m005_measure_binary_resolution_cost() {
+        let servers = ["rust-analyzer", "pyright", "clangd"]
+            .into_iter()
+            .map(|id| crate::server::find_server(id).expect("server definition exists"))
+            .collect::<Vec<_>>();
+
+        let cold_started = std::time::Instant::now();
+        let mut resolved = Vec::new();
+        for server in &servers {
+            resolved.push(
+                ensure_server_binary(server)
+                    .await
+                    .expect("installed server resolves without download"),
+            );
+        }
+        let cold_elapsed = cold_started.elapsed();
+
+        let iterations = 100;
+        let steady_started = std::time::Instant::now();
+        for _ in 0..iterations {
+            for (server, expected) in servers.iter().zip(&resolved) {
+                let actual = ensure_server_binary(server)
+                    .await
+                    .expect("installed server continues to resolve");
+                assert_eq!(&actual, expected, "server selection must remain stable");
+                std::hint::black_box(actual);
+            }
+        }
+        let steady_elapsed = steady_started.elapsed();
+        let steady_calls = iterations * servers.len();
+        eprintln!(
+            "[m005 binary resolution] cold_set={} commands={:?} elapsed={:?}; steady_calls={} elapsed={:?} per_call={:?}",
+            servers.len(),
+            servers.iter().map(|server| server.command).collect::<Vec<_>>(),
+            cold_elapsed,
+            steady_calls,
+            steady_elapsed,
+            steady_elapsed / steady_calls as u32
+        );
+    }
+
     async fn download_follows_redirect_and_preserves_raw_bytes() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;

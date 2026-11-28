@@ -178,6 +178,19 @@ with no memoization; `existing_client_keys_for_root` clones the whole client map
 `detect_language` is case-sensitive and knows only two filenames. Exit: a measured before/after
 for a cold start and a steady-state read, with the measurement recorded rather than asserted.
 
+**Resolved (2026-11-28).** PATH stays ahead of the downloaded-binary cache. Reversing the
+order is the one way to make the first lookup skip its scan, and it would select a different
+binary whenever both locations hold one — a behaviour change a cost milestone has no standing
+to make. So the scan is memoized rather than skipped: the per-command PATH result is cached
+against the observed `PATH` value, which removes the per-client-start rescan the scope named
+while keeping selection identical. Recorded outcome: steady-state binary resolution
+176.522 µs/call → 7.881 µs/call, root-key filtering 229.812 µs → 134.806 µs per read, and
+`detect_language` ASCII-case-insensitive with Dockerfile/Makefile declared in a table instead
+of a chain of comparisons. The cold samples did **not** improve (2.26 ms before, 16–22 ms
+after) and that is recorded as measured, not explained away: the samples were taken while
+three sibling workers were compiling in the same worktree, so they measure the machine at
+least as much as the code, and no claim either way is made from them.
+
 ### M006 — Qualification breadth (polish, deferred)
 
 Scope: 34 of 39 definitions have no compatibility profile, so they carry no readiness policy,

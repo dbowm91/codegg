@@ -1495,7 +1495,25 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str>
 pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str>
 ```
 
-Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby, Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more.
+Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby,
+Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more. Extension matching and the
+explicit extension-less `SPECIAL_FILENAMES` mapping for Dockerfile/Makefile are ASCII case-insensitive;
+detected language IDs still route through `egglsp::server::find_server_for_language` for server
+authority.
+
+#### M005 resolution-cost measurements (local)
+
+Local macOS measurements used the installed `rust-analyzer`, `pyright-langserver`, and `clangd`
+commands. The three-server cold-resolution set took 2.260583 ms before the change; post-change runs
+took 16.240458 ms and 22.314875 ms, so no cold-start improvement was observed. The 300-call
+steady-state sample moved from 52.956833 ms (176.522 µs/call) to 2.364333 ms (7.881 µs/call).
+For `existing_client_keys_for_root`, filtering 64 matches from 4,096 clients over 1,000 reads moved
+from 229.812208 ms (229.812 µs/read) to 134.806875 ms (134.806 µs/read). These local timings are
+observations, not latency guarantees.
+
+PATH remains higher priority than the downloaded-binary cache; changing that order could select a
+different binary when both exist. Therefore the first lookup still scans PATH even if a cached
+download is present.
 
 ### root.rs - Project Root Detection
 
