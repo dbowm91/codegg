@@ -4,28 +4,146 @@ use egglsp::context::{
     LspContextItem, LspContextItemKind, LspContextPacket, LspContextPacketMode, LspContextScore,
     LspContextTruncation, LspEvidenceFreshness, LspEvidenceProvenance, LspPreviewArtifact,
 };
+use egglsp::language::{extension_to_language_id, language_id_to_server_id};
 use egglsp::preview_registry::PreviewArtifactRegistry;
-use egglsp::server::server_definitions;
+use egglsp::server::{find_server, server_definitions};
 use egglsp::tui_summary::{
     build_tui_summary, render_tui_status_line, render_tui_summary_detail, LspTuiSummary,
 };
+use std::collections::HashSet;
 
-/// Verify the documented server count matches the actual count.
-/// If this test fails, update architecture/lsp.md, AGENTS.md,
-/// architecture/overview.md, and .opencode/skills/lsp-ide/SKILL.md.
+// Keep this complete input corpus aligned with extension_to_language_id.
+const DETECTABLE_EXTENSIONS: &[&str] = &[
+    "rs",
+    "go",
+    "py",
+    "pyw",
+    "pyx",
+    "js",
+    "jsx",
+    "ts",
+    "tsx",
+    "java",
+    "kt",
+    "kts",
+    "c",
+    "h",
+    "cpp",
+    "cc",
+    "cxx",
+    "hpp",
+    "hxx",
+    "cs",
+    "php",
+    "rb",
+    "swift",
+    "m",
+    "mm",
+    "lua",
+    "pl",
+    "pm",
+    "raku",
+    "hs",
+    "lhs",
+    "scala",
+    "sc",
+    "dart",
+    "ex",
+    "exs",
+    "erl",
+    "hrl",
+    "clj",
+    "cljs",
+    "cljc",
+    "vue",
+    "svelte",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "json",
+    "jsonc",
+    "yaml",
+    "yml",
+    "toml",
+    "xml",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ps1",
+    "psm1",
+    "psd1",
+    "sql",
+    "graphql",
+    "gql",
+    "proto",
+    "tf",
+    "tfvars",
+    "dockerfile",
+    "md",
+    "r",
+    "R",
+    "zig",
+    "nim",
+    "v",
+    "sol",
+    "makefile",
+    "cmake",
+];
+
+/// Prove detection and server definitions agree in both directions.
+#[test]
+fn detected_languages_and_server_definitions_are_in_parity() {
+    let defs = server_definitions();
+    let mut declared_languages = HashSet::new();
+
+    for def in defs {
+        assert!(
+            !def.languages.is_empty(),
+            "{} declares no languages",
+            def.id
+        );
+        assert!(!def.id.is_empty(), "server definition has an empty id");
+        assert!(!def.repo.is_empty(), "{} has no repository", def.id);
+        assert!(!def.command.is_empty(), "{} has no command", def.id);
+
+        for language in def.languages {
+            assert!(
+                declared_languages.insert(*language),
+                "language {language:?} is declared by more than one server definition"
+            );
+            assert_eq!(
+                language_id_to_server_id(language),
+                Some(def.id),
+                "server definition {} must be reachable from its declared language {language:?}",
+                def.id
+            );
+        }
+    }
+
+    for extension in DETECTABLE_EXTENSIONS {
+        let language = extension_to_language_id(extension)
+            .unwrap_or_else(|| panic!("test extension {extension:?} is not detectable"));
+        let server_id = language_id_to_server_id(language).unwrap_or_else(|| {
+            panic!("extension {extension:?} detects unsupported language {language:?}")
+        });
+        assert!(
+            find_server(server_id).is_some(),
+            "language {language:?} resolves to missing server definition {server_id:?}"
+        );
+    }
+}
+
+/// Keep the count as a documentation tripwire; parity above is the authority.
 #[test]
 fn server_definition_count_matches_docs() {
-    let defs = server_definitions();
-    // If you change this count, update the docs:
-    // - architecture/lsp.md (Supported Languages section)
-    // - AGENTS.md (LSP gotcha and architecture index)
-    // - architecture/overview.md (Verified Counts table)
-    // - .opencode/skills/lsp-ide/SKILL.md (server count mentions)
-    // - README.md (Features section, if it mentions a count)
     assert_eq!(
-        defs.len(),
-        39,
-        "Server count changed! Update all docs that reference this count."
+        server_definitions().len(),
+        42,
+        "Server count changed! Update architecture/lsp.md and architecture/overview.md."
     );
 }
 

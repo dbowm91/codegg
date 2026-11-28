@@ -1215,8 +1215,12 @@ The order is deliberate and every step can only narrow the choice:
    target's extension. `egglsp::server::servers_for_extension` returns every
    claimant rather than the first, precisely so this step can see a second one;
    two claimants is a polyglot answer, not a pick.
-3. **Exactly one warm client.**
-4. **Otherwise ambiguous**, naming the candidates.
+3. **Extension-less filename detection** through
+   `egglsp::language::detect_language` and `language_id_to_server_id`; for
+   example, a warm Dockerfile server is selected for `Dockerfile` even when
+   other servers are warm.
+4. **Exactly one warm client.**
+5. **Otherwise ambiguous**, naming the candidates.
 
 `Ambiguous` is not a readiness state and must not be treated as one: retrying
 does not make the ambiguity go away. It carries `AmbiguousClients`, which holds
@@ -1231,8 +1235,11 @@ one: same status, same absent payload, same “nothing to see yet.”
 Denial is *not* `NotReady`. A precondition failure is an `CoreResponse::Error`
 with a non-enumerable message; `NotReady` means "no warm server". Conflating
 them would tell a caller that a forbidden request was merely early.
-`OutsideWorkspace` and `SessionNotFound` deliberately share one message *and*
-one code so neither becomes an existence oracle.
+`OutsideWorkspace`, `SessionNotFound`, and `AttachmentNotFound` deliberately share
+one message *and* one code so none becomes an existence oracle. Warm operation
+failures preserve `ServerRestarted`, request timeout, and process-capacity refusal
+as distinct denials; unrelated operation errors remain `ServerFailed` rather than
+being mislabeled as unsupported or not-ready.
 
 #### Daemon-owned root, shared containment
 
@@ -2406,7 +2413,10 @@ This pass closes the gap between "implemented by commit message" and "verified b
 ## Supported Languages
 
 The table below lists commonly used examples; the full registry is
-`server_definitions()` in `crates/egglsp/src/server.rs`.
+`server_definitions()` in `crates/egglsp/src/server.rs` (42 definitions as
+of 2026-11-28). The language-to-server lookup is derived from each definition's
+`languages` list, so additions belong in this registry rather than in a
+separate mapping.
 
 | Language | Server | Command |
 |----------|--------|---------|
@@ -2422,6 +2432,10 @@ The table below lists commonly used examples; the full registry is
 | Scala | metals | metals |
 | Dart | dart-analysis-server | dart language-server --client-id codegg |
 | Swift | swift-sourcekit | sourcekit-lsp |
+| CSS/Sass | css-language-server | vscode-css-language-server --stdio |
+| XML | lemminx | lemminx |
+| CMake | cmake-language-server | cmake-language-server |
+| Makefile | makefile-language-server | makefile-lsp |
 | Haskell | haskell-language-server | haskell-language-server-wrapper --lsp |
 | Lua | lua-language-server | lua-language-server |
 | PHP | php-language-server | php-language-server |
@@ -4867,17 +4881,17 @@ Spot-checked 2026-10-06 against `crates/egglsp/src/` (authoritative), the
 This document is large (4300+ lines), so the load-bearing numeric and
 structural claims were verified rather than every line.
 
-Corrected 2026-10-27 (re-corrected 2026-10-27): **39 LSP servers**:
-`server_definitions()` in `crates/egglsp/src/server.rs:27` returns 39
-`LspServerDef` entries — counted with `rg -c '^\s+id: "'` (39) and confirmed
-by the repo's own `python3 scripts/measure_overview_counts.py` ("LSP server
-definitions 39"). An earlier pass in this same session wrote 40 in error;
-`docs/LSP.md` matches at 39.
+Corrected 2026-10-27 (re-corrected 2026-10-27): **39 LSP servers** at that
+verification date. `server_definitions()` in `crates/egglsp/src/server.rs:27`
+returned 39 `LspServerDef` entries, confirmed with `rg` and the overview
+measurement script. M001 added three definitions on 2026-11-28; the current
+count is **42** (also recorded in the Supported Languages section above and the
+current overview count table).
 
-Confirmed accurate, no change needed:
-- **39 LSP servers**: `server_definitions()` in `crates/egglsp/src/server.rs:27`
-  returns exactly 39 `LspServerDef` entries (was 39 at Phase 6 verification;
-  re-counted 2026-10-27 with `rg` and the overview measurement script).
+Historical count confirmed, no change needed:
+- **39 LSP servers as of 2026-10-27**: `server_definitions()` in
+  `crates/egglsp/src/server.rs:27` returned exactly 39 `LspServerDef` entries
+  at Phase 6 verification; this dated snapshot is superseded by the current 42.
 - **Backend abstraction**: `ToolImplementationBackendSchema`
   (`crates/codegg-config/src/schema.rs`) has exactly the 4 documented values —
   `Native`, `Mcp`, `Builtin`, `Disabled`. The
