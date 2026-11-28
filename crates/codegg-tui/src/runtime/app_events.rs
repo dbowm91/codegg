@@ -7,7 +7,6 @@ use super::super::app::{App, SessionStatus};
 use super::super::components::toast::Toast;
 use crate::bus::events::AppEvent;
 use codegg::permission::PermissionRequest;
-use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::util::truncate::truncate_prefix;
 
 /// Handle a batch of bus events. Returns `true` if the UI should re-render.
@@ -323,56 +322,6 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
                     app.session_state.reasoning_tokens += rt;
                 }
 
-                let should_consolidate = app.memory_store.is_some() && app.memory_auto_consolidate;
-                if should_consolidate {
-                    let session_id = app.session_state.session.as_ref().map(|s| s.id.clone());
-                    let message_store = app.message_store.clone();
-                    let core_client = app.core_client.clone();
-                    let memory_store = app.memory_store.clone();
-                    let project_dir = app
-                        .active_workspace_root()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-
-                    app.task_registry.spawn(
-                        crate::task_lifecycle::TuiTaskKind::Memory,
-                        "memory_consolidation",
-                        async move {
-                            let messages = if let (Some(client), Some(sid)) =
-                                (core_client, session_id.clone())
-                            {
-                                let request = codegg::core::new_request(
-                                    format!("session-messages-{}", uuid::Uuid::new_v4()),
-                                    CoreRequest::SessionMessagesLoad { session_id: sid },
-                                );
-                                match client.request(request).await {
-                                    Ok(CoreResponse::SessionMessages { messages, .. }) => {
-                                        codegg::protocol_conversions::dtos_to_messages(messages).unwrap_or_else(|e| {
-                                            tracing::error!(error = %e, "dtos_to_messages conversion failed");
-                                            Default::default()
-                                        })
-                                    }
-                                    _ => Vec::new(),
-                                }
-                            } else if let (Some(sid), Some(store)) = (session_id, message_store) {
-                                store.list(&sid).await.unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                            if !messages.is_empty() {
-                                if let Some(ref mem) = memory_store {
-                                    let _ = mem.migrate_project_namespace(&project_dir);
-                                    mem.consolidate_session(&messages, &project_dir);
-                                    tracing::info!(
-                                        "Auto-consolidated session {} memories",
-                                        messages.len()
-                                    );
-                                }
-                            }
-                        },
-                    );
-                }
 
                 if let Some(ref notif_mgr) = app.notification_manager {
                     let notif_type = crate::components::notification::NotificationType::Success;

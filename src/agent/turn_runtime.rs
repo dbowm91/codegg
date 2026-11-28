@@ -112,6 +112,8 @@ pub struct TurnRunInput {
     pub subagent_pool: Option<Arc<crate::agent::worker::SubAgentPool>>,
     /// Memory store for user preferences / learned context.
     pub memory_store: Option<Arc<crate::memory::MemoryStore>>,
+    /// Whether this daemon consolidates memories after successful turns.
+    pub memory_auto_consolidate: bool,
     /// Event log for publishing turn lifecycle events to remote clients.
     pub event_log: Arc<super::super::core::event_log::EventLog>,
     /// Daemon-owned store of the session's own tool contracts.
@@ -411,6 +413,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             pool,
             subagent_pool,
             memory_store,
+            memory_auto_consolidate,
             event_log,
             session_tool_contracts,
             turn_id,
@@ -439,6 +442,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             credential_locator,
             process_admission,
         } = input;
+        let memory_pool_for_spawn = pool.clone();
+        let project_id_for_spawn = project_id.clone();
 
         let canonical_session_id = codegg_core::context::SessionId::parse(&session_id)
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
@@ -1186,6 +1191,8 @@ impl TurnRuntime for DefaultTurnRuntime {
         // ── Spawn agent loop ─────────────────────────────────────────
         let session_id_for_spawn = session_id.clone();
         let turn_id_for_spawn = turn_id.clone();
+        let memory_store_for_spawn = memory_store.clone();
+        let auto_consolidate_for_spawn = memory_auto_consolidate;
         let event_log_for_spawn = event_log;
         let specialized_prepared_for_spawn = specialized_prepared;
         let run_control_for_spawn = run_control;
@@ -1276,6 +1283,35 @@ impl TurnRuntime for DefaultTurnRuntime {
                             },
                         )
                         .await;
+                    if auto_consolidate_for_spawn {
+                        if let (Some(memory_store), Some(pool), Some(project_id)) = (
+                            memory_store_for_spawn,
+                            memory_pool_for_spawn,
+                            project_id_for_spawn,
+                        ) {
+                            let session_id = session_id_for_spawn.clone();
+                            tokio::spawn(async move {
+                                let message_store = crate::session::MessageStore::new(pool);
+                                match message_store.list(&session_id).await {
+                                    Ok(messages) if !messages.is_empty() => {
+                                        let added = memory_store
+                                            .consolidate_session(&messages, &project_id);
+                                        tracing::debug!(
+                                            session_id,
+                                            added = added.len(),
+                                            "post-turn memory consolidation completed"
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => tracing::warn!(
+                                        %error,
+                                        session_id,
+                                        "post-turn memory consolidation could not load messages"
+                                    ),
+                                }
+                            });
+                        }
+                    }
                     // Title-agent auto-naming retry: best-effort background
                     // title when the session still carries the creation default.
                     // It never fails the turn, and a manual rename still wins.

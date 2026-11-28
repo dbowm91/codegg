@@ -351,14 +351,6 @@ reason = "No daemon effect-table row serves this declared form; current route is
 route = "TUI built-in handler lsp::dispatch_lsp_security_review"
 
 [[exemption]]
-id = "memory_consolidate"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M002"
-reason = "No daemon effect-table row serves this declared form; current route is memory::dispatch_memory_consolidate."
-route = "TUI built-in handler memory::dispatch_memory_consolidate"
-
-[[exemption]]
 id = "new"
 form = ""
 defect = "unserved_form"

@@ -67,6 +67,57 @@ impl CoreDaemon {
                     data: serde_json::json!({ "deleted": deleted }),
                 })
             }
+            CoreRequest::MemoryConsolidate { session_id } => {
+                let Some(memory_store) = self.deps.memory_store.clone() else {
+                    return Ok(CoreResponse::Error {
+                        code: "missing_memory_store".to_string(),
+                        message: "Core client missing memory store".to_string(),
+                    });
+                };
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(CoreResponse::Error {
+                        code: "missing_pool".to_string(),
+                        message: "Memory consolidation requires durable session storage".to_string(),
+                    });
+                };
+                let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
+                let binding = match storage.session_binding(&session_id).await {
+                    Ok(Some(binding))
+                        if binding.status == codegg_core::project_storage::BindingStatus::Resolved => binding,
+                    Ok(_) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_project_unbound".to_string(),
+                            message: "The session has no resolved durable project binding".to_string(),
+                        });
+                    }
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_project_binding_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                let Some(project_id) = binding.project_id else {
+                    return Ok(CoreResponse::Error {
+                        code: "memory_project_unbound".to_string(),
+                        message: "The session has no durable ProjectId binding".to_string(),
+                    });
+                };
+                let message_store = crate::session::MessageStore::new(pool);
+                let messages = match message_store.list(&session_id).await {
+                    Ok(messages) => messages,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_messages_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                let memories = memory_store.consolidate_session(&messages, &project_id);
+                Ok(CoreResponse::Json {
+                    data: serde_json::json!({ "memories": memories, "count": memories.len() }),
+                })
+            }
             CoreRequest::AuditCapabilities => Ok(CoreResponse::AuditCapabilities {
                 capabilities: codegg_core::audit::audit_capabilities_dto(),
             }),

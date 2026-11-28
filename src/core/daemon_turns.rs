@@ -992,6 +992,7 @@ impl CoreDaemon {
                     pool: self.pool.clone(),
                     subagent_pool: self.deps.legacy_agent.subagent_pool.clone(),
                     memory_store: self.deps.memory_store.clone(),
+                    memory_auto_consolidate: self.deps.memory_auto_consolidate,
                     event_log: Arc::clone(&self.event_log),
                     session_tool_contracts: Arc::clone(&self.session_tool_contracts),
                     turn_id: turn_id.clone(),

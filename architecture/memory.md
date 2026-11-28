@@ -55,20 +55,30 @@ user scopes remain available. The model selects only `user`, `current_project`,
 or `both`; it cannot supply a namespace or path. Read results identify which
 resolved source answered.
 
-The compatibility namespaces are read-only on the model-facing path. The existing
-transitional consolidation writer still writes the path namespace; changing that writer
-is reserved for M002. Legacy namespace migration remains explicit and idempotent via
-`migrate_project_namespace()`.
+Compatibility namespaces are read-only. Consolidation writes only to the namespace
+for the daemon-resolved durable `ProjectId`; legacy namespace migration remains an
+explicit, idempotent utility via `migrate_project_namespace()` and is not run by TUI
+memory commands.
 
 ### Consolidation Flow
 
-1. `consolidate_session()` receives session messages
-2. `PatternDetector` scans only `PartData::Text` parts (not tool
-   outputs or binary data)
-3. Matches are scored; final = base + frequency_bonus
-4. Top 20 candidates (score >= 8.0) are stored
-5. Existing memories on the same topic are superseded (linked, not
-   deleted) if the new memory has higher importance
+The daemon's manual `/memory-consolidate` command and successful post-turn
+auto-consolidation call the same `consolidate_session()` routine. The daemon
+resolves the session's durable `ProjectId` and reads its persisted transcript;
+TUI clients supply only the session identity. Auto-consolidation runs in a
+background task after publishing `TurnCompleted`, when enabled.
+
+1. `PatternDetector` scans only `PartData::Text` parts (not tool outputs or
+   binary data).
+2. Matches are grouped and scored with a frequency bonus.
+3. At most `min(message_count, 20)` scored candidates are considered; only
+   candidates scoring at least 8.0 are stored.
+4. Topic matching decodes generated title prefixes (for example, `Preference:`)
+   and falls back to the whole normalized title for older or custom titles.
+   Identical active content is a no-op; a less-important replacement is skipped.
+5. A replacement links each superseded memory to the new memory. Superseded
+   records persist and are filtered from reads; each replacement prunes the oldest
+   records until at most three superseded versions remain for that topic.
 
 ### Retrieval
 
@@ -122,7 +132,7 @@ Key methods:
 | `delete(id)` | :394 | Remove by ID, auto-saves if enabled |
 | `save()` | :511 | Persist to disk with flock |
 | `migrate_project_namespace(identity)` | :278 | Migrate legacy MD5 namespace |
-| `consolidate_session(messages, identity)` | :404 | Extract patterns from session |
+| `consolidate_session(messages, &ProjectId)` | :587 | Extract patterns into the durable project namespace |
 | `get_memory_summary(ns, max)` | :480 | Markdown summary for prompt injection |
 
 `MemoryReadScope` (`:101`) and `MemoryScopeKind` (`:94`) are the host-derived
@@ -176,7 +186,9 @@ base score, not used as a replacement. "don't use eval" → 8 + (-3) = 5.
 }
 ```
 
-Auto-consolidation runs on `AgentFinished` when enabled.
+Auto-consolidation is disabled by default. When enabled, the daemon consolidates
+successful turns after the `TurnCompleted` event has been published. The manual
+`/memory-consolidate` command uses the same daemon routine and session binding.
 
 ## Workflow habit candidates
 
@@ -299,8 +311,9 @@ publication reports when the CodeGG skill is shadowed.
   auto_save being enabled.
 - The 20-memory limit is a per-consolidation soft cap (`.take(20)`),
   not a hard namespace limit. Individual `add()` calls can exceed 20.
-- Superseded memories are not deleted — they are linked via
-  `superseded_by`. Use `/memory-forget` to clean up.
+- Superseded memories are linked via `superseded_by` and excluded from reads.
+  When a topic is replaced, consolidation keeps at most three superseded versions
+  and prunes the oldest first; `/memory-forget` can remove any remaining record.
 - `is_safe_namespace()` rejects `..`, empty components, and backslash
   paths to prevent directory traversal.
 - `Memory::new()` defaults `importance` to 0.5; pattern-detected
@@ -359,3 +372,9 @@ Confirmed unchanged: the three core modules (`mod.rs`, `habit.rs`,
 locking around save (`mod.rs:518`, with `flock_lock`/`flock_unlock` at
 `:712`/`:723`); the YAML frontmatter format (`mod.rs:564`); and the
 `namespace_to_path` split on `/` (`:152`).
+
+Updated 2026-11-28 for daemon-owned M002 consolidation against
+`crates/codegg-core/src/memory/{mod,patterns}.rs`,
+`src/agent/turn_runtime.rs`, `src/core/daemon_ops.rs`, and
+`src/core/daemon_commands.rs`: both the manual command and successful post-turn
+path resolve durable `ProjectId` before using the shared consolidation routine.

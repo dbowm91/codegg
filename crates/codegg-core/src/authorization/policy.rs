@@ -622,6 +622,11 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::MemoryForget { .. } => {
             OperationDescriptor::new("memory_forget", ScopeKind::Global, None)
         }
+        R::MemoryConsolidate { .. } => OperationDescriptor::new(
+            "memory_consolidate",
+            ScopeKind::ViaSession,
+            Some(Capability::SessionRead),
+        ),
         // Legacy task queue: explicitly rejected downstream; no project data.
         R::TaskList => OperationDescriptor::new("task_list", ScopeKind::Global, None),
         R::TaskSchedule { .. } => {
@@ -1927,6 +1932,9 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             namespace: None,
         },
         R::MemoryForget { id: String::new() },
+        R::MemoryConsolidate {
+            session_id: String::new(),
+        },
         R::TaskList,
         R::TaskSchedule {
             session_id: String::new(),

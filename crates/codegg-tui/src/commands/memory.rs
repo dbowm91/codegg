@@ -30,13 +30,8 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
         return;
     };
     let workspace_root = app.active_workspace_root();
-    let project_dir = workspace_root.clone().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
     let project_namespaces =
         project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
-    if let Some(store) = app.memory_store.as_ref() {
-        let _ = store.migrate_project_namespace(&project_dir);
-    }
     let req_prefs = codegg::core::new_request(
         format!("memory-list-{}", uuid::Uuid::new_v4()),
         CoreRequest::MemoryList {
@@ -285,16 +280,11 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
 pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
     let core_client = app.core_client.clone();
     let workspace_root = app.active_workspace_root();
-    let project_dir = workspace_root.clone().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
     let project_namespaces =
         project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
     // M007-D: the scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
-    if let Some(store) = app.memory_store.as_ref() {
-        let _ = store.migrate_project_namespace(&project_dir);
-    }
     let tx = app.tui_cmd_tx.clone();
 
     spawn_registered_tui_task(
@@ -815,7 +805,66 @@ pub(crate) fn dispatch_memory_forget(app: &mut App, argument: &str) {
 }
 
 pub(crate) fn dispatch_memory_consolidate(app: &mut App) {
-    app.handle_memory_command(Some(("consolidate", "")));
+    start_memory_consolidate(app);
+}
+
+pub(crate) fn start_memory_consolidate(app: &mut App) {
+    if app.session_state.session.is_none() {
+        app.messages_state
+            .toasts
+            .info("No session is attached, so there is nothing to consolidate.");
+        return;
+    }
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("Core unavailable — check daemon status with /doctor");
+        return;
+    };
+    let scope = crate::command_route::scope_for(app);
+    let tx = app.tui_cmd_tx.clone();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Memory,
+        "memory_consolidate",
+        async move {
+            let result = crate::command_route::send_command(
+                &core_client,
+                scope,
+                "memory_consolidate",
+                "",
+                "",
+            )
+            .await;
+            let (toast_message, is_error) = match result {
+                Ok(CoreResponse::Json { data }) => {
+                    let count = data
+                        .get("count")
+                        .and_then(serde_json::Value::as_u64)
+                        .or_else(|| {
+                            data.get("memories")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|memories| memories.len() as u64)
+                        })
+                        .unwrap_or(0);
+                    (format!("Consolidated session memories: {count} new"), false)
+                }
+                Ok(CoreResponse::Error { code, message }) => {
+                    (format!("Memory consolidation failed: {message} ({code})"), true)
+                }
+                Ok(CoreResponse::CommandExecute { result }) => {
+                    (format!("Memory consolidation refused: {}", result.summary), true)
+                }
+                Ok(_) => ("Unexpected memory consolidation response".to_string(), true),
+                Err(error) => (format!("Memory consolidation failed: {error}"), true),
+            };
+            Some(TuiCommand::MemoryResult {
+                toast_message,
+                is_error,
+            })
+        },
+    );
 }
 
 pub(crate) fn dispatch_habits(app: &mut App, argument: &str) {

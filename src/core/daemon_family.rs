@@ -342,6 +342,7 @@ impl DaemonRequestFamily {
             CoreRequest::MemoryList { .. } => Self::Ops,
             CoreRequest::MemoryRemember { .. } => Self::Ops,
             CoreRequest::MemorySearch { .. } => Self::Ops,
+            CoreRequest::MemoryConsolidate { .. } => Self::Ops,
             CoreRequest::NotificationSpeak { .. } => Self::Ops,
             CoreRequest::NotificationStop => Self::Ops,
             CoreRequest::ChatActionGet { .. } => Self::Chat,

@@ -98,7 +98,6 @@ use codegg::agent::builtin_agents;
 use codegg::config::schema::SessionTemplate;
 use codegg::core::CoreClient;
 use codegg::error::AppError;
-use codegg::memory::MemoryStore;
 use codegg::permission::PermissionRequest;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::projection::caps::ProjectionCapabilities;
@@ -366,11 +365,6 @@ pub struct App {
     pub policy_ui: crate::commands::policy::PolicyUiState,
     pub session_store: Option<Arc<SessionStore>>,
     pub message_store: Option<Arc<MessageStore>>,
-    pub memory_store: Option<Arc<MemoryStore>>,
-    /// Cached `memory_auto_consolidate` flag. Refreshed at session start
-    /// (`new_session`) so the per-turn `AgentFinished` handler does not
-    /// re-parse the config TOML on every turn.
-    pub memory_auto_consolidate: bool,
     /// Run store for querying run history. Set externally after App creation.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
     /// User preferences backed by SQLite. Holds the active theme id and
@@ -1215,12 +1209,6 @@ impl App {
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
-            memory_store: None,
-            memory_auto_consolidate: codegg::config::schema::Config::load()
-                .ok()
-                .and_then(|c| c.experimental)
-                .and_then(|e| e.memory_auto_consolidate)
-                .unwrap_or(false),
             frame_plan: FramePlan::default(),
             dialog_area: None,
             completion_visible_rows: 0,
@@ -1810,12 +1798,6 @@ impl App {
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
-            memory_store: None,
-            memory_auto_consolidate: codegg::config::schema::Config::load()
-                .ok()
-                .and_then(|c| c.experimental)
-                .and_then(|e| e.memory_auto_consolidate)
-                .unwrap_or(false),
             frame_plan: FramePlan::default(),
             dialog_area: None,
             completion_visible_rows: 0,
@@ -7866,13 +7848,6 @@ impl App {
     /// before the user had typed anything. The draft state below answers those
     /// surfaces without a row, and the first prompt creates the session.
     pub(crate) fn new_session(&mut self) {
-        // Refresh the cached consolidation flag at session start so the
-        // per-turn handler does not re-parse the config TOML.
-        self.memory_auto_consolidate = codegg::config::schema::Config::load()
-            .ok()
-            .and_then(|c| c.experimental)
-            .and_then(|e| e.memory_auto_consolidate)
-            .unwrap_or(false);
         if let Some(config_watcher) = self.config_watcher.as_ref() {
             if let Ok(config) = config_watcher.reload_now() {
                 if let Some(templates) = config.templates.as_ref() {
@@ -8308,175 +8283,10 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_memory_command(&mut self, action: Option<(&str, &str)>) {
-        let mem_store = match &self.memory_store {
-            Some(s) => s,
-            None => {
-                self.messages_state
-                    .toasts
-                    .error("Memory store not available");
-                return;
-            }
-        };
-
-        let project_dir = self.active_workspace_root().unwrap_or_default();
-        let project_dir_text = project_dir.to_string_lossy().into_owned();
-        let project_namespace = codegg::memory::project_namespace(&project_dir_text);
-        let _ = mem_store.migrate_project_namespace(&project_dir_text);
-
-        match action {
-            None | Some(("list", "")) => {
-                let prefs = mem_store.list("user/preferences");
-                let proj = mem_store.list(&project_namespace);
-                let total = prefs.len() + proj.len();
-                if total == 0 {
-                    self.messages_state
-                        .toasts
-                        .info("No memories yet. Use /memory-remember <text> to save something.");
-                } else {
-                    let mut lines = vec![format!("Memory Summary ({} total):", total)];
-                    if !prefs.is_empty() {
-                        lines.push(format!("  user/preferences ({}):", prefs.len()));
-                        for m in prefs.iter().take(5) {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            lines.push(format!(
-                                "    - [{}] {}",
-                                m.id.chars().take(8).collect::<String>(),
-                                title
-                            ));
-                        }
-                        if prefs.len() > 5 {
-                            lines.push(format!("    ... and {} more", prefs.len() - 5));
-                        }
-                    }
-                    if !proj.is_empty() {
-                        lines.push(format!("  {} ({}):", project_namespace, proj.len()));
-                        for m in proj.iter().take(5) {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            lines.push(format!(
-                                "    - [{}] {}",
-                                m.id.chars().take(8).collect::<String>(),
-                                title
-                            ));
-                        }
-                        if proj.len() > 5 {
-                            lines.push(format!("    ... and {} more", proj.len() - 5));
-                        }
-                    }
-                    self.messages_state.toasts.info(&lines.join("\n"));
-                }
-            }
-            Some(("search", query)) => {
-                if query.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-search <query>");
-                    return;
-                }
-                let results = mem_store.search(query);
-                if results.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("No memories found matching '{}'", query));
-                } else {
-                    let lines: Vec<String> = results
-                        .iter()
-                        .take(10)
-                        .map(|m| {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            format!("- [{}] {}", m.id.chars().take(8).collect::<String>(), title)
-                        })
-                        .collect();
-                    let msg = if results.len() > 10 {
-                        format!(
-                            "Found {} memories (showing 10):\n{}",
-                            results.len(),
-                            lines.join("\n")
-                        )
-                    } else {
-                        format!("Found {} memory:\n{}", results.len(), lines.join("\n"))
-                    };
-                    self.messages_state.toasts.info(&msg);
-                }
-            }
-            Some(("remember", text)) => {
-                if text.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-remember <text to remember>");
-                    return;
-                }
-                let memory = codegg::memory::Memory::new("user/preferences", text);
-                mem_store.add(memory);
-                self.messages_state.toasts.info("Remembered");
-            }
-            Some(("forget", id)) => {
-                if id.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-forget <id>");
-                    return;
-                }
-                if mem_store.delete(id).is_some() {
-                    self.messages_state.toasts.info("Memory deleted");
-                } else {
-                    self.messages_state
-                        .toasts
-                        .warning(&format!("Memory '{}' not found", id));
-                }
-            }
-            Some(("consolidate", _)) => {
-                let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
-                let message_store = self.message_store.clone();
-                let core_client = self.core_client.clone();
-                let mem_store_clone = mem_store.clone();
-                let project_identity = self.active_workspace_root().unwrap_or_default();
-                self.messages_state
-                    .toasts
-                    .info("Consolidating session memories...");
-                self.task_registry
-                    .spawn(TuiTaskKind::Memory, "memory-consolidate", async move {
-                        let messages =
-                            if let (Some(client), Some(sid)) = (core_client, session_id.clone()) {
-                                let request = codegg::core::new_request(
-                                    format!("session-messages-{}", uuid::Uuid::new_v4()),
-                                    codegg::protocol::core::CoreRequest::SessionMessagesLoad {
-                                        session_id: sid,
-                                    },
-                                );
-                                match client.request(request).await {
-                                    Ok(codegg::protocol::core::CoreResponse::SessionMessages {
-                                        messages,
-                                        ..
-                                    }) => codegg::protocol_conversions::dtos_to_messages(messages).unwrap_or_else(|e| {
-                                        tracing::error!(error = %e, "dtos_to_messages conversion failed");
-                                        Default::default()
-                                    }),
-                                    _ => Vec::new(),
-                                }
-                            } else if let (Some(sid), Some(store)) =
-                                (session_id.as_ref(), message_store.as_ref())
-                            {
-                                store.list(sid).await.unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                        if messages.is_empty() {
-                            return;
-                        }
-                        let project_identity = project_identity.to_string_lossy().into_owned();
-                        let _ = mem_store_clone.migrate_project_namespace(&project_identity);
-                        let new_memories =
-                            mem_store_clone.consolidate_session(&messages, &project_identity);
-                        tracing::info!("Manual consolidation: {} new memories", new_memories.len());
-                    });
-            }
-            Some((cmd, _)) => {
-                self.messages_state
-                    .toasts
-                    .warning(&format!("Unknown memory command: /{}", cmd));
-            }
-        }
+    pub(crate) fn handle_memory_command(&mut self, _action: Option<(&str, &str)>) {
+        self.messages_state
+            .toasts
+            .error("Core unavailable — check daemon status with /doctor");
     }
 
     pub(crate) fn handle_research_command(&mut self, args: &str) {
@@ -11624,14 +11434,6 @@ impl App {
             return;
         }
         self.message_store = Some(store);
-    }
-
-    pub fn set_memory_store(&mut self, store: Arc<MemoryStore>) {
-        if matches!(self.ui_state.mode, AppMode::RemoteCore { .. }) {
-            tracing::warn!("set_memory_store ignored: AppMode::RemoteCore (daemon owns storage)");
-            return;
-        }
-        self.memory_store = Some(store);
     }
 
     /// Install the effective agent catalog while preserving a usable UI

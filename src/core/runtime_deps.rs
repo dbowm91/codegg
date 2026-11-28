@@ -79,6 +79,8 @@ pub struct LegacyAgentRuntimeDeps {
 pub struct CoreRuntimeDeps {
     pub pool: Option<sqlx::SqlitePool>,
     pub memory_store: Option<Arc<crate::memory::MemoryStore>>,
+    /// Daemon configuration snapshot controlling successful post-turn memory consolidation.
+    pub memory_auto_consolidate: bool,
     /// Where the habit candidates live.
     ///
     /// M007-I (work package B): the daemon's promotion workflow reads the
@@ -220,6 +222,7 @@ impl Clone for CoreRuntimeDeps {
             habit_root: self.habit_root.clone(),
             pool: self.pool.clone(),
             memory_store: self.memory_store.clone(),
+            memory_auto_consolidate: self.memory_auto_consolidate,
             legacy_agent: self.legacy_agent.clone(),
             agent_run_store: Arc::clone(&self.agent_run_store),
             run_control: Arc::clone(&self.run_control),
@@ -253,6 +256,12 @@ impl Clone for CoreRuntimeDeps {
 }
 
 impl CoreRuntimeDeps {
+    /// Set the daemon-owned automatic memory consolidation policy.
+    pub fn with_memory_auto_consolidate(mut self, enabled: bool) -> Self {
+        self.memory_auto_consolidate = enabled;
+        self
+    }
+
     /// M001: install the daemon-owned remote-target admission policy.
     ///
     /// The policy is built from the daemon configuration at construction
@@ -361,6 +370,7 @@ impl CoreRuntimeDeps {
         Self {
             pool,
             memory_store,
+            memory_auto_consolidate: false,
             habit_root: None,
             legacy_agent: LegacyAgentRuntimeDeps { subagent_pool },
             agent_run_store,
@@ -417,6 +427,7 @@ impl CoreRuntimeDeps {
         Self {
             pool,
             memory_store,
+            memory_auto_consolidate: false,
             habit_root: None,
             legacy_agent,
             agent_run_store,
@@ -546,6 +557,7 @@ impl CoreRuntimeDeps {
             habit_root: None,
             pool: Some(pool.clone()),
             memory_store,
+            memory_auto_consolidate: false,
             legacy_agent: LegacyAgentRuntimeDeps { subagent_pool },
             agent_run_store: agent_run_store.clone(),
             run_control,

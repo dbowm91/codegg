@@ -47,6 +47,13 @@ pub fn legacy_project_namespace(project_identity: &str) -> String {
     format!("project/{:x}", md5::compute(project_identity.as_bytes()))
 }
 
+fn memory_topic_key(memory: &Memory) -> String {
+    match memory.title.as_deref() {
+        Some(title) => patterns::topic_key_from_title(title),
+        None => memory.content.to_lowercase(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Memory {
     pub id: String,
@@ -410,6 +417,9 @@ impl MemoryStore {
     pub fn get(&self, id: &str) -> Option<Memory> {
         let mut memories = self.memories.lock();
         if let Some(memory) = memories.get_mut(id) {
+            if memory.superseded_by.is_some() {
+                return None;
+            }
             memory.access_count += 1;
             Some(memory.clone())
         } else {
@@ -421,7 +431,7 @@ impl MemoryStore {
         self.memories
             .lock()
             .values()
-            .filter(|m| m.namespace == namespace)
+            .filter(|m| m.namespace == namespace && m.superseded_by.is_none())
             .cloned()
             .collect::<Vec<_>>()
     }
@@ -475,6 +485,7 @@ impl MemoryStore {
         self.memories
             .lock()
             .values()
+            .filter(|m| m.superseded_by.is_none())
             .filter(|m| m.content.to_lowercase().contains(&query_lower))
             .cloned()
             .collect::<Vec<_>>()
@@ -576,71 +587,78 @@ impl MemoryStore {
     pub fn consolidate_session(
         &self,
         messages: &[crate::session::message::Message],
-        project_identity: &str,
+        project_id: &crate::identity::ProjectId,
     ) -> Vec<Memory> {
         use crate::memory::patterns::PatternDetector;
 
         let detector = PatternDetector::new();
         let all_matches = detector.detect_from_messages(messages);
         let scored = detector.aggregate_and_score(all_matches);
-
-        let namespace = project_namespace(project_identity);
-
-        let existing = self.list(&namespace);
-        let existing_by_topic: HashMap<String, &Memory> = existing
-            .iter()
-            .map(|m| {
-                let key = m
-                    .title
-                    .as_deref()
-                    .map(|t| {
-                        t.replace("Preference: ", "")
-                            .replace("Convention: ", "")
-                            .replace("Naming: ", "")
-                            .replace("Architecture: ", "")
-                            .replace("Deprecated: ", "")
-                            .replace("Tool: ", "")
-                            .to_lowercase()
-                    })
-                    .unwrap_or_else(|| m.content.to_lowercase());
-                (key, m)
-            })
-            .collect();
-
+        let namespace = project_namespace(project_id.as_str());
+        let candidate_limit = messages.len().min(20);
         let mut new_memories = Vec::new();
+        let mut memories = self.memories.lock();
 
-        for scored_mem in scored.into_iter().take(20) {
+        for scored_mem in scored.into_iter().take(candidate_limit) {
             if scored_mem.score < 8.0 {
                 continue;
             }
 
-            let topic_key = format!(
-                "{}:{}",
-                scored_mem.pattern_type,
-                scored_mem.matched_text.to_lowercase()
-            );
+            let memory = scored_mem.to_memory(&namespace);
+            let topic_key = memory_topic_key(&memory);
+            let active_ids: Vec<String> = memories
+                .iter()
+                .filter(|(_, existing)| {
+                    existing.namespace == namespace
+                        && existing.superseded_by.is_none()
+                        && memory_topic_key(existing) == topic_key
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
 
-            if let Some(existing_mem) = existing_by_topic.get(&topic_key) {
-                if existing_mem.importance > scored_mem.score / 20.0 {
-                    continue;
+            if active_ids.iter().any(|id| {
+                memories
+                    .get(id)
+                    .is_some_and(|existing| existing.content == memory.content)
+            }) {
+                continue;
+            }
+            if active_ids.iter().any(|id| {
+                memories
+                    .get(id)
+                    .is_some_and(|existing| existing.importance > memory.importance)
+            }) {
+                continue;
+            }
+
+            for id in &active_ids {
+                if let Some(existing) = memories.get_mut(id) {
+                    existing.superseded_by = Some(memory.id.clone());
                 }
+            }
+            memories.insert(memory.id.clone(), memory.clone());
+            new_memories.push(memory);
 
-                let mut updated = scored_mem.to_memory(&namespace);
-                updated.superseded_by = Some(existing_mem.id.clone());
-                self.memories
-                    .lock()
-                    .insert(updated.id.clone(), updated.clone());
-                new_memories.push(updated);
-            } else {
-                let memory = scored_mem.to_memory(&namespace);
-                self.memories
-                    .lock()
-                    .insert(memory.id.clone(), memory.clone());
-                new_memories.push(memory);
+            let mut superseded: Vec<(i64, String)> = memories
+                .iter()
+                .filter(|(_, existing)| {
+                    existing.namespace == namespace
+                        && existing.superseded_by.is_some()
+                        && memory_topic_key(existing) == topic_key
+                })
+                .map(|(id, existing)| (existing.created_at, id.clone()))
+                .collect();
+            superseded.sort_by(|(created_a, id_a), (created_b, id_b)| {
+                created_a.cmp(created_b).then_with(|| id_a.cmp(id_b))
+            });
+            let prune_count = superseded.len().saturating_sub(3);
+            for (_, id) in superseded.into_iter().take(prune_count) {
+                memories.remove(&id);
             }
         }
+        drop(memories);
 
-        if *self.auto_save.lock() {
+        if !new_memories.is_empty() && *self.auto_save.lock() {
             if let Err(e) = self.save() {
                 tracing::warn!(error = %e, "failed to auto-save memories after consolidate");
             }
@@ -700,9 +718,6 @@ impl MemoryStore {
         let mut by_namespace: HashMap<String, Vec<&Memory>> = HashMap::new();
 
         for memory in memories.values() {
-            if memory.superseded_by.is_some() {
-                continue;
-            }
             by_namespace
                 .entry(memory.namespace.clone())
                 .or_default()
@@ -1095,6 +1110,118 @@ mod tests {
             memories: Mutex::new(HashMap::new()),
             auto_save: Mutex::new(false),
         }
+    }
+
+    fn text_message(text: &str) -> crate::session::message::Message {
+        use crate::session::message::{Message, MessageData, MessageRole, PartData, PartInfo};
+
+        Message {
+            id: "message-1".to_string(),
+            session_id: "session-1".to_string(),
+            time_created: 1,
+            time_updated: 1,
+            data: MessageData {
+                id: "message-1".to_string(),
+                session_id: "session-1".to_string(),
+                message_id: "message-1".to_string(),
+                parts: vec![PartInfo {
+                    id: "part-1".to_string(),
+                    session_id: "session-1".to_string(),
+                    message_id: "message-1".to_string(),
+                    data: PartData::Text {
+                        text: text.to_string(),
+                    },
+                }],
+                role: Some(MessageRole::User),
+            },
+        }
+    }
+
+    #[test]
+    fn consolidation_replaces_the_matching_topic_idempotently_and_persists_superseded_records() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = MemoryStore {
+            root: temp_dir.path().to_path_buf(),
+            memories: Mutex::new(HashMap::new()),
+            auto_save: Mutex::new(true),
+        };
+        let project = project_id("project-memory");
+        let namespace = project_namespace(project.as_str());
+        let mut old = Memory::new(namespace.clone(), "old wording");
+        old.id = "old-memory".to_string();
+        old.title = Some("Preference: concise code".to_string());
+        old.created_at = 1;
+        old.importance = 0.1;
+        store.add(old.clone());
+
+        let messages = [text_message("I prefer concise code.")];
+        let created = store.consolidate_session(&messages, &project);
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].title.as_deref(), Some("Preference: concise code"));
+        assert_eq!(created[0].superseded_by, None);
+        assert_eq!(
+            store.memories.lock()[&old.id].superseded_by.as_deref(),
+            Some(created[0].id.as_str()),
+            "the old record must point at its replacement"
+        );
+        assert_eq!(store.list(&namespace).len(), 1);
+        assert!(store.get(&old.id).is_none());
+        assert!(store.search("old wording").is_empty());
+
+        let index_path = temp_dir
+            .path()
+            .join(namespace_to_path(&namespace))
+            .join("MEMORY.md");
+        let persisted = fs::read_to_string(index_path).unwrap();
+        assert!(persisted.contains("id: old-memory"));
+        assert!(persisted.contains(&format!("superseded_by: \"{}\"", created[0].id)));
+
+        let mut loaded = MemoryStore {
+            root: temp_dir.path().to_path_buf(),
+            memories: Mutex::new(HashMap::new()),
+            auto_save: Mutex::new(false),
+        };
+        loaded.load_all().unwrap();
+        assert!(loaded.memories.lock().contains_key(&old.id));
+        assert_eq!(loaded.list(&namespace).len(), 1);
+        assert!(store.consolidate_session(&messages, &project).is_empty());
+    }
+
+    #[test]
+    fn consolidation_prunes_oldest_superseded_records_to_three_per_topic() {
+        let store = memory_store_for_test();
+        let project = project_id("project-prune");
+        let namespace = project_namespace(project.as_str());
+        let mut superseded_ids = Vec::new();
+        for created_at in 1..=4 {
+            let mut old = Memory::new(namespace.clone(), format!("old {created_at}"));
+            old.id = format!("old-{created_at}");
+            old.title = Some("Preference: concise code".to_string());
+            old.created_at = created_at;
+            old.importance = 0.0;
+            old.superseded_by = Some("next-record".to_string());
+            superseded_ids.push(old.id.clone());
+            store.add(old);
+        }
+        let mut active = Memory::new(namespace.clone(), "previous active wording");
+        active.id = "active-memory".to_string();
+        active.title = Some("Preference: concise code".to_string());
+        active.created_at = 5;
+        active.importance = 0.0;
+        store.add(active);
+
+        let created = store.consolidate_session(&[text_message("I prefer concise code.")], &project);
+        assert_eq!(created.len(), 1);
+        let memories = store.memories.lock();
+        assert!(!memories.contains_key(&superseded_ids[0]));
+        assert!(!memories.contains_key(&superseded_ids[1]));
+        let retained = memories
+            .values()
+            .filter(|memory| memory.namespace == namespace && memory.superseded_by.is_some())
+            .count();
+        assert_eq!(retained, 3);
+        assert!(memories.contains_key(&superseded_ids[2]));
+        assert!(memories.contains_key(&superseded_ids[3]));
     }
 
     #[test]

@@ -4324,9 +4324,6 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     if let Some(ref up) = user_prefs {
         app.set_preferences(up.clone());
     }
-    if let Some(ref mm) = memory_store {
-        app.set_memory_store(mm.clone());
-    }
     app.set_models(model_ids.clone());
     // Lets the `/research` command reach the network under the same
     // `[search].backend` authority as `websearch`.
@@ -5101,7 +5098,14 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
                 eprintln!("Invalid LSP process admission configuration: {error}");
                 std::process::exit(1);
             },
-        )),
+        ))
+        .with_memory_auto_consolidate(
+            config
+                .experimental
+                .as_ref()
+                .and_then(|experimental| experimental.memory_auto_consolidate)
+                .unwrap_or(false),
+        ),
         daemon_id.clone(),
         guard.generation.clone(),
     ));
@@ -5399,7 +5403,14 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
             AppError::Other(anyhow::anyhow!(
                 "invalid LSP process admission configuration: {error}"
             ))
-        })?),
+        })?)
+        .with_memory_auto_consolidate(
+            config
+                .experimental
+                .as_ref()
+                .and_then(|experimental| experimental.memory_auto_consolidate)
+                .unwrap_or(false),
+        ),
     ));
     // C005 (ADR-0031): the serving daemon owns its delegated idle wake.
     daemon.attach_idle_wake();

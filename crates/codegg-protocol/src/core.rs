@@ -3255,6 +3255,9 @@ pub enum CoreRequest {
     MemoryForget {
         id: String,
     },
+    MemoryConsolidate {
+        session_id: String,
+    },
     TaskList,
     TaskSchedule {
         session_id: String,

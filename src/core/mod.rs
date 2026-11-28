@@ -148,8 +148,14 @@ impl InprocCoreClient {
     /// Construct from a bundled [`runtime_deps::CoreRuntimeDeps`].
     pub fn with_deps(
         deps: runtime_deps::CoreRuntimeDeps,
-        _config: crate::config::schema::Config,
+        config: crate::config::schema::Config,
     ) -> Self {
+        let memory_auto_consolidate = config
+            .experimental
+            .as_ref()
+            .and_then(|experimental| experimental.memory_auto_consolidate)
+            .unwrap_or(false);
+        let deps = deps.with_memory_auto_consolidate(memory_auto_consolidate);
         let pool = deps.pool.clone();
         let daemon = Arc::new(daemon::CoreDaemon::with_deps(deps));
         // C005 (ADR-0031): the in-process daemon owns its fanout wake.

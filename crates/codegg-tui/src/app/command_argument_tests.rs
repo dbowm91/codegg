@@ -7,7 +7,6 @@
 
 use super::App;
 use crate::app::commands::TuiCommand;
-use std::sync::Arc;
 
 /// Dispatch a typed line the way the composer does.
 ///
@@ -107,20 +106,15 @@ fn memory_forget_receives_the_id_without_the_command_name() {
 }
 
 #[test]
-fn memory_list_receives_no_query_argument() {
+fn memory_list_without_daemon_does_not_read_a_tui_local_store() {
     let mut app = App::new_for_testing("/tmp".into());
-    app.set_memory_store(Arc::new(codegg::memory::MemoryStore::default()));
     dispatch_typed(&mut app, "/memory-list");
     let messages = toast_messages(&app);
     assert!(
-        !messages
+        messages
             .iter()
-            .any(|m| m.contains("Unknown memory command")),
-        "the list sub-command must be recognised: {messages:?}"
-    );
-    assert!(
-        messages.iter().any(|m| m.contains("No memories yet")),
-        "the list sub-command must summarise the store: {messages:?}"
+            .any(|message| message.contains("Core unavailable")),
+        "memory commands must require the daemon-owned store: {messages:?}"
     );
 }
 

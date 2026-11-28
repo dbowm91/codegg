@@ -327,6 +327,12 @@ pub fn build_inner_request(
             "namespace": Some("user/preferences".to_string()),
         }),
         ("memory_forget", "") => json!({ "type": "memory_forget", "id": argument }),
+        ("memory_consolidate", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            json!({ "type": "memory_consolidate", "session_id": session_id })
+        }
 
         // ── collaboration ──
         //
@@ -1731,6 +1737,7 @@ mod tests {
         ("memory_search", "", ""),
         ("memory_remember", "", ""),
         ("memory_forget", "", ""),
+        ("memory_consolidate", "", ""),
         ("collaborators", "", ""),
         ("collaborators", "presence", "probe-project"),
         ("team", "", ""),
