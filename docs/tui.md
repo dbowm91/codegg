@@ -63,6 +63,10 @@ Use the live help for the full keymap. Two-modifier shortcuts use `Ctrl+Alt`.
 
 The composer has Insert and Normal modes. The mode badge shows which mode is active. In Insert mode, text goes into the prompt. In Normal mode, keys control the composer and the focused panel. `Enter` submits; `Shift+Enter` inserts a newline. Press `Esc` to return from Insert mode to Normal mode. Pressing `Esc` does not quit the application.
 
+### Slash-command completion
+
+Type `/` to browse top-level commands; a bare slash never mixes in form children. Type a space after a parent command to browse its next level. Rows are alphabetical, and the current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` opens a parent level or runs a leaf command. If a leaf needs an argument, the composer reports its accepted-argument hint instead of dispatching it.
+
 ### Moving the caret in `[NOR]` mode
 
 In `[NOR]` mode the caret is a thing you can move, and Helix's horizontal motions are the way to move it:

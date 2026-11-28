@@ -17,7 +17,6 @@ pub struct PendingSessionSubmit {
 
 pub struct PromptState {
     pub prompt: crate::components::prompt::PromptWidget,
-    pub slash_completions: Vec<CompletionItem>,
     pub file_completions: Vec<CompletionItem>,
     pub agent_completions: Vec<CompletionItem>,
     pub completion_filter: String,

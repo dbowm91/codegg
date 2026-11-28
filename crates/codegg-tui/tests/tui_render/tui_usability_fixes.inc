@@ -161,13 +161,13 @@ fn completion_popup_is_wide_enough_for_descriptions() {
     app.ui_state.sidebar_visible = true;
     // A long description is exactly what used to be clipped away.
     let long = "Show the aggregated token and cost usage breakdown for this session";
-    app.prompt_state.slash_completions =
+    app.prompt_state.file_completions =
         vec![codegg_tui::components::completion_overlay::CompletionItem {
             label: "/usage".to_string(),
             description: Some(long.to_string()),
             kind: codegg_tui::components::completion_overlay::CompletionItemKind::File,
         }];
-    app.prompt_state.completion_type = codegg_tui::app::CompletionType::Slash;
+    app.prompt_state.completion_type = codegg_tui::app::CompletionType::File;
     app.prompt_state.show_completions = true;
     app.prompt_state.completion_sel = 0;
 
@@ -223,13 +223,13 @@ fn selected_completion_row_is_readable_on_the_selection_fill() {
     let mut app = test_app();
     app.ui_state.theme = Arc::new(hostile);
     app.ui_state.sidebar_visible = true;
-    app.prompt_state.slash_completions =
+    app.prompt_state.file_completions =
         vec![codegg_tui::components::completion_overlay::CompletionItem {
             label: "/logs".to_string(),
             description: Some("open the daemon log viewer".to_string()),
             kind: codegg_tui::components::completion_overlay::CompletionItemKind::File,
         }];
-    app.prompt_state.completion_type = codegg_tui::app::CompletionType::Slash;
+    app.prompt_state.completion_type = codegg_tui::app::CompletionType::File;
     app.prompt_state.show_completions = true;
     app.prompt_state.completion_sel = 0;
 

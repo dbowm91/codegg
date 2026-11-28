@@ -88,19 +88,6 @@ impl App {
     pub fn refresh_project_command_registry(&mut self) {
         let Ok(context) = self.project_execution_context() else {
             self.command_registry = crate::command::CommandRegistry::new();
-            self.prompt_state.slash_completions = self
-                .command_registry
-                .commands()
-                .iter()
-                .map(
-                    |command| crate::components::completion_overlay::CompletionItem {
-                        label: command.name.clone(),
-                        description: (!command.description.is_empty())
-                            .then(|| command.description.clone()),
-                        kind: crate::components::completion_overlay::CompletionItemKind::File,
-                    },
-                )
-                .collect();
             self.dialog_state
                 .command_palette
                 .set_registry(&self.command_registry);
@@ -108,19 +95,6 @@ impl App {
         };
         self.command_registry =
             crate::command::CommandRegistry::new_for_workspace_root(&context.workspace_root);
-        self.prompt_state.slash_completions = self
-            .command_registry
-            .commands()
-            .iter()
-            .map(
-                |command| crate::components::completion_overlay::CompletionItem {
-                    label: command.name.clone(),
-                    description: (!command.description.is_empty())
-                        .then(|| command.description.clone()),
-                    kind: crate::components::completion_overlay::CompletionItemKind::File,
-                },
-            )
-            .collect();
         self.dialog_state
             .command_palette
             .set_registry(&self.command_registry);

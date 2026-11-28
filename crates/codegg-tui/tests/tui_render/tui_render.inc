@@ -2467,20 +2467,13 @@ fn backspace_updates_prompt_and_filter_together_while_completions_open() {
 #[test]
 fn completion_popup_order_matches_tab_accept_order() {
     let mut app = test_app();
-    for label in ["/preview-apply", "/preview-show", "/preview-clear"] {
-        app.prompt_state.slash_completions.push(CompletionItem {
-            label: label.into(),
-            description: None,
-            kind: CompletionItemKind::File,
-        });
-    }
     app.prompt_state.completion_type = CompletionType::Slash;
-    app.prompt_state.completion_filter = "preview".into();
     app.prompt_state.show_completions = true;
-    app.prompt_state.prompt.set_text("/preview".into());
+    app.ui_state.command_mode = true;
+    app.prompt_state.prompt.set_text("/agents ".into());
     app.prompt_state
         .prompt
-        .set_cursor_at_column(0, "/preview".len());
+        .set_cursor_at_column(0, "/agents ".len());
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -2499,19 +2492,20 @@ fn completion_popup_order_matches_tab_accept_order() {
             .map(|x| buf[(x, area.y + 1)].symbol().to_string())
             .collect::<String>()
     };
-    let expected = ["/preview-apply", "/preview-show", "/preview-clear"]
+    let expected = ["--all", "diff", "reload", "show", "validate"]
         .into_iter()
         .find(|label| drawn_first.contains(label))
         .unwrap_or_else(|| panic!("no completion row drawn: {drawn_first:?}"));
 
-    // Enter is the accept key (`InputAction::Send`).
-    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    // Tab completes the selected row without dispatching it.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
 
-    assert!(
-        app.prompt_state.prompt.get_text().contains(expected),
-        "accepting the first drawn row ({expected}) must insert that command, got {:?}",
-        app.prompt_state.prompt.get_text()
+    assert_eq!(
+        app.prompt_state.prompt.get_text(),
+        format!("/agents {expected}"),
+        "Tab must insert the first row the popup drew"
     );
+    assert!(app.ui_state.command_mode, "Tab must not execute a command");
 }
 
 /// A filtered completion list must not size its click target from the
@@ -2520,16 +2514,10 @@ fn completion_popup_order_matches_tab_accept_order() {
 #[test]
 fn completion_hit_rect_covers_only_drawn_rows() {
     let mut app = test_app();
-    for i in 0..40 {
-        app.prompt_state.slash_completions.push(CompletionItem {
-            label: format!("/zz-command-{i}"),
-            description: None,
-            kind: CompletionItemKind::File,
-        });
-    }
     app.prompt_state.completion_type = CompletionType::Slash;
-    app.prompt_state.completion_filter = "zz-command-1".into();
     app.prompt_state.show_completions = true;
+    app.prompt_state.prompt.set_text("/".into());
+    app.prompt_state.prompt.set_cursor_at_column(0, 1);
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -2550,6 +2538,60 @@ fn completion_hit_rect_covers_only_drawn_rows() {
         app.completion_visible_rows <= 8,
         "popup is capped at 8 rows, got {}",
         app.completion_visible_rows
+    );
+}
+
+#[test]
+fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
+    for (query, breadcrumb) in [
+        ("/", "/"),
+        ("/agents ", "/agents"),
+        ("/collaborators ", "/collaborators"),
+    ] {
+        let mut app = test_app();
+        app.prompt_state.completion_type = CompletionType::Slash;
+        app.prompt_state.show_completions = true;
+        app.prompt_state.prompt.set_text(query.into());
+        app.prompt_state
+            .prompt
+            .set_cursor_at_column(0, query.len());
+        let buffer = assert_render_ok(&mut app, 120, 32);
+        let rendered = text_in_buffer(&buffer);
+        assert!(
+            rendered.contains(breadcrumb),
+            "the popup border should show {breadcrumb:?}: {rendered:?}"
+        );
+        match query {
+            "/" => assert!(
+                !rendered.contains("--all"),
+                "the root level must not leak a child form: {rendered:?}"
+            ),
+            "/agents " => {
+                for form in ["--all", "diff", "reload", "show", "validate"] {
+                    assert!(rendered.contains(form), "missing {form:?}: {rendered:?}");
+                }
+            }
+            "/collaborators " => assert!(
+                rendered.contains("presence"),
+                "the collaborator child should be visible: {rendered:?}"
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    let mut app = test_app();
+    let query = "/agents show ";
+    app.prompt_state.completion_type = CompletionType::Slash;
+    app.prompt_state.show_completions = true;
+    app.prompt_state.prompt.set_text(query.into());
+    app.prompt_state
+        .prompt
+        .set_cursor_at_column(0, query.len());
+    let buffer = assert_render_ok(&mut app, 120, 32);
+    let rendered = text_in_buffer(&buffer);
+    assert!(
+        rendered.contains("accepted args: <name>"),
+        "a required leaf argument should be shown instead of No results: {rendered:?}"
     );
 }
 

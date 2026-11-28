@@ -11,6 +11,8 @@
 
 #[cfg(test)]
 mod command_argument_tests;
+#[cfg(test)]
+mod slash_completion_tests;
 mod commands;
 #[cfg(test)]
 mod compact_command_tests;
@@ -752,6 +754,23 @@ pub struct App {
     pub change_review_state: crate::app::state::change_review::ChangeReviewState,
 }
 
+struct SlashCompletionLevel {
+    /// The fully resolved node whose children form this level, or the root
+    /// when no command segment has been completed.
+    current: Option<&'static codegg_core::command_tree::Node>,
+    candidates: Vec<&'static codegg_core::command_tree::Node>,
+    filter: String,
+    breadcrumb: String,
+    unresolved: bool,
+    replace_start: usize,
+}
+
+fn slash_segment_order(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_ascii_lowercase()
+        .cmp(&right.to_ascii_lowercase())
+        .then_with(|| left.cmp(right))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingTurnSubmission {
     pub session_id: String,
@@ -851,20 +870,6 @@ impl App {
         let command_registry = crate::command::CommandRegistry::new_for_workspace_root(
             std::path::Path::new(&project_dir),
         );
-        use crate::components::completion_overlay::{CompletionItem, CompletionItemKind};
-        let slash_completions: Vec<CompletionItem> = command_registry
-            .commands()
-            .iter()
-            .map(|c| CompletionItem {
-                label: c.name.clone(),
-                description: if c.description.is_empty() {
-                    None
-                } else {
-                    Some(c.description.clone())
-                },
-                kind: CompletionItemKind::File,
-            })
-            .collect();
         let vim_mode = cfg.and_then(|c| c.vim_mode).unwrap_or(false);
         let help_lines = build_help_lines(vim_mode, HelpMode::Insert, HelpRoute::Command);
         let keybinds = cfg.and_then(|c| c.keybinds.as_ref()).map(|raw| {
@@ -1079,7 +1084,6 @@ impl App {
             },
             prompt_state: PromptState {
                 prompt: PromptWidget::new(Arc::clone(&theme)),
-                slash_completions,
                 file_completions: Vec::new(),
                 agent_completions: Vec::new(),
                 completion_filter: String::new(),
@@ -1559,20 +1563,6 @@ impl App {
         let command_registry = crate::command::CommandRegistry::new_for_workspace_root(
             std::path::Path::new(&project_dir),
         );
-        use crate::components::completion_overlay::{CompletionItem, CompletionItemKind};
-        let slash_completions: Vec<CompletionItem> = command_registry
-            .commands()
-            .iter()
-            .map(|c| CompletionItem {
-                label: c.name.clone(),
-                description: if c.description.is_empty() {
-                    None
-                } else {
-                    Some(c.description.clone())
-                },
-                kind: CompletionItemKind::File,
-            })
-            .collect();
         let help_lines = build_help_lines(false, HelpMode::Insert, HelpRoute::Command);
         let bindings = super::input::build_bindings(None, false);
         let theme = Arc::new(Theme::dark());
@@ -1671,7 +1661,6 @@ impl App {
             },
             prompt_state: PromptState {
                 prompt: PromptWidget::new(Arc::clone(&theme)),
-                slash_completions,
                 file_completions: Vec::new(),
                 agent_completions: Vec::new(),
                 completion_filter: String::new(),
@@ -4137,6 +4126,15 @@ impl App {
             return;
         }
 
+        if self.prompt_state.show_completions
+            && self.prompt_state.completion_type == CompletionType::Slash
+            && key.code == crossterm::event::KeyCode::Tab
+            && key.modifiers == crossterm::event::KeyModifiers::NONE
+        {
+            self.complete_slash_segment();
+            return;
+        }
+
         if self.ui_state.command_mode {
             debug_log!("routing to handle_command_key");
             self.handle_command_key(key);
@@ -5442,16 +5440,11 @@ impl App {
         debug_log!("handle_completion_key: action={:?}", action);
         match action {
             Some(InputAction::NavigateUp) => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
+                self.move_completion(-1);
                 true
             }
             Some(InputAction::NavigateDown) => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
+                self.move_completion(1);
                 true
             }
             Some(InputAction::Send) => {
@@ -5529,18 +5522,15 @@ impl App {
             // which is how the second, differently-ordered popup appeared in
             // the first place. The highlighted row is now always the row
             // Enter executes.
-            Some(InputAction::NavigateUp) => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
-            }
-            Some(InputAction::NavigateDown) => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
-            }
+            Some(InputAction::NavigateUp) => self.move_completion(-1),
+            Some(InputAction::NavigateDown) => self.move_completion(1),
             Some(InputAction::Send) => {
+                if self.prompt_state.show_completions
+                    && self.prompt_state.completion_type == CompletionType::Slash
+                {
+                    self.handle_slash_enter();
+                    return;
+                }
                 // Resolve from the popup when it has a row, so the executed
                 // command is always the highlighted one. The popup's filter is
                 // the whole query including its argument text, so
@@ -6431,11 +6421,7 @@ impl App {
                     self.process_msg(msg);
                 }
             }
-            ClickTarget::Completion => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
-            }
+            ClickTarget::Completion => self.move_completion(-1),
             ClickTarget::Scrollbar { .. } => {
                 self.messages_state.messages.scroll_page_up();
             }
@@ -6464,12 +6450,7 @@ impl App {
                     self.process_msg(msg);
                 }
             }
-            ClickTarget::Completion => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
-            }
+            ClickTarget::Completion => self.move_completion(1),
             ClickTarget::Scrollbar { .. } => {
                 self.messages_state.messages.scroll_page_down();
             }
@@ -9295,48 +9276,338 @@ impl App {
             .collect();
     }
 
-    /// The completion rows currently visible, in popup order.
+    /// Resolve the current slash query to its deepest valid command-tree level.
     ///
-    /// This is the single ordering used by the popup renderer, keyboard
-    /// navigation bounds, mouse hit-testing, and [`Self::accept_completion`].
-    /// Deriving each of those independently is what let the popup show
-    /// fuzzy-ranked matches while Tab accepted a different entry: the renderer
-    /// sorted by fuzzy score, the accept path filtered by prefix in catalog
-    /// order, and the click hit-test sized itself from the unfiltered list.
-    fn completion_rows(&self) -> Vec<&crate::components::completion_overlay::CompletionItem> {
-        use crate::components::completion_overlay::CompletionItem;
-        match self.prompt_state.completion_type {
-            CompletionType::Slash => {
-                let filter = self.prompt_state.completion_filter.trim_start_matches('/');
-                let mut scored: Vec<(&CompletionItem, usize)> = self
-                    .prompt_state
-                    .slash_completions
-                    .iter()
-                    .filter_map(|item| {
-                        let item_name = item.label.trim_start_matches('/');
-                        let score = if filter.is_empty() {
-                            usize::MAX
-                        } else {
-                            codegg::util::fuzzy::fuzzy_score(filter, item_name)
-                        };
-                        if filter.is_empty() || score > 0 {
-                            Some((item, score))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if !filter.is_empty() {
-                    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
-                }
-                scored.into_iter().map(|(item, _)| item).collect()
+    /// The final typed token filters the current level; completed tokens are
+    /// resolved through the shared tree. If a completed token is unknown, keep
+    /// the last valid level visible rather than replacing the popup with an
+    /// empty list.
+    fn slash_level(&self) -> SlashCompletionLevel {
+        use codegg_core::command_tree::{top_level, Node};
+
+        let text = self.prompt_state.prompt.text();
+        let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
+        let before_cursor = &text[..cursor];
+        let Some(slash_pos) = before_cursor.rfind('/').filter(|pos| {
+            *pos == 0 || before_cursor[..*pos].chars().next_back().is_some_and(char::is_whitespace)
+        }) else {
+            return SlashCompletionLevel {
+                current: None,
+                candidates: top_level().iter().collect(),
+                filter: String::new(),
+                breadcrumb: "/".to_string(),
+                unresolved: false,
+                replace_start: cursor,
+            };
+        };
+
+        let body = before_cursor[slash_pos + 1..].to_string();
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let trailing_space = body.chars().next_back().is_some_and(char::is_whitespace);
+        let segment_start = body
+            .char_indices()
+            .rev()
+            .find_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
+            .unwrap_or(0);
+        let replace_start = slash_pos + 1 + segment_start;
+        let roots = top_level();
+        let root_candidates: Vec<&'static Node> = roots.iter().collect();
+
+        if tokens.is_empty() {
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: String::new(),
+                breadcrumb: "/".to_string(),
+                unresolved: false,
+                replace_start,
+            };
+        }
+
+        let root_token = tokens[0].trim_start_matches('/');
+        let root = roots.iter().find(|node| {
+            node.segment
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(root_token)
+        });
+
+        // Until a root name is followed by whitespace it is still the
+        // top-level segment, including when the text exactly names a parent.
+        if tokens.len() == 1 && !trailing_space {
+            let has_match = roots.iter().any(|node| {
+                let name = node.segment.trim_start_matches('/');
+                let name = name.to_ascii_lowercase();
+                let filter = root_token.to_ascii_lowercase();
+                name.starts_with(&filter) || name.contains(&filter)
+            });
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: root_token.to_string(),
+                breadcrumb: "/".to_string(),
+                unresolved: !has_match,
+                replace_start: slash_pos + 1,
+            };
+        }
+
+        let Some(root) = root else {
+            let has_match = roots.iter().any(|node| {
+                let name = node.segment.trim_start_matches('/').to_ascii_lowercase();
+                let filter = root_token.to_ascii_lowercase();
+                name.starts_with(&filter) || name.contains(&filter)
+            });
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: root_token.to_string(),
+                breadcrumb: "/".to_string(),
+                unresolved: !has_match || trailing_space || tokens.len() > 1,
+                replace_start,
+            };
+        };
+
+        let mut current = root;
+        let remaining = &tokens[1..];
+        let completed_count = if trailing_space {
+            remaining.len()
+        } else {
+            remaining.len().saturating_sub(1)
+        };
+        let mut unresolved = false;
+        let mut filter = if trailing_space {
+            String::new()
+        } else {
+            remaining.last().copied().unwrap_or_default().to_string()
+        };
+
+        for segment in remaining.iter().take(completed_count) {
+            if let Some(child) = current
+                .children
+                .iter()
+                .find(|child| child.segment.eq_ignore_ascii_case(segment))
+            {
+                current = child;
+            } else {
+                // Keep the last node reached, and show its unfiltered children.
+                unresolved = true;
+                filter.clear();
+                break;
             }
-            CompletionType::File => self.prompt_state.file_completions.iter().collect(),
-            CompletionType::Agent => self.prompt_state.agent_completions.iter().collect(),
+        }
+
+        if !filter.is_empty() && !current.children.is_empty() {
+            let needle = filter.to_ascii_lowercase();
+            unresolved = !current.children.iter().any(|node| {
+                let name = node.segment.to_ascii_lowercase();
+                name.starts_with(&needle) || name.contains(&needle)
+            });
+        }
+
+        let root_node = roots
+            .iter()
+            .find(|node| node.command_id == current.command_id);
+        let mut breadcrumb = root_node
+            .map(|node| node.segment.to_string())
+            .unwrap_or_else(|| current.segment.to_string());
+        if let Some(root_node) = root_node {
+            for segment in current.form.split_whitespace() {
+                if !segment.is_empty() && !root_node.form.split_whitespace().any(|s| s == segment) {
+                    breadcrumb.push_str(" › ");
+                    breadcrumb.push_str(segment);
+                }
+            }
+        }
+
+        SlashCompletionLevel {
+            current: Some(current),
+            candidates: current.children.iter().collect(),
+            filter,
+            breadcrumb,
+            unresolved,
+            replace_start,
         }
     }
 
+    fn slash_candidate_nodes(&self) -> Vec<&'static codegg_core::command_tree::Node> {
+        let level = self.slash_level();
+        let needle = level.filter.to_ascii_lowercase();
+        let mut prefix = Vec::new();
+        let mut substring = Vec::new();
+        for &node in &level.candidates {
+            let name = node.segment.trim_start_matches('/').to_ascii_lowercase();
+            if needle.is_empty() || name.starts_with(&needle) {
+                prefix.push(node);
+            } else if name.contains(&needle) {
+                substring.push(node);
+            }
+        }
+        let order = |left: &&'static codegg_core::command_tree::Node,
+                     right: &&'static codegg_core::command_tree::Node| {
+            slash_segment_order(
+                left.segment.trim_start_matches('/'),
+                right.segment.trim_start_matches('/'),
+            )
+        };
+        prefix.sort_by(order);
+        substring.sort_by(order);
+        if needle.is_empty() || !prefix.is_empty() || !substring.is_empty() {
+            prefix.extend(substring);
+            prefix
+        } else {
+            // A miss in the active segment keeps the last valid menu visible.
+            let mut candidates = level.candidates;
+            candidates.sort_by(order);
+            candidates
+        }
+    }
+
+    /// The single row list used by rendering, navigation, and hit testing.
+    fn completion_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
+        use crate::components::completion_overlay::CompletionItem;
+        match self.prompt_state.completion_type {
+            CompletionType::Slash => self
+                .slash_candidate_nodes()
+                .into_iter()
+                .map(|node| CompletionItem {
+                    label: node.segment.to_string(),
+                    description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
+                    kind: Default::default(),
+                })
+                .collect(),
+            CompletionType::File => self.prompt_state.file_completions.clone(),
+            CompletionType::Agent => self.prompt_state.agent_completions.clone(),
+        }
+    }
+
+    fn move_completion(&mut self, delta: isize) {
+        let row_count = self.completion_rows().len();
+        if row_count == 0 {
+            self.prompt_state.completion_sel = 0;
+            return;
+        }
+        let current = self.prompt_state.completion_sel % row_count;
+        self.prompt_state.completion_sel = (current as isize + delta).rem_euclid(row_count as isize) as usize;
+    }
+
+    fn complete_slash_segment(&mut self) {
+        let level = self.slash_level();
+        if level.unresolved {
+            return;
+        }
+        let Some(node) = self.slash_candidate_nodes().get(self.prompt_state.completion_sel).copied() else {
+            return;
+        };
+        self.complete_slash_candidate(node);
+    }
+
+    fn complete_slash_candidate(&mut self, node: &'static codegg_core::command_tree::Node) {
+        let level = self.slash_level();
+        let text = self.prompt_state.prompt.get_text();
+        let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
+        let suffix = &text[cursor..];
+        let segment = if level.current.is_none() {
+            node.segment.trim_start_matches('/')
+        } else {
+            node.segment
+        };
+        let add_space = !node.children.is_empty()
+            && !suffix.chars().next().is_some_and(char::is_whitespace);
+        let insertion_end = level.replace_start + segment.len() + usize::from(add_space);
+        let new_text = format!(
+            "{}{}{}{}",
+            &text[..level.replace_start],
+            segment,
+            if add_space { " " } else { "" },
+            suffix
+        );
+        self.prompt_state.prompt.set_text(new_text);
+        self.prompt_state.prompt.set_cursor(insertion_end);
+        self.update_completions();
+    }
+
+    fn handle_slash_enter(&mut self) {
+        let level = self.slash_level();
+        if level.unresolved {
+            return;
+        }
+        let candidates = self.slash_candidate_nodes();
+        if !level.filter.is_empty() && candidates.len() > 1 {
+            return;
+        }
+
+        let Some(node) = candidates.get(self.prompt_state.completion_sel).copied() else {
+            let query = self.prompt_state.prompt.get_text();
+            self.finish_slash_resolution(&query);
+            return;
+        };
+
+        // A parent is a navigation step, not an executable choice.
+        if !node.children.is_empty() {
+            self.complete_slash_candidate(node);
+            return;
+        }
+
+        // Complete a unique partial match (or the highlighted row at an
+        // unfiltered level) before resolving and dispatching its leaf form.
+        self.complete_slash_candidate(node);
+        if !self.ui_state.command_mode {
+            self.prompt_state.show_completions = false;
+            return;
+        }
+        let query = self.prompt_state.prompt.get_text();
+        self.finish_slash_resolution(&query);
+    }
+
+    fn finish_slash_resolution(&mut self, query: &str) {
+        use codegg_core::command_tree::Resolution;
+
+        let Resolution::Exact {
+            command_id,
+            argument,
+            argument_hint,
+            argument_required,
+            ..
+        } = codegg_core::command_tree::resolve(query)
+        else {
+            return;
+        };
+
+        if argument_required && argument.trim().is_empty() {
+            self.add_assistant_text(format!("accepted args: {argument_hint}"));
+            return;
+        }
+        if !self.ui_state.command_mode {
+            self.prompt_state.show_completions = false;
+            return;
+        }
+
+        let Some(command_name) = codegg_core::command_tree::top_level()
+            .iter()
+            .find(|node| node.command_id == command_id)
+            .map(|node| node.segment.to_string())
+        else {
+            return;
+        };
+        let Some(command) = self
+            .command_registry
+            .find_by_name_or_alias(&command_name)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.execute_command(&command, Some(query));
+        self.ui_state.command_mode = false;
+        self.dialog_state.command_palette.set_query("");
+        self.prompt_state.prompt.clear();
+        self.prompt_state.show_completions = false;
+    }
+
     fn accept_completion(&mut self) {
+        if self.prompt_state.completion_type == CompletionType::Slash {
+            self.handle_slash_enter();
+            return;
+        }
         let selected = self
             .completion_rows()
             .get(self.prompt_state.completion_sel)
