@@ -1116,10 +1116,11 @@ impl LspService {
     }
 
     /// Build a new service wrapped in an `Arc<Self>` with the
-    /// back-reference set. This is the preferred constructor for
-    /// production paths that need auto-activation of the exit
-    /// receiver from `&self` callers (e.g.
-    /// `get_or_create_client`).
+    /// back-reference set. This is for a service owner that is intentionally
+    /// creating a distinct client map and process authority (for example, the
+    /// standalone `Lsp` wrapper). A turn registry must receive its runtime's
+    /// existing service and refuse when it is absent; it must not use this
+    /// constructor as a fallback.
     pub fn new_arc(config: LspConfig) -> Arc<Self> {
         Self::new_arc_with_launcher(config, Arc::new(DirectLspProcessLauncher))
     }
@@ -1138,8 +1139,11 @@ impl LspService {
     }
 
     /// Build a service with one immutable process owner for all server
-    /// generations. This is the injection point for daemon-owned constrained
-    /// launchers; callers must create a distinct service per execution scope.
+    /// generations. Runtime owners use this family to create an explicitly
+    /// scoped service (including a daemon-owned constrained launcher); callers
+    /// must create a distinct service per execution scope. A turn registry
+    /// receives that service rather than constructing one when its dependency
+    /// is missing.
     pub fn new_arc_with_launcher(
         config: LspConfig,
         process_launcher: Arc<dyn LspProcessLauncher>,

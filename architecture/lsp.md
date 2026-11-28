@@ -58,6 +58,32 @@ servers are never evicted. Service instances remain separated by canonical
 worktree root and execution profile; configuration fingerprints are not
 merged across service instances.
 
+### Runtime and service identity (M003)
+
+A service identity is shared within a turn, not process-global across unrelated
+runtimes or execution scopes. The daemon creates the configured FullHost
+service in `src/lsp/mod.rs::configured_service`; constrained Linux turns get a
+separate M004 service whose launcher is bound to that turn's resolved profile
+and canonical workspace. If the required service is absent or its M004 scope
+does not match, both model-facing `lsp` and hidden `lsp_read` are refused.
+The standalone TUI remains a distinct owner: its local `Lsp::new` service is
+shared with its in-process core, not substituted into a daemon turn.
+
+| Runtime / use | Service owner | Turn registry behavior |
+|---|---|---|
+| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service` | Both adapters receive the same `Arc<LspService>` |
+| Linux constrained daemon turn | Daemon-owned `M004LspServiceScope`, one profile/workspace scope per turn | Both adapters receive the matching scoped service; otherwise both are refused before a target starts |
+| Other constrained platform or missing FullHost dependency | No usable attached service | Both adapters are refused; the registry does not create a fallback service |
+| Standalone TUI / in-process core | Local `Lsp::new` owner | The local service is shared with that core; this is not a registry fallback |
+| Effect-catalog fingerprint helper | Isolated service attached to a synthetic contract registry | Not a turn service and never attached to an agent registry |
+
+The audited direct constructor calls are pinned by
+`scripts/check_lsp_service_identity.py` (including its injected-fallback
+self-test): 2 daemon-owned production sites (`configured_service` and M004),
+2 reviewed local-by-design sites (standalone `Lsp::new` and the non-turn
+effect-catalog probe), and 140 test sites. The guard reports any additional
+production call site as unapproved; test-only construction remains allowed.
+
 `lsp_process_admission.max_live_servers` optionally sets a daemon-wide count
 budget shared by FullHost and constrained LSP service scopes. It defaults to
 `null` (unbounded, preserving existing behavior); zero is invalid. Each child
