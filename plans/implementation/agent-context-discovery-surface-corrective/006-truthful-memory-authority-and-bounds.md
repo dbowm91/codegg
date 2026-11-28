@@ -1,6 +1,6 @@
 # Agent Context Discovery Corrective M006 — Truthful Memory Authority and Bounds
 
-Status: draft — not ready for handoff
+Status: ready
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/agent-context-discovery-surface-corrective-addendum.md#m006`

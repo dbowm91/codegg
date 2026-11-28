@@ -1,6 +1,6 @@
 # Agent Context Discovery Corrective M004 — A Record Format That Round-Trips
 
-Status: draft — not ready for handoff
+Status: active
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/agent-context-discovery-surface-corrective-addendum.md#m004`

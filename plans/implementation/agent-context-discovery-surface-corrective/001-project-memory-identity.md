@@ -1,6 +1,6 @@
 # Agent Context Discovery Corrective M001 — One Project-Memory Identity for Reads
 
-Status: draft — not ready for handoff
+Status: closed
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/agent-context-discovery-surface-corrective-addendum.md#m001`

@@ -352,9 +352,9 @@ This corrective is complete when:
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 one project-memory identity | not started | `plans/implementation/agent-context-discovery-surface-corrective/001-project-memory-identity.md` | — | none |
-| M002 core-owned consolidation | not started | `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md` | — | M001 |
-| M003 deterministic prompt | not started | `plans/implementation/agent-context-discovery-surface-corrective/003-deterministic-memory-prompt.md` | — | M001 |
-| M004 round-trip record format | not started | `plans/implementation/agent-context-discovery-surface-corrective/004-round-trip-record-format.md` | — | none |
-| M005 one writer per root | not started | `plans/implementation/agent-context-discovery-surface-corrective/005-one-writer-per-memory-root.md` | — | none |
-| M006 authority and bounds | not started | `plans/implementation/agent-context-discovery-surface-corrective/006-truthful-memory-authority-and-bounds.md` | — | M001 |
+| M001 one project-memory identity | closed | `plans/implementation/agent-context-discovery-surface-corrective/001-project-memory-identity.md` | — | none |
+| M002 core-owned consolidation | closed | `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md` | — | M001 |
+| M003 deterministic prompt | closed | `plans/implementation/agent-context-discovery-surface-corrective/003-deterministic-memory-prompt.md` | — | M001 |
+| M004 round-trip record format | active | `plans/implementation/agent-context-discovery-surface-corrective/004-round-trip-record-format.md` | — | none |
+| M005 one writer per root | ready | `plans/implementation/agent-context-discovery-surface-corrective/005-one-writer-per-memory-root.md` | — | none |
+| M006 authority and bounds | ready | `plans/implementation/agent-context-discovery-surface-corrective/006-truthful-memory-authority-and-bounds.md` | — | M001 |
