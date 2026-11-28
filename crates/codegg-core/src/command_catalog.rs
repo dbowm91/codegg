@@ -125,8 +125,7 @@ impl std::fmt::Display for CommandDomain {
 /// different effect, so the kind lives on the form and not on the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CommandForm {
-    /// The form's selector. The empty string is the command's default
-    /// form — the one a bare `/name` selects.
+    /// The form's selector path, separated by spaces. The empty path is the command itself.
     pub form: &'static str,
     /// Whether this form's effect lives in the daemon or in the frontend.
     pub kind: CommandKind,
@@ -134,6 +133,22 @@ pub struct CommandForm {
     pub argument_hint: &'static str,
     /// Whether the form requires an argument.
     pub argument_required: bool,
+    /// A one-line description of this form for command-tree discovery.
+    pub summary: &'static str,
+    /// The capability required by this specific form, when it is a daemon effect.
+    pub capability: Option<CommandCapability>,
+}
+
+impl CommandForm {
+    /// Defaults for additive form metadata on existing catalog entries.
+    pub const DEFAULT: Self = Self {
+        form: "",
+        kind: CommandKind::FrontendEffect,
+        argument_hint: "",
+        argument_required: false,
+        summary: "",
+        capability: None,
+    };
 }
 
 /// One command's catalog entry.
@@ -207,6 +222,17 @@ pub enum CatalogBoundError {
     TooManyForms { count: usize },
     /// The catalog serializes to more than [`bounds::MAX_CATALOG_BYTES`].
     TooLarge { bytes: usize },
+    /// A command declares the same space-delimited form path more than once.
+    DuplicateFormPath {
+        command_id: &'static str,
+        form_path: &'static str,
+    },
+    /// An argument-taking form is also a prefix of another form.
+    FormPathPrefixCollision {
+        command_id: &'static str,
+        shorter_form: &'static str,
+        longer_form: &'static str,
+    },
 }
 
 impl std::fmt::Display for CatalogBoundError {
@@ -224,6 +250,14 @@ impl std::fmt::Display for CatalogBoundError {
                     "command catalog serializes to {bytes} bytes, over the bound"
                 )
             }
+            Self::DuplicateFormPath { command_id, form_path } => write!(
+                f,
+                "command '{command_id}' declares form path '{form_path}' more than once"
+            ),
+            Self::FormPathPrefixCollision { command_id, shorter_form, longer_form } => write!(
+                f,
+                "command '{command_id}' declares argument-taking form '{shorter_form}' as a prefix of '{longer_form}'"
+            ),
         }
     }
 }
@@ -236,7 +270,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // forms as frontend effects, so a version 2 client is refused.
     // C002 (ADR-0060): version 4 reclassifies `compact` as a daemon effect,
     // so a version 3 client is refused.
-    version: 4,
+    // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
+    version: 5,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -253,6 +288,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -271,6 +307,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -289,6 +326,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -307,6 +345,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -325,6 +364,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -343,6 +383,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -361,6 +402,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[mode]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -379,6 +421,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[profile]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -397,6 +440,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[offline|unrestricted confirm]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -415,6 +459,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -433,6 +478,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -451,6 +497,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -469,6 +516,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -487,6 +535,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -505,6 +554,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -523,6 +573,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -541,6 +592,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -559,6 +611,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -579,6 +632,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -597,6 +651,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -615,6 +670,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -633,6 +689,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -651,6 +708,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -669,6 +727,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -687,6 +746,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -705,6 +765,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -723,6 +784,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -741,6 +803,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -759,6 +822,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -777,6 +841,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -795,6 +860,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "skills|agents",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -813,6 +879,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "[name]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -831,6 +898,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -849,36 +917,42 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "--all",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "show",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "diff",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "validate",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "reload",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -897,6 +971,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -915,6 +990,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -933,6 +1009,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -951,6 +1028,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -969,6 +1047,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -987,6 +1066,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1005,6 +1085,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1023,6 +1104,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1041,6 +1123,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1059,6 +1142,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<name or task id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1077,6 +1161,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1095,6 +1180,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1113,6 +1199,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1131,6 +1218,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1149,6 +1237,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1167,6 +1256,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1185,6 +1275,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1203,6 +1294,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1221,6 +1313,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1239,6 +1332,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "query",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1257,6 +1351,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "namespace",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1275,6 +1370,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "text",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1293,6 +1389,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "id",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1311,6 +1408,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1329,6 +1427,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "ready",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1347,6 +1446,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "id",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1365,6 +1465,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "habit id",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1383,6 +1484,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1401,6 +1503,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "id | publish id [project|global] | reject id",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1419,6 +1522,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "set, show, pause, resume, clear, done, checkpoint, from-file, budget [show|raise <axis> <n>]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1437,6 +1541,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1455,6 +1560,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1473,6 +1579,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1491,6 +1598,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1509,6 +1617,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1527,6 +1636,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1545,6 +1655,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<question> [--mode <mode>] [--depth <depth>]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1563,6 +1674,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1581,6 +1693,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<run_id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1599,6 +1712,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "report|handoff|claims <run_id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1617,6 +1731,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1635,6 +1750,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1656,6 +1772,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1674,6 +1791,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1692,6 +1810,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1710,6 +1829,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1728,6 +1848,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1746,6 +1867,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id> or --all",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1764,6 +1886,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1782,6 +1905,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1800,6 +1924,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<preview-id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1818,6 +1943,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1836,6 +1962,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "server-key",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1854,6 +1981,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "server-key",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1872,6 +2000,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1890,6 +2019,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "server-key",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1908,6 +2038,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "server-key",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1926,6 +2057,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1944,6 +2076,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1962,6 +2095,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1980,6 +2114,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -1998,6 +2133,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path[:line]>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2016,6 +2152,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path> [hunk-id|range]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2034,6 +2171,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2052,6 +2190,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2070,6 +2209,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[path|diff]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2088,6 +2228,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path:line:col>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2106,6 +2247,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<test-file> [failure-text]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2124,6 +2266,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path[:symbol]>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2142,6 +2285,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<primary> [related...]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2160,6 +2304,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path:line:col> [incoming|outgoing|both]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2178,6 +2323,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2196,6 +2342,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2214,6 +2361,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2232,6 +2380,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2250,6 +2399,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2268,6 +2418,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2286,6 +2437,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last> [--tail N|--stdout|--stderr|--summary]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2304,6 +2456,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2322,6 +2475,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2340,6 +2494,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last> <question>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2358,6 +2513,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last> stdout|stderr [start..end]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2376,6 +2532,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2394,6 +2551,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2412,6 +2570,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<command> [args...]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2430,6 +2589,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2448,6 +2608,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<handle>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2466,6 +2627,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "<handle>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2484,6 +2646,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2502,6 +2665,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<handle> <text>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2520,6 +2684,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<handle> <cols> <rows>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2538,6 +2703,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2556,6 +2722,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2574,6 +2741,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2592,6 +2760,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[handle]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2610,6 +2779,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2628,6 +2798,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2646,6 +2817,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2664,6 +2836,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2682,6 +2855,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "[plugin-id-or-name]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2700,6 +2874,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2718,6 +2893,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2736,6 +2912,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
                 // M007-017: the presence panel's own effect.
                 CommandForm {
@@ -2743,6 +2920,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<project-id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2761,6 +2939,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2779,6 +2958,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2797,6 +2977,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<session-id>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2815,6 +2996,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2833,6 +3015,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2851,6 +3034,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2869,6 +3053,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<text>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2887,6 +3072,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<message-id> <text>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2905,6 +3091,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2923,6 +3110,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2941,6 +3129,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2959,6 +3148,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<message-id> <new-text>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2977,6 +3167,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<message-id> [reason]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2995,6 +3186,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "on|off",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3013,6 +3205,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<message-id> <agent> <prompt>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3031,6 +3224,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<message-id> <agent> <prompt>",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3049,6 +3243,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[message-id]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3067,6 +3262,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[checkpoint-id]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3085,6 +3281,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[checkpoint-id]",
                     argument_required: true,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3103,6 +3300,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3121,6 +3319,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3139,6 +3338,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -3199,6 +3399,30 @@ pub fn frontend_effect_form_count() -> usize {
         .count()
 }
 
+fn form_path_tokens(path: &str) -> Vec<&str> {
+    path.split_whitespace().collect()
+}
+
+fn same_form_path(left: &str, right: &str) -> bool {
+    let left = form_path_tokens(left);
+    let right = form_path_tokens(right);
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+}
+
+fn is_form_path_prefix(shorter: &str, longer: &str) -> bool {
+    let shorter = form_path_tokens(shorter);
+    let longer = form_path_tokens(longer);
+    shorter.len() < longer.len()
+        && shorter
+            .iter()
+            .zip(longer)
+            .all(|(shorter, longer)| shorter.eq_ignore_ascii_case(longer))
+}
+
 /// Check the catalog against its own bounds.
 ///
 /// The bounds are enforced server-side: an over-bound catalog is refused
@@ -3237,6 +3461,33 @@ pub fn check_catalog_bounds(catalog: &CommandCatalog) -> Result<(), CatalogBound
             return Err(CatalogBoundError::TooManyCommands {
                 count: command.aliases.len(),
             });
+        }
+        for (index, form) in command.forms.iter().enumerate() {
+            if command.forms[..index]
+                .iter()
+                .any(|previous| same_form_path(previous.form, form.form))
+            {
+                return Err(CatalogBoundError::DuplicateFormPath {
+                    command_id: command.command_id,
+                    form_path: form.form,
+                });
+            }
+        }
+        for shorter in command.forms {
+            if shorter.form.trim().is_empty() {
+                // The empty path is the command itself and may have children.
+                continue;
+            }
+            for longer in command.forms {
+                // An argument-free form can be deliberately declared as an intermediate node.
+                if is_form_path_prefix(shorter.form, longer.form) && shorter.argument_required {
+                    return Err(CatalogBoundError::FormPathPrefixCollision {
+                        command_id: command.command_id,
+                        shorter_form: shorter.form,
+                        longer_form: longer.form,
+                    });
+                }
+            }
         }
     }
     Ok(())
@@ -3310,9 +3561,96 @@ mod tests {
         }
     }
 
-    /// The catalog version moved with each reclassification (M007-G, C002).
+    fn bounds_test_catalog(forms: &'static [CommandForm]) -> &'static CommandCatalog {
+        let commands: &'static [CommandDescriptor] = Box::leak(Box::new([CommandDescriptor {
+            forms,
+            ..THE_CATALOG.commands[0]
+        }]));
+        Box::leak(Box::new(CommandCatalog {
+            version: 5,
+            commands,
+        }))
+    }
+
     #[test]
-    fn the_catalog_version_moved_with_the_plugin_reclassification() {
-        assert_eq!(catalog_version(), 4);
+    fn catalog_bounds_reject_duplicate_form_paths() {
+        const FORMS: &[CommandForm] = &[
+            CommandForm {
+                form: "show",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "",
+                argument_required: false,
+                ..CommandForm::DEFAULT
+            },
+            CommandForm {
+                form: "show",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "",
+                argument_required: false,
+                ..CommandForm::DEFAULT
+            },
+        ];
+        assert!(matches!(
+            check_catalog_bounds(bounds_test_catalog(FORMS)),
+            Err(CatalogBoundError::DuplicateFormPath {
+                command_id: "project_init",
+                form_path: "show"
+            })
+        ));
+    }
+
+    #[test]
+    fn catalog_bounds_reject_argument_taking_prefix_form() {
+        const FORMS: &[CommandForm] = &[
+            CommandForm {
+                form: "preview",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "<id>",
+                argument_required: true,
+                ..CommandForm::DEFAULT
+            },
+            CommandForm {
+                form: "preview apply",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "",
+                argument_required: false,
+                ..CommandForm::DEFAULT
+            },
+        ];
+        assert!(matches!(
+            check_catalog_bounds(bounds_test_catalog(FORMS)),
+            Err(CatalogBoundError::FormPathPrefixCollision {
+                command_id: "project_init",
+                shorter_form: "preview",
+                longer_form: "preview apply"
+            })
+        ));
+    }
+
+    #[test]
+    fn catalog_bounds_allow_argument_free_intermediate_form() {
+        const FORMS: &[CommandForm] = &[
+            CommandForm {
+                form: "preview",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "",
+                argument_required: false,
+                ..CommandForm::DEFAULT
+            },
+            CommandForm {
+                form: "preview apply",
+                kind: CommandKind::DaemonEffect,
+                argument_hint: "",
+                argument_required: false,
+                ..CommandForm::DEFAULT
+            },
+        ];
+        assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
+    }
+
+    /// The catalog version moved by one from version 4 for M001's schema change.
+    #[test]
+    fn the_catalog_version_moved_for_form_paths_and_metadata() {
+        assert_eq!(catalog_version(), 5);
     }
 }

@@ -1,0 +1,575 @@
+//! Immutable command-tree projection and typed-input resolver.
+//!
+//! The tree is derived once from the daemon-owned command catalog and holds
+//! no command definitions of its own.
+
+use std::cmp::Ordering;
+use std::sync::OnceLock;
+
+use crate::command_catalog::{
+    the_catalog, CommandCapability, CommandCatalog, CommandDescriptor, CommandForm, CommandKind,
+};
+
+/// One node in the catalog's command/form path projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    /// The command name at the top level, or one path segment below it.
+    pub segment: &'static str,
+    /// The catalog's stable identity for the command containing this node.
+    pub command_id: &'static str,
+    /// The full form path represented by this node; empty at the command itself.
+    pub form: &'static str,
+    /// One-line discovery summary for this form.
+    pub summary: &'static str,
+    /// The kind declared by this form, or the command kind for synthetic parents.
+    pub kind: CommandKind,
+    /// The capability declared by this form; never inherited from a parent.
+    pub capability: Option<CommandCapability>,
+    /// Argument information for an exact form.
+    pub argument_hint: &'static str,
+    /// Whether an exact form requires an argument.
+    pub argument_required: bool,
+    /// The next path level.
+    pub children: Vec<Node>,
+    declared_form: bool,
+}
+
+/// The result of resolving a typed slash-command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolution {
+    /// A declared form was selected; argument begins at the first token not
+    /// consumed by a declared form path.
+    Exact {
+        command_id: &'static str,
+        form: &'static str,
+        argument: String,
+        summary: &'static str,
+        kind: CommandKind,
+        capability: Option<CommandCapability>,
+        argument_hint: &'static str,
+        argument_required: bool,
+    },
+    /// The input ends at or partially types a path level. Level is zero for
+    /// top-level commands, one for their first form segment, and so on.
+    Prefix { candidates: Vec<Node>, level: usize },
+    /// No catalog command or form path matches the input.
+    Unknown,
+}
+
+static COMMAND_TREE: OnceLock<Vec<Node>> = OnceLock::new();
+
+fn tree() -> &'static [Node] {
+    COMMAND_TREE
+        .get_or_init(|| build_tree(the_catalog()))
+        .as_slice()
+}
+
+/// The visible top-level commands, in deterministic alphabetical order.
+pub fn top_level() -> &'static [Node] {
+    tree()
+}
+
+/// Return the next level below path for a command, or an empty slice when the
+/// command or path is not in the catalog. An empty path returns the command's
+/// first form level.
+pub fn children_of(command_id: &str, path: &str) -> &'static [Node] {
+    static EMPTY: [Node; 0] = [];
+    let Some(mut node) = tree().iter().find(|node| node.command_id == command_id) else {
+        return &EMPTY;
+    };
+    for segment in path.split_whitespace() {
+        let Some(child) = node
+            .children
+            .iter()
+            .find(|child| child.segment.eq_ignore_ascii_case(segment))
+        else {
+            return &EMPTY;
+        };
+        node = child;
+    }
+    &node.children
+}
+
+/// Resolve a slash-command line using canonical names, aliases, and declared
+/// form paths. Unknown command or form paths return Resolution::Unknown.
+pub fn resolve(input: &str) -> Resolution {
+    resolve_in(the_catalog(), tree(), input)
+}
+
+fn build_tree(catalog: &CommandCatalog) -> Vec<Node> {
+    let mut roots = Vec::with_capacity(catalog.commands.len());
+    for command in catalog.commands {
+        let default_form = command
+            .forms
+            .iter()
+            .find(|form| form.form.trim().is_empty());
+        let mut root = Node {
+            segment: command.name,
+            command_id: command.command_id,
+            form: default_form.map_or("", |form| form.form),
+            summary: default_form.map_or("", |form| form.summary),
+            kind: default_form.map_or(command.kind, |form| form.kind),
+            capability: default_form.and_then(|form| form.capability),
+            argument_hint: default_form.map_or("", |form| form.argument_hint),
+            argument_required: default_form.is_some_and(|form| form.argument_required),
+            children: Vec::new(),
+            declared_form: default_form.is_some(),
+        };
+        for form in command.forms {
+            if !form.form.trim().is_empty() {
+                insert_form_path(&mut root, command, form);
+            }
+        }
+        sort_nodes(&mut root.children);
+        roots.push(root);
+    }
+    roots.sort_by(|left, right| segment_order(left.segment, right.segment));
+    roots
+}
+
+fn insert_form_path(root: &mut Node, command: &CommandDescriptor, form: &CommandForm) {
+    let path: &'static str = form.form;
+    let segments = token_spans(path);
+    let mut current = root;
+    for (index, token) in segments.iter().enumerate() {
+        let child_index = current
+            .children
+            .iter()
+            .position(|child| child.segment.eq_ignore_ascii_case(token.value));
+        let child_index = child_index.unwrap_or_else(|| {
+            let prefix = path[..token.end].trim();
+            current.children.push(Node {
+                segment: token.value,
+                command_id: command.command_id,
+                form: prefix,
+                summary: "",
+                kind: command.kind,
+                capability: None,
+                argument_hint: "",
+                argument_required: false,
+                children: Vec::new(),
+                declared_form: false,
+            });
+            current.children.len() - 1
+        });
+        current = &mut current.children[child_index];
+        if index + 1 == segments.len() {
+            current.form = form.form;
+            current.summary = form.summary;
+            current.kind = form.kind;
+            current.capability = form.capability;
+            current.argument_hint = form.argument_hint;
+            current.argument_required = form.argument_required;
+            current.declared_form = true;
+        }
+    }
+}
+
+fn sort_nodes(nodes: &mut [Node]) {
+    nodes.sort_by(|left, right| segment_order(left.segment, right.segment));
+    for node in nodes {
+        sort_nodes(&mut node.children);
+    }
+}
+
+fn segment_order(left: &str, right: &str) -> Ordering {
+    left.to_lowercase()
+        .cmp(&right.to_lowercase())
+        .then_with(|| left.cmp(right))
+}
+
+#[derive(Clone, Copy)]
+struct TokenSpan<'a> {
+    value: &'a str,
+    start: usize,
+    end: usize,
+}
+
+fn token_spans(input: &str) -> Vec<TokenSpan<'_>> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (index, character) in input.char_indices() {
+        if character.is_whitespace() {
+            if let Some(token_start) = start.take() {
+                spans.push(TokenSpan {
+                    value: &input[token_start..index],
+                    start: token_start,
+                    end: index,
+                });
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(token_start) = start {
+        spans.push(TokenSpan {
+            value: &input[token_start..],
+            start: token_start,
+            end: input.len(),
+        });
+    }
+    spans
+}
+
+fn unprefixed(token: &str) -> &str {
+    token.strip_prefix('/').unwrap_or(token)
+}
+
+fn name_matches(token: &str, name: &str) -> bool {
+    unprefixed(token).eq_ignore_ascii_case(unprefixed(name))
+}
+
+fn name_starts_with(name: &str, prefix: &str) -> bool {
+    unprefixed(name)
+        .get(..unprefixed(prefix).len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(unprefixed(prefix)))
+}
+
+fn command_matches(command: &CommandDescriptor, token: &str) -> bool {
+    name_matches(token, command.name)
+        || command
+            .aliases
+            .iter()
+            .any(|alias| name_matches(token, alias))
+}
+
+fn command_starts_with(command: &CommandDescriptor, prefix: &str) -> bool {
+    name_starts_with(command.name, prefix)
+        || command
+            .aliases
+            .iter()
+            .any(|alias| name_starts_with(alias, prefix))
+}
+
+fn resolve_in(catalog: &CommandCatalog, roots: &[Node], input: &str) -> Resolution {
+    let tokens = token_spans(input);
+    if tokens.is_empty() {
+        return Resolution::Prefix {
+            candidates: roots.to_vec(),
+            level: 0,
+        };
+    }
+    let command_token = tokens[0].value;
+    let command = catalog
+        .commands
+        .iter()
+        .find(|command| command_matches(command, command_token));
+    let Some(command) = command else {
+        let candidates = catalog
+            .commands
+            .iter()
+            .filter(|command| command_starts_with(command, command_token))
+            .filter_map(|command| {
+                roots
+                    .iter()
+                    .find(|node| node.command_id == command.command_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        return if candidates.is_empty() {
+            Resolution::Unknown
+        } else {
+            Resolution::Prefix {
+                candidates,
+                level: 0,
+            }
+        };
+    };
+    let Some(root) = roots
+        .iter()
+        .find(|node| node.command_id == command.command_id)
+    else {
+        return Resolution::Unknown;
+    };
+
+    let trailing_space = input.chars().last().is_some_and(char::is_whitespace);
+    if tokens.len() == 1 {
+        if trailing_space && !root.children.is_empty() {
+            return Resolution::Prefix {
+                candidates: root.children.clone(),
+                level: 1,
+            };
+        }
+        return if root.declared_form {
+            exact(root, String::new())
+        } else if root.children.is_empty() {
+            Resolution::Unknown
+        } else {
+            Resolution::Prefix {
+                candidates: root.children.clone(),
+                level: 1,
+            }
+        };
+    }
+
+    let mut current = root;
+    let mut depth = 0;
+    for token in tokens.iter().skip(1) {
+        if let Some(child) = current
+            .children
+            .iter()
+            .find(|child| child.segment.eq_ignore_ascii_case(token.value))
+        {
+            current = child;
+            depth += 1;
+            continue;
+        }
+        let candidates = current
+            .children
+            .iter()
+            .filter(|child| name_starts_with(child.segment, token.value))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !candidates.is_empty() {
+            return Resolution::Prefix {
+                candidates,
+                level: depth + 1,
+            };
+        }
+        if current.declared_form && (current.children.is_empty() || current.argument_required) {
+            return exact(current, input[token.start..].trim().to_owned());
+        }
+        return Resolution::Unknown;
+    }
+
+    if trailing_space && !current.children.is_empty() {
+        return Resolution::Prefix {
+            candidates: current.children.clone(),
+            level: depth + 1,
+        };
+    }
+    if current.declared_form {
+        exact(current, String::new())
+    } else if current.children.is_empty() {
+        Resolution::Unknown
+    } else {
+        Resolution::Prefix {
+            candidates: current.children.clone(),
+            level: depth + 1,
+        }
+    }
+}
+
+fn exact(node: &Node, argument: String) -> Resolution {
+    Resolution::Exact {
+        command_id: node.command_id,
+        form: node.form,
+        argument,
+        summary: node.summary,
+        kind: node.kind,
+        capability: node.capability,
+        argument_hint: node.argument_hint,
+        argument_required: node.argument_required,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command_catalog::{catalog_forms, CommandCategory, CommandDomain};
+
+    static FIXTURE_FORMS: &[CommandForm] = &[
+        CommandForm {
+            form: "preview",
+            kind: CommandKind::FrontendEffect,
+            argument_hint: "",
+            argument_required: false,
+            summary: "Preview",
+            capability: None,
+            ..CommandForm::DEFAULT
+        },
+        CommandForm {
+            form: "preview apply",
+            kind: CommandKind::DaemonEffect,
+            argument_hint: "<id>",
+            argument_required: true,
+            summary: "Apply preview",
+            capability: Some(CommandCapability::CommandExecute),
+            ..CommandForm::DEFAULT
+        },
+        CommandForm {
+            form: "alpha",
+            kind: CommandKind::FrontendEffect,
+            argument_hint: "",
+            argument_required: false,
+            ..CommandForm::DEFAULT
+        },
+        CommandForm {
+            form: "zeta",
+            kind: CommandKind::FrontendEffect,
+            argument_hint: "",
+            argument_required: false,
+            ..CommandForm::DEFAULT
+        },
+    ];
+    static FIXTURE_COMMANDS: &[CommandDescriptor] = &[CommandDescriptor {
+        command_id: "fixture",
+        name: "/fixture",
+        aliases: &["/f"],
+        description: "Fixture command",
+        category: CommandCategory::System,
+        domain: CommandDomain::System,
+        kind: CommandKind::DaemonEffect,
+        capability: Some(CommandCapability::CommandExecute),
+        forms: FIXTURE_FORMS,
+    }];
+    static FIXTURE_CATALOG: CommandCatalog = CommandCatalog {
+        version: 1,
+        commands: FIXTURE_COMMANDS,
+    };
+
+    #[test]
+    fn top_level_has_one_sorted_node_per_catalog_command() {
+        let nodes = top_level();
+        assert_eq!(nodes.len(), the_catalog().commands.len());
+        assert!(nodes
+            .windows(2)
+            .all(|pair| segment_order(pair[0].segment, pair[1].segment) != Ordering::Greater));
+        for command in the_catalog().commands {
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|node| node.command_id == command.command_id)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn tree_sorts_children_and_preserves_nested_path_data() {
+        let tree = build_tree(&FIXTURE_CATALOG);
+        let root = &tree[0];
+        assert_eq!(root.segment, "/fixture");
+        assert_eq!(
+            root.children
+                .iter()
+                .map(|node| node.segment)
+                .collect::<Vec<_>>(),
+            ["alpha", "preview", "zeta"]
+        );
+        let preview = &root.children[1];
+        assert_eq!(preview.form, "preview");
+        assert_eq!(preview.summary, "Preview");
+        assert_eq!(preview.children[0].segment, "apply");
+        assert_eq!(preview.children[0].form, "preview apply");
+        assert_eq!(
+            preview.children[0].capability,
+            Some(CommandCapability::CommandExecute)
+        );
+    }
+
+    #[test]
+    fn empty_catalog_builds_an_empty_tree() {
+        let catalog = CommandCatalog {
+            version: 1,
+            commands: &[],
+        };
+        assert!(build_tree(&catalog).is_empty());
+    }
+
+    #[test]
+    fn children_of_returns_only_the_requested_level() {
+        assert!(!children_of("agents", "").is_empty());
+        assert!(children_of("agents", "show").is_empty());
+        assert!(children_of("not-a-command", "").is_empty());
+        assert!(children_of("agents", "not-a-form").is_empty());
+    }
+
+    #[test]
+    fn resolver_handles_exact_prefix_unknown_and_arguments() {
+        assert!(matches!(
+            resolve("/agent"),
+            Resolution::Exact {
+                command_id: "agent_select",
+                form: "",
+                ..
+            }
+        ));
+        assert!(matches!(
+            resolve("/q"),
+            Resolution::Exact {
+                command_id: "exit",
+                ..
+            }
+        ));
+        assert!(matches!(
+            resolve("/agents sho"),
+            Resolution::Prefix { candidates, level: 1 }
+                if candidates.iter().any(|node| node.segment == "show")
+        ));
+        assert!(matches!(resolve("/not-a-command"), Resolution::Unknown));
+        assert!(matches!(resolve("/agents not-a-form"), Resolution::Unknown));
+        assert!(matches!(
+            resolve("/agent foo"),
+            Resolution::Exact { command_id: "agent_select", form: "", argument, .. }
+                if argument == "foo"
+        ));
+        assert!(matches!(
+            resolve("/agents "),
+            Resolution::Prefix { candidates, level: 1 } if !candidates.is_empty()
+        ));
+    }
+
+    #[test]
+    fn resolver_takes_the_longest_declared_path_and_its_capability() {
+        let tree = build_tree(&FIXTURE_CATALOG);
+        assert!(matches!(
+            resolve_in(&FIXTURE_CATALOG, &tree, "/f preview"),
+            Resolution::Exact {
+                form: "preview",
+                capability: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            resolve_in(&FIXTURE_CATALOG, &tree, "/fixture preview a"),
+            Resolution::Prefix { candidates, level: 2 }
+                if candidates.len() == 1 && candidates[0].segment == "apply"
+        ));
+        assert!(matches!(
+            resolve_in(&FIXTURE_CATALOG, &tree, "/fixture preview apply 42"),
+            Resolution::Exact {
+                form: "preview apply",
+                argument,
+                capability: Some(CommandCapability::CommandExecute),
+                ..
+            } if argument == "42"
+        ));
+        assert!(matches!(
+            resolve_in(&FIXTURE_CATALOG, &tree, "/fixture unknown"),
+            Resolution::Unknown
+        ));
+    }
+
+    #[test]
+    fn every_catalog_form_resolves_to_its_declared_path_and_metadata() {
+        for (command, form) in catalog_forms() {
+            let input = if form.form.is_empty() {
+                command.name.to_owned()
+            } else {
+                format!("{} {}", command.name, form.form)
+            };
+            assert!(
+                matches!(
+                    resolve(&input),
+                    Resolution::Exact {
+                        command_id,
+                        form: resolved_form,
+                        kind,
+                        capability,
+                        summary,
+                        ..
+                    } if command_id == command.command_id
+                        && resolved_form == form.form
+                        && kind == form.kind
+                        && capability == form.capability
+                        && summary == form.summary
+                ),
+                "catalog form {}/{} must resolve to itself",
+                command.command_id,
+                form.form
+            );
+        }
+    }
+}

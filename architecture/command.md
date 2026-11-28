@@ -19,6 +19,13 @@ under `command.execute` and audited as a canonical `Run`; a **frontend
 effect** is executed locally by the frontend against the declared
 frontend-action set and creates **no** `Run`.
 
+## Form paths and shared tree
+
+A catalog form's `form` is a space-delimited path; the empty path denotes the
+command itself. `codegg_core::command_tree` builds the shared hierarchy as an
+immutable projection of `the_catalog()`. The projection contains no independent
+command definitions and is not a second catalog.
+
 ## Command-surface census and guard
 
 `scripts/command_surface_census.py` derives the composer-row census by joining
