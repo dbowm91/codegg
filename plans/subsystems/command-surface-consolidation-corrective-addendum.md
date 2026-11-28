@@ -399,17 +399,26 @@ leaves a documented command in either file is a closure defect.
 
 ## 10. Risks and decision points
 
-- **D1 — the seven `/lsp` workflow commands.** Fold or delete. They work today; deletion
-  trades a discovered verb for a prompt.
-- **D2 — `/shell-rerun` approval parity.** Verify before keeping. A bypass is a defect,
-  not clutter.
-- **D3 — terminal form disposition.** Seven forms reach the daemon by a second route.
-  Serving them through the effect table is more honest but adds daemon code in a
-  consolidation milestone.
-- **D4 — `/chat-*` deletion.** Nine rows go; the panel must still be able to do all of it.
-- **D5 — the dialog and template rows.** Bringing them into the catalog is a change to the
-  ownership boundary and may need an ADR; leaving them out means the guard keeps a
-  permanent blind spot.
+D1–D5 were accepted by the owner on 2026-11-28 as "apply §4.3 as written". They are no
+longer open.
+
+- **D1 — the seven `/lsp` workflow commands — ACCEPTED: fold, do not delete.** They become
+  forms of the surviving `/lsp` identity. Deleting a working verb would trade a discovered
+  capability for a prompt, and the target identity count (`/lsp` 8) counts identities, not
+  forms.
+- **D2 — `/shell-rerun` approval parity — ACCEPTED: verify, then keep or remove.** It is kept
+  only if re-execution passes the same admission the first run did; a bypass is removed, not
+  consolidated.
+- **D3 — terminal form disposition — ACCEPTED: delete the six panel verbs.** `clear`,
+  `resize`, `detach`, `terminate`, `remove` and `create` are panel operations with no
+  keyboard-free use. The panel keeps the raw `InteractiveProcess*` route; the catalog stops
+  claiming it. `/terminal`, `/terminal-list` and `/terminal-send` survive.
+- **D4 — `/chat-*` deletion — ACCEPTED: apply §4.3.** The six protocol-verb rows are removed;
+  the panel must still be able to do all of it, which is an acceptance check, not a hope.
+- **D5 — the dialog and template rows — ACCEPTED: guard-enumerated exemption.** They stay
+  outside the catalog and outside the guard's built-in scan, and the guard enumerates them
+  from the recorded manifest instead, so there is no blind spot and no ownership-boundary
+  change. No ADR is required.
 - **Risk: deleting a command someone scripts.** Mitigation: the catalog is the discovery
   surface, and a removal is recorded per id in the closure record with the surviving
   route.
@@ -438,6 +447,5 @@ leaves a documented command in either file is a closure defect.
 | M005 catalog exemptions | not started | — | — | M003, M004; D5 |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |
 
-Deletion decisions are owner decisions. No milestone above is `ready`; M001 is the only
-one whose scope is bounded enough for a handoff review, and it changes no user-visible
-command.
+The deletion decisions D1–D5 are accepted (2026-11-28), so M002–M005 are unblocked. M001
+has landed (commit `f6e0ec04`) and changed no user-visible command.

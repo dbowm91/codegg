@@ -39,9 +39,10 @@ the data model.
 Ownership is unchanged and not renegotiated here:
 
 - `codegg-core::memory` owns the store, the record format and the read scope.
-- The core runtime owns effects. There are two implementations — `CoreDaemon` for the daemon
-  and socket modes, `InprocCoreClient` for `--standalone` — and every effect this addendum
-  moves must be implemented once and called from both, or the two will diverge.
+- The core runtime owns effects. `InprocCoreClient` is a delegate of `CoreDaemon`, not a
+  second implementation: it constructs one and forwards `CoreClient::request`, so an effect
+  added to the core exists in every transport mode. The divergence this addendum must avoid
+  is TUI-vs-core, not daemon-vs-inproc.
 - TUI and desktop present only. They may not hold a second store for a root another process
   owns.
 
@@ -147,8 +148,8 @@ Every save rewrites every namespace from that process's snapshot.
 
 **Also measured.** `/memory-consolidate` is already declared `CommandKind::DaemonEffect` with
 `CommandCapability::CommandExecute` in the catalog, but the daemon effect table has no row for
-it, so the catalog advertises an effect the daemon refuses. `CoreDaemon` and
-`InprocCoreClient` are separate cores, so an effect added to one does not exist in the other.
+it, so the catalog advertises an effect the daemon refuses. `InprocCoreClient` delegates to `CoreDaemon`, so a single effect-table row serves every
+transport mode; the missing row is the only defect.
 
 ## 5. Target architecture
 
@@ -213,7 +214,7 @@ project's record is not returned, and no write targets the path namespace.
 ### M002 — The core owns consolidation (capability)
 
 Plan: `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md`.
-Objective: one consolidation routine called by both cores at a successful terminal, writing
+Objective: one consolidation routine called by the core at a successful terminal, writing
 the ProjectId namespace, with a working topic key, a correct supersede direction, bounded
 history, and a `/memory-consolidate` effect-table row that works in every mode.
 Dependencies: M001. Exit: enabling the flag consolidates in daemon-client mode; a repeated
@@ -287,7 +288,7 @@ roadmap gains a §14 pointer to this addendum; no milestone status changes.
   format round-trip (property test); namespace validation; bounds.
 - Integration: a turn in daemon-client mode consolidates under `ProjectId`;
   `memory_search(scope=current_project)` finds the result; `/memory-consolidate` answers in
-  both cores; a foreign namespace is refused.
+  every transport mode; a foreign namespace is refused.
 - Restart: save, drop the store, reload, compare records byte for byte.
 - Contention: two stores on one root — the second writer refuses and the first's records
   survive; a killed writer releases its lease.
@@ -324,9 +325,11 @@ existing Ops family. (b) Namespace validation needs a new `Capability` variant. 
 migration must delete or rename existing records. In each case the milestone stops and reports
 rather than choosing.
 
-**Risk — two cores.** Every effect in this addendum has two call sites. A plan that
-implements only `CoreDaemon` recreates the divergence the LSP corrective was written to fix.
-Each milestone's acceptance includes the `InprocCoreClient` path or an explicit refusal.
+**Risk — a second core.** The first read said `InprocCoreClient` was a separate core. It is
+not: it constructs a `CoreDaemon` and forwards requests. The risk that remains is a milestone
+implementing consolidation in the TUI (where the store and the flag currently live) instead of
+the core, which would leave daemon-client mode unable to consolidate at all. Every milestone's
+acceptance is therefore written against the core path.
 
 **Risk — prompt churn.** Adding project memories to the prompt changes prompt content for
 every session. The selector's stability and byte budget are the mitigation; the block label

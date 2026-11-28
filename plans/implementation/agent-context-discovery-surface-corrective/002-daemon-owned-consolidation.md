@@ -10,15 +10,15 @@ Primary class: capability
 
 ## 1. Objective
 
-Make one consolidation routine the only writer of project memory, called by both core
-implementations at a successful terminal transition, writing the durable `ProjectId`
+Make one consolidation routine the only writer of project memory, called by the core at a
+successful terminal transition, writing the durable `ProjectId`
 namespace, with a topic key that can match, a supersede direction that is honest, bounded
 history, and a `/memory-consolidate` effect that answers in every runtime mode.
 
 ## 2. Why this milestone is ready
 
 M001 gives the read path that makes what this milestone writes observable, so the change is
-verifiable end to end rather than by internal inspection. The two cores already receive the
+verifiable end to end rather than by internal inspection. The core already receives the
 store, the message store and the resolved binding; the catalog already declares
 `/memory-consolidate` as a `DaemonEffect` with `CommandExecute`. No new family, no new
 capability vocabulary, and no storage engine are needed.
@@ -40,8 +40,10 @@ capability vocabulary, and no storage engine are needed.
 - Where the branch would run it sets the **new** record's `superseded_by` to the **old**
   record's id, and `save_unlocked` skips every record with `superseded_by.is_some()`. A
   'superseded' record therefore exists only in memory and disappears at restart.
-- `CoreDaemon` and `InprocCoreClient` are separate cores. An effect added to one is absent
-  from the other.
+- `InprocCoreClient` is **not** a second core: it constructs a `CoreDaemon` and forwards
+  `CoreClient::request` to it (`src/core/mod.rs`), kept for embedded/inproc mode. The real
+  split is TUI-vs-core: the TUI holds the store and reads the flag, while the core — which
+  owns the session binding and the turn — never consolidates.
 
 ## 4. Invariants that must not regress
 
@@ -50,7 +52,8 @@ capability vocabulary, and no storage engine are needed.
 3. A repeated run over unchanged messages adds no record.
 4. A superseded record is never an effective read result, and its link points from the older
    record to the newer one.
-5. Both cores perform the same consolidation for the same session.
+5. Every transport mode performs the same consolidation for the same session, because there
+   is one core.
 6. `/memory-consolidate` requires a session and refuses without one rather than guessing.
 7. No memory content enters a log, a run record or an event payload.
 
@@ -89,8 +92,8 @@ model-facing tool and does not change scoring weights.
   routine and return a count. It is not a trait method with two bodies.
 - `CoreDaemon`: call it from the turn-completion task, after the terminal event is published,
   guarded by a successful stop reason, spawned so it cannot delay the terminal transition.
-- `InprocCoreClient`: call the same function from its equivalent completion path. If that
-  core has no post-terminal hook, stop and report; do not add a second mechanism.
+- `InprocCoreClient` needs no second call site: it delegates to `CoreDaemon`. Do not add a
+  second mechanism for it; prove the delegation in a test instead.
 - Read `experimental.memory_auto_consolidate` through the existing configuration snapshot,
   not a fresh disk read per turn. An absent or false flag means automatic consolidation is
   off, as today.
@@ -125,10 +128,12 @@ adds nothing.
 absent from `search_scoped`, `get_scoped` and the effective list, and is pruned beyond three
 per topic.
 
-**WP3 — one routine, two call sites.** Accept: a daemon-client turn and a `--standalone`
-turn over the same messages produce the same records under the `ProjectId` namespace.
+**WP3 — one routine, one core, two entry points.** Accept: a completed turn with the flag
+on and a manual `/memory-consolidate` over the same messages produce the same records under
+the `ProjectId` namespace, and `--standalone` agrees because it delegates to the same core.
 
-**WP4 — request, policy, effect row.** Accept: `/memory-consolidate` answers in both modes;
+**WP4 — request, policy, effect row.** Accept: `/memory-consolidate` answers in both
+transport modes;
 no session → `NeedsSession`; a foreign session → refused; the catalog version is unchanged.
 
 **WP5 — remove the TUI path and add the tests in §10.**
@@ -178,7 +183,7 @@ scripts/verify.sh quick
 `architecture/memory.md`: describe the single consolidation routine, the topic key, the
 old→new supersede direction, the pruning bound, the ProjectId write identity and the
 configuration flag. `architecture/core.md` or the command-surface doc: record that
-`/memory-consolidate` is a daemon effect served by both cores.
+`/memory-consolidate` is a daemon effect served by the one core in every transport mode.
 
 ## 13. Acceptance criteria (externally observable)
 
@@ -191,8 +196,8 @@ configuration flag. `architecture/core.md` or the command-surface doc: record th
 
 ## 14. Stop conditions
 
-- Stop if `InprocCoreClient` has no post-terminal hook that can run this work without
-  inventing a second turn lifecycle.
+- Stop if the core has no post-turn hook that can run this work without delaying or
+  rewriting the terminal event.
 - Stop for an ADR if the request cannot be an additive variant in the Ops family, or if the
   policy descriptor needs a new `Capability` variant.
 - Stop if consolidation would have to run synchronously on the terminal path to be correct.

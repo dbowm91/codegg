@@ -306,15 +306,14 @@ keys (`Tab`, wrap) and the level behaviour.
 - **D5 — a parent typed alone.** `Enter` on a parent lists its children; a leaf that needs
   an argument and got none prints `accepted args: <hint>`. Nothing guesses a default leaf.
 
-### Still open
+### Resolved on 2026-11-28
 
-- The consolidation workstream's D1: which of the seven `/lsp` agent-workflow commands
-  survive. M004 cannot finish until that is answered.
-- Naming for the plugin family: canonical `/plugin` with a `list` default form reads
-  correctly for its sub-commands, and would retire the `/plugins` spelling. The reverse is a
-  one-line catalog change if `/plugins` is preferred.
-- Naming for the skill and habit families: `/skill` and `/habit` as parents (retiring
-  `/skills`, `/habits`), for the same reason.
+- **Consolidation D1** — the seven `/lsp` agent-workflow commands are folded into `/lsp`
+  forms, so M004 can finish.
+- **Plugin family naming** — canonical `/plugin` with a `list` default form; the `/plugins`
+  spelling is retired.
+- **Skill and habit family naming** — `/skill` and `/habit` are the parents; `/skills` and
+  `/habits` are retired.
 - **Risk: a sub-command shadows an argument.** A command that takes free text (`/agent
   <name>`, `/memory remember <text>`) must keep its argument boundary; the resolver takes
   the longest declared path and never consumes a token that no form declares.
