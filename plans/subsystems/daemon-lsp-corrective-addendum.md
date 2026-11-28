@@ -171,6 +171,25 @@ nothing populates. Wire the gestures (D4) or record a decision that they are int
 model-only. Exit: either a keybinding and a recorded frame per operation, or a recorded
 disposition naming the omission.
 
+**Recorded disposition (2026-11-28, D4).** `Declaration`, `DocumentHighlight` and
+`SignatureHelp` are **intentionally model-only**. They are served by the daemon and reachable
+through the `lsp_read` tool, which is where a model consumes them; the TUI gets no keybinding
+for any of the three. The reason is not effort — it is that the terminal has no render surface
+for the result. A declaration list and a highlight set are editor affordances over a live
+buffer; this frontend shows a transcript, so a binding would have to invent a second
+presentation for a projection nothing else in the TUI consumes, and a second request site for
+an operation whose single caller is already correct.
+
+The other half of D4 follows and is the only code this milestone carries: the `SignatureHelp`
+**renderer is removed**, because no producer populates it. The match arms that format a
+`SignatureHelp` payload in the editor component and in the editor command exist to render
+something no code path can construct — a renderer with no producer is a claim about a
+capability, not the capability. Removing it is the honest end state; the protocol variant and
+the daemon's handling of it stay, since the model still reads it.
+
+Exit for this milestone is therefore the recorded disposition above plus that removal. No
+keybinding is added and no frame is recorded, because no gesture is being introduced.
+
 ### M005 — Resolution cost (polish)
 
 Scope: `ensure_server_binary` scans PATH before checking the cache, on every client start,
