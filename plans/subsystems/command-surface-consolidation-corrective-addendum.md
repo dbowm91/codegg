@@ -113,7 +113,7 @@ and the daemon effect table. Figures are row counts, not estimates.
 | Catalog identities | 159 (`command_id`) |
 | TUI dispatch arms | 159 |
 | Daemon effect-table rows | 75 over 74 identities |
-| `DaemonEffect` forms with no effect row | 45 |
+| `DaemonEffect` forms with no effect row | 50 |
 | Of those reached via `command_route::send_command` | 0 |
 | `/lsp-*` rows that cannot execute in the shipped configuration | 9 |
 | Acknowledged stubs | 2 (`/fork`, `/variants`) |
@@ -138,7 +138,14 @@ The `/plugin` cluster is healthy: four daemon rows are served, and the three fro
 rows are the ADR-0057 split. It is listed because it is part of the crowding, not because
 it is broken.
 
-### 4.2 The 45 declared-daemon, unserved forms
+### 4.2 The 50 declared-daemon, unserved forms
+
+**Measurement correction (2026-11-28).** The first pass counted 45. The census built in M001
+derived 50 from the catalog: `/agents` declares five `DaemonEffect` forms (`--all`, `show`,
+`diff`, `validate`, `reload`) that the effect table does not serve and that the original
+inventory omitted. They are real catalog entries at the stated baseline, not a parser
+artifact, and the count below is the corrected one. M002 owns them exactly as it owns the
+other 45; the "six clusters" table in §4.1 is unchanged because `/agents` is outside them.
 
 `/agent`, `/chat-action-review`, `/chat-action-task`, `/chat-composing`, `/chat-edit`,
 `/chat-redact`, `/chat-reply`, `/chat-send`, `/doctor`, `/habit-dismiss`, `/habits`,
@@ -247,6 +254,10 @@ projection), **serve** (gain an effect-table row and route through `command.exec
   `/security-review-cancel`, plus the dead `/lsp-review-diff` and `/lsp-security-review`:
   the review surface has eight names for three workflows.
 
+Owners for the three defects outside the six clusters, recorded so the M001 exemption entries
+are not ownerless: the `/stats`+`/tui-stats` duplicate row is removed in **M003**; the
+`/fork` and `/variants` stubs are resolved or deleted in **M004**.
+
 ## 5. Target architecture
 
 One catalog, one effect table, one registry, one guard.
@@ -286,13 +297,13 @@ with another on `command_catalog.rs`, because the catalog version is a shared co
 Class: **invariant**. Objective: a derived census and a guard that fails on I1–I4.
 Detail: `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md`.
 Exit: the guard runs in `quick` and CI, self-tests on an injected defect, and reports the
-baseline's 45 unserved forms and 9 unexecutable rows as recorded exemptions rather than as
+baseline's 50 unserved forms and 9 unexecutable rows as recorded exemptions rather than as
 silence.
 
 ### Milestone 2 — Classification truth
 
 Class: **capability**. Objective: no form's declared kind disagrees with its execution path.
-Work: for each of the 45, one of four outcomes — **reclassify** to `FrontendEffect` with a
+Work: for each of the 50, one of four outcomes — **reclassify** to `FrontendEffect` with a
 declared action, **serve** with an effect-table row and a `command.execute` route,
 **delete**, or **fold**. Terminal forms reach the daemon through raw
 `InteractiveProcess*` requests: either give them effect rows or delete them, but stop

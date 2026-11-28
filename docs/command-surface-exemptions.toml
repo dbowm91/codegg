@@ -1,0 +1,536 @@
+# M001 baseline exemptions; defects remain until their owner milestone removes them.
+# Derived by scripts/command_surface_census.py and checked by the command catalog guard.
+
+[[exemption]]
+id = "tui_stats"
+form = "/tui-stats"
+defect = "duplicate_identity"
+owner_milestone = "M003"
+reason = "Duplicate identity: /stats and /tui-stats share one catalog action but carry different descriptions."
+
+[[exemption]]
+id = "/files"
+form = "Dialog::Files"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/issue"
+form = "Template::Template"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/keybinds"
+form = "Dialog::Keybind"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/mcps"
+form = "Dialog::Mcp"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/models"
+form = "Dialog::Model"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/pr"
+form = "Template::Template"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "/review"
+form = "Dialog::Review"
+defect = "out_of_guard"
+owner_milestone = "M005"
+reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+
+[[exemption]]
+id = "fork"
+form = "/fork"
+defect = "stub"
+owner_milestone = "M004"
+reason = "Acknowledged stub: the handler says forking requires a CLI flag."
+
+[[exemption]]
+id = "variants"
+form = "/variants"
+defect = "stub"
+owner_milestone = "M004"
+reason = "Acknowledged stub: the handler returns the default variant without reading the variant set."
+
+[[exemption]]
+id = "lsp_doctor"
+form = "/lsp-doctor"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_preview"
+form = "/lsp-preview"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_preview_apply"
+form = "/lsp-preview-apply"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_preview_clear"
+form = "/lsp-preview-clear"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_preview_refresh"
+form = "/lsp-preview-refresh"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_previews"
+form = "/lsp-previews"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_repair_hunk"
+form = "/lsp-repair-hunk"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_review_diff"
+form = "/lsp-review-diff"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "lsp_security_review"
+form = "/lsp-security-review"
+defect = "unexecutable_row"
+owner_milestone = "M003"
+reason = "This LSP command cannot execute in the shipped daemon configuration; M003 owns the diagnostics-row cleanup."
+
+[[exemption]]
+id = "agent_select"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agent_select."
+route = "TUI built-in handler agents::dispatch_agent_select"
+
+[[exemption]]
+id = "agents"
+form = "--all"
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agents."
+route = "TUI built-in handler agents::dispatch_agents"
+
+[[exemption]]
+id = "agents"
+form = "diff"
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agents."
+route = "TUI built-in handler agents::dispatch_agents"
+
+[[exemption]]
+id = "agents"
+form = "reload"
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agents."
+route = "TUI built-in handler agents::dispatch_agents"
+
+[[exemption]]
+id = "agents"
+form = "show"
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agents."
+route = "TUI built-in handler agents::dispatch_agents"
+
+[[exemption]]
+id = "agents"
+form = "validate"
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is agents::dispatch_agents."
+route = "TUI built-in handler agents::dispatch_agents"
+
+[[exemption]]
+id = "chat_action_review"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_action_review."
+route = "TUI built-in handler chat::dispatch_chat_action_review"
+
+[[exemption]]
+id = "chat_action_task"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_action_task."
+route = "TUI built-in handler chat::dispatch_chat_action_task"
+
+[[exemption]]
+id = "chat_composing"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_composing."
+route = "TUI built-in handler chat::dispatch_chat_composing"
+
+[[exemption]]
+id = "chat_edit"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_edit."
+route = "TUI built-in handler chat::dispatch_chat_edit"
+
+[[exemption]]
+id = "chat_redact"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_redact."
+route = "TUI built-in handler chat::dispatch_chat_redact"
+
+[[exemption]]
+id = "chat_reply"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_reply."
+route = "TUI built-in handler chat::dispatch_chat_reply"
+
+[[exemption]]
+id = "chat_send"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_send."
+route = "TUI built-in handler chat::dispatch_chat_send"
+
+[[exemption]]
+id = "doctor"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is diagnostics::dispatch_doctor."
+route = "TUI built-in handler diagnostics::dispatch_doctor"
+
+[[exemption]]
+id = "habit_dismiss"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is memory::dispatch_habit_dismiss."
+route = "TUI built-in handler memory::dispatch_habit_dismiss"
+
+[[exemption]]
+id = "habits"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is memory::dispatch_habits."
+route = "TUI built-in handler memory::dispatch_habits"
+
+[[exemption]]
+id = "import"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is import::dispatch_import."
+route = "TUI built-in handler import::dispatch_import"
+
+[[exemption]]
+id = "loop"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is tasks::dispatch_loop."
+route = "TUI built-in handler tasks::dispatch_loop"
+
+[[exemption]]
+id = "lsp_doctor"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_doctor."
+route = "TUI built-in handler lsp::dispatch_lsp_doctor"
+
+[[exemption]]
+id = "lsp_preview"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_preview."
+route = "TUI built-in handler lsp::dispatch_lsp_preview"
+
+[[exemption]]
+id = "lsp_preview_apply"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is change_review::dispatch_lsp_preview_apply."
+route = "TUI built-in handler change_review::dispatch_lsp_preview_apply"
+
+[[exemption]]
+id = "lsp_preview_clear"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_preview_clear."
+route = "TUI built-in handler lsp::dispatch_lsp_preview_clear"
+
+[[exemption]]
+id = "lsp_preview_refresh"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_preview_refresh."
+route = "TUI built-in handler lsp::dispatch_lsp_preview_refresh"
+
+[[exemption]]
+id = "lsp_previews"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_previews."
+route = "TUI built-in handler lsp::dispatch_lsp_previews"
+
+[[exemption]]
+id = "lsp_repair_hunk"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_repair_hunk."
+route = "TUI built-in handler lsp::dispatch_lsp_repair_hunk"
+
+[[exemption]]
+id = "lsp_review_diff"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_review_diff."
+route = "TUI built-in handler lsp::dispatch_lsp_review_diff"
+
+[[exemption]]
+id = "lsp_security_review"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is lsp::dispatch_lsp_security_review."
+route = "TUI built-in handler lsp::dispatch_lsp_security_review"
+
+[[exemption]]
+id = "memory_consolidate"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is memory::dispatch_memory_consolidate."
+route = "TUI built-in handler memory::dispatch_memory_consolidate"
+
+[[exemption]]
+id = "new"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is sessions::dispatch_new."
+route = "TUI built-in handler sessions::dispatch_new"
+
+[[exemption]]
+id = "plan"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The handler renders the plan from the session projection; the daemon effect table has no row."
+route = "session projection rendered by session_report::dispatch_plan"
+
+[[exemption]]
+id = "research"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is research::dispatch_research."
+route = "TUI built-in handler research::dispatch_research"
+
+[[exemption]]
+id = "research_open"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is research::dispatch_research_open."
+route = "TUI built-in handler research::dispatch_research_open"
+
+[[exemption]]
+id = "research_runs"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is research::dispatch_research_runs."
+route = "TUI built-in handler research::dispatch_research_runs"
+
+[[exemption]]
+id = "research_show"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is research::dispatch_research_show."
+route = "TUI built-in handler research::dispatch_research_show"
+
+[[exemption]]
+id = "sandbox"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is policy::dispatch_sandbox."
+route = "TUI built-in handler policy::dispatch_sandbox"
+
+[[exemption]]
+id = "search"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is transcript::dispatch_search."
+route = "TUI built-in handler transcript::dispatch_search"
+
+[[exemption]]
+id = "shell_ask"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is shell::dispatch_shell_ask."
+route = "TUI built-in handler shell::dispatch_shell_ask"
+
+[[exemption]]
+id = "shell_include"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is shell::dispatch_shell_include."
+route = "TUI built-in handler shell::dispatch_shell_include"
+
+[[exemption]]
+id = "skill_promote"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is promotion::dispatch_skill_promote."
+route = "TUI built-in handler promotion::dispatch_skill_promote"
+
+[[exemption]]
+id = "skill_proposal"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is promotion::dispatch_skill_proposal."
+route = "TUI built-in handler promotion::dispatch_skill_proposal"
+
+[[exemption]]
+id = "skill_proposals"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is promotion::dispatch_skill_proposals."
+route = "TUI built-in handler promotion::dispatch_skill_proposals"
+
+[[exemption]]
+id = "start_turn"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is turn_control::start."
+route = "TUI built-in handler turn_control::start"
+
+[[exemption]]
+id = "terminal"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal"
+
+[[exemption]]
+id = "terminal_clear"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_clear"
+
+[[exemption]]
+id = "terminal_create"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_create"
+
+[[exemption]]
+id = "terminal_detach"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_detach"
+
+[[exemption]]
+id = "terminal_remove"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_remove"
+
+[[exemption]]
+id = "terminal_resize"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_resize"
+
+[[exemption]]
+id = "terminal_terminate"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
+route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_terminate"
+
+[[exemption]]
+id = "tests"
+form = ""
+defect = "unserved_form"
+owner_milestone = "M002"
+reason = "No daemon effect-table row serves this declared form; current route is test::dispatch_tests."
+route = "TUI built-in handler test::dispatch_tests"
+

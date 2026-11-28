@@ -53,6 +53,7 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,6 +66,9 @@ CATALOG_PATH = "crates/codegg-core/src/command_catalog.rs"
 TUI_COMMAND_PATH = "crates/codegg-tui/src/command.rs"
 PROTOCOL_PATH = "crates/codegg-protocol/src/core.rs"
 DAEMON_COMMANDS_PATH = "src/core/daemon_commands.rs"
+DISPATCH_PATH = "crates/codegg-tui/src/app/mod.rs"
+EXEMPTION_PATH = "docs/command-surface-exemptions.toml"
+ROADMAP_PATH = "plans/subsystems/command-surface-consolidation-corrective-addendum.md"
 DESKTOP_RENDERER_DIR = "apps/desktop/src"
 
 # The `CoreRequest` variants that are allowed to carry a command. Anything
@@ -303,44 +307,53 @@ class TuiCommand:
     aliases: list[str]
     description: str
     action: str
+    action_kind: str
 
 
 TUI_COMMAND_RE = re.compile(
-    r"Command::new\(\s*\"([^\"]+)\"\s*,\s*CommandCategory::\w+\s*,\s*"
-    r"CommandAction::Builtin\(BuiltinSlashAction::(\w+)\)"
+    r'Command::new\(\s*"(?P<name>[^"]+)"\s*,\s*CommandCategory::\w+\s*,\s*'
+    r'CommandAction::(?:(?:Builtin\(\s*BuiltinSlashAction::(?P<builtin>\w+)\s*\))|'
+    r'(?:Dialog\(\s*Dialog::(?P<dialog>\w+)\s*\))|(?P<template>Template))'
 )
 
 
-def parse_tui_commands(text: str) -> list[TuiCommand]:
-    """Parse the TUI's built-in command rows.
-
-    Only `built_in_commands()` is scanned: the registry's *dynamic* sources
-    (`append_dynamic_commands`) are local to the TUI and out of the
-    catalog, and the file's test bodies are not the command surface.
-    """
-    idx = text.find("fn built_in_commands()")
-    if idx < 0:
-        return []
-    start = text.index("{", idx)
+def _braced_block(text: str, marker_index: int) -> str:
+    """Return the brace-delimited block beginning after `marker_index`."""
+    start = text.find("{", marker_index)
+    if start < 0:
+        return ""
     depth = 0
-    end = start
-    while end < len(text):
+    for end in range(start, len(text)):
         if text[end] == "{":
             depth += 1
         elif text[end] == "}":
             depth -= 1
             if depth == 0:
-                break
-        end += 1
-    text = text[start : end + 1]
+                return text[start : end + 1]
+    return ""
+
+
+def parse_composer_commands(text: str) -> list[TuiCommand]:
+    """Parse every static row in `CommandRegistry::built_in_commands`.
+
+    Dynamic command sources and tests are deliberately outside this census.
+    """
+    idx = text.find("fn built_in_commands()")
+    if idx < 0:
+        return []
+    body = _braced_block(text, idx)
     commands: list[TuiCommand] = []
-    for match in TUI_COMMAND_RE.finditer(text):
-        name = match.group(1)
-        action = match.group(2)
-        # The row runs to the start of the next `Command::new(`: chained
-        # builder calls and the comments between them are part of the row.
-        next_row = text.find("Command::new(", match.end())
-        tail = text[match.end() : next_row if next_row > 0 else len(text)]
+    for match in TUI_COMMAND_RE.finditer(body):
+        name = match.group("name")
+        if match.group("builtin") is not None:
+            action_kind, action = "Builtin", match.group("builtin")
+        elif match.group("dialog") is not None:
+            action_kind, action = "Dialog", match.group("dialog")
+        else:
+            action_kind, action = "Template", "Template"
+        # Chained aliases/descriptions are part of the current constructor row.
+        next_row = body.find("Command::new(", match.end())
+        tail = body[match.end() : next_row if next_row > 0 else len(body)]
         aliases: list[str] = []
         alias_idx = tail.find(".with_aliases(")
         if alias_idx >= 0:
@@ -362,9 +375,48 @@ def parse_tui_commands(text: str) -> list[TuiCommand]:
                 aliases=aliases,
                 description=description,
                 action=action,
+                action_kind=action_kind,
             )
         )
     return commands
+
+
+def parse_tui_commands(text: str) -> list[TuiCommand]:
+    """Parse only built-in rows for the catalog/registry ownership check."""
+    return [row for row in parse_composer_commands(text) if row.action_kind == "Builtin"]
+
+
+def parse_dispatch_arms(text: str) -> list[str]:
+    """Read the exhaustive action arms in `App::dispatch_builtin_command`."""
+    idx = text.find("pub(crate) fn dispatch_builtin_command(")
+    if idx < 0:
+        return []
+    function = _braced_block(text, idx)
+    match_idx = function.find("match action")
+    if match_idx < 0:
+        return []
+    match_body = _braced_block(function, match_idx)
+    return re.findall(r"(?m)^\s*B::(\w+)\s*=>", match_body)
+
+
+def parse_dispatch_handlers(text: str) -> dict[str, str]:
+    """Map direct dispatcher arms to their delegated handler function."""
+    idx = text.find("pub(crate) fn dispatch_builtin_command(")
+    if idx < 0:
+        return {}
+    function = _braced_block(text, idx)
+    match_idx = function.find("match action")
+    if match_idx < 0:
+        return {}
+    match_body = _braced_block(function, match_idx)
+    targets = re.findall(
+        r"(?m)^\s*B::(\w+)\s*=>\s*(?:([A-Za-z_]\w*)::)?([A-Za-z_]\w*)\s*\(",
+        match_body,
+    )
+    return {
+        action: f"{module}::{function}" if module else function
+        for action, module, function in targets
+    }
 
 
 def snake_case(name: str) -> str:
@@ -397,6 +449,266 @@ def parse_effect_table(text: str) -> list[tuple[str, str]]:
     if end > 0:
         body = body[:end]
     return [(m.group(1), m.group(2)) for m in EFFECT_KEY_RE.finditer(body)]
+
+
+def _split_top_level_arguments(text: str) -> list[str]:
+    """Split a Rust argument list without splitting nested calls or strings."""
+    arguments: list[str] = []
+    start = 0
+    stack: list[str] = []
+    pairs = {")": "(", "]": "[", "}": "{"}
+    i = 0
+    while i < len(text):
+        if text[i] == '"':
+            parsed = parse_rust_string(text, i)
+            if parsed is None:
+                break
+            i = parsed[1]
+            continue
+        ch = text[i]
+        if ch in "([{":
+            stack.append(ch)
+        elif ch in pairs and stack and stack[-1] == pairs[ch]:
+            stack.pop()
+        elif ch == "," and not stack:
+            arguments.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    final = text[start:].strip()
+    if final:
+        arguments.append(final)
+    return arguments
+
+
+def _matching_call_end(text: str, opening: int) -> int | None:
+    depth = 0
+    i = opening
+    while i < len(text):
+        if text[i] == '"':
+            parsed = parse_rust_string(text, i)
+            if parsed is None:
+                return None
+            i = parsed[1]
+            continue
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _string_argument(value: str) -> str | None:
+    value = value.strip()
+    parsed = parse_rust_string(value, 0) if value.startswith('"') else None
+    return parsed[0] if parsed is not None and parsed[1] == len(value) else None
+
+
+def parse_send_command_routes(source_texts: list[str]) -> set[tuple[str, str]]:
+    """Return literal (command_id, form) pairs passed to send_command calls."""
+    routes: set[tuple[str, str]] = set()
+    call_re = re.compile(r"command_route::send_command\s*\(")
+    for source in source_texts:
+        # Unit-test modules are not production execution paths.
+        production = source.split("#[cfg(test)]", 1)[0]
+        for match in call_re.finditer(production):
+            opening = production.find("(", match.start())
+            closing = _matching_call_end(production, opening)
+            if closing is None:
+                continue
+            args = _split_top_level_arguments(production[opening + 1 : closing])
+            if len(args) < 4:
+                continue
+            command_id = _string_argument(args[2])
+            form = _string_argument(args[3])
+            if command_id is not None and form is not None:
+                routes.add((command_id, form))
+    return routes
+
+
+def _rust_function_body(text: str, function_name: str) -> str:
+    match = re.search(r"\bfn\s+" + re.escape(function_name) + r"\s*\(", text)
+    if match is None:
+        return ""
+    opening = text.find("(", match.start())
+    depth = 0
+    closing = None
+    for i in range(opening, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                closing = i
+                break
+    if closing is None:
+        return ""
+    return _braced_block(text, closing + 1)
+
+
+def _handler_body(root: Path, target: str) -> tuple[str, str]:
+    parts = target.split("::")
+    if len(parts) < 2:
+        return "", ""
+    module, function = parts[-2], parts[-1]
+    path = root / "crates/codegg-tui/src/commands" / f"{module}.rs"
+    if not path.is_file():
+        return "", ""
+    source = read(path)
+    return _rust_function_body(source, function), source
+
+
+STUB_MARKERS = ("use CLI --fork flag for now", "default (no suffix)")
+UNAVAILABLE_NOTICE = "not available through this daemon yet"
+
+
+def derive_stub_rows(
+    root: Path, composer: list[TuiCommand], dispatch_text: str
+) -> set[tuple[str, str]]:
+    handlers = parse_dispatch_handlers(dispatch_text)
+    stubs: set[tuple[str, str]] = set()
+    for row in composer:
+        if row.action_kind != "Builtin":
+            continue
+        target = handlers.get(row.action)
+        if not target:
+            continue
+        body, _ = _handler_body(root, target)
+        if any(marker in literal for literal in string_literals(body) for marker in STUB_MARKERS):
+            stubs.add((snake_case(row.action), row.name))
+    return stubs
+
+
+def derive_unexecutable_rows(
+    root: Path, composer: list[TuiCommand], dispatch_text: str
+) -> set[tuple[str, str]]:
+    handlers = parse_dispatch_handlers(dispatch_text)
+    disabled_lsp = len(re.findall(r"\blsp_tool\s*:\s*None", dispatch_text)) >= 2
+    unexecutable: set[tuple[str, str]] = set()
+    for row in composer:
+        if row.action_kind != "Builtin":
+            continue
+        target = handlers.get(row.action)
+        if not target:
+            continue
+        body, _ = _handler_body(root, target)
+        has_unavailable_notice = UNAVAILABLE_NOTICE in body
+        has_unavailable_lsp_tool = (
+            disabled_lsp
+            and "lsp" in row.action.lower()
+            and "app.lsp_tool" in body
+            and "app.core_client.is_some()" not in body
+        )
+        if has_unavailable_notice or has_unavailable_lsp_tool:
+            unexecutable.add((snake_case(row.action), row.name))
+    return unexecutable
+
+
+def derive_duplicate_rows(
+    commands: list[CatalogCommand], composer: list[TuiCommand]
+) -> set[tuple[str, str]]:
+    catalog = {command.command_id: command for command in commands}
+    grouped: dict[str, list[TuiCommand]] = {}
+    for row in composer:
+        if row.action_kind == "Builtin":
+            grouped.setdefault(row.action, []).append(row)
+    duplicates: set[tuple[str, str]] = set()
+    for action, rows in grouped.items():
+        if len({row.description for row in rows}) <= 1:
+            continue
+        command = catalog.get(snake_case(action))
+        canonical_name = command.name if command else rows[0].name
+        for row in rows:
+            if row.name != canonical_name:
+                duplicates.add((snake_case(action), row.name))
+    return duplicates
+
+
+def command_route_sources(root: Path) -> list[str]:
+    base = root / "crates/codegg-tui/src"
+    sources: list[str] = []
+    for subdir in ("commands", "app", "runtime"):
+        directory = base / subdir
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.rglob("*.rs")):
+            if "test" in path.stem.lower():
+                continue
+            sources.append(read(path))
+    return sources
+
+
+def parse_roadmap_milestones(text: str) -> set[str]:
+    """Read milestone IDs from addendum section 7 headings and section 12."""
+    milestones: set[str] = set()
+    section7 = text.split("## 7. Milestones", 1)
+    if len(section7) == 2:
+        section7_text = section7[1].split("## 8.", 1)[0]
+        milestones.update(
+            f"M{int(number):03d}"
+            for number in re.findall(r"(?m)^### Milestone (\d+)\b", section7_text)
+        )
+    section12 = text.split("## 12. Milestone status", 1)
+    if len(section12) == 2:
+        section12_text = section12[1].split("\n## ", 1)[0]
+        milestones.update(re.findall(r"\bM\d{3}\b", section12_text))
+    return milestones
+
+
+def parse_exemptions(text: str) -> tuple[list[dict[str, str]], list[str]]:
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        return [], [f"{EXEMPTION_PATH}: invalid TOML: {error}"]
+    entries = raw.get("exemption", [])
+    if not isinstance(entries, list):
+        return [], [f"{EXEMPTION_PATH}: exemption must be an array of tables"]
+    required = {"id", "form", "defect", "owner_milestone", "reason"}
+    findings: list[str] = []
+    parsed: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not required.issubset(entry):
+            findings.append(
+                f"{EXEMPTION_PATH}: exemption {index + 1} must carry {sorted(required)}"
+            )
+            continue
+        if not all(isinstance(entry[field], str) for field in required):
+            findings.append(f"{EXEMPTION_PATH}: exemption {index + 1} fields must be strings")
+            continue
+        key = (entry["id"], entry["form"], entry["defect"])
+        if key in seen:
+            findings.append(f"{EXEMPTION_PATH}: duplicate exemption {key!r}")
+        seen.add(key)
+        if not entry["reason"].strip() or "\n" in entry["reason"]:
+            findings.append(f"{EXEMPTION_PATH}: exemption {key!r} needs a one-line reason")
+        parsed.append(entry)
+    return parsed, findings
+
+
+def check_manifest_coverage(
+    expected: set[tuple[str, str]],
+    entries: list[dict[str, str]],
+    defect: str,
+    label: str,
+) -> list[str]:
+    findings: list[str] = []
+    actual = {
+        (entry["id"], entry["form"])
+        for entry in entries
+        if entry.get("defect") == defect
+    }
+    for missing in sorted(expected - actual):
+        findings.append(
+            f"{EXEMPTION_PATH}: {label} {missing[0]!r}/{missing[1]!r} has no exemption entry"
+        )
+    for stale in sorted(actual - expected):
+        findings.append(
+            f"{EXEMPTION_PATH}: exemption {label} {stale[0]!r}/{stale[1]!r} is not a current defect"
+        )
+    return findings
 
 
 # ── The protocol ─────────────────────────────────────────────────────
@@ -569,6 +881,140 @@ def check_effect_table(
     return findings
 
 
+def check_command_surface(
+    root: Path,
+    catalog: list[CatalogCommand],
+    composer: list[TuiCommand],
+    dispatch_text: str,
+    tui_text: str,
+    effect_keys: list[tuple[str, str]],
+    entries: list[dict[str, str]],
+    roadmap_text: str,
+) -> list[str]:
+    findings: list[str] = []
+    valid_milestones = parse_roadmap_milestones(roadmap_text)
+    for entry in entries:
+        owner = entry["owner_milestone"]
+        if not owner or owner not in valid_milestones:
+            findings.append(
+                f"{EXEMPTION_PATH}: unknown owner_milestone {owner!r}; "
+                "use a milestone present in addendum sections 7 or 12"
+            )
+    known_defects = {
+        "unserved_form",
+        "unexecutable_row",
+        "stub",
+        "duplicate_identity",
+        "out_of_guard",
+    }
+    for entry in entries:
+        if entry["defect"] not in known_defects:
+            findings.append(
+                f"{EXEMPTION_PATH}: unknown defect class {entry['defect']!r}"
+            )
+
+    effect_set = set(effect_keys)
+    unserved = {
+        (command.command_id, form.form)
+        for command in catalog
+        for form in command.forms
+        if form.kind == "DaemonEffect"
+        and (command.command_id, form.form) not in effect_set
+    }
+    findings.extend(
+        check_manifest_coverage(
+            unserved, entries, "unserved_form", "B1 unserved DaemonEffect form"
+        )
+    )
+
+    route_pairs = parse_send_command_routes(command_route_sources(root))
+    entry_by_unserved = {
+        (entry["id"], entry["form"]): entry
+        for entry in entries
+        if entry.get("defect") == "unserved_form"
+    }
+    catalog_by_id = {command.command_id: command for command in catalog}
+    row_by_id = {
+        snake_case(row.action): row
+        for row in composer
+        if row.action_kind == "Builtin"
+    }
+    dispatch_handlers = parse_dispatch_handlers(dispatch_text)
+    for key in sorted(unserved):
+        if key in route_pairs:
+            continue
+        entry = entry_by_unserved.get(key)
+        route = entry.get("route", "").strip() if entry else ""
+        if not route:
+            findings.append(
+                f"B2 execution path: {key[0]!r}/{key[1]!r} has no send_command route "
+                "and no named route in its exemption"
+            )
+            continue
+        row = row_by_id.get(key[0])
+        target = dispatch_handlers.get(row.action) if row else None
+        _, handler_source = _handler_body(root, target) if target else ("", "")
+        if "CoreRequest::InteractiveProcess" in handler_source and "CoreRequest::InteractiveProcess" not in route:
+            findings.append(
+                f"B2 execution path: {key[0]!r}/{key[1]!r} uses the raw "
+                "InteractiveProcess family but its exemption does not name that route"
+            )
+        if "CoreRequest" in route and "CoreRequest::" not in route:
+            findings.append(
+                f"B2 execution path: {key[0]!r}/{key[1]!r} must name its raw CoreRequest variant"
+            )
+
+    unexecutable = derive_unexecutable_rows(root, composer, dispatch_text)
+    findings.extend(
+        check_manifest_coverage(
+            unexecutable,
+            entries,
+            "unexecutable_row",
+            "unexecutable row",
+        )
+    )
+    stubs = derive_stub_rows(root, composer, dispatch_text)
+    findings.extend(check_manifest_coverage(stubs, entries, "stub", "B4 acknowledged stub"))
+    duplicates = derive_duplicate_rows(catalog, composer)
+    findings.extend(
+        check_manifest_coverage(
+            duplicates, entries, "duplicate_identity", "B3 duplicate identity row"
+        )
+    )
+
+    non_builtin = {
+        (row.name, f"{row.action_kind}::{row.action}")
+        for row in composer
+        if row.action_kind != "Builtin"
+    }
+    findings.extend(
+        check_manifest_coverage(
+            non_builtin,
+            entries,
+            "out_of_guard",
+            "B5 composer row outside Builtin",
+        )
+    )
+    idx = tui_text.find("fn built_in_commands()")
+    constructors = 0
+    if idx >= 0:
+        constructor_body = _braced_block(tui_text, idx)
+        constructors = len(re.findall(r"\bCommand::new\s*\(", constructor_body))
+    if constructors != len(composer):
+        findings.append(
+            f"B5 complete row set: parsed {len(composer)} composer rows from "
+            f"{constructors} Command::new constructors"
+        )
+
+    built_in_actions = {row.action for row in composer if row.action_kind == "Builtin"}
+    arms = parse_dispatch_arms(dispatch_text)
+    for missing in sorted(built_in_actions - set(arms)):
+        findings.append(f"B5 complete row set: Builtin action {missing!r} has no dispatch arm")
+    for extra in sorted(set(arms) - built_in_actions):
+        findings.append(f"B5 complete row set: dispatch arm {extra!r} has no composer row")
+    return findings
+
+
 def check_protocol(text: str) -> list[str]:
     findings: list[str] = []
     variants = [
@@ -634,19 +1080,50 @@ def check_real_tree(root: Path) -> list[str]:
     tui_path = root / TUI_COMMAND_PATH
     protocol_path = root / PROTOCOL_PATH
     daemon_path = root / DAEMON_COMMANDS_PATH
-    for path in (catalog_path, tui_path, protocol_path, daemon_path):
+    dispatch_path = root / DISPATCH_PATH
+    manifest_path = root / EXEMPTION_PATH
+    roadmap_path = root / ROADMAP_PATH
+    for path in (
+        catalog_path,
+        tui_path,
+        protocol_path,
+        daemon_path,
+        dispatch_path,
+        manifest_path,
+        roadmap_path,
+    ):
         if not path.is_file():
             findings.append(f"{path.relative_to(root)}: required source is missing")
             return findings
-    commands = parse_catalog(read(catalog_path))
+    catalog_text = read(catalog_path)
+    tui_text = read(tui_path)
+    daemon_text = read(daemon_path)
+    dispatch_text = read(dispatch_path)
+    commands = parse_catalog(catalog_text)
     if not commands:
         findings.append(f"{CATALOG_PATH}: no command entries were parsed")
         return findings
+    composer = parse_composer_commands(tui_text)
+    effect_keys = parse_effect_table(daemon_text)
+    entries, manifest_findings = parse_exemptions(read(manifest_path))
     findings.extend(check_catalog_shape(commands))
-    findings.extend(check_same_set(commands, parse_tui_commands(read(tui_path))))
-    findings.extend(check_effect_table(commands, parse_effect_table(read(daemon_path))))
+    findings.extend(check_same_set(commands, [row for row in composer if row.action_kind == "Builtin"]))
+    findings.extend(check_effect_table(commands, effect_keys))
     findings.extend(check_protocol(read(protocol_path)))
     findings.extend(check_no_second_catalog(root, commands))
+    findings.extend(manifest_findings)
+    findings.extend(
+        check_command_surface(
+            root,
+            commands,
+            composer,
+            dispatch_text,
+            tui_text,
+            effect_keys,
+            entries,
+            read(roadmap_path),
+        )
+    )
     return findings
 
 
@@ -667,6 +1144,15 @@ def _synthetic_tree(source: Path, dest: Path) -> Path:
         TUI_COMMAND_PATH,
         PROTOCOL_PATH,
         DAEMON_COMMANDS_PATH,
+        DISPATCH_PATH,
+        EXEMPTION_PATH,
+        ROADMAP_PATH,
+        "crates/codegg-tui/src/commands/lsp.rs",
+        "crates/codegg-tui/src/commands/change_review.rs",
+        "crates/codegg-tui/src/commands/sessions.rs",
+        "crates/codegg-tui/src/commands/session_selection.rs",
+        "crates/codegg-tui/src/commands/interactive_terminal.rs",
+        "crates/codegg-tui/src/commands/help.rs",
     ):
         target = tree / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -768,6 +1254,93 @@ def _self_test(base: Path) -> int:
         )
         path.write_text(text, encoding="utf-8")
 
+    def remove_first_unserved_route(tree: Path) -> None:
+        path = tree / EXEMPTION_PATH
+        text = path.read_text(encoding="utf-8")
+        starts = [match.start() for match in re.finditer(r"(?m)^\[\[exemption\]\]\s*$", text)]
+        for index, start in enumerate(starts):
+            end = starts[index + 1] if index + 1 < len(starts) else len(text)
+            block = text[start:end]
+            if 'defect = "unserved_form"' not in block:
+                continue
+            route = re.search(r"(?m)^route\s*=\s*\"[^\"]*\"\s*\n", block)
+            if route is None:
+                return
+            path.write_text(text[:start] + block[:route.start()] + block[route.end():] + text[end:], encoding="utf-8")
+            return
+        raise AssertionError("no unserved-form route entry in manifest")
+
+    def remove_one_served_effect(tree: Path) -> None:
+        path = tree / DAEMON_COMMANDS_PATH
+        text = path.read_text(encoding="utf-8")
+        effect_keys = parse_effect_table(text)
+        catalog = parse_catalog((tree / CATALOG_PATH).read_text(encoding="utf-8"))
+        daemon_forms = {
+            (command.command_id, form.form)
+            for command in catalog
+            for form in command.forms
+            if form.kind == "DaemonEffect"
+        }
+        command_id, form = next(key for key in effect_keys if key in daemon_forms)
+        pattern = re.compile(
+            r'\(\s*"' + re.escape(command_id) + r'"\s*,\s*"' + re.escape(form) + r'"\s*\)'
+        )
+        changed, count = pattern.subn("", text, count=1)
+        if count != 1:
+            raise AssertionError(f"could not remove served effect {command_id}/{form}")
+        path.write_text(changed, encoding="utf-8")
+
+    def inject_duplicate_builtin_row(tree: Path) -> None:
+        path = tree / TUI_COMMAND_PATH
+        text = path.read_text(encoding="utf-8")
+        marker = '            Command::new("/help",'
+        injection = (
+            '            Command::new("/help-copy", CommandCategory::System, '
+            'CommandAction::Builtin(BuiltinSlashAction::Help))\n'
+            '                .with_description("Injected duplicate action"),\n'
+        )
+        if marker not in text:
+            raise AssertionError("could not locate /help row")
+        path.write_text(text.replace(marker, injection + marker, 1), encoding="utf-8")
+
+    def inject_unlisted_stub(tree: Path) -> None:
+        path = tree / "crates/codegg-tui/src/commands/help.rs"
+        text = path.read_text(encoding="utf-8")
+        marker = "pub(crate) fn dispatch_help(app: &mut App) {"
+        if marker not in text:
+            raise AssertionError("could not locate help handler")
+        text = text.replace(
+            marker,
+            marker + '\n    let _guard_injected_stub = "default (no suffix)";',
+            1,
+        )
+        path.write_text(text, encoding="utf-8")
+
+    def remove_non_builtin_entry(tree: Path) -> None:
+        path = tree / EXEMPTION_PATH
+        text = path.read_text(encoding="utf-8")
+        starts = [match.start() for match in re.finditer(r"(?m)^\[\[exemption\]\]\s*$", text)]
+        for index, start in enumerate(starts):
+            end = starts[index + 1] if index + 1 < len(starts) else len(text)
+            block = text[start:end]
+            if 'defect = "out_of_guard"' in block:
+                path.write_text(text[:start] + text[end:], encoding="utf-8")
+                return
+        raise AssertionError("no out-of-guard entry in manifest")
+
+    def inject_unknown_milestone(tree: Path) -> None:
+        path = tree / EXEMPTION_PATH
+        text = path.read_text(encoding="utf-8")
+        changed, count = re.subn(
+            r'(?m)^owner_milestone\s*=\s*"M002"$',
+            'owner_milestone = "M999"',
+            text,
+            count=1,
+        )
+        if count != 1:
+            raise AssertionError("could not locate M002 owner entry")
+        path.write_text(changed, encoding="utf-8")
+
     case(
         "a catalog command the TUI never dispatches",
         drop_catalog_command,
@@ -816,12 +1389,42 @@ def _self_test(base: Path) -> int:
         extra_command_variant,
         "carries a command outside the catalog",
     )
+    case(
+        "B1 a served daemon-effect form removed from the effect table",
+        remove_one_served_effect,
+        "B1 unserved DaemonEffect form",
+    )
+    case(
+        "B2 an unserved form with no named execution route",
+        remove_first_unserved_route,
+        "B2 execution path",
+    )
+    case(
+        "B3 a duplicate Builtin action with a different description",
+        inject_duplicate_builtin_row,
+        "B3 duplicate identity row",
+    )
+    case(
+        "B4 a new acknowledged stub in a handler",
+        inject_unlisted_stub,
+        "B4 acknowledged stub",
+    )
+    case(
+        "B5 a non-Builtin composer row omitted from the manifest",
+        remove_non_builtin_entry,
+        "B5 composer row outside Builtin",
+    )
+    case(
+        "an exemption assigned to a nonexistent milestone",
+        inject_unknown_milestone,
+        "unknown owner_milestone",
+    )
 
     if failures:
         for failure in failures:
             print(f"SELF-TEST FAILURE: {failure}", file=sys.stderr)
         return 2
-    print("self-test passed: 9 injected defect classes were all rejected")
+    print("self-test passed: 15 injected defect classes were all rejected")
     return 0
 
 

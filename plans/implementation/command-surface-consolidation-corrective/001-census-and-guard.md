@@ -46,7 +46,10 @@ Derived at the baseline by joining four sources:
 
 Measured defects:
 
-1. **45 `DaemonEffect` forms have no effect-table row.** None is reached through
+1. **50 `DaemonEffect` forms have no effect-table row.** (Corrected from 45 on 2026-11-28:
+   the census found five `/agents` forms — `--all`, `show`, `diff`, `validate`, `reload` — that
+   the original inventory omitted. They are real catalog entries and M002 owns them; see the
+   addendum §4.2 measurement correction.) None is reached through
    `command_route::send_command`, so no command fails today; the declaration is false, and
    a frontend that routed them through `command.execute` would receive
    `command_not_served`. Two families reach the daemon by a second route:
@@ -139,7 +142,7 @@ Intent: one command reproduces the plan's tables.
   `scripts/generate_builtin_agents.py` — a build-time emitter the guard reads — rather than
   a second hand-maintained list.
 - Acceptance: the emitted counts equal 167 rows, 160/5/2 by action kind, 159 catalog ids,
-  159 arms, 75 effect rows, 45 unserved daemon forms, 9 unexecutable rows, 2 stubs.
+  159 arms, 75 effect rows, 50 unserved daemon forms, 9 unexecutable rows, 2 stubs.
 
 ### Work package B — Guard checks
 
@@ -165,7 +168,7 @@ Intent: each measured defect becomes a check, and each check proves it can fail.
 
 Intent: make every current defect a named, counted, owned entry.
 
-- `docs/command-surface-exemptions.toml` with one entry per unserved form (45), per
+- `docs/command-surface-exemptions.toml` with one entry per unserved form (50), per
   unexecutable row (9), per stub (2), for the duplicate row (1), and for the seven
   out-of-guard rows.
 - Each entry carries `id`, `form`, `defect`, `owner_milestone`, and a one-line `reason`.
@@ -243,7 +246,7 @@ scripts/verify.sh quick
 1. One command prints the census, and its output matches the roadmap's tables.
 2. The guard fails on each of the five defects when injected, and passes on the real tree
    through the manifest.
-3. The manifest enumerates 45 unserved forms, 9 unexecutable rows, 2 stubs, 1 duplicate
+3. The manifest enumerates 50 unserved forms, 9 unexecutable rows, 2 stubs, 1 duplicate
    row and 7 out-of-guard rows, each with an owning milestone.
 4. `git diff --name-only` touches no file under `crates/codegg-core/src/`,
    `crates/codegg-tui/src/`, or `src/`.
@@ -265,7 +268,7 @@ scripts/verify.sh quick
 - The manifest with counts and owners.
 - The non-vacuity proof: one removed entry turns it red.
 - `scripts/verify.sh quick` output.
-- A statement of what was **not** verified: whether each of the 45 local handlers performs
+- A statement of what was **not** verified: whether each of the 50 local handlers performs
   what its description says. That is M002's measurement, not this milestone's.
 
 ## 16. Handoff notes

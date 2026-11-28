@@ -19,6 +19,17 @@ under `command.execute` and audited as a canonical `Run`; a **frontend
 effect** is executed locally by the frontend against the declared
 frontend-action set and creates **no** `Run`.
 
+## Command-surface census and guard
+
+`scripts/command_surface_census.py` derives the composer-row census by joining
+the daemon catalog, TUI registry, dispatch arms, and daemon effect table through
+the shared scanners in `scripts/check_command_catalog_ownership.py`. The guard
+checks catalog/registry ownership, served forms and execution routes,
+unexecutable rows, stubs, duplicate identities, and the complete composer row
+set. Current measured exceptions are recorded in
+`docs/command-surface-exemptions.toml`, with an owner milestone and reason for
+each entry.
+
 ## Where It Lives
 
 - `crates/codegg-core/src/command_catalog.rs` — **the catalog**: the single
