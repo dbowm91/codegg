@@ -227,12 +227,15 @@ remains rejected. Accepted ADR-0002 and ADR-0032 are unmodified and the legacy
 isolated behavior is unchanged.
 Check concurrent branch ADR identity allocation before integration.
 
-## ADR-0069 planning corpus authority (proposed 2026-11-28)
+## ADR-0069 planning corpus authority (accepted 2026-11-28)
 
-`ADR-0069-planning-corpus-authority-and-delegated-assignment.md` is **proposed**, not accepted.
-Filing it authorizes no implementation: milestones P001 and P002 of
-`plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md` are written and both remain
-blocked on acceptance, and P001 is additionally blocked on todo-state M001. The decision grants a
+`ADR-0069-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
+owner on 2026-11-28, in the same direction that accepted
+`ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md` and
+`ADR-0068-ssh-transport-trust-and-host-configuration-surface.md`. Acceptance authorizes todo-state
+M001 and milestones P001 and P002 of
+`plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`; P001 still takes its item
+model and storage number from M001, which lands first. The decision grants a
 read root outside the session workspace for a repository planning corpus, promotes the workstream
 claim store from an advisory board to the delegation channel, and retires the `subagent_todo_access`
 configuration key. It keeps subagents out of the planning tools rather than reversing that denial,
@@ -241,12 +244,12 @@ durable-plan-database option is not reopened), and does not amend ADR-0032's own
 coordination. Git is **not** required by the decision: what it requires is a history medium that
 retains prior content, because a digest-only ledger cannot show what changed.
 
-This worktree's `plans/adrs/` maximum at allocation was ADR-0069. ADR-0067 and ADR-0068 are
-allocated in the same worktree by the remote-workspace line, whose plans are blocked on their
-acceptance; both were still **proposed** when this note was written. The next free number after this
-allocation is ADR-0070, subject to the cross-branch check ADR-0065's note records. Other branches
-were not exhaustively searched; if one has already allocated ADR-0067, ADR-0068 or ADR-0069,
-renumber this decision rather than merging two decisions into one file.
+ADR-0067 and ADR-0068 were allocated in the same worktree by the remote-workspace line; all three
+were accepted together, so the acceptance also authorizes R001, R002 and R003a at
+`plans/implementation/remote-workspace/`. This worktree's `plans/adrs/` maximum at allocation was
+ADR-0069, and the next free number is ADR-0070, subject to the cross-branch check ADR-0065's note
+records. Other branches were not exhaustively searched; if one has already allocated ADR-0067,
+ADR-0068 or ADR-0069, renumber rather than merging two decisions into one file.
 
 ## ADR-0064 root compile-unit ownership (accepted 2026-11-21)
 

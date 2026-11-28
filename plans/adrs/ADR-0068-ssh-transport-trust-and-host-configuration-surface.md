@@ -1,6 +1,6 @@
 # ADR-0068 — SSH Transport Trust and Host Configuration Surface
 
-Status: proposed
+Status: accepted
 Date: 2026-11-28
 Decision owners: repository owner (David Bowman)
 

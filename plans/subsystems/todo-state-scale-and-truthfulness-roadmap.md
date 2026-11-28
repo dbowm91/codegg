@@ -1,6 +1,6 @@
 # Todo state scale and truthfulness Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 

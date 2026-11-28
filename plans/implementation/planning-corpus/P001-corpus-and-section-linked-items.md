@@ -1,12 +1,13 @@
 # Planning corpus Milestone P001 — Corpus and Section-Linked Checklist Items
 
-Status: **proposed — blocked on ADR-0069 acceptance and on todo-state M001**
+Status: **ready for handoff** — ADR-0069 accepted 2026-11-28; the item model and storage number still
+come from todo-state M001, which lands first
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`
 Long-term requirements: `plans/000-long-term-specification.md` §24, §26, §29
 Applicable ADRs: `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md`
-(proposed, gating); ADR-0003 (accepted).
+(accepted 2026-11-28, gating); ADR-0003 (accepted).
 Primary class: capability
 
 ## 1. Objective

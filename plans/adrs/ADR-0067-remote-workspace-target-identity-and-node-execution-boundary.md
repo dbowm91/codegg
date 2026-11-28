@@ -1,6 +1,6 @@
 # ADR-0067 — Remote Workspace Target Identity and Node Execution Boundary
 
-Status: proposed
+Status: accepted
 Date: 2026-11-28
 Decision owners: repository owner (David Bowman)
 

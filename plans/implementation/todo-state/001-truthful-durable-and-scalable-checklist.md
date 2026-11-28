@@ -1,6 +1,7 @@
 # Todo state Milestone M001 — Truthful, Durable and Scalable Checklist
 
-Status: **proposed — draft for owner review; not ready for handoff**
+Status: **ready for handoff** — the owner directed completion on 2026-11-28, which settles the one
+open decision at the plan's own proposals (hard ceiling 512, `ExplicitTodo` default 100)
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/todo-state-scale-and-truthfulness-roadmap.md`
@@ -10,10 +11,10 @@ Applicable ADRs: `plans/adrs/ADR-0003-long-horizon-work-state-and-context-epochs
 binding). No new ADR is required for this milestone.
 Primary class: invariant
 
-**Why this is a draft and not "ready for handoff":** one owner decision is open — the exact ceiling
-and the `ExplicitTodo` default carried by work package E (roadmap §10, decision D1; the constants and
-defaults are listed in §6.6 and §7 here). Every other part of the plan is ready to execute, and those
-values can be substituted without redesigning any package.
+**The one open owner decision is settled at this plan's own proposal.** The exact ceiling and the
+`ExplicitTodo` default carried by work package E (roadmap §10, decision D1; the constants and
+defaults are listed in §6.6 and §7 here) are **512** and **100**, as recorded in the owner's
+2026-11-28 direction to complete the plan. Substituting other values changes no package's design.
 
 ## 1. Objective
 

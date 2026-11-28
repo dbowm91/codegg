@@ -1,6 +1,6 @@
 # ADR-0069 — Planning Corpus Authority and Delegated Assignment Mediation
 
-Status: proposed
+Status: accepted
 Date: 2026-11-28
 Decision owners: repository owner (David Bowman)
 

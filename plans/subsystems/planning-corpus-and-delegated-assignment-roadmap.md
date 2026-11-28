@@ -1,6 +1,6 @@
 # Planning Corpus and Delegated Assignment Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 

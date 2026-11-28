@@ -1,12 +1,12 @@
 # Planning corpus Milestone P002 — Workstream Claim Surface Completion
 
-Status: **proposed — blocked on ADR-0069 acceptance**
+Status: **ready for handoff** — ADR-0069 accepted 2026-11-28
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`
 Long-term requirements: `plans/000-long-term-specification.md` §16, §26, §29
 Applicable ADRs: `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md`
-(proposed, gating); ADR-0032 (accepted).
+(accepted 2026-11-28, gating); ADR-0032 (accepted).
 Primary class: capability
 
 ## 1. Objective

@@ -1,6 +1,6 @@
 # Remote Workspace and SSH Execution Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 

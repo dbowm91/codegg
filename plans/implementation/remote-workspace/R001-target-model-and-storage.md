@@ -1,6 +1,6 @@
 # Remote Workspace Milestone R001 — Target model and storage
 
-Status: blocked (ADR-0067 acceptance)
+Status: ready for handoff (ADR-0067 accepted 2026-11-28)
 
 Repository baseline: `77f32ebed` (`origin/feat/auto-20261126-cae46b00`)
 
