@@ -209,6 +209,11 @@ root = "crates/codegg-cli/src"
 lib-test-target = ""
 
 [[members]]
+name = "codegg-node-protocol"
+root = "crates/codegg-node-protocol/src"
+lib-test-target = "codegg_node_protocol"
+
+[[members]]
 name = "codegg-sandbox"
 root = "crates/codegg-sandbox/src"
 lib-test-target = "codegg_sandbox"
@@ -746,6 +751,20 @@ paths = [
 ]
 targets = ["git_consistency_consumers_c005"]
 
+# The local execution node lifecycle and its factory-backed registry construction.
+[[groups]]
+id = "root_execution_node"
+member = "codegg"
+paths = ["src/node/**", "src/tool/factory.rs"]
+targets = ["codegg"]
+
+# The node CLI and real-process stdio proxy lifecycle.
+[[groups]]
+id = "cli_execution_node"
+member = "codegg-cli"
+paths = ["crates/codegg-cli/src/main.rs", "crates/codegg-cli/tests/node.rs"]
+targets = ["node"]
+
 # The root package's catch-all: the remaining top-level source paths, and the
 # root library test target. A change to a root source file that no precise
 # group claims is attributed here rather than dropped.
@@ -1051,6 +1070,10 @@ dependent = "codegg"
 [[dependencies]]
 member = "codegg-git"
 dependent = "codegg-core"
+
+[[dependencies]]
+member = "codegg-node-protocol"
+dependent = "codegg"
 
 [[dependencies]]
 member = "codegg-protocol"

@@ -70,3 +70,21 @@ No SSH forwarding is enabled. Channels use batch mode, strict host-key checking 
 explicit trust, bounded connection/server-alive deadlines, a constant locale, and a bounded
 ControlMaster lifetime. Control sockets live under the CodeGG data directory and are reused
 per host; there is no host pool or durable connection record.
+
+## Local execution node
+
+R003a adds a lifecycle-only Unix node; it is not remote SSH execution. Start it
+explicitly with `codegg node --run` or use `codegg node --proxy` to bridge a
+coordinator's raw stdio protocol. The proxy starts the same installed binary
+when the listener is absent; `--no-start` refuses instead. Both modes accept
+`--socket ABSOLUTE_PATH`; the default is `~/.codegg/node/node.sock`.
+
+The node requires an available filesystem sandbox backend and its validated
+installation-owned helper at startup. It uses a same-UID private socket, reports
+backend/helper preflight facts separately from the requested profile, and refuses
+when preflight cannot be established. R003a only initializes, attaches,
+detaches, reports health, and shuts down: it constructs the real registry at
+the canonical attach root but does not invoke tools or claim that per-process
+policy has been applied. Its RunStore is under node-local disposable
+`<node-dir>/scratch/`, never in the workspace. The socket contract and
+authority limits are described in [the node architecture](../architecture/remote-workspace.md).

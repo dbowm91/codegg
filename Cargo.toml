@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/codegg-core", "crates/codegg-config", "crates/codegg-protocol", "crates/codegg-host-protocol", "crates/codegg-sdk", "crates/codegg-client", "crates/codegg-providers", "crates/eggsentry", "crates/eggcontext", "crates/egggit", "crates/egglsp", "crates/codegg-git", "crates/codegg-document", "crates/codegg-sandbox", "crates/codegg-sandbox-helper", "crates/codegg-tui", "crates/codegg-cli"]
+members = [".", "crates/codegg-core", "crates/codegg-config", "crates/codegg-protocol", "crates/codegg-host-protocol", "crates/codegg-sdk", "crates/codegg-client", "crates/codegg-providers", "crates/eggsentry", "crates/eggcontext", "crates/egggit", "crates/egglsp", "crates/codegg-git", "crates/codegg-document", "crates/codegg-sandbox", "crates/codegg-sandbox-helper", "crates/codegg-tui", "crates/codegg-cli", "crates/codegg-node-protocol"]
 # The product bin lives in `codegg-cli`. It stays a default member so
 # `cargo build --bin codegg` still resolves. `cargo build -p codegg --bin codegg`
 # does not, and a root shim must not restore it.
@@ -30,6 +30,7 @@ homepage = "https://github.com/dbowm91/codegg"
 codegg-config = { version = "=0.1.0", path = "crates/codegg-config" }
 codegg-protocol = { version = "=0.1.0", path = "crates/codegg-protocol" }
 codegg-host-protocol = { version = "=0.1.0", path = "crates/codegg-host-protocol" }
+codegg-node-protocol = { version = "=0.1.0", path = "crates/codegg-node-protocol" }
 codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
 codegg-document = { version = "=0.1.0", path = "crates/codegg-document" }
 codegg-client = { version = "=0.1.0", path = "crates/codegg-client" }
@@ -255,6 +256,7 @@ once_cell.workspace = true
 codegg-config.workspace = true
 codegg-protocol.workspace = true
 codegg-host-protocol.workspace = true
+codegg-node-protocol.workspace = true
 codegg-document.workspace = true
 codegg-client.workspace = true
 codegg-providers.workspace = true
@@ -304,7 +306,7 @@ sdm-runtime = { git = "https://github.com/dbowm91/sdm.git", rev = "8139b064bdcf3
 
 # Process group management (Unix only)
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["signal", "process", "fs"] }
+nix = { version = "0.29", features = ["signal", "process", "fs", "socket", "user"] }
 
 [dev-dependencies]
 proptest.workspace = true

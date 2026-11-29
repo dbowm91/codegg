@@ -170,6 +170,12 @@ jobs:
       - name: Project catalog invariants guard
         run: python3 scripts/check_project_catalog_invariants.py
 
+      - name: Planning corpus read-authority guard (self-test)
+        run: python3 scripts/check_plan_corpus_read_authority.py --self-test
+
+      - name: Planning corpus read-authority guard
+        run: python3 scripts/check_plan_corpus_read_authority.py
+
       - name: ADR identity and link guard
         run: python3 scripts/check_adr_integrity.py
 

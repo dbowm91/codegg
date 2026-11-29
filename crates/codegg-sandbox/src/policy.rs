@@ -683,6 +683,7 @@ pub fn sensitive_deny_paths() -> Vec<PathBuf> {
             // CodeGG's own durable credential store. A sandboxed command
             // must never be able to read the secrets the agent itself uses.
             ".config/codegg",
+            ".codegg/node",
             ".codegg",
             ".bash_history",
             ".zsh_history",
@@ -1024,6 +1025,15 @@ mod tests {
         "Library/Safari",
         "Library/Cookies",
     ];
+
+    #[test]
+    fn execution_node_socket_has_an_explicit_deny_entry() {
+        let home = home_dir().expect("HOME is required for the node socket deny");
+        assert!(
+            sensitive_deny_paths().contains(&home.join(".codegg/node")),
+            "the private execution-node directory must remain an explicit sandbox deny"
+        );
+    }
 
     #[test]
     fn curated_credential_deny_set_is_complete() {

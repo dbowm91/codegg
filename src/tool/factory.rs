@@ -184,6 +184,33 @@ pub fn build_session_tool_registry(
     execution: Arc<ExecutionContext>,
     session_context: SessionToolContext,
 ) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
+    build_session_tool_registry_with_run_store_root(
+        config,
+        pool,
+        session_id,
+        task_tool_runtime,
+        task_state_policy,
+        parent_model,
+        execution,
+        session_context,
+        None,
+    )
+}
+
+/// Build the canonical session registry with an explicit optional run-store root.
+/// The execution node uses its own disposable scratch directory; ordinary sessions
+/// retain the workspace-local default above.
+pub fn build_session_tool_registry_with_run_store_root(
+    config: &Config,
+    pool: Option<SqlitePool>,
+    session_id: &str,
+    task_tool_runtime: Option<&crate::agent::task_tool_runtime::TaskToolRuntime>,
+    task_state_policy: TaskStatePolicy,
+    parent_model: Option<String>,
+    execution: Arc<ExecutionContext>,
+    session_context: SessionToolContext,
+    run_store_root: Option<std::path::PathBuf>,
+) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
     let SessionToolContext {
         working_directory,
         submission,
@@ -239,7 +266,8 @@ pub fn build_session_tool_registry(
 
     // Bind run-store access to the execution workspace, never process-global cwd.
     let run_store: Option<Arc<dyn codegg_core::run_store::RunStore>> = {
-        let root = execution.workspace_root.join(".codegg").join("runs");
+        let root =
+            run_store_root.unwrap_or_else(|| execution.workspace_root.join(".codegg").join("runs"));
         let store = codegg_core::run_store::FsRunStore::new(root);
         Some(Arc::new(store) as Arc<dyn codegg_core::run_store::RunStore>)
     };

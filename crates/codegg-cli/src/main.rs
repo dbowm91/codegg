@@ -532,6 +532,32 @@ enum Commands {
         )]
         stdio: bool,
     },
+    #[command(about = "Start or proxy to the local Unix-socket execution node")]
+    Node {
+        #[arg(
+            long,
+            help = "Run the private node listener",
+            conflicts_with = "proxy",
+            required_unless_present = "proxy"
+        )]
+        run: bool,
+        #[arg(
+            long,
+            help = "Bridge stdio to the node socket, auto-starting the listener if absent",
+            conflicts_with = "run",
+            required_unless_present = "run"
+        )]
+        proxy: bool,
+        #[arg(long, help = "Explicit absolute Unix-socket path")]
+        socket: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Refuse rather than start a missing node (proxy mode only)",
+            requires = "proxy",
+            conflicts_with = "run"
+        )]
+        no_start: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -1824,6 +1850,32 @@ mod cli_surface_tests {
     }
 
     #[test]
+    fn node_cli_requires_one_mode_and_parses_proxy_flags() {
+        assert!(Cli::try_parse_from(["codegg", "node"]).is_err());
+        assert!(Cli::try_parse_from(["codegg", "node", "--run", "--proxy"]).is_err());
+        assert!(Cli::try_parse_from(["codegg", "node", "--run", "--no-start"]).is_err());
+
+        let cli = Cli::try_parse_from([
+            "codegg",
+            "node",
+            "--proxy",
+            "--socket",
+            "/tmp/codegg-node.sock",
+            "--no-start",
+        ])
+        .expect("proxy flags parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Node {
+                run: false,
+                proxy: true,
+                socket: Some(path),
+                no_start: true,
+            }) if path == PathBuf::from("/tmp/codegg-node.sock")
+        ));
+    }
+
+    #[test]
     fn internal_transports_stay_parseable_but_hidden() {
         for args in [
             vec!["codegg", "--core-transport", "stdio"],
@@ -2181,6 +2233,21 @@ async fn main() -> Result<(), AppError> {
                         eprintln!("host: {error}");
                         std::process::exit(error.exit_code());
                     }
+                }
+            }
+            Commands::Node {
+                run,
+                proxy,
+                socket,
+                no_start,
+            } => {
+                if *run {
+                    codegg::node::run(socket.clone())
+                        .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+                } else if *proxy {
+                    codegg::node::proxy(socket.clone(), *no_start)
+                        .await
+                        .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
                 }
             }
             Commands::Validate { config } => {

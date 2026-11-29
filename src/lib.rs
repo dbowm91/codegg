@@ -71,6 +71,7 @@ pub mod live_execution_audit;
 pub mod lsp;
 pub mod managed_process;
 pub mod mcp;
+pub mod node;
 pub mod permission;
 pub mod plugin;
 pub mod policy_surface;
