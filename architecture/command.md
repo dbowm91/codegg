@@ -134,7 +134,17 @@ Raw slash text → registry name/alias resolution → typed `CommandAction`
 → existing domain handler. Dispatch matches the resolved action, never
 a raw command string.
 
-1. If action is `Dialog(dialog)` → open that dialog
+The ownership guard parses all five static `CommandAction` arms —
+`Builtin`, `Dialog`, `Template`, `Process`, and `Plugin` — and
+rejects an unrecognized arm. Every static composer row, regardless of arm,
+must resolve by its visible name to exactly one catalog identity, and every
+static catalog identity must have a composer row. There is no separate
+`out_of_guard` exemption list. Each `FrontendEffect` form must also map
+to a declared `FrontendAction`; the TUI dispatches it through
+`App::dispatch_frontend_action`. The M005 dialog and template actions are
+`NonMutating`.
+
+1. If action is `Dialog(dialog)` → dispatch its declared frontend action to open that dialog
 2. If action is `Process` (process-backed):
    - Extract args from user input after command name
    - Send `TuiCommand::PluginCommandRun { spec, args }` through channel
@@ -143,8 +153,7 @@ a raw command string.
 3. If action is `Template`:
    - Extract `args` from user input after command name
    - Render template with `{args}` variable
-   - Add rendered text as user message
-   - Trigger agent processing
+   - Dispatch `FrontendAction::InsertCommandTemplate` to put the rendered text in the composer draft; this does not submit a turn
 4. If action is `Builtin(action)` → exhaustive `BuiltinSlashAction`
    dispatch in `App::dispatch_builtin_command`
 5. If action is `Plugin` → bounded discovery-only toast directing to
@@ -333,8 +342,8 @@ separate trust class, and the desktop does not expose it.
 
 The **137** is the length of the TUI's cached built-in rows. It is a count
 of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **131**
-commands over **157** argument forms — 100 daemon-effect forms and 57
+product has: the daemon's catalog is the definition, and it carries **137**
+commands over **163** argument forms — 100 daemon-effect forms and 63
 frontend-effect forms. The two numbers answer different questions and both
 are guarded.
 
@@ -763,3 +772,10 @@ identity for one command. Every paragraph above this one is a dated record of
 the tree it measured rather than a live claim; the live counts are the ones in
 *How It Works* and the built-in table there, and
 `command_docs_count_matches_registry` parses them.
+
+Re-verified 2026-11-29 for CSC M005: the cached composer rows remain **137**
+(with **131** `BuiltinSlashAction` variants), while all **137** composer rows
+now have catalog identities. The catalog carries **137** commands over **163**
+forms — **100** daemon-effect and **63** frontend-effect — at version **9**.
+The four remaining dialog rows and two template rows are catalog-owned frontend
+effects; the census and ownership guard cover all five `CommandAction` arms.

@@ -185,21 +185,20 @@ async fn command_catalog_carries_the_reviewed_classification() {
     assert_eq!(
         catalog.commands.len(),
         // 134 until M003 folded `diff`, `security_review_show` and
-        // `security_review_cancel` into forms of `review` and
-        // `security_review`, which already had descriptors.
-        131,
-        "the catalog holds 131 commands"
+        // `security_review_cancel` into forms of `review` and `security_review`;
+        // M005 added the six composer rows the guard could not see.
+        137,
+        "the catalog holds 137 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        // 156 until M003 replaced `diff`'s one form with `review`'s two
-        // (a `patch` read) and gave `review` the `files` panel, while
-        // `security_review` absorbed the show and cancel forms.
-        157,
-        "the catalog holds 157 command forms"
+        // 156 until M003 fused `diff`/`review` and added `review files`;
+        // M005's six rows are frontend effects with one form each.
+        163,
+        "the catalog holds 163 command forms"
     );
     assert_eq!(daemon_effect, 100, "100 forms are daemon effects");
-    assert_eq!(frontend_effect, 57, "57 forms are frontend effects");
+    assert_eq!(frontend_effect, 63, "63 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -565,8 +564,8 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    // 57: M003 gave `review` a `files` form, which is a frontend effect.
-    assert_eq!(frontend, 57, "57 forms are frontend effects");
+    // 63: M003's `review files` plus M005's six dialog and template forms.
+    assert_eq!(frontend, 63, "63 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -614,6 +613,6 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    // 57: M003 gave `review` a `files` form, which is a frontend effect.
-    assert_eq!(frontend, 57, "57 forms are frontend effects");
+    // 63: M003's `review files` plus M005's six dialog and template forms.
+    assert_eq!(frontend, 63, "63 forms are frontend effects");
 }

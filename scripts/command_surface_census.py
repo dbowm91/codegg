@@ -25,12 +25,16 @@ def build_census(root: Path) -> dict[str, object]:
     arms = guard.parse_dispatch_arms(dispatch_text)
     effects = guard.parse_effect_table(guard.read(root / guard.DAEMON_COMMANDS_PATH))
     effect_set = set(effects)
-    catalog_by_id = {command.command_id: command for command in catalog}
+    catalog_by_spelling: dict[str, list[guard.CatalogCommand]] = {}
+    for command in catalog:
+        for spelling in {command.name, *command.aliases}:
+            catalog_by_spelling.setdefault(spelling, []).append(command)
 
     rows: list[dict[str, object]] = []
     for row in composer:
-        catalog_id = guard.snake_case(row.action) if row.action_kind == "Builtin" else None
-        command = catalog_by_id.get(catalog_id) if catalog_id is not None else None
+        candidates = catalog_by_spelling.get(row.name, [])
+        command = candidates[0] if len(candidates) == 1 else None
+        catalog_id = command.command_id if command is not None else None
         forms = (
             [{"form": form.form, "kind": form.kind} for form in command.forms]
             if command is not None
@@ -73,7 +77,7 @@ def build_census(root: Path) -> dict[str, object]:
     out_of_guard = sorted(
         (row.name, f"{row.action_kind}::{row.action}")
         for row in composer
-        if row.action_kind != "Builtin"
+        if len(catalog_by_spelling.get(row.name, [])) != 1
     )
     routes = guard.parse_send_command_routes(guard.command_route_sources(root))
     counts = {

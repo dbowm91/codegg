@@ -82,6 +82,11 @@ pub enum FrontendAction {
     BeginDraftSession,
     /// Review the files a change touched (the `/review-change files` dialog row).
     OpenReviewDialog,
+    OpenModelsDialog,
+    OpenMcpDialog,
+    OpenFilesPanel,
+    OpenKeybindDialog,
+    InsertCommandTemplate,
 }
 
 impl FrontendAction {
@@ -138,6 +143,11 @@ impl FrontendAction {
             Self::ShowTestState => "show_test_state",
             Self::BeginDraftSession => "begin_draft_session",
             Self::OpenReviewDialog => "open_review_dialog",
+            Self::OpenModelsDialog => "open_models_dialog",
+            Self::OpenMcpDialog => "open_mcp_dialog",
+            Self::OpenFilesPanel => "open_files_panel",
+            Self::OpenKeybindDialog => "open_keybind_dialog",
+            Self::InsertCommandTemplate => "insert_command_template",
         }
     }
 
@@ -193,6 +203,11 @@ impl FrontendAction {
         FrontendAction::ShowTestState,
         FrontendAction::BeginDraftSession,
         FrontendAction::OpenReviewDialog,
+        FrontendAction::OpenModelsDialog,
+        FrontendAction::OpenMcpDialog,
+        FrontendAction::OpenFilesPanel,
+        FrontendAction::OpenKeybindDialog,
+        FrontendAction::InsertCommandTemplate,
     ];
 }
 
@@ -479,6 +494,31 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::OpenReviewDialog,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("review", "files")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenModelsDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("models", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenMcpDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("mcps", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenFilesPanel,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("files", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenKeybindDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("keybinds", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::InsertCommandTemplate,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("pr", ""), ("issue", "")],
     },
 ];
 

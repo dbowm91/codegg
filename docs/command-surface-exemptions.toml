@@ -1,44 +1,4 @@
-[[exemption]]
-id = "/files"
-form = "Dialog::Files"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/issue"
-form = "Template::Template"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/keybinds"
-form = "Dialog::Keybind"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/mcps"
-form = "Dialog::Mcp"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/models"
-form = "Dialog::Model"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/pr"
-form = "Template::Template"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
+# M005 removes `out_of_guard`: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
 
 [[exemption]]
 id = "fork"

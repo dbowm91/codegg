@@ -273,8 +273,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
     // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
     // M003 folds the seventeen /lsp rows into one command with seventeen forms: version 7.
-    // M003 also merges the review surface into three workflows: version 8.
-    version: 8,
+    // M003 merges the review surface (v8); M005 brings composer rows under catalog ownership (v9).
+    version: 9,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -830,6 +830,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "models",
+            name: "/models",
+            aliases: &["/model"],
+            description: "Switch model (/models, alias /model)",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Open the model picker",
+                capability: None,
+            }],
+        },
+        CommandDescriptor {
             command_id: "models_refresh",
             name: "/models-refresh",
             aliases: &["refresh-models"],
@@ -979,6 +997,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "mcps",
+            name: "/mcps",
+            aliases: &[],
+            description: "Manage MCP servers",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Manage MCP servers",
+                capability: None,
+            }],
+        },
+        CommandDescriptor {
             command_id: "tree",
             name: "/tree",
             aliases: &[],
@@ -996,6 +1032,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     ..CommandForm::DEFAULT
                 },
             ],
+        },
+        CommandDescriptor {
+            command_id: "files",
+            name: "/files",
+            aliases: &[],
+            description: "Browse workspace files",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Browse workspace files",
+                capability: None,
+            }],
         },
         CommandDescriptor {
             command_id: "editor",
@@ -1034,6 +1088,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     ..CommandForm::DEFAULT
                 },
             ],
+        },
+        CommandDescriptor {
+            command_id: "keybinds",
+            name: "/keybinds",
+            aliases: &[],
+            description: "Customize keybindings",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Customize keybindings",
+                capability: None,
+            }],
         },
         CommandDescriptor {
             command_id: "context",
@@ -1566,6 +1638,42 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     ..CommandForm::DEFAULT
                 },
             ],
+        },
+        CommandDescriptor {
+            command_id: "pr",
+            name: "/pr",
+            aliases: &[],
+            description: "GitHub pull requests",
+            category: CommandCategory::Agent,
+            domain: CommandDomain::Agent,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "GitHub pull requests",
+                capability: None,
+            }],
+        },
+        CommandDescriptor {
+            command_id: "issue",
+            name: "/issue",
+            aliases: &["/bugs", "/features"],
+            description: "GitHub issues",
+            category: CommandCategory::Agent,
+            domain: CommandDomain::Agent,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "GitHub issues",
+                capability: None,
+            }],
         },
         CommandDescriptor {
             command_id: "tests",
@@ -3328,11 +3436,10 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// M003 moved the version twice: the /lsp fold from 6 to 7, and the review
-    /// surface's merge into three workflows from 7 to 8. One assertion covers
-    /// both because a client pinned at either old version must be refused.
+    /// M003 moved the version from 6 to 8; M005 catalog coverage advances it to 9.
+    /// A client pinned at the previous catalog version must be refused.
     #[test]
-    fn the_catalog_version_moved_for_m003s_folds() {
-        assert_eq!(catalog_version(), 8);
+    fn the_catalog_version_includes_m005_coverage() {
+        assert_eq!(catalog_version(), 9);
     }
 }

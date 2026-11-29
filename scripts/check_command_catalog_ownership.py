@@ -9,11 +9,11 @@ frontend reads that list; none of them compiles its own.
 
 This guard proves four things, statically:
 
-1. **One set.** The daemon's catalog and the TUI's built-in command surface
-   are the same set of commands. Every `BuiltinSlashAction` the TUI dispatches
-   has exactly one catalog identity, every catalog identity has at least one
-   TUI row, the TUI's rows for an identity are exactly the catalog's name and
-   aliases, and the canonical row carries the catalog's description.
+1. **One set.** The daemon's catalog and the TUI's composer rows are the same
+   set of commands. Every row's name is the catalog name or alias of exactly
+   one identity, every catalog identity has at least one TUI row, the TUI's
+   spellings for an identity are exactly the catalog's name and aliases, and
+   the canonical row carries the catalog's description.
 
 2. **The daemon executes only through the catalog.** The only `CoreRequest`
    variants that carry a command are `CommandCatalog` and `CommandExecute`,
@@ -313,7 +313,8 @@ class TuiCommand:
 TUI_COMMAND_RE = re.compile(
     r'Command::new\(\s*"(?P<name>[^"]+)"\s*,\s*CommandCategory::\w+\s*,\s*'
     r'CommandAction::(?:(?:Builtin\(\s*BuiltinSlashAction::(?P<builtin>\w+)\s*\))|'
-    r'(?:Dialog\(\s*Dialog::(?P<dialog>\w+)\s*\))|(?P<template>Template))'
+    r'(?:Dialog\(\s*Dialog::(?P<dialog>\w+)\s*\))|(?P<template>Template)|'
+    r'(?P<process>Process)|(?P<plugin>Plugin)|(?P<unknown>\w+))'
 )
 
 
@@ -349,8 +350,14 @@ def parse_composer_commands(text: str) -> list[TuiCommand]:
             action_kind, action = "Builtin", match.group("builtin")
         elif match.group("dialog") is not None:
             action_kind, action = "Dialog", match.group("dialog")
-        else:
+        elif match.group("template") is not None:
             action_kind, action = "Template", "Template"
+        elif match.group("process") is not None:
+            action_kind, action = "Process", "Process"
+        elif match.group("plugin") is not None:
+            action_kind, action = "Plugin", "Plugin"
+        else:
+            action_kind, action = "Unclassified", match.group("unknown")
         # Chained aliases/descriptions are part of the current constructor row.
         next_row = body.find("Command::new(", match.end())
         tail = body[match.end() : next_row if next_row > 0 else len(body)]
@@ -382,8 +389,8 @@ def parse_composer_commands(text: str) -> list[TuiCommand]:
 
 
 def parse_tui_commands(text: str) -> list[TuiCommand]:
-    """Parse only built-in rows for the catalog/registry ownership check."""
-    return [row for row in parse_composer_commands(text) if row.action_kind == "Builtin"]
+    """Parse every static composer row for catalog ownership."""
+    return parse_composer_commands(text)
 
 
 def parse_dispatch_arms(text: str) -> list[str]:
@@ -785,23 +792,31 @@ def check_same_set(
     commands: list[CatalogCommand], tui: list[TuiCommand]
 ) -> list[str]:
     findings: list[str] = []
-    by_id = {command.command_id: command for command in commands}
+    by_spelling: dict[str, list[CatalogCommand]] = {}
+    for command in commands:
+        for spelling in {command.name, *command.aliases}:
+            by_spelling.setdefault(spelling, []).append(command)
+
     tui_by_id: dict[str, list[TuiCommand]] = {}
     for row in tui:
-        tui_by_id.setdefault(snake_case(row.action), []).append(row)
+        candidates = by_spelling.get(row.name, [])
+        if len(candidates) != 1:
+            if not candidates:
+                findings.append(
+                    f"{TUI_COMMAND_PATH}: composer row {row.name!r} has no catalog identity"
+                )
+            else:
+                findings.append(
+                    f"{TUI_COMMAND_PATH}: composer row {row.name!r} matches multiple catalog identities"
+                )
+            continue
+        command = candidates[0]
+        tui_by_id.setdefault(command.command_id, []).append(row)
 
     for command_id, rows in sorted(tui_by_id.items()):
-        command = by_id.get(command_id)
-        if command is None:
-            findings.append(
-                f"{TUI_COMMAND_PATH}: the TUI dispatches {command_id!r}, which the "
-                "daemon's catalog does not define"
-            )
-            continue
-        # A spelling is a name *or* an alias: the TUI may present a command
-        # as its own row (a second palette entry with its own wording) or
-        # as an alias of the canonical row. Either way the set of
-        # spellings must be the catalog's.
+        command = next(command for command in commands if command.command_id == command_id)
+        # Names and aliases are both catalog identities; retain exact spelling
+        # parity while ownership itself is resolved from each row's name.
         expected = {command.name, *command.aliases}
         actual: set[str] = set()
         for row in rows:
@@ -827,10 +842,6 @@ def check_same_set(
                 f"catalog's canonical name {command.name!r}"
             )
         else:
-            # The canonical row must carry the catalog's description. A row
-            # that presents the same command under another spelling may
-            # word it differently — that is presentation, not drift — so
-            # only its emptiness is checked.
             for row in canonical:
                 if row.description != command.description:
                     findings.append(
@@ -905,7 +916,6 @@ def check_command_surface(
         "unexecutable_row",
         "stub",
         "duplicate_identity",
-        "out_of_guard",
     }
     for entry in entries:
         if entry["defect"] not in known_defects:
@@ -982,19 +992,13 @@ def check_command_surface(
         )
     )
 
-    non_builtin = {
-        (row.name, f"{row.action_kind}::{row.action}")
-        for row in composer
-        if row.action_kind != "Builtin"
-    }
-    findings.extend(
-        check_manifest_coverage(
-            non_builtin,
-            entries,
-            "out_of_guard",
-            "B5 composer row outside Builtin",
+    unclassified = [row for row in composer if row.action_kind == "Unclassified"]
+    for row in unclassified:
+        findings.append(
+            f"{TUI_COMMAND_PATH}: composer row {row.name!r} uses unclassified "
+            f"CommandAction arm {row.action!r}"
         )
-    )
+
     idx = tui_text.find("fn built_in_commands()")
     constructors = 0
     if idx >= 0:
@@ -1107,7 +1111,7 @@ def check_real_tree(root: Path) -> list[str]:
     effect_keys = parse_effect_table(daemon_text)
     entries, manifest_findings = parse_exemptions(read(manifest_path))
     findings.extend(check_catalog_shape(commands))
-    findings.extend(check_same_set(commands, [row for row in composer if row.action_kind == "Builtin"]))
+    findings.extend(check_same_set(commands, parse_tui_commands(tui_text)))
     findings.extend(check_effect_table(commands, effect_keys))
     findings.extend(check_protocol(read(protocol_path)))
     findings.extend(check_no_second_catalog(root, commands))
@@ -1316,17 +1320,21 @@ def _self_test(base: Path) -> int:
         )
         path.write_text(text, encoding="utf-8")
 
-    def remove_non_builtin_entry(tree: Path) -> None:
-        path = tree / EXEMPTION_PATH
+    def inject_unclassified_action_arm(tree: Path) -> None:
+        path = tree / TUI_COMMAND_PATH
         text = path.read_text(encoding="utf-8")
-        starts = [match.start() for match in re.finditer(r"(?m)^\[\[exemption\]\]\s*$", text)]
-        for index, start in enumerate(starts):
-            end = starts[index + 1] if index + 1 < len(starts) else len(text)
-            block = text[start:end]
-            if 'defect = "out_of_guard"' in block:
-                path.write_text(text[:start] + text[end:], encoding="utf-8")
-                return
-        raise AssertionError("no out-of-guard entry in manifest")
+        old = "CommandAction::Builtin(BuiltinSlashAction::Help)"
+        if old not in text:
+            raise AssertionError("could not locate /help action")
+        path.write_text(text.replace(old, "CommandAction::UnclassifiedTestAction", 1), encoding="utf-8")
+
+    def change_composer_name_to_unknown(tree: Path) -> None:
+        path = tree / TUI_COMMAND_PATH
+        text = path.read_text(encoding="utf-8")
+        old = 'Command::new("/help",'
+        if old not in text:
+            raise AssertionError("could not locate /help row")
+        path.write_text(text.replace(old, 'Command::new("/unlisted-help",', 1), encoding="utf-8")
 
     def inject_unknown_milestone(tree: Path) -> None:
         path = tree / EXEMPTION_PATH
@@ -1355,6 +1363,16 @@ def _self_test(base: Path) -> int:
         "a TUI row the catalog does not know",
         drop_tui_row,
         "the TUI never dispatches",
+    )
+    case(
+        "a composer row with an unclassifiable CommandAction arm",
+        inject_unclassified_action_arm,
+        "unclassified CommandAction arm",
+    )
+    case(
+        "a composer row whose name is not a catalog identity",
+        change_composer_name_to_unknown,
+        "no catalog identity",
     )
     case(
         "an effect-table entry naming a frontend-effect form",
@@ -1410,11 +1428,6 @@ def _self_test(base: Path) -> int:
         "B4 acknowledged stub",
     )
     case(
-        "B5 a non-Builtin composer row omitted from the manifest",
-        remove_non_builtin_entry,
-        "B5 composer row outside Builtin",
-    )
-    case(
         "an exemption assigned to a nonexistent milestone",
         inject_unknown_milestone,
         "unknown owner_milestone",
@@ -1424,7 +1437,7 @@ def _self_test(base: Path) -> int:
         for failure in failures:
             print(f"SELF-TEST FAILURE: {failure}", file=sys.stderr)
         return 2
-    print("self-test passed: 15 injected defect classes were all rejected")
+    print("self-test passed: 16 injected defect classes were all rejected")
     return 0
 
 

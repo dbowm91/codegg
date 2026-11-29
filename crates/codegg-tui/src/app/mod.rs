@@ -5610,8 +5610,17 @@ impl App {
         // branch compares a raw command name.
         match cmd.action.clone() {
             crate::command::CommandAction::Dialog(dialog) => {
+                use codegg_core::frontend_action::FrontendAction as A;
                 self.ui_state.command_mode = false;
-                self.open_dialog(dialog);
+                let action = match dialog {
+                    Dialog::Model => A::OpenModelsDialog,
+                    Dialog::Mcp => A::OpenMcpDialog,
+                    Dialog::Files => A::OpenFilesPanel,
+                    Dialog::Keybind => A::OpenKeybindDialog,
+                    Dialog::Review => A::OpenReviewDialog,
+                    _ => unreachable!("unmapped CommandAction::Dialog value"),
+                };
+                self.dispatch_frontend_action(action, "");
             }
             crate::command::CommandAction::Process => {
                 if self.prompt_state.pending_send {
@@ -5671,24 +5680,10 @@ impl App {
                 let mut variables = std::collections::HashMap::new();
                 variables.insert("args".to_string(), args);
                 let rendered = codegg::command::execute_command_template(&template, &variables);
-                self.messages_state
-                    .messages
-                    .add_user_message(rendered.clone(), Some(self.agent_state.plan_mode));
-                self.prompt_state.prompt.clear();
-                self.prompt_state.show_completions = false;
-                self.reset_live_token_estimate();
-                self.set_session_status(SessionStatus::Working);
-                // Same transport rule as `prompt_turn.rs`: `RemoteCore` alone
-                // is not the WebSocket attach frontend. On the socket-daemon
-                // frontend a mode-only gate pushed the rendered template into
-                // the absent `remote_send_tx` and cleared `pending_send`,
-                // pinning the session in `Working` with nothing submitted.
-                if self.is_ws_attach_transport() {
-                    self.send_remote_message(RemoteTuiMessage::Input { text: rendered });
-                    self.prompt_state.pending_send = false;
-                } else {
-                    self.prompt_state.pending_send = true;
-                }
+                self.dispatch_frontend_action(
+                    codegg_core::frontend_action::FrontendAction::InsertCommandTemplate,
+                    &rendered,
+                );
             }
             crate::command::CommandAction::Plugin => {
                 crate::commands::close_command_mode(self);
@@ -5791,6 +5786,15 @@ impl App {
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
+            A::OpenModelsDialog => self.open_dialog(Dialog::Model),
+            A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
+            A::OpenFilesPanel => self.open_dialog(Dialog::Files),
+            A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
+            A::InsertCommandTemplate => {
+                self.ui_state.command_mode = false;
+                self.prompt_state.prompt.set_text(argument.to_string());
+                self.prompt_state.show_completions = false;
+            }
             _ => {}
         }
     }
@@ -18130,5 +18134,59 @@ mod center_tab_tests {
             app.ui_state.files.active().is_none(),
             "a document is not on screen at the same time as a run"
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_frontend_command_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn dialog_command_rows_open_their_existing_dialogs() {
+        for (name, expected) in [
+            ("/models", Dialog::Model),
+            ("/mcps", Dialog::Mcp),
+            ("/files", Dialog::Files),
+            ("/keybinds", Dialog::Keybind),
+        ] {
+            let mut app = App::new_for_testing("/tmp".into());
+            let command = app
+                .command_registry
+                .find_by_name_or_alias(name)
+                .expect("catalog dialog row is registered")
+                .clone();
+
+            app.execute_command(&command, Some(name));
+
+            assert_eq!(
+                app.ui_state.dialog, expected,
+                "{name} must open its existing dialog"
+            );
+        }
+    }
+
+    #[test]
+    fn template_command_rows_fill_the_composer_without_sending() {
+        for name in ["/pr", "/issue"] {
+            let mut app = App::new_for_testing("/tmp".into());
+            let command = app
+                .command_registry
+                .find_by_name_or_alias(name)
+                .expect("catalog template row is registered")
+                .clone();
+            let query = format!("{name} list open requests");
+
+            app.execute_command(&command, Some(&query));
+
+            assert_eq!(
+                app.prompt_state.prompt.get_text(),
+                "Use GitHub MCP (mcp__github) to list open requests",
+                "{name} must render into the composer draft"
+            );
+            assert!(
+                !app.prompt_state.pending_send,
+                "{name} inserts a draft and does not submit a turn"
+            );
+        }
     }
 }

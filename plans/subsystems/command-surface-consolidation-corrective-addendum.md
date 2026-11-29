@@ -284,6 +284,13 @@ projection), **serve** (gain an effect-table row and route through `command.exec
   is the third workflow. The two dead `/lsp-*` names left with their ids rather than
   folding, because neither could execute.
 
+**Catalog coverage (M005).** The four remaining dialog rows (`/models`, `/mcps`, `/files`,
+`/keybinds`) and two template rows (`/pr`, `/issue`) are catalog identities with
+`FrontendEffect` forms and declared non-mutating frontend actions. M003 folded the former
+`/review` dialog into `/review-change files`; it is not a seventh M005 identity. The census
+and ownership guard now cover all five `CommandAction` arms, so the six former
+`out_of_guard` entries were removed rather than replaced with another exemption list.
+
 Owners for the three defects outside the six clusters, recorded so the M001 exemption entries
 are not ownerless: the `/stats`+`/tui-stats` duplicate row is removed in **M003**; the
 `/fork` and `/variants` stubs are resolved or deleted in **M004**.
@@ -472,13 +479,16 @@ receipt.
 
 ### Milestone 5 — Catalog exemptions
 
-Class: **capability + polish**. Objective: no command row exists outside the catalog.
-Work: the 5 `Dialog` and 2 `Template` rows are outside the guard because it scans only
-`CommandAction::Builtin`. Either they enter the catalog, or they are declared as
-frontend-only actions in a recorded set the guard checks. The popup's cap, level behaviour
-and ordering are **not** this milestone's: they are owned by
+Class: **capability + polish**. Objective: no composer row exists outside the catalog.
+Work: after M003 folded `/review` into `/review-change files`, four `Dialog` and two
+`Template` rows remain. They enter the catalog as `FrontendEffect` identities with declared
+frontend actions. The ownership guard parses all five `CommandAction` arms, rejects an
+unrecognized arm, and requires every composer-row name to resolve to exactly one catalog
+identity in both directions; no exemption list substitutes for catalog ownership. The popup's
+cap, level behaviour and ordering are **not** this milestone's: they are owned by
 `plans/subsystems/command-hierarchy-and-completion-roadmap.md` §7.2 and §7.5.
-Exit: a guard step enumerates every composer row, including the dialog and template rows.
+Exit: the census reports zero out-of-guard rows; all composer rows and catalog identities
+match, and all frontend forms have exactly one declared action.
 
 ### Milestone 6 — (withdrawn)
 
@@ -606,11 +616,11 @@ longer open.
 | M002 classification truth | blocked | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | `plans/closure/command-surface-consolidation-corrective/002-status.md` | `/chat-send` needs an effect that is not one request; `/start` needs a frontend disposition that admits submitting a turn |
 | M003 diagnostics clusters | conditionally closed | `plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md` | `plans/closure/command-surface-consolidation-corrective/003-status.md` | hosted CI has never run for this worktree |
 | M004 session and process clusters | ready | `plans/implementation/command-surface-consolidation-corrective/004-session-and-process-clusters.md` | — | M002; M003 (delete-then-fold) |
-| M005 catalog exemptions | ready | `plans/implementation/command-surface-consolidation-corrective/005-catalog-exemptions.md` | — | M003, M004 |
+| M005 catalog exemptions | implemented locally; closure pending | `plans/implementation/command-surface-consolidation-corrective/005-catalog-exemptions.md` | — | M003/M004 dependencies; `scripts/verify.sh quick` and required closure evidence pending |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |
 | M007 effect route coverage | ready | `plans/implementation/command-surface-consolidation-corrective/007-effect-route-coverage.md` | — | M002's classification rule, which has landed |
 
-The deletion decisions D1–D5 are accepted (2026-11-28), so M002–M005 are unblocked. M001
+The deletion decisions D1–D5 are accepted (2026-11-28), resolving decision blockers only; they do not clear milestone dependencies. M002 remains blocked as shown above, so M004 and M005 are not dependency-ready for closure. M005's implementation is complete in the current worktree, but closure remains pending its M003/M004 dependencies, `scripts/verify.sh quick`, and required closure evidence. M001
 has landed (commit `f6e0ec04`) and changed no user-visible command, but it is **closing**, not
 `closed`: `plans/closure/command-surface-consolidation-corrective/001-status.md` does not exist,
 and under `plans/003-planning-process.md` a landed commit is not closure evidence.
