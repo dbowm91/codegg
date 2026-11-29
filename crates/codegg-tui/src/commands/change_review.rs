@@ -426,7 +426,6 @@ pub(crate) fn dispatch_review(app: &mut App, argument: &str) {
     crate::commands::change_review::open_via_daemon(app, &id);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

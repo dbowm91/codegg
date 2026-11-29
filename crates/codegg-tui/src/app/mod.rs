@@ -5804,12 +5804,11 @@ impl App {
         let argument = argument.unwrap_or_default().trim();
         use crate::commands::{
             agents, appearance, change_review, chat, compaction, control, diagnostics, diff,
-            edit_history, editor, exit_control, file_tree, goals, help,
-            interactive_terminal, lsp, memory, observe, panels, plugin_management, policy,
-            presence, project_init, promotion, provider_connections, queue, reasoning, research,
-            revert, security, session_report, session_selection, sessions, shell, skills,
-            subagent_steer, tasks, team, test, transcript, turn_control, work_orders,
-            workspace_dashboard,
+            edit_history, editor, exit_control, file_tree, goals, help, interactive_terminal, lsp,
+            memory, observe, panels, plugin_management, policy, presence, project_init, promotion,
+            provider_connections, queue, reasoning, research, revert, security, session_report,
+            session_selection, sessions, shell, skills, subagent_steer, tasks, team, test,
+            transcript, turn_control, work_orders, workspace_dashboard,
         };
         match action {
             B::ProjectInit => project_init::dispatch_project_init(self),

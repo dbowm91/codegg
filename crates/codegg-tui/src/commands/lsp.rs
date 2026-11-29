@@ -6,10 +6,6 @@ use egglsp::render_workflow_display;
 use egglsp::LspWorkflowInvocation;
 use egglsp::LspWorkflowRecipe;
 
-
-
-
-
 pub(crate) fn dispatch_lsp_servers(app: &mut App) {
     app.ui_state.command_mode = false;
     app.enqueue_tui_command(TuiCommand::LspServersRequested);
@@ -62,7 +58,6 @@ pub(crate) fn dispatch_lsp_root(app: &mut App, argument: &str) {
         app.messages_state.toasts.info("LSP not available");
     }
 }
-
 
 pub(crate) fn dispatch_lsp_context_diagnostics(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
@@ -121,7 +116,6 @@ pub(crate) fn dispatch_lsp_repair_local(app: &mut App, argument: &str) {
     }
 }
 
-
 pub(crate) fn dispatch_lsp_review_file(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
@@ -153,8 +147,6 @@ pub(crate) fn dispatch_lsp_review_file(app: &mut App, argument: &str) {
         app.messages_state.toasts.info("LSP not available");
     }
 }
-
-
 
 pub(crate) fn dispatch_lsp_impact(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
