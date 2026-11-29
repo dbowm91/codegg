@@ -50,7 +50,12 @@ impl CoreDaemon {
                 };
                 let ns = namespace.unwrap_or_else(|| "user/preferences".to_string());
                 let memory = crate::memory::Memory::new(ns, text);
-                memory_store.add(memory.clone());
+                if let Err(error) = memory_store.add(memory.clone()) {
+                    return Ok(CoreResponse::Error {
+                        code: "memory_write_failed".to_string(),
+                        message: error.to_string(),
+                    });
+                }
                 Ok(CoreResponse::Json {
                     data: serde_json::json!({ "memory": memory }),
                 })
@@ -62,7 +67,15 @@ impl CoreDaemon {
                         message: "Core client missing memory store".to_string(),
                     });
                 };
-                let deleted = memory_store.delete(&id).is_some();
+                let deleted = match memory_store.delete(&id) {
+                    Ok(deleted) => deleted.is_some(),
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_write_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
                 Ok(CoreResponse::Json {
                     data: serde_json::json!({ "deleted": deleted }),
                 })
@@ -119,7 +132,15 @@ impl CoreDaemon {
                         });
                     }
                 };
-                let memories = memory_store.consolidate_session(&messages, &project_id);
+                let memories = match memory_store.consolidate_session(&messages, &project_id) {
+                    Ok(memories) => memories,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_write_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
                 Ok(CoreResponse::Json {
                     data: serde_json::json!({ "memories": memories, "count": memories.len() }),
                 })

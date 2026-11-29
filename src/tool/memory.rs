@@ -193,15 +193,21 @@ mod tests {
         let project_id = codegg_core::identity::ProjectId::parse("project-tool-test").unwrap();
         let workspace_root = PathBuf::from("/workspace/tool-test");
         let scope = MemoryReadScope::resolve(Some(&project_id), Some(&workspace_root));
-        let store = Arc::new(MemoryStore::default());
-        store.add(Memory::new(
-            codegg_core::memory::project_namespace(project_id.as_str()),
-            "shared scope fixture",
-        ));
-        store.add(Memory::new(
-            codegg_core::memory::project_namespace("/workspace/tool-test"),
-            "shared scope fixture",
-        ));
+        let memory_root = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(MemoryStore::with_root(memory_root.path().join("memory"), false).unwrap());
+        store
+            .add(Memory::new(
+                codegg_core::memory::project_namespace(project_id.as_str()),
+                "shared scope fixture",
+            ))
+            .unwrap();
+        store
+            .add(Memory::new(
+                codegg_core::memory::project_namespace("/workspace/tool-test"),
+                "shared scope fixture",
+            ))
+            .unwrap();
         let tool = MemorySearchTool::new(store, scope);
 
         let response = tool

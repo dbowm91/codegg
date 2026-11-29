@@ -20,6 +20,16 @@ const PROJECT_NAMESPACE_DOMAIN: &[u8] = b"codegg-memory-namespace-v1\0";
 const MEMORY_FORMAT_VERSION: u32 = 1;
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+pub enum MemoryError {
+    #[error("memory root must be an absolute directory: {root}")]
+    InvalidRoot { root: PathBuf },
+    #[error("another process owns the memory root: {root}")]
+    RootOwnedElsewhere { root: PathBuf },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
 /// Truncate a UTF-8 string without splitting a code point.
 pub fn bounded_utf8(value: &str, limit: usize) -> String {
     if value.len() <= limit {
@@ -96,6 +106,7 @@ pub struct MemoryStore {
     root: PathBuf,
     memories: Mutex<HashMap<String, Memory>>,
     auto_save: Mutex<bool>,
+    writer_lease: Mutex<Option<fs::File>>,
 }
 
 /// Host-derived namespaces admitted to model-facing memory reads.  The model
@@ -539,28 +550,33 @@ fn render_prompt_memory_line(title: &str, snippet: &str, max_bytes: usize) -> Op
 }
 
 impl MemoryStore {
-    pub fn new() -> std::io::Result<Self> {
-        Self::with_auto_save(true)
+    pub fn new() -> Result<Self, MemoryError> {
+        Self::from_paths(&crate::storage::DaemonPaths::default(), true)
     }
 
-    pub fn with_auto_save(auto_save: bool) -> std::io::Result<Self> {
-        let root = dirs::config_dir()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config dir"))?
-            .join("codegg")
-            .join("memory");
+    pub fn from_paths(
+        paths: &crate::storage::DaemonPaths,
+        auto_save: bool,
+    ) -> Result<Self, MemoryError> {
+        Self::with_root(paths.config_root().join("memory"), auto_save)
+    }
 
+    pub fn with_root(root: PathBuf, auto_save: bool) -> Result<Self, MemoryError> {
+        if !root.is_absolute() || (root.exists() && !root.is_dir()) {
+            return Err(MemoryError::InvalidRoot { root });
+        }
         fs::create_dir_all(&root)?;
+        if !root.is_dir() {
+            return Err(MemoryError::InvalidRoot { root });
+        }
 
         let mut store = Self {
             root,
             memories: Mutex::new(HashMap::new()),
             auto_save: Mutex::new(auto_save),
+            writer_lease: Mutex::new(None),
         };
-
-        if let Err(e) = store.load_all() {
-            tracing::warn!(error = %e, "failed to load memories");
-        }
-
+        store.load_all()?;
         Ok(store)
     }
 
@@ -569,9 +585,6 @@ impl MemoryStore {
     }
 
     fn load_all(&mut self) -> std::io::Result<()> {
-        if !self.root.exists() {
-            return Ok(());
-        }
         let root = self.root.clone();
         self.load_recursive(&root, "")
     }
@@ -664,14 +677,16 @@ impl MemoryStore {
         Ok(())
     }
 
-    pub fn add(&self, memory: Memory) -> Option<Memory> {
-        let result = self.memories.lock().insert(memory.id.clone(), memory);
-        if *self.auto_save.lock() {
-            if let Err(e) = self.save() {
-                tracing::warn!(error = %e, "failed to auto-save memories after add");
-            }
+    pub fn add(&self, memory: Memory) -> Result<Option<Memory>, MemoryError> {
+        let auto_save = *self.auto_save.lock();
+        if auto_save {
+            self.ensure_writer_lease()?;
         }
-        result
+        let result = self.memories.lock().insert(memory.id.clone(), memory);
+        if auto_save {
+            self.save()?;
+        }
+        Ok(result)
     }
 
     /// Retrieves a memory by ID, incrementing its access_count.
@@ -707,7 +722,7 @@ impl MemoryStore {
     /// The operation is idempotent: existing current records win by ID,
     /// migrated records are rewritten under the current namespace, and the
     /// legacy directory is removed only after the new data has been saved.
-    pub fn migrate_project_namespace(&self, project_identity: &str) -> std::io::Result<()> {
+    pub fn migrate_project_namespace(&self, project_identity: &str) -> Result<(), MemoryError> {
         if self.root.as_os_str().is_empty() {
             return Ok(());
         }
@@ -715,6 +730,15 @@ impl MemoryStore {
         let legacy_namespace = legacy_project_namespace(project_identity);
         if current_namespace == legacy_namespace {
             return Ok(());
+        }
+
+        let has_legacy_records = self
+            .memories
+            .lock()
+            .values()
+            .any(|memory| memory.namespace == legacy_namespace);
+        if has_legacy_records {
+            self.ensure_writer_lease()?;
         }
 
         let mut migrated = false;
@@ -840,21 +864,23 @@ impl MemoryStore {
         Some((source.as_str().to_string(), memory.clone()))
     }
 
-    pub fn delete(&self, id: &str) -> Option<Memory> {
-        let result = self.memories.lock().remove(id);
-        if *self.auto_save.lock() {
-            if let Err(e) = self.save() {
-                tracing::warn!(error = %e, "failed to auto-save memories after delete");
-            }
+    pub fn delete(&self, id: &str) -> Result<Option<Memory>, MemoryError> {
+        let auto_save = *self.auto_save.lock();
+        if auto_save && self.memories.lock().contains_key(id) {
+            self.ensure_writer_lease()?;
         }
-        result
+        let result = self.memories.lock().remove(id);
+        if auto_save && result.is_some() {
+            self.save()?;
+        }
+        Ok(result)
     }
 
     pub fn consolidate_session(
         &self,
         messages: &[crate::session::message::Message],
         project_id: &crate::identity::ProjectId,
-    ) -> Vec<Memory> {
+    ) -> Result<Vec<Memory>, MemoryError> {
         use crate::memory::patterns::PatternDetector;
 
         let detector = PatternDetector::new();
@@ -862,6 +888,10 @@ impl MemoryStore {
         let scored = detector.aggregate_and_score(all_matches);
         let namespace = project_namespace(project_id.as_str());
         let candidate_limit = messages.len().min(20);
+        let auto_save = *self.auto_save.lock();
+        if auto_save && scored.iter().any(|scored_mem| scored_mem.score >= 8.0) {
+            self.ensure_writer_lease()?;
+        }
         let mut new_memories = Vec::new();
         let mut memories = self.memories.lock();
 
@@ -924,16 +954,15 @@ impl MemoryStore {
         }
         drop(memories);
 
-        if !new_memories.is_empty() && *self.auto_save.lock() {
-            if let Err(e) = self.save() {
-                tracing::warn!(error = %e, "failed to auto-save memories after consolidate");
-            }
+        if !new_memories.is_empty() && auto_save {
+            self.save()?;
         }
 
-        new_memories
+        Ok(new_memories)
     }
 
-    pub fn save(&self) -> std::io::Result<()> {
+    pub fn save(&self) -> Result<(), MemoryError> {
+        self.ensure_writer_lease()?;
         let lock_path = self.root.join(".lock");
         let lock_file = fs::OpenOptions::new()
             .create(true)
@@ -942,10 +971,31 @@ impl MemoryStore {
             .open(&lock_path)?;
         flock_lock(&lock_file)?;
 
-        let result = self.save_unlocked();
+        let result = self.save_unlocked().map_err(MemoryError::from);
+        let unlock = flock_unlock(&lock_file).map_err(MemoryError::from);
+        result?;
+        unlock
+    }
 
-        let _ = flock_unlock(&lock_file);
-        result
+    fn ensure_writer_lease(&self) -> Result<(), MemoryError> {
+        let mut writer_lease = self.writer_lease.lock();
+        if writer_lease.is_some() {
+            return Ok(());
+        }
+
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join(".writer"))?;
+        if !flock_try_lock(&file)? {
+            return Err(MemoryError::RootOwnedElsewhere {
+                root: self.root.clone(),
+            });
+        }
+        *writer_lease = Some(file);
+        Ok(())
     }
 
     fn save_unlocked(&self) -> std::io::Result<()> {
@@ -1374,16 +1424,6 @@ fn parse_frontmatter_with_escaping(
         superseded_by,
     })
 }
-impl Default for MemoryStore {
-    fn default() -> Self {
-        Self {
-            root: PathBuf::new(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(false),
-        }
-    }
-}
-
 #[cfg(unix)]
 fn flock_lock(file: &fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -1404,6 +1444,31 @@ fn flock_unlock(file: &fs::File) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn flock_try_lock(file: &fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    #[allow(unsafe_code)]
+    let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if ret == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return Ok(false);
+    }
+    Err(error)
+}
+
+#[cfg(windows)]
+fn flock_try_lock(file: &fs::File) -> std::io::Result<bool> {
+    Ok(file.try_lock().is_ok())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn flock_try_lock(_file: &fs::File) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 #[cfg(windows)]
@@ -1478,11 +1543,66 @@ mod tests {
     }
 
     fn memory_store_at(root: &Path, auto_save: bool) -> MemoryStore {
-        MemoryStore {
-            root: root.to_path_buf(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(auto_save),
-        }
+        MemoryStore::with_root(root.to_path_buf(), auto_save).expect("valid test memory root")
+    }
+
+    #[test]
+    fn memory_store_rejects_empty_relative_and_file_roots() {
+        let empty = PathBuf::new();
+        let relative = PathBuf::from("relative/memory");
+        assert!(matches!(
+            MemoryStore::with_root(empty, false),
+            Err(MemoryError::InvalidRoot { .. })
+        ));
+        assert!(matches!(
+            MemoryStore::with_root(relative, false),
+            Err(MemoryError::InvalidRoot { .. })
+        ));
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_root = temp_dir.path().join("not-a-directory");
+        fs::write(&file_root, b"file").unwrap();
+        assert!(matches!(
+            MemoryStore::with_root(file_root, false),
+            Err(MemoryError::InvalidRoot { .. })
+        ));
+    }
+
+    #[test]
+    fn memory_store_from_paths_uses_config_root_override() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let paths =
+            crate::storage::DaemonPaths::with_overrides(None, Some(temp_dir.path().to_path_buf()));
+        let store = MemoryStore::from_paths(&paths, false).unwrap();
+        assert_eq!(store.root, temp_dir.path().join("memory"));
+    }
+
+    #[test]
+    fn memory_store_writer_lease_refuses_second_writer_and_releases_on_drop() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let root = temp_dir.path().join("memory");
+        let first = MemoryStore::with_root(root.clone(), true).unwrap();
+        first
+            .add(Memory::new("user/preferences", "first writer"))
+            .unwrap();
+        let index_path = root.join("user/preferences/MEMORY.md");
+        let original = fs::read(&index_path).unwrap();
+
+        let second = MemoryStore::with_root(root, true).unwrap();
+        assert_eq!(second.list("user/preferences").len(), 1);
+        let rejected = second.add(Memory::new("user/preferences", "second writer"));
+        assert!(matches!(
+            rejected,
+            Err(MemoryError::RootOwnedElsewhere { .. })
+        ));
+        assert_eq!(fs::read(&index_path).unwrap(), original);
+        assert_eq!(second.list("user/preferences").len(), 1);
+
+        drop(first);
+        second
+            .add(Memory::new("user/preferences", "second writer"))
+            .unwrap();
+        assert_eq!(second.list("user/preferences").len(), 2);
     }
 
     proptest! {
@@ -1510,7 +1630,7 @@ mod tests {
                     let id = format!("record-{name}");
                     let mut memory = Memory::new("user/preferences", content.clone());
                     memory.id = id.clone();
-                    store.add(memory);
+                    store.add(memory).unwrap();
                     (id, content)
                 })
                 .collect();
@@ -1574,10 +1694,10 @@ mod tests {
         record.uri = Some(uri.to_string());
         record.created_at = 1;
         record.updated_at = 2;
-        store.add(record);
+        store.add(record).unwrap();
         let mut empty_title = Memory::new("user/preferences", "empty title stays absent");
         empty_title.id = "empty-title".to_string();
-        store.add(empty_title);
+        store.add(empty_title).unwrap();
 
         store.save().unwrap();
         let index_path = temp_dir.path().join("user/preferences/MEMORY.md");
@@ -1649,7 +1769,7 @@ mod tests {
         let writer = memory_store_at(temp_dir.path(), false);
         let mut sibling = Memory::new("project/sibling", "still loaded");
         sibling.id = "valid-sibling".to_string();
-        writer.add(sibling);
+        writer.add(sibling).unwrap();
         writer.save().unwrap();
 
         let oversized_path = temp_dir.path().join("user/preferences/MEMORY.md");
@@ -1679,18 +1799,14 @@ mod tests {
     #[test]
     fn legacy_project_namespace_migrates_idempotently() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let store = MemoryStore {
-            root: temp_dir.path().to_path_buf(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(true),
-        };
+        let store = memory_store_at(temp_dir.path(), true);
         let identity = "/workspace/migrate-me";
         let legacy_namespace = legacy_project_namespace(identity);
         let current_namespace = project_namespace(identity);
         let memory = Memory::new(legacy_namespace.clone(), "legacy memory");
         let memory_id = memory.id.clone();
 
-        store.add(memory);
+        store.add(memory).unwrap();
         assert!(temp_dir
             .path()
             .join(namespace_to_path(&legacy_namespace))
@@ -1781,11 +1897,13 @@ mod tests {
     }
 
     fn memory_store_for_test() -> MemoryStore {
-        MemoryStore {
-            root: PathBuf::new(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(false),
-        }
+        static TEST_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let root = TEST_ROOT.get_or_init(|| tempfile::tempdir().expect("test root"));
+        MemoryStore::with_root(
+            root.path().join(format!("memory-{}", uuid::Uuid::new_v4())),
+            false,
+        )
+        .expect("valid isolated memory root")
     }
 
     fn text_message(text: &str) -> crate::session::message::Message {
@@ -1816,11 +1934,7 @@ mod tests {
     #[test]
     fn consolidation_replaces_the_matching_topic_idempotently_and_persists_superseded_records() {
         let temp_dir = tempfile::tempdir().unwrap();
-        let store = MemoryStore {
-            root: temp_dir.path().to_path_buf(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(true),
-        };
+        let store = memory_store_at(temp_dir.path(), true);
         let project = project_id("project-memory");
         let namespace = project_namespace(project.as_str());
         let mut old = Memory::new(namespace.clone(), "old wording");
@@ -1828,10 +1942,10 @@ mod tests {
         old.title = Some("Preference: concise code".to_string());
         old.created_at = 1;
         old.importance = 0.1;
-        store.add(old.clone());
+        store.add(old.clone()).unwrap();
 
         let messages = [text_message("I prefer concise code.")];
-        let created = store.consolidate_session(&messages, &project);
+        let created = store.consolidate_session(&messages, &project).unwrap();
         assert_eq!(created.len(), 1);
         assert_eq!(
             created[0].title.as_deref(),
@@ -1855,15 +1969,14 @@ mod tests {
         assert!(persisted.contains("id: old-memory"));
         assert!(persisted.contains(&format!("superseded_by: \"{}\"", created[0].id)));
 
-        let mut loaded = MemoryStore {
-            root: temp_dir.path().to_path_buf(),
-            memories: Mutex::new(HashMap::new()),
-            auto_save: Mutex::new(false),
-        };
+        let mut loaded = memory_store_at(temp_dir.path(), false);
         loaded.load_all().unwrap();
         assert!(loaded.memories.lock().contains_key(&old.id));
         assert_eq!(loaded.list(&namespace).len(), 1);
-        assert!(store.consolidate_session(&messages, &project).is_empty());
+        assert!(store
+            .consolidate_session(&messages, &project)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1880,17 +1993,18 @@ mod tests {
             old.importance = 0.0;
             old.superseded_by = Some("next-record".to_string());
             superseded_ids.push(old.id.clone());
-            store.add(old);
+            store.add(old).unwrap();
         }
         let mut active = Memory::new(namespace.clone(), "previous active wording");
         active.id = "active-memory".to_string();
         active.title = Some("Preference: concise code".to_string());
         active.created_at = 5;
         active.importance = 0.0;
-        store.add(active);
+        store.add(active).unwrap();
 
-        let created =
-            store.consolidate_session(&[text_message("I prefer concise code.")], &project);
+        let created = store
+            .consolidate_session(&[text_message("I prefer concise code.")], &project)
+            .unwrap();
         assert_eq!(created.len(), 1);
         let memories = store.memories.lock();
         assert!(!memories.contains_key(&superseded_ids[0]));
@@ -1922,9 +2036,9 @@ mod tests {
         let mut legacy = Memory::new(legacy_namespace, "shared convention");
         legacy.importance = 0.8;
         legacy.updated_at = 10;
-        store.add(current);
-        store.add(path);
-        store.add(legacy);
+        store.add(current).unwrap();
+        store.add(path).unwrap();
+        store.add(legacy).unwrap();
 
         let results = store.search_scoped("shared", &scope, MemoryScopeKind::CurrentProject, 2);
         assert_eq!(results.len(), 2, "limit applies to the merged result set");
@@ -1954,11 +2068,11 @@ mod tests {
         let mut foreign = foreign;
         foreign.access_count = 6;
 
-        store.add(current);
-        store.add(path);
-        store.add(legacy);
-        store.add(foreign);
-        store.add(hidden);
+        store.add(current).unwrap();
+        store.add(path).unwrap();
+        store.add(legacy).unwrap();
+        store.add(foreign).unwrap();
+        store.add(hidden).unwrap();
 
         let results = store.search_scoped("convention", &scope, MemoryScopeKind::CurrentProject, 8);
         assert_eq!(results.len(), 3);
@@ -2031,7 +2145,7 @@ mod tests {
                 1,
             ),
         ] {
-            store.add(memory);
+            store.add(memory).unwrap();
         }
 
         let selection = select_prompt_memories(
@@ -2084,7 +2198,7 @@ mod tests {
         );
         superseded.superseded_by = Some("replacement".to_string());
         for memory in [user, current, path, foreign, superseded] {
-            store.add(memory);
+            store.add(memory).unwrap();
         }
 
         let selection = select_prompt_memories(&store, &scope, DEFAULT_PROMPT_MEMORY_BUDGET);
@@ -2106,14 +2220,16 @@ mod tests {
     fn memory_prompt_selector_caps_entries_at_ten() {
         let store = memory_store_for_test();
         for index in 0..11 {
-            store.add(prompt_memory(
-                &format!("id-{index:02}"),
-                "user/preferences".to_string(),
-                "Preference",
-                "short snippet",
-                0.5,
-                1,
-            ));
+            store
+                .add(prompt_memory(
+                    &format!("id-{index:02}"),
+                    "user/preferences".to_string(),
+                    "Preference",
+                    "short snippet",
+                    0.5,
+                    1,
+                ))
+                .unwrap();
         }
         let selection = select_prompt_memories(
             &store,
@@ -2135,14 +2251,16 @@ mod tests {
     fn memory_prompt_selector_enforces_two_kibibytes_at_utf8_boundaries() {
         let store = memory_store_for_test();
         for index in 0..10 {
-            store.add(prompt_memory(
-                &format!("id-{index:02}"),
-                "user/preferences".to_string(),
-                "T",
-                &"🧠".repeat(300),
-                0.5,
-                1,
-            ));
+            store
+                .add(prompt_memory(
+                    &format!("id-{index:02}"),
+                    "user/preferences".to_string(),
+                    "T",
+                    &"🧠".repeat(300),
+                    0.5,
+                    1,
+                ))
+                .unwrap();
         }
         let selection = select_prompt_memories(
             &store,
@@ -2165,14 +2283,16 @@ mod tests {
     #[test]
     fn memory_prompt_selector_sanitizes_newlines_controls_and_record_delimiters() {
         let store = memory_store_for_test();
-        store.add(prompt_memory(
-            "private-record-id",
-            "user/preferences".to_string(),
-            "Title\n--- record",
-            "first line\r\n--- second\trow",
-            0.5,
-            1,
-        ));
+        store
+            .add(prompt_memory(
+                "private-record-id",
+                "user/preferences".to_string(),
+                "Title\n--- record",
+                "first line\r\n--- second\trow",
+                0.5,
+                1,
+            ))
+            .unwrap();
         let selection = select_prompt_memories(
             &store,
             &MemoryReadScope::user_only(),
@@ -2208,7 +2328,9 @@ mod tests {
         for shift in 0..10 {
             let store = memory_store_for_test();
             for offset in 0..records.len() {
-                store.add(records[(offset + shift) % records.len()].clone());
+                store
+                    .add(records[(offset + shift) % records.len()].clone())
+                    .unwrap();
             }
             let selection = select_prompt_memories(
                 &store,
@@ -2230,7 +2352,7 @@ mod tests {
         let scope = MemoryReadScope::resolve(Some(&project), Some(Path::new("/workspace/current")));
         let path = Memory::new(project_namespace("/workspace/current"), "path convention");
         let path_id = path.id.clone();
-        store.add(path);
+        store.add(path).unwrap();
 
         assert_eq!(scope.fallback_read_count(), 0);
         let _ = store.search_scoped("path", &scope, MemoryScopeKind::CurrentProject, 1);

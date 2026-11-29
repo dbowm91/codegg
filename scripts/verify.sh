@@ -460,6 +460,12 @@ run_guards() {
     echo "==> python3 scripts/check_queue_delivery_callsites.py"
     (cd "$REPO_ROOT" && python3 scripts/check_queue_delivery_callsites.py)
 
+    echo "==> python3 scripts/check_memory_test_isolation.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_memory_test_isolation.py --self-test)
+
+    echo "==> python3 scripts/check_memory_test_isolation.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_memory_test_isolation.py)
+
     echo "==> python3 scripts/check_queue_write_transaction_shape.py"
     (cd "$REPO_ROOT" && python3 scripts/check_queue_write_transaction_shape.py)
 

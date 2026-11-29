@@ -414,6 +414,12 @@ jobs:
       - name: Queue delivery callsite guard
         run: python3 scripts/check_queue_delivery_callsites.py
 
+      - name: Memory test isolation self-test
+        run: python3 scripts/check_memory_test_isolation.py --self-test
+
+      - name: Memory test isolation guard
+        run: python3 scripts/check_memory_test_isolation.py
+
       - name: Queue write transaction shape guard
         run: python3 scripts/check_queue_write_transaction_shape.py
 

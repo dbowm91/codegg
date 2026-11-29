@@ -27,6 +27,16 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing_subscriber::util::SubscriberInitExt;
 
+fn initialize_memory_store() -> Option<Arc<MemoryStore>> {
+    match MemoryStore::new() {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            tracing::warn!(%error, "Failed to initialize memory store; continuing without persistent memory");
+            None
+        }
+    }
+}
+
 // Shared execution-policy flags for root one-shot mode and `exec`.
 //
 // Both spellings resolve through the single
@@ -4247,13 +4257,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
             let session_store = Arc::new(SessionStore::new(pool.clone()));
             let message_store = Arc::new(MessageStore::new(pool.clone()));
             let user_prefs = storage::UserPreferences::new(pool.clone());
-            let memory_store = Arc::new(MemoryStore::new().unwrap_or_else(|e| {
-                tracing::warn!(
-                    "Failed to initialize memory store: {}, continuing without persistent memory",
-                    e
-                );
-                MemoryStore::default()
-            }));
+            let memory_store = initialize_memory_store();
 
             let mut registry = ProviderRegistry::new();
             let locators =
@@ -4298,7 +4302,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
                 Some(pool),
                 Some(session_store),
                 Some(message_store),
-                Some(memory_store),
+                memory_store,
                 Some(user_prefs),
                 model_ids,
                 agents,
@@ -5048,13 +5052,7 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
         }
     };
     let session_store = Arc::new(SessionStore::new(pool.clone()));
-    let memory_store = Arc::new(MemoryStore::new().unwrap_or_else(|e| {
-        tracing::warn!(
-            "Failed to initialize memory store: {}, continuing without persistent memory",
-            e
-        );
-        MemoryStore::default()
-    }));
+    let memory_store = initialize_memory_store();
     let agents = match agent::resolve_agents_with_context(&config, Some(Path::new(&project_dir))) {
         Ok(a) => a,
         Err(e) => {
@@ -5091,7 +5089,7 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
         codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
             pool,
             Some(subagent_pool),
-            Some(memory_store),
+            memory_store,
         )
         .with_lsp_service(
             codegg::lsp::configured_service(&config).unwrap_or_else(|error| {
@@ -5237,7 +5235,7 @@ async fn run_core_stdio() -> Result<(), AppError> {
         .unwrap_or_default();
     let pool = storage::init_migrated_daemon_catalog(&catalog_paths).await?;
     let session_store = Arc::new(SessionStore::new(pool.clone()));
-    let memory_store = Arc::new(MemoryStore::new().unwrap_or_else(|_| MemoryStore::default()));
+    let memory_store = initialize_memory_store();
     let mut config = Config::load_or_default();
     if std::env::var_os("CODEGG_CORE_STDIO_CATALOG").is_some() {
         // The isolated harness must not inherit an operator's rollout toggle;
@@ -5276,7 +5274,7 @@ async fn run_core_stdio() -> Result<(), AppError> {
     let deps = codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
         pool.clone(),
         Some(subagent_pool),
-        Some(memory_store),
+        memory_store,
     )
     .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
         AppError::Other(anyhow::anyhow!(
@@ -5355,10 +5353,7 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
         }
     };
     let session_store = Arc::new(SessionStore::new(pool.clone()));
-    let memory_store = Arc::new(MemoryStore::new().unwrap_or_else(|e| {
-        tracing::warn!("Failed to initialize memory store: {}", e);
-        MemoryStore::default()
-    }));
+    let memory_store = initialize_memory_store();
     let config = Config::load_or_default();
     let agents = match agent::resolve_agents_with_context(&config, Some(Path::new(&project_dir))) {
         Ok(a) => a,
@@ -5397,7 +5392,7 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
         codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
             pool,
             Some(subagent_pool),
-            Some(memory_store),
+            memory_store,
         )
         .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
             AppError::Other(anyhow::anyhow!(

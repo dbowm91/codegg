@@ -1292,17 +1292,35 @@ impl TurnRuntime for DefaultTurnRuntime {
                             project_id_for_spawn,
                         ) {
                             let session_id = session_id_for_spawn.clone();
+                            let turn_id = turn_id_for_spawn.clone();
+                            let event_log = event_log_for_spawn.clone();
                             tokio::spawn(async move {
                                 let message_store = crate::session::MessageStore::new(pool);
                                 match message_store.list(&session_id).await {
                                     Ok(messages) if !messages.is_empty() => {
-                                        let added = memory_store
-                                            .consolidate_session(&messages, &project_id);
-                                        tracing::debug!(
-                                            session_id,
-                                            added = added.len(),
-                                            "post-turn memory consolidation completed"
-                                        );
+                                        match memory_store
+                                            .consolidate_session(&messages, &project_id)
+                                        {
+                                            Ok(added) => tracing::debug!(
+                                                session_id,
+                                                added = added.len(),
+                                                "post-turn memory consolidation completed"
+                                            ),
+                                            Err(error) => {
+                                                event_log
+                                                    .publish(
+                                                        Some(session_id.clone()),
+                                                        Some(turn_id),
+                                                        crate::protocol::core::CoreEvent::Error {
+                                                            code: "memory_write_failed".to_string(),
+                                                            message: format!(
+                                                                "post-turn memory consolidation could not be persisted: {error}"
+                                                            ),
+                                                        },
+                                                    )
+                                                    .await;
+                                            }
+                                        }
                                     }
                                     Ok(_) => {}
                                     Err(error) => tracing::warn!(
@@ -1914,14 +1932,17 @@ mod tier_resolution_tests {
 
     #[test]
     fn memory_prompt_block_is_byte_identical_for_unchanged_state_across_turns() {
-        let store = codegg_core::memory::MemoryStore::default();
+        let memory_root = tempfile::tempdir().unwrap();
+        let store =
+            codegg_core::memory::MemoryStore::with_root(memory_root.path().join("memory"), false)
+                .unwrap();
         let mut memory =
             codegg_core::memory::Memory::new("user/preferences", "prefers stable prompt assembly");
         memory.id = "stable-memory".to_string();
         memory.title = Some("Prompt stability".to_string());
         memory.importance = 0.9;
         memory.updated_at = 42;
-        store.add(memory);
+        store.add(memory).unwrap();
         let scope = codegg_core::memory::MemoryReadScope::user_only();
 
         let first_turn_block = super::build_memory_prompt_block(&store, &scope).unwrap();

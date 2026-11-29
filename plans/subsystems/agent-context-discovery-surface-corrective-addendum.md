@@ -247,6 +247,17 @@ Dependencies: none (the TUI-store deletion follows M002). Exit: no production or
 writes outside its declared root; a second writer is refused with a typed error and does not
 clobber; deleting the store in one process cannot remove another's records.
 
+**Landed (2026-11-29).** The root is `DaemonPaths::config_root().join("memory")` via
+`from_paths`, `with_root` refuses a non-absolute or non-directory root, `impl Default` is gone
+so the empty-root working-directory write cannot recur, and the CLI's fallbacks pass `None` with
+one warning instead of substituting a working-looking empty store. The writer lease is
+`flock(LOCK_EX | LOCK_NB)` on `root/.writer`, taken on the first write and held for the store's
+lifetime: a second store still reads, its write is refused with
+`MemoryError::RootOwnedElsewhere`, and the first store's index stays byte-identical.
+`scripts/check_memory_test_isolation.py` keeps it that way and self-tests both injected defects,
+and it runs in `verify.sh quick` and in CI. WP5 was already discharged by M002, which deleted the
+TUI store.
+
 ### M006 — Truthful memory authority and bounds (invariant)
 
 Plan: `plans/implementation/agent-context-discovery-surface-corrective/006-truthful-memory-authority-and-bounds.md`.
@@ -356,15 +367,17 @@ This corrective is complete when:
 | M002 core-owned consolidation | closing | `plans/implementation/agent-context-discovery-surface-corrective/002-daemon-owned-consolidation.md` | — | M001 |
 | M003 deterministic prompt | closing | `plans/implementation/agent-context-discovery-surface-corrective/003-deterministic-memory-prompt.md` | — | M001 |
 | M004 round-trip record format | closing | `plans/implementation/agent-context-discovery-surface-corrective/004-round-trip-record-format.md` | — | none |
-| M005 one writer per root | ready | `plans/implementation/agent-context-discovery-surface-corrective/005-one-writer-per-memory-root.md` | — | none |
+| M005 one writer per root | closing — root, lease and guard landed | `plans/implementation/agent-context-discovery-surface-corrective/005-one-writer-per-memory-root.md` | — | none |
 | M006 authority and bounds | ready | `plans/implementation/agent-context-discovery-surface-corrective/006-truthful-memory-authority-and-bounds.md` | — | M001 |
 
-M001–M004 have landed and are **closing**; none is `closed`, because no
+M001–M005 have landed and are **closing**; none is `closed`, because no
 `plans/closure/agent-context-discovery-surface-corrective/00N-status.md` exists and a landed
 commit is not closure evidence. Reads resolve through one `MemoryReadScope`, consolidation is
 core-owned with the TUI store gone, the prompt selector is deterministic and bounded at 10
 entries / 2 KiB, and the record format carries `format_version` and `content_bytes` with
 escaping, a 4 MiB bound and a directory sync. Evidence: `cargo test -p codegg-core -- memory`
 and `cargo test -p codegg --test agent_loop -- memory`; audit coverage added `memory_consolidate`
-at `01cdd599f`, and local `scripts/verify.sh quick` is green there. M005 and M006 have plans and
-are untouched, so the root, authority and bounds defects described above still stand.
+at `01cdd599f`, and local `scripts/verify.sh quick` is green there. M005 then took the root off
+the hardcoded `dirs::config_dir()` path, removed the empty-root `Default`, and added the writer
+lease with its isolation guard, so the root defect described above is closed by code; M006's
+authority and bounds defects still stand.

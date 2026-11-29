@@ -26,12 +26,21 @@ dependencies.
 
 ### Storage
 
-Memories are stored as Markdown files with YAML frontmatter under
-`~/.config/codegg/memory/`. File operations use `flock()` advisory
-locking for cross-process safety. Auto-save is enabled by default.
+Persistent memories are stored under
+`DaemonPaths::config_root().join("memory")`. `MemoryStore::new()` uses the
+platform-default config root; `MemoryStore::from_paths()` follows an explicit
+config-root override. A data-root override alone does not change this memory
+root. The constructor rejects relative or non-directory roots.
+
+A store takes a nonblocking exclusive `.writer` lease on its first write and
+holds it for its lifetime. A competing writer receives the typed
+`MemoryError::RootOwnedElsewhere` error and does not write; reads remain
+available. Each save also retains the per-save `.lock` while writing and
+renaming the synced temporary file. Auto-save is enabled by default for the
+production constructor.
 
 ```
-~/.config/codegg/memory/
+<config_root>/memory/
 ├── user/
 │   └── preferences/
 │       └── MEMORY.md
@@ -130,38 +139,46 @@ pub struct Memory {
 }
 ```
 
-### MemoryStore (`:84`)
+### MemoryStore
 
 ```rust
 pub struct MemoryStore {
     root: PathBuf,
-    memories: Mutex<HashMap<String, Memory>>,  // parking_lot::Mutex
+    memories: Mutex<HashMap<String, Memory>>,
     auto_save: Mutex<bool>,
+    writer_lease: Mutex<Option<fs::File>>,
 }
 ```
 
 Key methods:
 
-| Method | Line | Description |
-|--------|------|-------------|
-| `new()` | :157 | Create with auto_save=true |
-| `with_auto_save(bool)` | :161 | Create with configurable auto_save |
-| `set_auto_save(bool)` | :182 | Toggle auto_save at runtime |
-| `add(Memory)` | :238 | Insert, auto-saves if enabled |
-| `get(id)` | :254 | Retrieve by ID, increments access_count |
-| `list(namespace)` | :264 | List all memories in a namespace |
-| `search(query)` | :317 | Case-insensitive content search |
-| `search_scoped(...)` | :329 | Host-scope-limited search (`MemoryReadScope`) |
-| `get_scoped(...)` | :373 | Host-scope-limited fetch by ID |
-| `delete(id)` | :394 | Remove by ID, auto-saves if enabled |
-| `save()` | :511 | Persist to disk with flock |
-| `migrate_project_namespace(identity)` | :278 | Migrate legacy MD5 namespace |
-| `consolidate_session(messages, &ProjectId)` | :587 | Extract patterns into the durable project namespace |
-| `select_prompt_memories(store, scope, budget)` | — | Deterministic, bounded user/project prompt selection |
+| Method | Description |
+|--------|-------------|
+| `new() -> Result<Self, MemoryError>` | Use default `DaemonPaths` with auto-save enabled |
+| `from_paths(paths, auto_save)` | Use `paths.config_root().join("memory")` |
+| `with_root(root, auto_save)` | Inject an absolute directory; reject relative and non-directory roots |
+| `set_auto_save(bool)` | Toggle auto-save at runtime |
+| `add(Memory) -> Result<Option<Memory>, MemoryError>` | Insert and surface persistence errors |
+| `get(id)` | Retrieve by ID, incrementing access count |
+| `list(namespace)` | List memories in a namespace |
+| `search(query)` | Case-insensitive content search |
+| `search_scoped(...)` | Host-scope-limited search (`MemoryReadScope`) |
+| `get_scoped(...)` | Host-scope-limited fetch by ID |
+| `delete(id) -> Result<Option<Memory>, MemoryError>` | Remove and surface persistence errors |
+| `save() -> Result<(), MemoryError>` | Persist under the held root lease and per-save lock |
+| `migrate_project_namespace(identity)` | Migrate legacy MD5 namespace under the root lease |
+| `consolidate_session(messages, &ProjectId) -> Result<Vec<Memory>, MemoryError>` | Extract patterns and surface persistence errors |
+| `select_prompt_memories(store, scope, budget)` | Deterministic, bounded user/project prompt selection |
 
-`MemoryReadScope` (`:101`) and `MemoryScopeKind` (`:94`) are the host-derived
-namespace scope the model may select from; the model can never supply a
-namespace or path itself.
+Memory writes surface `MemoryError` to their caller. Memory request handlers return the
+existing `CoreResponse::Error` shape on persistence failure; detached post-turn
+consolidation publishes `CoreEvent::Error` with code `memory_write_failed` without
+changing the successful turn's lifecycle event. Tests use explicit temporary roots;
+`scripts/check_memory_test_isolation.py` prevents production-root construction in
+test paths and `cfg(test)` bodies.
+
+`MemoryReadScope` and `MemoryScopeKind` are the host-derived namespace scope the model
+may select from; the model can never supply a namespace or path itself.
 
 ### PatternDetector (`patterns.rs:76`)
 
