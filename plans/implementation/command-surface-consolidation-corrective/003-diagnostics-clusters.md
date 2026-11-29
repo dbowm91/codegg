@@ -93,8 +93,19 @@ catalog guard — M005 owns its catalog coverage, not this milestone), `/review-
 `/diff`, `/security-review`, `/security-review-show`, `/security-review-cancel`, plus the
 dead `/lsp-review-diff` and `/lsp-security-review` above.
 
-The duplicate `/stats` + `/tui-stats` row also belongs to this milestone (§4.4): the catalog
-treats `/tui-stats` as an alias of `tui_stats`, and two rows describe one identity.
+**The `review` id is already taken** (`command_catalog.rs:1913`): `command_id: "review"` is
+`/review-change`, with `/preview-review` as its alias. The `Dialog::Review` row therefore
+cannot enter the catalog under that id. This plan resolves it by **folding the dialog into the
+existing id as a form** rather than minting a second id: the dialog is a view of the same
+subject `/review-change` already reviews, and a second id would add a top-level name the
+hierarchy budget is trying to remove. Consequence: M005's out-of-guard set is **six**, not
+seven. If WP4 finds the resulting spelling wrong, the fallback is a distinct id recorded as a
+deviation — never a rename of the existing `review` id.
+
+The duplicate `/stats` + `/tui-stats` row also belongs to this milestone (§4.4). The
+**descriptor is already correct** — `tui_stats` carries `name: "/stats"` and
+`aliases: ["/tui-stats"]` — so the defect is a second *composer row* spelling the alias, not a
+duplicate descriptor. The work is deleting the row, not restructuring the catalog.
 
 ## 4. Invariants that must not regress
 
@@ -115,16 +126,18 @@ the effect-table keys for every surviving `/lsp` form; the `BuiltinSlashAction` 
 these ids; the census exemption entries these rows own.
 
 **Out:** `/terminal`, `/chat`, `/shell`, `/memory` (M004). New `CoreRequest` variants (M007).
-The `Dialog`/`Template` arms and `/review`'s catalog membership (M005). Popup ordering, level
-behaviour and the top-level budget (hierarchy M002/M005). Any change to what an LSP operation
-does when it runs.
+The six other `Dialog`/`Template` arms (M005); `/review`'s catalog membership is **here**, as
+a form of `review` (§3). Popup ordering, level behaviour and the top-level budget (hierarchy
+M002/M005). Any change to what an LSP operation does when it runs.
 
 ## 6. Required production changes
 
 **Catalog (`crates/codegg-core/src/command_catalog.rs`).** Delete the nine unserved ids.
 Give `/lsp` seventeen forms carrying the summaries their rows already have. Add `review` and
-`security` forms to the review merge. Remove the `tui_stats` duplicate descriptor and keep one
-id with the other name as an alias. Bump the catalog version once.
+`security` forms to the review merge, and fold the `Dialog::Review` row in as a form of the
+existing `review` id rather than minting a second one (§3). Delete the second `/tui-stats`
+composer row: the `tui_stats` descriptor already names `/tui-stats` as an alias, so the
+catalog needs no change for the duplicate. Bump the catalog version once.
 
 **Daemon effect table (`src/core/daemon_commands.rs`).** `build_inner_request` is keyed by
 `(command_id, form)`. A fold **moves** a key: `("lsp_status", "")` becomes
@@ -145,7 +158,8 @@ owns: the nine unexecutable rows, the `tui_stats` duplicate, and any `/review`-c
 
 **WP1 — delete the nine.** Intent: the unserved rows leave the catalog, the registry and the
 dispatch arms in one change. Acceptance: the census reports 0 rows for those ids and no
-`unserved_form` exemption naming them; the guard is green.
+`unserved_form` exemption naming them; the guard is green. The nine are exactly the ids the
+census records as `unexecutable_row`, so the list needs no judgement — it is measured.
 
 **WP2 — fold the ten.** Intent: `/lsp` gains ten forms whose effect keys carry the old
 operations. Acceptance: 10/10 forms served; the handler still performs the old operation
@@ -156,10 +170,12 @@ served; the `repair` and `review` groups exist for hierarchy M004 to nest under.
 
 **WP4 — merge the review surface.** Intent: three workflows. Acceptance: `/review-change`
 serves the whole-change patch that `/diff` served; `/security-review` carries `show` and
-`cancel` as forms; `/lsp review-file` is the third; no other review name resolves. (This plan
+`cancel` as forms; `/lsp review-file` is the third; `/review`'s dialog is a form of `review`
+(§3) and not a name of its own; no other review name resolves. (This plan
 writes flat forms; the grouped spelling is hierarchy M004's.)
 
-**WP5 — remove the duplicate.** Intent: one `/stats` identity. Acceptance: the census reports
+**WP5 — remove the duplicate.** Intent: one `/stats` identity. The descriptor is already
+correct, so this is a row deletion, not a catalog restructure. Acceptance: the census reports
 no `duplicate_identity` entry; both spellings resolve to one command.
 
 **WP6 — exemptions and docs.** Intent: the manifest and the architecture page describe the

@@ -153,3 +153,16 @@ Write each detector's self-test case before the detector. The repository has a d
 history of guards that could not fail — a `pyo3` invariant enforced by three tests that could
 not fail was replaced by a guard for exactly this reason — and a fourth detector added to a
 guard whose self-test does not cover it repeats that history one function at a time.
+
+## 17. Source audit addition (2026-11-29)
+
+One gap this plan did not have when it was written. The census's `stub` class is real and
+guarded — `derive_stub_rows` scans each handler body for `STUB_MARKERS`, and
+`check_manifest_coverage(..., "stub", ...)` fails on an unlisted stub, with self-test class B4
+injecting one. The detector is **literal-marker based** though: `STUB_MARKERS` is two strings,
+so a stub worded differently is invisible, and B4 injects one of those same two markers rather
+than an unseen phrasing. A fifth detector is therefore in scope — one that fails when a
+`FrontendEffect` form resolves to a handler whose only behaviour is a bare notice that is not
+in the marker table — or, if that cannot be made non-vacuous, a recorded decision that the
+marker table *is* the contract and must be extended by review. Decide at WP1; do not add a
+detector that only re-tests the markers it already knows.

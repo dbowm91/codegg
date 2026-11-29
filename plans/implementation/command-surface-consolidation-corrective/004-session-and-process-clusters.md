@@ -20,7 +20,7 @@ Primary class: **capability**.
 ## 1. Objective
 
 Reduce four clusters from 38 rows to 11 identities — `/terminal` 13 → 3, `/chat` 12 → 3,
-`/shell` 7 → 2, or 1 if D2 removes `/shell-rerun`, `/memory` 6 → 3 — with each survivor served or
+`/shell` 7 → 2 (D2 is resolved: the rerun survives — §3, C2), `/memory` 6 → 3 — with each survivor served or
 declared as a frontend effect, and each deletion leaving its capability reachable.
 
 ## 2. Why this milestone is ready
@@ -43,7 +43,7 @@ unexecutable as written, so the plan records it where the implementer will read 
 
 | Row | Kind | Served | Disposition |
 |---|---|---|---|
-| `/terminal` | DaemonEffect | **0/1** | keep, and **serve** — see C3 |
+| `/terminal` | FrontendEffect | frontend | keep; already reclassified in WP1 (`1bc924735`) — C3 |
 | `/terminal-attach` | DaemonEffect | 1/1 | fold as `/terminal attach` |
 | `/terminal-resume` | DaemonEffect | 1/1 | fold as `/terminal resume` |
 | `/terminal-list` | DaemonEffect | 1/1 | keep `/terminal-list` |
@@ -107,18 +107,21 @@ but the census has no `shell` catalog id: the seven rows are all child ids. This
 therefore **creates** `/shell` and moves three effect keys onto it. That is a new identity, not
 a fold, and it needs a summary, a kind, a capability and a wire-visible name like any other.
 
-**C2 — D2 is a security question with a measurement, not an opinion, and it moves the
-target from 11 to 10.** `/shell-rerun` is
-served (`1/1`) and re-executes a previous command. It survives only if it passes the same
-approval preflight the first run did — `dispatch_shell_rerun` in
-`crates/codegg-tui/src/app/mod.rs` and the `TuiCommand::ShellRerun` arm in
-`crates/codegg-tui/src/runtime/command_dispatch.rs`. If the rerun reaches the process without
-the preflight, it is removed as a security defect and the cluster lands at two identities.
+**C2 — D2 is answered: the rerun survives, and the target is 11, not 10.**
+`handle_shell_rerun` (`crates/codegg-tui/src/commands/shell.rs:1215`) reads the stored command
+and sends `TuiCommand::RunHumanShell { command, promote_after, cwd, confirmed_dangerous: false }`
+— the same route a first run takes, and `false` cannot inherit an approval. The rerun therefore
+passes the same preflight the first run did, which is the condition this plan set. `/shell`
+lands at two identities (`shell`, `shell-rerun`), and the ten-identity branch is closed.
 
-**C3 — keeping `/terminal` means serving it.** The row is unserved today: its handler opens or
-focuses the panel and issues a raw `InteractiveProcess*` request. §4.3 keeps it, so it needs an
-effect-table row — or a reclassification to `FrontendEffect`, which is the cheaper honest
-answer if the panel is the only caller. Choose one and record which.
+**C3 — resolved as reclassification, and the cheaper answer was already taken.** The row was
+unserved: its handler opens or focuses the panel and issues a raw `InteractiveProcess*`
+request. The consolidation milestone's WP1 reclassified fifteen frontend-effect forms
+(`1bc924735`), and `/terminal` is now `FrontendEffect` with a declared `OpenTerminal` action —
+`ProcessLaunching`, because `dispatch_terminal` spawns a shell when nothing is live. So this
+milestone moves the keys of the four folded children onto the parent and needs **no** new
+`/terminal` effect-table row. It does not change the six unserved `terminal-*` children; it
+deletes them.
 
 **C4 — `/memory consolidate` is already fixed.** §4.3 says 'either serve it or drop it'; the
 memory workstream served it (`MemoryConsolidate`, landed as `aeaf4e39a`). The census reads
@@ -187,10 +190,11 @@ deleted id is dead code the guard cannot see.
 
 ## 7. Ordered work packages
 
-**WP1 — D2 first.** Intent: measure the rerun preflight before anything is deleted, because
-its answer changes the target count. Acceptance: a recorded finding — either the rerun routes
-through `CommandPreflight`/approval like the first run, or it does not and `/shell-rerun` is
-added to the delete list.
+**WP1 — D2 first. Answered 2026-11-29, before anything was deleted, which is what it was for.**
+Intent: measure the rerun preflight, because its answer changes the target count. Result: the
+rerun routes through the same `RunHumanShell { confirmed_dangerous: false }` path a first run
+takes (§3, C2), so it passes preflight and stays. The target is 11. This is a reading step with
+a recorded finding, not remaining work.
 
 **WP2 — `/memory`.** Intent: 6 → 3. It is the only cluster where every row is served, so it is
 the cheapest proof that a fold keeps an operation. Acceptance: `list`, `forget`, `consolidate`
@@ -264,8 +268,8 @@ scripts/verify.sh quick
 
 ## 13. Acceptance criteria
 
-1. `/terminal` is 3 identities, `/chat` 3, `/memory` 3, `/shell` 2 or 1 — 11 total, or 10 if D2
-   removes the rerun.
+1. `/terminal` is 3 identities, `/chat` 3, `/memory` 3, `/shell` 2 — **11 total** (D2 resolved
+   in §3 C2).
 2. Every surviving form is served, or is a declared frontend effect with a non-mutating action.
 3. No deleted row's capability is unreachable.
 4. The four corrections C1–C5 are recorded as resolved, each with the evidence that resolved it.
@@ -273,12 +277,12 @@ scripts/verify.sh quick
 
 ## 14. Stop conditions
 
-- **S1.** D2 fails: stop WP3, remove `/shell-rerun`, and land the cluster at 2 identities. Do not
-  keep a rerun that skips preflight as 'consolidation debt'.
+- **S1 — closed.** D2 did not fail (C2): `/shell-rerun` passes the preflight, so this stop
+  condition cannot fire. Kept as the record of what was checked, not as a live branch.
 - **S2.** A fold cannot preserve the operation because the old handler reads session state the
   form path cannot carry. Report the row; do not serve a form that does less.
-- **S3.** C3's answer requires a new `CoreRequest` for the terminal open/focus path. Stop: M007
-  owns new variants, and `/terminal` may instead be reclassified.
+- **S3 — closed.** C3 resolved as reclassification (`1bc924735`), so no new `CoreRequest` is
+  needed for the terminal open/focus path and this condition cannot fire.
 - **S4.** The census and §4.3 disagree again. The census wins; correct the table in the same
   change and list the correction in the closure record.
 
@@ -298,3 +302,13 @@ mechanism before touching a cluster where a mistake and a reclassification look 
 The tempting shortcut is to keep a deleted id as an alias so the old spelling still works.
 Do not: an alias keeps the second name in the resolver, which is the crowding this workstream
 exists to remove, and the owner rejected legacy support explicitly.
+
+## 17. Source audit addition (2026-11-29)
+
+`/fork` and `/variants` are `FrontendEffect` stubs, so WP6's implement-or-delete choice is not
+about serving them: a frontend effect never needs a daemon route, and M007's coverage milestone
+cannot see them by construction. They are recorded as `stub` exemptions instead, and that class
+*is* guarded — `derive_stub_rows` scans handler bodies for two literals and the guard fails on
+an unlisted stub. The consequence for this milestone is narrow: WP6 resolves them by
+implementing the handler or deleting the row, and deleting one means deleting its `stub`
+exemption in the same change, because the guard compares the derived set against the manifest.

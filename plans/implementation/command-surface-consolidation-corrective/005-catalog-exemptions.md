@@ -19,9 +19,15 @@ Primary class: **capability + polish**.
 
 ## 1. Objective
 
-No composer row exists outside the catalog. The seven rows the guard cannot see enter the
+No composer row exists outside the catalog. The six rows the guard cannot see enter the
 catalog as frontend-effect commands, and the guard's own row source widens from one
 `CommandAction` arm to all five, so a row added on any arm is measured the day it is added.
+
+**Six, not seven.** The seventh, `/review`, is a `Dialog(Review)` row whose command id
+`review` is already taken by `/review-change` (`command_catalog.rs:1913`). M003 §3 resolves it
+by folding the dialog in as a form of that existing id, so it never needs an id of its own and
+never enters as a seventh catalog command. This milestone's count and its stop condition S1
+both change with that decision.
 
 ## 2. Why this milestone is ready
 
@@ -39,7 +45,7 @@ catalog as frontend-effect commands, and the guard's own row source widens from 
 
 `CommandAction` has **five** arms — `Dialog(Dialog)`, `Builtin(BuiltinSlashAction)`,
 `Template`, `Process`, `Plugin`. The census finds three populated: 160 `Builtin`, 5 `Dialog`,
-2 `Template`. The seven out-of-guard rows are:
+2 `Template`. The out-of-guard rows were seven; **six remain** in this milestone's scope:
 
 | Row | Arm | What it does |
 |---|---|---|
@@ -47,7 +53,7 @@ catalog as frontend-effect commands, and the guard's own row source widens from 
 | `/mcps` | `Dialog(Mcp)` | opens the MCP panel |
 | `/files` | `Dialog(Files)` | opens the file panel |
 | `/keybinds` | `Dialog(Keybind)` | opens the keybinding panel |
-| `/review` | `Dialog(Review)` | opens the review panel |
+| ~~`/review`~~ | `Dialog(Review)` | **moved to M003** — folded into the existing `review` id as a form |
 | `/pr` | `Template` | inserts the PR template into the composer |
 | `/issue` | `Template` | inserts the issue template into the composer |
 
@@ -172,8 +178,9 @@ frontend-effect rule. The addendum's §4.4 owner note and §12. The registry row
 
 ## 14. Stop conditions
 
-- **S1.** M003 deleted `/review` rather than keeping it. Then six rows enter, not seven, and the
-  count in this plan is corrected rather than the deletion reversed.
+- **S1 — took effect.** M003 did not keep `/review` as an id of its own; it folded the dialog
+  into the existing `review` id as a form (§1). So **six** rows enter, and this plan's count is
+  corrected rather than the deletion reversed — exactly the branch written here.
 - **S2.** A dialog row turns out to have a daemon effect behind it (opening it issues a
   request). Report it: it is a classification defect in M002's vocabulary, not a catalog gap.
 - **S3.** Widening the parser makes the guard fail for a reason other than the seven. Stop and
@@ -182,7 +189,7 @@ frontend-effect rule. The addendum's §4.4 owner note and §12. The registry row
 ## 15. Closure evidence required
 
 `plans/closure/command-surface-consolidation-corrective/005-status.md`: the widened parser's
-output before and after; the seven rows with their actions; the rule-1 restatement with the
+output before and after; the six rows with their actions; the rule-1 restatement with the
 self-test output; census `out_of_guard: 0`; `verify.sh quick` labelled local. `conditionally
 closed` without hosted CI.
 

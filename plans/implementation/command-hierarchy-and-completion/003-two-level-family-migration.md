@@ -26,6 +26,13 @@ nested later by M004. The leaf ids are **deleted**, not aliased. `BuiltinSlashAc
 to one variant per parent, and the resolved form is passed into the dispatcher so the handler
 keeps the operation it had.
 
+**Three of the nine are renames, not folds.** No catalog id `plugin`, `skill` or `habit`
+exists; the ids are `plugins` (`command_catalog.rs:2769`), `skills` (`:869`) and `habits`
+(`:1417`). The owner's accepted decision is a singular parent, so this milestone **renames**
+those three visible names and keeps each family's children as forms. A rename is user-visible
+in a way a fold is not — `/plugins` stops resolving — so it is called out here rather than
+left to be discovered in WP3.
+
 ## 2. Why this milestone is ready
 
 - The schema supports it with no change: `CommandForm` carries `form`, `kind`, `capability`,
@@ -110,13 +117,15 @@ I1 and I3.
 list`, `/memory forget`, `/memory consolidate` each build the request the old id built; the old
 ids resolve to nothing.
 
-**WP2 — `/research`, `/skill`, `/habit`.** Intent: the small families (4, 3, 2 rows). `/habit`
+**WP2 — `/research`, `/skill`, `/habit`.** Intent: the small families (4, 3, 2 rows). `/skill`
+and `/habit` are the two renames from §1: `/skills` → `/skill`, `/habits` → `/habit`. `/habit`
 depends on the consolidation workstream's M007 outcome for `/habit-dismiss`; if that form was
 deleted there, `/habit` has one member and folds without it.
 
-**WP3 — `/plugin`.** Intent: six identities plus `/plugins`, following ADR-0057's kind split
-exactly. Acceptance: the four served daemon forms and the two folded diagnostics resolve; no
-kind changes.
+**WP3 — `/plugin`.** Intent: the third rename — `/plugins` → `/plugin` — carrying the six
+`plugin-*` children as forms, following ADR-0057's kind split exactly. Acceptance: the four
+served daemon forms and the two folded diagnostics resolve under `/plugin`; no kind changes;
+`/plugins` no longer resolves.
 
 **WP4 — `/terminal`.** Intent: mixed-kind, and the family where a mistake is most visible.
 Acceptance: daemon forms serve, frontend forms carry declared actions, and `/terminal` still
@@ -217,7 +226,8 @@ measured reference count with its method; guard output including both new assert
 
 Start at WP1 even if a larger family is more interesting. `/memory` is six served rows, so a
 fold that breaks the request fails a test with no classification question to argue about — and
-the fold mechanism is identical in all nine families.
+the fold mechanism is identical in the six that fold. The other three (`/plugin`, `/skill`,
+`/habit`) rename their parent first and then fold children beneath it (§1).
 
 The one thing not to do is keep a leaf id alive 'for one release'. It is the cheapest-looking
 choice in the milestone and the only one that fails the objective: the second name stays in the
