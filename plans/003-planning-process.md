@@ -15,6 +15,8 @@ CodeGG requires two distinct planning horizons:
 
 These horizons MUST remain separate. Interim plans may discover evidence that warrants a long-term change, but they MUST NOT silently edit long-term direction to match the easiest implementation.
 
+The planning tools serve distinct scopes: `goal` is session intent; `work_plan` is the durable actionable slice and revision; `work_order` is the future-session queue; `todowrite`/`todoread` track bounded in-turn steps; and `task` manages live delegated runs. The checklist is a progress projection, not the durable plan database. Use the goal tools for session objectives, WorkPlan for the active durable slice, WorkOrder for queued future work, and todo tools for steps completed within the current turn.
+
 ## 2. Document classes
 
 ### 2.1 Canonical long-term documents

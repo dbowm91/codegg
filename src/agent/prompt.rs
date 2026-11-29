@@ -112,7 +112,7 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
         blocks.push(PromptBlock::optional(
             PromptBlockKind::ControlPolicy,
             "profile:todo-discipline",
-            todo_discipline_contract(&ctx.model_profile.task_state_policy.mode),
+            &todo_discipline_contract(&ctx.model_profile.task_state_policy),
         ));
     }
 
@@ -570,13 +570,19 @@ fn small_patch_contract() -> &'static str {
     "Patch discipline: Prefer small, targeted edits. Do not rewrite unrelated files. Inspect the relevant file region before editing when possible."
 }
 
-fn todo_discipline_contract(mode: &crate::model_profile::types::TodoMode) -> &'static str {
-    match mode {
-        crate::model_profile::types::TodoMode::Disabled => "",
-        crate::model_profile::types::TodoMode::SparsePlan => "Task planning: Use todos only for non-trivial multi-step work. Keep the list short, maintain exactly one in-progress item, and update it at meaningful milestones.",
-        crate::model_profile::types::TodoMode::ExplicitTodo => "Task planning: For multi-step coding work, keep a short todo list. Keep exactly one item in_progress and mark items completed only after verification.",
-        crate::model_profile::types::TodoMode::GuidedCurrentTask => "Task planning: Follow the active task reminder. Do not create or rewrite the global todo list unless explicitly allowed. Complete the current task, report blockers, then proceed.",
+fn todo_discipline_contract(policy: &crate::model_profile::types::TaskStatePolicy) -> String {
+    use crate::model_profile::types::TodoMode;
+
+    let mut contract = match policy.mode {
+        TodoMode::Disabled => String::new(),
+        TodoMode::SparsePlan => "Task planning: Use todos only for non-trivial multi-step work. Keep the list short and update it at meaningful milestones.".to_string(),
+        TodoMode::ExplicitTodo => "Task planning: For multi-step coding work, keep a short todo list and mark items completed only after verification.".to_string(),
+        TodoMode::GuidedCurrentTask => "Task planning: Follow the active task reminder. Do not create or rewrite the global todo list unless explicitly allowed. Complete the current task, report blockers, then proceed.".to_string(),
+    };
+    if policy.require_single_in_progress && !contract.is_empty() {
+        contract.push_str(" At most one checklist item may be in progress.");
     }
+    contract
 }
 
 fn planning_surfaces_contract(tools: &[String]) -> String {
@@ -591,7 +597,7 @@ fn planning_surfaces_contract(tools: &[String]) -> String {
     });
     match (todos, goals) {
         (true, true) => goal_and_todos_contract().to_string(),
-        (true, false) => "Planning surface: use the todo tools for in-flight steps, keep exactly one item in progress, and mark items complete only after verification.".to_string(),
+        (true, false) => "Planning surface: use the todo tools for in-flight steps and mark items complete only after verification.".to_string(),
         (false, true) => "Planning surface: use the goal tools for work spanning turns or sessions; completion is a host-verified request, not model self-certification.".to_string(),
         (false, false) => String::new(),
     }
@@ -916,6 +922,41 @@ mod tests {
         // Completion requires concrete evidence and remaining_risks.
         assert!(prompt.contains("evidence"));
         assert!(prompt.contains("remaining_risks"));
+    }
+
+    #[test]
+    fn todo_contract_matches_the_single_in_progress_policy_in_both_directions() {
+        let agent = test_agent("build");
+        let config = test_config();
+        let tools = ["todoread".to_string(), "todowrite".to_string()];
+        let mut profile = infer_builtin_profile("openai/gpt-5");
+
+        profile.task_state_policy.require_single_in_progress = true;
+        let constrained = assemble_system_prompt_with_profile(PromptContext {
+            agent: &agent,
+            config: &config,
+            model_profile: &profile,
+            tools: &tools,
+            skills: &[],
+            custom_instructions: None,
+            is_plan_mode: false,
+            agents: &[],
+        });
+        assert!(constrained.contains("At most one checklist item may be in progress."));
+
+        profile.task_state_policy.require_single_in_progress = false;
+        let permissive = assemble_system_prompt_with_profile(PromptContext {
+            agent: &agent,
+            config: &config,
+            model_profile: &profile,
+            tools: &tools,
+            skills: &[],
+            custom_instructions: None,
+            is_plan_mode: false,
+            agents: &[],
+        });
+        assert!(!permissive.contains("At most one checklist item may be in progress."));
+        assert!(!permissive.contains("exactly one item in_progress"));
     }
 
     #[test]

@@ -338,6 +338,7 @@ pub struct ToolResult {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
+    todo_state: Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
     catalog: catalog::ToolCatalog,
     tool_backends: ToolBackendConfig,
     integrated_config: integrated_config::IntegratedToolRuntimeConfig,
@@ -558,6 +559,7 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            todo_state: Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new())),
             catalog: catalog::ToolCatalog::new(),
             tool_backends: ToolBackendConfig::default(),
             integrated_config: integrated_config::IntegratedToolRuntimeConfig::default(),
@@ -585,6 +587,15 @@ impl ToolRegistry {
     /// wrappers that construct a `ToolRegistryOptions` and call this.
     pub fn with_options(options: ToolRegistryOptions) -> Self {
         let mut registry = Self::new();
+        let todo_state = options
+            .todo_state
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&registry.todo_state));
+        let todo_policy = options
+            .todo_policy
+            .clone()
+            .unwrap_or_else(crate::model_profile::types::TaskStatePolicy::explicit_todo);
+        registry.todo_state = Arc::clone(&todo_state);
         let workspace_root = options.workspace_root.clone();
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
@@ -864,39 +875,29 @@ impl ToolRegistry {
             ));
         }
 
-        // --- Todo tools (policy + persistence gated) ---
-        match (options.todo_state.as_ref(), options.todo_policy.as_ref()) {
-            (Some(state), Some(policy)) => {
-                use crate::model_profile::types::TodoMode;
-                if policy.mode != TodoMode::Disabled && policy.allow_model_todo_write {
-                    let tool = match (options.pool.clone(), options.session_id.clone()) {
-                        (Some(p), Some(sid)) => crate::tool::todo::TodoWriteTool::with_persistence(
-                            state.clone(),
-                            policy.clone(),
-                            p,
-                            sid,
-                        ),
-                        _ => crate::tool::todo::TodoWriteTool::new(state.clone(), policy.clone()),
-                    };
-                    registry.register(tool);
+        // --- Todo tools share the registry-owned state and are registered as a pair. ---
+        if todo_policy.mode != crate::model_profile::types::TodoMode::Disabled
+            && (todo_policy.allow_model_todo_read || todo_policy.allow_model_todo_write)
+        {
+            let write_tool = match (options.pool.clone(), options.session_id.clone()) {
+                (Some(pool), Some(session_id)) => {
+                    crate::tool::todo::TodoWriteTool::with_persistence(
+                        Arc::clone(&todo_state),
+                        todo_policy.clone(),
+                        pool,
+                        session_id,
+                    )
                 }
-                if policy.allow_model_todo_read {
-                    registry.register(crate::tool::todo::TodoReadTool::new(
-                        state.clone(),
-                        policy.clone(),
-                    ));
-                }
-            }
-            _ => {
-                // No session context: register the canonical write tool with
-                // default in-memory state (no session persistence).
-                registry.register(crate::tool::todo::TodoWriteTool::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::task_state::TodoState::new(),
-                    )),
-                    crate::model_profile::types::TaskStatePolicy::explicit_todo(),
-                ));
-            }
+                _ => crate::tool::todo::TodoWriteTool::new(
+                    Arc::clone(&todo_state),
+                    todo_policy.clone(),
+                ),
+            };
+            registry.register(write_tool);
+            registry.register(crate::tool::todo::TodoReadTool::new(
+                Arc::clone(&todo_state),
+                todo_policy.clone(),
+            ));
         }
 
         // --- WorkPlan tools (M003, session persistence gated) ---
@@ -1539,6 +1540,11 @@ impl ToolRegistry {
                 _ => {}
             }
         }
+    }
+
+    /// Return the one checklist state shared by registered todo tools and the agent loop.
+    pub fn todo_state(&self) -> Arc<tokio::sync::Mutex<crate::task_state::TodoState>> {
+        Arc::clone(&self.todo_state)
     }
 
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
@@ -3028,6 +3034,60 @@ mod compatibility_surface_tests {
             .get("todowrite")
             .expect("todowrite should be registered without session context");
         assert_eq!(tool.name(), "todowrite");
+        let read = registry
+            .get("todoread")
+            .expect("todoread should be paired with todowrite");
+        assert_eq!(read.name(), "todoread");
+        assert_eq!(read.category(), crate::tool::ToolCategory::ReadOnly);
+        assert_eq!(
+            read.category(),
+            crate::permission::tool_category_for_name("todoread")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_returns_empty_page_without_custom_state() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("empty checklist is a valid read");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["items"], serde_json::json!([]));
+        assert_eq!(page["total"], 0);
+        assert_eq!(page["has_more"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_uses_custom_shared_state() {
+        let mut state = crate::task_state::TodoState::new();
+        state.items.push(crate::task_state::TodoItem {
+            id: "registry-todo".to_string(),
+            content: "shared item".to_string(),
+            status: crate::task_state::TodoStatus::Pending,
+            priority: crate::task_state::TodoPriority::Medium,
+            blocker: None,
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(state));
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            todo_state: Some(Arc::clone(&shared)),
+            ..ToolRegistryOptions::default()
+        });
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("read shared checklist");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], "registry-todo");
+        assert_eq!(page["items"][0]["content"], "shared item");
+        assert!(Arc::ptr_eq(&shared, &registry.todo_state));
     }
 
     #[test]

@@ -314,6 +314,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 96 {
         migrate_and_record(pool, 96).await?;
     }
+    if current_version < 97 {
+        migrate_and_record(pool, 97).await?;
+    }
 
     Ok(())
 }
@@ -425,6 +428,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             94 => migrate_v94(&mut tx).await?,
             95 => migrate_v95(&mut tx).await?,
             96 => migrate_v96(&mut tx).await?,
+            97 => migrate_v97(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -593,6 +597,29 @@ async fn migrate_v94(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .execute(&mut **tx)
     .await
     .map_err(|e| StorageError::Migration(e.to_string()))?;
+    Ok(())
+}
+
+/// Todo identity and blocker data are additive. The columns are nullable because
+/// SQLite cannot add a NOT NULL column without a default; the migration backfills
+/// every existing row and all writers enforce non-null IDs.
+async fn migrate_v97(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query("ALTER TABLE todo ADD COLUMN id TEXT")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("ALTER TABLE todo ADD COLUMN blocker TEXT")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("UPDATE todo SET id = 'legacy-' || position WHERE id IS NULL")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("CREATE UNIQUE INDEX idx_todo_session_id ON todo(session_id, id)")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
     Ok(())
 }
 
@@ -4505,7 +4532,7 @@ mod migration_upgrade_tests {
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 96,
+            version, 97,
             "the layout marker tracks the highest migration"
         );
 
@@ -4588,7 +4615,7 @@ mod migration_upgrade_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(marker, 96);
+        assert_eq!(marker, 97);
         let probe: String = sqlx::query_scalar(
             "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
         )
@@ -4700,6 +4727,91 @@ mod migration_upgrade_tests {
             .await
             .unwrap();
         assert_eq!(foreign_keys, 1, "foreign-key enforcement is restored");
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn populated_v96_todos_receive_deterministic_identity_and_blocker_columns() {
+        use sqlx::Row;
+
+        let directory = tempfile::tempdir().expect("todo migration fixture directory");
+        let path = directory.path().join("v96-todos.db");
+        let pool = open_pool(&path).await;
+        apply_through_v95(&pool).await;
+        migrate_and_record(&pool, 96)
+            .await
+            .expect("apply remote-workspace v96 before todo migration");
+        sqlx::query(
+            "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes)              VALUES ('legacy-project', '/legacy', 10, 10, '[]')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy todo project");
+        sqlx::query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated)              VALUES ('legacy-session', 'legacy-project', 'legacy', '/legacy', 'legacy', '1', 10, 10)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed legacy todo session");
+        for (content, position) in [("first legacy item", 0_i64), ("second legacy item", 1_i64)] {
+            sqlx::query(
+                "INSERT INTO todo (session_id, content, status, priority, position, time_created, time_updated) VALUES (?, ?, 'pending', 'medium', ?, 10, 20)",
+            )
+            .bind("legacy-session")
+            .bind(content)
+            .bind(position)
+            .execute(&pool)
+            .await
+            .expect("seed pre-identity todo row");
+        }
+
+        migrate(&pool)
+            .await
+            .expect("upgrade populated v96 database");
+        let rows = sqlx::query(
+            "SELECT id, blocker, position FROM todo WHERE session_id = ? ORDER BY position",
+        )
+        .bind("legacy-session")
+        .fetch_all(&pool)
+        .await
+        .expect("read backfilled todo rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get::<String, _>("id"), "legacy-0");
+        assert_eq!(rows[0].get::<Option<String>, _>("blocker"), None);
+        assert_eq!(rows[1].get::<String, _>("id"), "legacy-1");
+        assert_eq!(rows[1].get::<Option<String>, _>("blocker"), None);
+
+        let unique_index: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_todo_session_id'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("query todo identity index");
+        assert_eq!(unique_index.as_deref(), Some("idx_todo_session_id"));
+        let duplicate_identity = sqlx::query(
+            "INSERT INTO todo (session_id, id, content, status, priority, position, time_created, time_updated) VALUES ('legacy-session', 'legacy-0', 'duplicate', 'pending', 'medium', 2, 30, 30)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            duplicate_identity.is_err(),
+            "the migrated identity index is unique"
+        );
+
+        migrate(&pool)
+            .await
+            .expect("a second migration pass is a no-op");
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read final schema marker");
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM todo WHERE session_id = 'legacy-session'")
+                .fetch_one(&pool)
+                .await
+                .expect("count migrated rows after second run");
+        assert_eq!(count, 2);
         pool.close().await;
     }
 }

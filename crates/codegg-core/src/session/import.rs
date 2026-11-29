@@ -54,11 +54,15 @@ pub struct PartImport {
 
 #[derive(Deserialize)]
 pub struct TodoImport {
+    #[serde(default)]
+    pub id: Option<String>,
     pub content: String,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub priority: String,
+    #[serde(default)]
+    pub blocker: Option<String>,
     #[serde(rename = "time_created", default)]
     pub time_created: Option<i64>,
     #[serde(rename = "time_updated", default)]

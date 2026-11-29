@@ -499,6 +499,7 @@ impl AgentLoop {
             .clamp(256, 64 * 1024);
 
         let mut tool_registry = tool_registry;
+        let todo_state = tool_registry.todo_state();
         if let Some(deferred) = config
             .catalog
             .as_ref()
@@ -573,9 +574,7 @@ impl AgentLoop {
                 message_store,
                 security_service,
                 command_preflight,
-                todo_state: std::sync::Arc::new(tokio::sync::Mutex::new(
-                    crate::task_state::TodoState::new(),
-                )),
+                todo_state,
                 task_state_policy: crate::model_profile::types::TaskStatePolicy::explicit_todo(),
                 todo_pool: todo_pool.clone(),
                 event_store: pool
@@ -2779,6 +2778,54 @@ impl AgentLoop {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn todowrite_updates_the_state_used_for_loop_reminders() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let policy = crate::model_profile::types::TaskStatePolicy::explicit_todo();
+        let registry_state =
+            std::sync::Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new()));
+        let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
+            todo_state: Some(registry_state),
+            todo_policy: Some(policy.clone()),
+            ..crate::tool::ToolRegistryOptions::default()
+        });
+        let agent_loop = super::AgentLoop::new(
+            Vec::new(),
+            Box::new(crate::research::tests::StubProvider),
+            crate::permission::PermissionChecker::new(None, None),
+            registry,
+            crate::config::schema::Config::default(),
+            None,
+            None,
+            std::sync::Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace.path().to_path_buf(),
+            "todo-reminder-test-session".to_string(),
+            None,
+            None,
+        );
+
+        agent_loop
+            .services
+            .tool_registry
+            .execute_capture(
+                "todowrite",
+                serde_json::json!({
+                    "todos": [{
+                        "content": "the registry-owned reminder item",
+                        "status": "in_progress"
+                    }]
+                }),
+                None,
+            )
+            .await
+            .expect("the real registry should execute todowrite");
+
+        let todo = agent_loop.services.todo_state.lock().await;
+        let reminder = crate::task_state::build_todo_reminder(&todo, &policy)
+            .expect("the loop should have a reminder after todowrite");
+        assert!(reminder.contains("the registry-owned reminder item"));
+    }
+
     #[tokio::test]
     async fn turn_cancel_receiver_cancels_tool_execution_token() {
         let (sender, receiver) = tokio::sync::watch::channel(false);

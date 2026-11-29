@@ -905,9 +905,11 @@ mod tests {
             .set(
                 "session1",
                 vec![codegg_core::session::models::TodoItemInput {
+                    id: None,
                     content: "unfinished work".into(),
                     status: "pending".into(),
                     priority: "high".into(),
+                    blocker: None,
                 }],
             )
             .await

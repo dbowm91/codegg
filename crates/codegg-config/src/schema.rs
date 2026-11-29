@@ -373,7 +373,6 @@ pub enum SubagentTodoAccess {
 #[serde(default)]
 pub struct TaskStatePolicyConfig {
     pub mode: Option<TodoMode>,
-    pub update_frequency: Option<TodoUpdateFrequency>,
     pub max_total_items: Option<usize>,
     pub expose_completed_items: Option<CompletedTodoExposure>,
     pub allow_model_todo_read: Option<bool>,
@@ -383,6 +382,7 @@ pub struct TaskStatePolicyConfig {
     pub inject_after_tool_calls: Option<usize>,
     pub inject_on_resume: Option<bool>,
     pub inject_after_compaction: Option<bool>,
+    /// Reserved for the delegation decision; checklist access remains parent-only.
     pub subagent_todo_access: Option<SubagentTodoAccess>,
 }
 
@@ -4724,6 +4724,16 @@ mod tests {
             path: Some(path.to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn removed_todo_update_frequency_is_ignored_and_reserved_access_still_parses() {
+        let config: TaskStatePolicyConfig =
+            serde_json::from_str(r#"{"update_frequency":"never","subagent_todo_access":"none"}"#)
+                .expect("removed unknown config key remains backward compatible");
+
+        assert_eq!(config.subagent_todo_access, Some(SubagentTodoAccess::None));
+        assert_eq!(config.max_total_items, None);
     }
 
     #[test]

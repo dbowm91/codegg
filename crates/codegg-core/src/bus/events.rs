@@ -141,7 +141,8 @@ pub enum AppEvent {
     /// Application configuration changed.
     ConfigChanged,
     /// Todo list was updated. Carries the full snapshot so the TUI can
-    /// render without re-reading from the agent loop.
+    /// render without re-reading from the agent loop. `revision` is scoped to
+    /// the current turn and does not order updates across turns.
     TodoUpdated {
         session_id: String,
         revision: u64,

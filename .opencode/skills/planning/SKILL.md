@@ -24,8 +24,8 @@ roadmap state; this skill deliberately does not restate milestone status.
 
 Canonical map: `goal` = session intent, `work_plan` = actionable slice +
 revision, `work_order` = future-session queue, `todowrite` = in-turn steps,
-`task` = live subagent runs. Each tool description carries a one-line
-router pointing back to this table; this table is the single canonical copy.
+`task` = live subagent runs. This table is the single canonical copy; tool
+descriptions provide concise routing guidance and point here where useful.
 
 | Tool | Use when | Not for |
 |---|---|---|

@@ -175,10 +175,11 @@ pub fn tool_category_for_name(name: &str) -> ToolCategory {
         | "memory_get"
         | "context_read"
         | "extension_search"
+        | "todoread"
         | "present" => ToolCategory::ReadOnly,
         "extension_install_request" => ToolCategory::SafeMutating,
         // Safe-mutating (in-app state only)
-        "todowrite" | "todoread" | "question" | "invalid" => ToolCategory::SafeMutating,
+        "todowrite" | "question" | "invalid" => ToolCategory::SafeMutating,
         // Shell
         "bash" | "terminal" | "test" | "python_script" | "job" | "ci_watch" => {
             ToolCategory::ShellExec
@@ -3279,6 +3280,15 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn todo_read_is_read_only_and_write_remains_safe_mutating() {
+        assert_eq!(tool_category_for_name("todoread"), ToolCategory::ReadOnly);
+        assert_eq!(
+            tool_category_for_name("todowrite"),
+            ToolCategory::SafeMutating
+        );
+    }
+
     #[test]
     fn codesearch_alias_matches_canonical_category() {
         // M001 compatibility parity: retained `codesearch` must map to the
