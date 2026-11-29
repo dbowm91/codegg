@@ -471,10 +471,9 @@ impl TodoReadTool {
         let Some(binding) = &self.corpus_binding else {
             return Ok(unavailable("no project corpus binding".into()));
         };
-        let availability = match &self.pool {
-            Some(pool) => binding.ensure_available(pool).await,
-            None => binding.repository_status().await,
-        };
+        // A read reports the corpus it finds. Creation belongs to the write and
+        // turn-end paths, so reading a detail never initializes a repository.
+        let availability = binding.repository_status().await;
         match availability {
             Ok(crate::tool::plan_corpus_repository_binding::CorpusStatus::Available) => {}
             Ok(crate::tool::plan_corpus_repository_binding::CorpusStatus::Unavailable(reason)) => {
@@ -961,6 +960,7 @@ mod tests {
             items: vec![todo.clone()],
             ..Default::default()
         }));
+        let root = binding.root.clone();
         let tool = TodoReadTool::new(Arc::clone(&state), TaskStatePolicy::explicit_todo())
             .with_corpus(pool, binding);
 
@@ -976,6 +976,10 @@ mod tests {
             crate::tool::plan_corpus_repository_binding::CORPUS_REPOSITORY_UNAVAILABLE_REASON
         );
         assert_eq!(state.lock().await.items, vec![todo]);
+        assert!(
+            !root.join(".git").exists(),
+            "reading a linked detail must not initialize the corpus repository"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

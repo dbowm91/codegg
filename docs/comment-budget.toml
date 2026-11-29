@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 141223
-max_comment_words = 1262062
+max_comment_lines = 141225
+max_comment_words = 1262087
 max_ratio = 0.1328
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
