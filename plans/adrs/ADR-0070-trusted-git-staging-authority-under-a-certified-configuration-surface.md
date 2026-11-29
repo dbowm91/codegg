@@ -1,6 +1,7 @@
 # ADR-0070 — Trusted Git Staging Authority Under a Certified Configuration Surface
 
-Status: proposed
+Status: accepted — accepted 2026-11-29 by owner direction; the decision text is unchanged from
+the proposed version
 Date: 2026-11-29
 Decision owners: repository owner (David Bowman)
 

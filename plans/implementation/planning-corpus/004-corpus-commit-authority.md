@@ -8,8 +8,8 @@ Long-term requirements: `plans/000-long-term-specification.md` §24, §26, §29
 Applicable ADRs: `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md`
 (accepted 2026-11-28); ADR-0003 (accepted); ADR-0044 (accepted).
 This milestone **produces** `plans/adrs/ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md`
-(**proposed** 2026-11-29), which records the decision it implements; ADR-0070 is not a dependency of
-this milestone, and its acceptance is the owner's.
+(**proposed** 2026-11-29; **accepted** 2026-11-29), which records the decision it implements;
+ADR-0070 is not a dependency of this milestone.
 Primary class: capability
 
 This is a **corrective pass** on P001, not an amendment pretending P001 succeeded. P001's closure
@@ -40,8 +40,8 @@ source rather than accepted on report:
   child reads is either pinned off or inspected.
 
 The owner authorised the mechanism in session on 2026-11-29 ("Go ahead and fix incomplete items
-identified and close out this line of work"). ADR-0070 records the decision and is **proposed** —
-its acceptance is the owner's.
+identified and close out this line of work"). ADR-0070 records the decision; it was **proposed**
+when this plan was written and was **accepted** by the owner on 2026-11-29.
 
 ## 3. Current implementation evidence
 
@@ -234,6 +234,7 @@ attribution, and the P001 condition this milestone discharges.
 
 - **P001's closure record is not edited.** Its status stays `conditionally closed`; the promotion
   is recorded here and in the registry, following the M005/C007 precedent.
-- **ADR-0070 is `proposed`.** Its acceptance is the owner's, and it is requested at close-out.
+- **ADR-0070 was `proposed` at handoff and is `accepted` as of 2026-11-29**, on the owner's
+  direction and with the decision text unchanged.
 - **P003 remains deferred** (Eggplan). This milestone takes the number 004 for that reason.
 - The corpus repository is still created out of band. The reason text says so, and says what to do.

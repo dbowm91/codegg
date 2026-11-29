@@ -227,6 +227,25 @@ remains rejected. Accepted ADR-0002 and ADR-0032 are unmodified and the legacy
 isolated behavior is unchanged.
 Check concurrent branch ADR identity allocation before integration.
 
+## ADR-0070 trusted Git staging authority (accepted 2026-11-29)
+
+`ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md` was **accepted**
+by the repository owner on 2026-11-29, after the P004 implementation landed at
+`plans/implementation/planning-corpus/004-corpus-commit-authority.md`. Acceptance authorizes the
+trusted route's certificate-conditional staging admission and its use by the daemon-owned planning
+corpus: `git add` is admitted only when the bounded configuration-surface report yields no
+capability-bearing surface **and** the caller opted in through `GitEnvPolicy`, the classifier stays
+argv-only, the model-facing `Add` preflight still refuses under the default policy, `add` is the
+only operation discharged, and `GIT_ATTR_NOSYSTEM=1` pins the system-wide attributes file off — a
+separate authority that `GIT_CONFIG_NOSYSTEM` never disabled. It does not amend ADR-0044's private
+object view or contained-execution boundary, ADR-0069's requirement that the corpus commit, or
+ADR-0003.
+
+ADR-0069's section records that ADR-0070 was the next free number at its allocation; that number is
+now spent, and ADR-0071 is the next free number, subject to the same cross-branch check. Other
+branches were not exhaustively searched; if one has already allocated ADR-0070, renumber rather than
+merging two decisions into one file.
+
 ## ADR-0069 planning corpus authority (accepted 2026-11-28)
 
 `ADR-0069-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
@@ -247,7 +266,7 @@ retains prior content, because a digest-only ledger cannot show what changed.
 ADR-0067 and ADR-0068 were allocated in the same worktree by the remote-workspace line; all three
 were accepted together, so the acceptance also authorizes R001, R002 and R003a at
 `plans/implementation/remote-workspace/`. This worktree's `plans/adrs/` maximum at allocation was
-ADR-0069, and the next free number is ADR-0070, subject to the cross-branch check ADR-0065's note
+ADR-0069, and the next free number was ADR-0070 — now allocated, subject to the cross-branch check ADR-0065's note
 records. Other branches were not exhaustively searched; if one has already allocated ADR-0067,
 ADR-0068 or ADR-0069, renumber rather than merging two decisions into one file.
 

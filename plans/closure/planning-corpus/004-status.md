@@ -214,7 +214,8 @@ authorization was widened was replaced, because the route can now do one operati
   two residuals.
 - `plans/adrs/ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md` —
   the decision, its drivers, the measured Git mechanics, and the options considered. **Status
-  `proposed`**; its acceptance is the owner's, and it is requested at close-out.
+  `accepted` as of 2026-11-29** — a factual correction: it was `proposed` when this record was
+  written, and the owner accepted it in session on that date without changing the decision text.
 - `plans/implementation/planning-corpus/004-corpus-commit-authority.md` — this milestone's plan.
 - `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md` §7 and §12, and
   `plans/registry.md`.
@@ -268,11 +269,11 @@ conditionally closed on live-host evidence, which this milestone neither supplie
 
 - **Roadmap §12**: the P001 row moves from `conditionally closed` to `closed`, naming this record as
   the discharge and stating that P001's own closure record is not edited; a P004 row is added as
-  `closed`, with ADR-0070 (`proposed`) named as the decision it implements.
+  `closed`, with ADR-0070 (`accepted` 2026-11-29) named as the decision it implements.
 - **Roadmap §7**: a P004 milestone entry is added with its class, objective, dependencies,
   deliverable boundary and exit conditions.
 - **`plans/registry.md`**: the planning-corpus subsystem row records P004 closed and ADR-0070
-  proposed; the P001 row moves to *Recently closed or conditionally closed work* with the condition
+  accepted (2026-11-29); the P001 row moves to *Recently closed or conditionally closed work* with the condition
   marked discharged; a P004 row is added in both the implementation-plan and recently-closed
   sections.
 - **Unblock audit**: nothing moved to `ready`. No registered plan's blocker is resolved by this

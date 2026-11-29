@@ -220,8 +220,8 @@ Four rules make it hold:
 - **Objective:** the trusted Git route admits staging **only** when the configuration-surface
   certificate proves no filter command is declared, so a turn that changed a corpus document
   produces one attributable commit and a clean turn produces none.
-- **Dependencies:** P001 (implemented). ADR-0070 is the record this milestone produces; its
-  acceptance is the owner's.
+- **Dependencies:** P001 (implemented). ADR-0070 is the record this milestone produces, **accepted
+  2026-11-29**.
 - **Deliverable boundary:** the trusted route's admission decision for `add`, the
   `GIT_ATTR_NOSYSTEM` pin, the corpus repository precondition and its failure degradation, and the
   guard obligations. It does not create the corpus repository, does not discharge any other
@@ -307,4 +307,4 @@ P003 is not part of this definition.
 | P001 corpus and section-linked items | capability | **closed** — criterion 6 was the only unmet criterion and **P004 discharged it**; closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None. The condition was Git staging authority: the trusted route refused `git add` unconditionally, before the configuration-surface detector it already ran could be consulted. P004 made the route admit staging under a clean certificate, and P001's own closure record is not edited. |
 | P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
 | P003 Eggplan plan-structure adoption | infrastructure | **deferred — eligible after upstream gaps** | not written | Eggplan G1 and G2; a guard-widening ADR |
-| P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (`proposed`) records the decision this milestone implements; its acceptance is the owner's |
+| P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (**accepted 2026-11-29**) records the decision this milestone implements |
