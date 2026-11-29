@@ -5877,6 +5877,14 @@ mod tests {
             "expected post-M003 task action continue"
         );
         task_action_enum.retain(|action| action != "continue");
+        // Remove the post-M003 claim-board actions from this frozen enum.
+        for action in ["complete_claim", "block_claim", "unblock_claim"] {
+            assert!(
+                task_action_enum.iter().any(|candidate| candidate == action),
+                "expected post-M003 task action {action}"
+            );
+            task_action_enum.retain(|candidate| candidate != action);
+        }
         assert_eq!(
             task_action["enum"],
             serde_json::json!([
@@ -5952,6 +5960,11 @@ mod tests {
             "target_kind",
             "target",
             "claim_idempotency_key",
+            "lease_seconds",
+            "note",
+            "prerequisites",
+            "instruction",
+            "mine_only",
         ] {
             assert!(
                 task_properties.remove(field).is_some(),
