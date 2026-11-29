@@ -149,9 +149,9 @@ Four rules make it hold:
 
 **Hard**
 
-- Every milestone → **ADR-0069 acceptance**. It fixes the corpus location, the read grant, the
-  delegation channel and the removal of `subagent_todo_access`.
-- P001 → **todo-state M001** (accepted, in flight). An address on an item is only durable once item ids
+- Every milestone → **ADR-0069 acceptance** (accepted 2026-11-28; satisfied). It fixes the corpus
+  location, the read grant, the delegation channel and the removal of `subagent_todo_access`.
+- P001 → **todo-state M001** (closed; satisfied). An address on an item is only durable once item ids
   survive a reload and an incremental write can name an item.
 - P002 → ADR-0069 only. It touches the claim store and the `task` tool, which M001 does not touch.
 
@@ -288,6 +288,6 @@ P003 is not part of this definition.
 
 | Milestone | Class | Status | Plan | Blocking condition |
 |---|---|---|---|---|
-| P001 corpus and section-linked items | capability | **proposed — blocked** | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | ADR-0069 acceptance; todo-state M001 |
+| P001 corpus and section-linked items | capability | **active** | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None — ADR-0069 and M001 discharged; packages A and B landed, C–F in progress |
 | P002 claim surface completion | capability | **proposed — blocked** | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | ADR-0069 acceptance |
 | P003 Eggplan plan-structure adoption | infrastructure | **deferred — eligible after upstream gaps** | not written | Eggplan G1 and G2; a guard-widening ADR |

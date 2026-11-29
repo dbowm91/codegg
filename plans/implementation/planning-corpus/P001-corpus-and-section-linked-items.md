@@ -1,7 +1,8 @@
 # Planning corpus Milestone P001 — Corpus and Section-Linked Checklist Items
 
-Status: **ready for handoff** — ADR-0069 accepted 2026-11-28; the item model and storage number still
-come from todo-state M001, which lands first
+Status: **active** — ADR-0069 accepted 2026-11-28 and todo-state M001 closed, so both original gates are
+discharged. Packages A and B are implemented; C–F are in progress. The two "blockers" a handoff raised are
+settled in §2: neither needed an ADR amendment or a widened grant.
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`
@@ -20,19 +21,31 @@ projection becomes byte-stable and cacheable.
 One bounded outcome: linking and resolution work end to end for one project, with a read-only corpus and
 a precise staleness signal.
 
-## 2. Why this milestone is blocked, and what unblocks it
+## 2. What gated this milestone, and how each gate closed
 
-Nothing here is technically unclear. Two decisions gate it:
+The two original gates are discharged: ADR-0069 was accepted 2026-11-28 and todo-state M001 has landed.
 
-- **ADR-0069 is proposed, not accepted.** It fixes the corpus location (one repository per project,
-  outside the workspace), the read grant, and the commit cadence. Implementing before acceptance would
-  build an authority the owner has not approved.
-- **todo-state M001 is not implemented.** This milestone puts an address on an item and lets an
-  incremental write name an item. Both need M001's durable item ids and its `action` set; an address on
-  a positional id is not durable, and a write that cannot name one item cannot be scoped to it.
+A handoff review then raised two further blockers and stopped. Both were checked against source and
+neither is a blocker, which is recorded here so the next reader does not re-derive them:
 
-Two interface dependencies are stable and do not block: the context block model already has cache tiers
-and block kinds, and the storage-layout invariant already has a guard to update.
+- **"No established daemon-owned history/write path."** The established path is a `git` invocation. The
+  `commit` tool already spawns `std::process::Command::new("git")` directly (`src/tool/commit.rs:892`),
+  which is a declared `native-git` writer with a disposition entry, not a new kind of surface. A corpus
+  commit uses the same mechanism against a CodeGG-managed root, and is declared as
+  `surface = daemon` / `scope = non-checkout` / locator `managed-root` — three tokens that already exist
+  in `docs/writer-disposition.toml`'s own vocabulary. Stop condition 4 is "the manifest *cannot express*
+  it"; adding an entry is the intended shape. What must not happen is widening the *model-facing* grants:
+  the corpus root stays in no writer root, execution root or sandbox allowance (I5, criterion 5).
+- **"The registry says Git is not a hard requirement, so the medium is unchosen."** That sentence is
+  about the long-term specification: what auditability needs is *a* history medium that retains prior
+  content. ADR-0069, once accepted, settles it for this line by choosing Git. Acceptance is the decision;
+  the specification's latitude is not a pending choice.
+- **"D/E need the R003a-protected `src/tool/factory.rs`."** They do not. Tool construction is
+  `ToolRegistry::with_options` in `src/tool/mod.rs`, which is where these tools are registered; the
+  factory file is not on the path for a `todowrite`/`todoread` parameter change.
+
+The context/cache interface and storage-layout guard remain stable. The P001 migration is reserved at v98;
+do not reuse or renumber it.
 
 ## 3. Current implementation evidence
 
@@ -328,8 +341,9 @@ executed rather than trusting the exit code. No full sweep or clippy run is requ
 2. **The spine cannot be made byte-stable** without a timestamp or counter. Stop; I2 is the point.
 3. **Digest normalisation cannot be pinned** unambiguously across platforms. Stop and report the cases;
    a digest that changes with the platform is worse than none.
-4. **The commit path requires a new writer surface** that the disposition manifest cannot express. Stop and
-   report the manifest shape needed.
+4. **The corpus lifecycle requires a new writer authority.** Stop for parent authorization and ownership
+   before implementation; then add the daemon-managed non-checkout-root disposition entry. The manifest
+   can represent this root, but it grants no authority by itself.
 5. **Anchor ambiguity is common** in the documents the user actually writes. Stop and bring evidence; the
    answer may be mandatory explicit ids rather than slugs.
 6. **The migration number collides** with M001's landed migration. Renumber; do not reuse.
@@ -345,8 +359,7 @@ disposition entry; and everything that was not run.
 
 ## 16. Handoff notes
 
-**Do not start before ADR-0069 is accepted and M001 has landed.** The address is meaningless without
-durable ids, and the corpus root is an authority the owner has to approve.
+**Before resuming, confirm the parent decisions in §2.** ADR-0069 and M001 are satisfied; lifecycle writer authorization and tool-factory ownership remain open.
 
 **Resolution uses the existing read tool.** If a second reader appears in the change, stop: the design's
 whole efficiency argument is one reader, one permission path, one cache.
