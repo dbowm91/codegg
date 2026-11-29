@@ -378,17 +378,6 @@ fn app_with_recorder(recorder: Arc<RecordingClient>) -> App {
     app
 }
 
-/// Wait until the recorder has seen at least `count` requests.
-async fn wait_for_requests(recorder: &RecordingClient, count: usize) {
-    for _ in 0..200 {
-        if recorder.seen().len() >= count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    panic!("the TUI did not issue {count} request(s)");
-}
-
 // ── 1. The route ─────────────────────────────────────────────────────
 
 /// Every migrated command's route is a daemon effect the daemon serves.

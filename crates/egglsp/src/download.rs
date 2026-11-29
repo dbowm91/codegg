@@ -462,6 +462,7 @@ mod tests {
         );
     }
 
+    #[tokio::test]
     async fn download_follows_redirect_and_preserves_raw_bytes() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;

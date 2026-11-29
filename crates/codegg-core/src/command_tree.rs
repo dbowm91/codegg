@@ -372,7 +372,6 @@ mod tests {
             argument_required: false,
             summary: "Preview",
             capability: None,
-            ..CommandForm::DEFAULT
         },
         CommandForm {
             form: "preview apply",
@@ -381,7 +380,6 @@ mod tests {
             argument_required: true,
             summary: "Apply preview",
             capability: Some(CommandCapability::CommandExecute),
-            ..CommandForm::DEFAULT
         },
         CommandForm {
             form: "alpha",

@@ -1600,10 +1600,11 @@ impl App {
                     })
                 };
                 let text = format!(
-                    "{}{}{}",
+                    "{}{}{}{}",
                     if is_selected { ">" } else { " " },
                     indent,
-                    format!("{marker}{label}")
+                    marker,
+                    label
                 );
                 let line_area = Rect::new(
                     tree_area.x,

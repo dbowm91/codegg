@@ -413,6 +413,7 @@ impl Component for TaskViewDialog {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_view(
     frame: &mut Frame,
     area: Rect,

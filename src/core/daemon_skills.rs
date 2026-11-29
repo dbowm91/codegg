@@ -93,7 +93,7 @@ pub(crate) async fn handle_habit_request(
         } => {
             let workspace_root = match habit_workspace_root(daemon, &session_id).await {
                 Ok(root) => root,
-                Err(response) => return Ok(response),
+                Err(refusal) => return Ok(refusal.into_response()),
             };
             let identity = habit_workspace_identity(&workspace_root);
             let store = match codegg_core::memory::habit::HabitStore::with_root(habit_root(daemon))
@@ -130,7 +130,7 @@ pub(crate) async fn handle_habit_request(
             };
             let workspace_root = match habit_workspace_root(daemon, &session_id).await {
                 Ok(root) => root,
-                Err(response) => return Ok(response),
+                Err(refusal) => return Ok(refusal.into_response()),
             };
             let identity = habit_workspace_identity(&workspace_root);
             let store = match codegg_core::memory::habit::HabitStore::with_root(habit_root(daemon))
@@ -214,11 +214,11 @@ fn habit_error(code: &'static str, message: String) -> CoreResponse {
 async fn habit_workspace_root(
     daemon: &crate::core::daemon::CoreDaemon,
     session_id: &str,
-) -> Result<PathBuf, CoreResponse> {
+) -> Result<PathBuf, Refusal> {
     let Some(pool) = daemon.pool.clone() else {
-        return Err(habit_error(
+        return Err(Refusal::new(
             "habit_workspace_unavailable",
-            "the daemon has no session storage".to_owned(),
+            "the daemon has no session storage",
         ));
     };
     let storage = codegg_core::project_storage::ProjectStorage::new(pool);
@@ -229,28 +229,28 @@ async fn habit_workspace_root(
             binding
         }
         Ok(_) => {
-            return Err(habit_error(
+            return Err(Refusal::new(
                 "habit_workspace_unbound",
-                "the session has no resolved workspace binding".to_owned(),
+                "the session has no resolved workspace binding",
             ));
         }
         Err(error) => {
-            return Err(habit_error(
+            return Err(Refusal::new(
                 "habit_workspace_binding_failed",
                 format!("failed to resolve the session workspace: {error}"),
             ));
         }
     };
     let (Some(project_id), Some(workspace_id)) = (binding.project_id, binding.workspace_id) else {
-        return Err(habit_error(
+        return Err(Refusal::new(
             "habit_workspace_unbound",
-            "the session has no durable project/workspace identity".to_owned(),
+            "the session has no durable project/workspace identity",
         ));
     };
     let Some(resolver) = daemon.context_resolver.as_ref() else {
-        return Err(habit_error(
+        return Err(Refusal::new(
             "habit_workspace_unavailable",
-            "the daemon has no project context resolver".to_owned(),
+            "the daemon has no project context resolver",
         ));
     };
     match resolver
@@ -261,29 +261,35 @@ async fn habit_workspace_root(
         .await
     {
         Ok(context) if !context.workspace_root.as_os_str().is_empty() => Ok(context.workspace_root),
-        Ok(_) => Err(habit_error(
+        Ok(_) => Err(Refusal::new(
             "habit_workspace_unavailable",
-            "the resolved workspace root is empty".to_owned(),
+            "the resolved workspace root is empty",
         )),
-        Err(error) => Err(habit_error(
+        Err(error) => Err(Refusal::new(
             "habit_workspace_unavailable",
             format!("the bound workspace could not be resolved: {error}"),
         )),
     }
 }
 
-/// A typed refusal, in the compact form the handler converts into an
-/// answer.
+/// A typed refusal, in the compact form the caller converts into an answer.
 ///
 /// The refusal is **not** a whole `CoreResponse`: that type is large, and a
 /// helper returning it by value would carry a kilobyte of answer for a
 /// refusal that is two strings.
-struct PromotionRefusal {
+struct Refusal {
     code: &'static str,
     message: String,
 }
 
-impl PromotionRefusal {
+impl Refusal {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
     /// The refusal, as the frontend receives it.
     fn into_response(self) -> CoreResponse {
         CoreResponse::Error {
@@ -296,9 +302,9 @@ impl PromotionRefusal {
 /// The daemon's promotion store, or a typed refusal.
 fn promotion_store(
     daemon: &crate::core::daemon::CoreDaemon,
-) -> Result<SkillPromotionStore, PromotionRefusal> {
+) -> Result<SkillPromotionStore, Refusal> {
     let Some(pool) = daemon.pool.clone() else {
-        return Err(PromotionRefusal {
+        return Err(Refusal {
             code: REFUSAL_PROMOTION_UNAVAILABLE,
             message: "the daemon has no session storage".to_owned(),
         });
@@ -307,15 +313,15 @@ fn promotion_store(
 }
 
 /// The canonical scope the request acts in.
-fn request_scope(request: &SkillPromotionRequestDto) -> Result<(String, String), PromotionRefusal> {
+fn request_scope(request: &SkillPromotionRequestDto) -> Result<(String, String), Refusal> {
     if request.workspace_id.trim().is_empty() {
-        return Err(PromotionRefusal {
+        return Err(Refusal {
             code: REFUSAL_PROMOTION_NO_WORKSPACE,
             message: "the promotion request names no workspace".to_owned(),
         });
     }
     if request.session_id.trim().is_empty() {
-        return Err(PromotionRefusal {
+        return Err(Refusal {
             code: REFUSAL_PROMOTION_NO_SESSION,
             message: "the promotion request names no session".to_owned(),
         });
@@ -970,20 +976,6 @@ fn habit_workspace_identity(workspace_root: &Path) -> String {
     workspace_root.to_string_lossy().to_string()
 }
 
-#[cfg(test)]
-mod habit_identity_tests {
-    use super::habit_workspace_identity;
-    use std::path::Path;
-
-    #[test]
-    fn identity_is_the_raw_workspace_root() {
-        assert_eq!(
-            habit_workspace_identity(Path::new("/workspace/project")),
-            "/workspace/project"
-        );
-    }
-}
-
 /// The habit candidate the daemon owns, for one workspace.
 ///
 /// The habit store is keyed on the workspace's canonical root, which is the
@@ -993,7 +985,7 @@ fn load_habit_candidate(
     workspace_root: &Path,
     habit_id: &str,
 ) -> Result<Option<codegg_core::memory::habit::HabitCandidate>, String> {
-    let identity = habit_workspace_identity(&workspace_root);
+    let identity = habit_workspace_identity(workspace_root);
     let store = codegg_core::memory::habit::HabitStore::with_root(habit_root.to_path_buf())
         .map_err(|error| error.to_string())?;
     let candidates = store.load(&identity).map_err(|error| error.to_string())?;
@@ -1066,5 +1058,19 @@ fn promotion_error(code: &str, message: &str) -> CoreResponse {
     CoreResponse::Error {
         code: code.to_owned(),
         message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod habit_identity_tests {
+    use super::habit_workspace_identity;
+    use std::path::Path;
+
+    #[test]
+    fn identity_is_the_raw_workspace_root() {
+        assert_eq!(
+            habit_workspace_identity(Path::new("/workspace/project")),
+            "/workspace/project"
+        );
     }
 }

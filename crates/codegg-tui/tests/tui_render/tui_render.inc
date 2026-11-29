@@ -704,7 +704,7 @@ fn assert_rendered_items_in_order(buffer: &Buffer, items: &[&str]) {
             text.lines()
                 .position(|line| {
                     line.split('│')
-                        .any(|segment| segment.trim().split_whitespace().next() == Some(*item))
+                        .any(|segment| segment.split_whitespace().next() == Some(*item))
                 })
                 .unwrap_or_else(|| panic!("rendered popup is missing {item}:\n{text}"))
         })
