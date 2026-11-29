@@ -2815,9 +2815,6 @@ fn effect_binding_registry() -> crate::tool::ToolRegistry {
     let _context_guard = owned_runtime.as_ref().map(|runtime| runtime.enter());
     // W001: a registry built with `workspace_root: None` registers
     // fail-closed stubs, so contract snapshots need a real root.
-    // The unattached service is constructed explicitly rather than left to the
-    // runtime: without it both LSP tools are refused, and the frozen M003
-    // receipt pins their schema surface. Construction performs no I/O.
     let lsp_service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
         crate::config::schema::LspConfig::default(),
     ));
@@ -4564,10 +4561,7 @@ mod tests {
         // Every tool in the default registry agrees with the native table:
         // overrides cannot silently disagree with the frozen catalog.
         // W001: a registry built with `workspace_root: None` registers
-        // fail-closed stubs, so contract snapshots need a real root.
-        // The LSP tools are refused without an attached service, so the
-        // contract seam needs an explicit unattached one; construction is
-        // deterministic and performs no I/O.
+        // fail-closed stubs, so snapshots need a real root and an LSP service.
         let lsp_service = crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         );
