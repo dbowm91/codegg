@@ -582,10 +582,10 @@ that this line's contracts make possible.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| R001 target model and storage | **blocked** | `plans/implementation/remote-workspace/R001-target-model-and-storage.md` | — | ADR-0067 not yet accepted |
-| R002 SSH connection manager | **blocked** | `plans/implementation/remote-workspace/R002-ssh-connection-manager.md` | — | ADR-0068 not yet accepted |
+| R001 target model and storage | **closed** | `plans/implementation/remote-workspace/R001-target-model-and-storage.md` | `plans/closure/remote-workspace/R001-status.md` | — |
+| R002 SSH connection manager | **conditionally closed** | `plans/implementation/remote-workspace/R002-ssh-connection-manager.md` | `plans/closure/remote-workspace/R002-status.md` | Live-host probe and on-host forked-survivor evidence not obtained; deterministic fake-`ssh` tests and both guards green |
 | R003 config and registration | not started | eligible for fresh planning after R001+R002+R003a | — | R001, R002, R003a |
-| R003a node role and proxy | **blocked** | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | ADR-0067 not yet accepted |
+| R003a node role and proxy | **active** | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
 | R005 tool wire and forwarding | not started | eligible for fresh planning after R003+R003a | — | R003, R003a |
 | R006 LSP and Git on the target | not started | eligible for fresh planning after R005 | — | R005 |
@@ -593,8 +593,6 @@ that this line's contracts make possible.
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
 | R009 multi-target placement | future | — | — | Phase 15 |
 
-The three plans written so far are **blocked**, not ready: each is bounded and independently
-executable, but no implementation may open before its ADR is accepted
-(`plans/003-planning-process.md` §10). Accepting ADR-0067 moves R001 and R003a to
-`ready`; accepting ADR-0068 moves R002. R003 becomes eligible once all three land, and R005
-once R003 and R003a land.
+ADR-0067 and ADR-0068 were accepted on 2026-11-28. R001 is **closed**, R002 is
+**conditionally closed** on live-host evidence, and R003a is **active**. R003 becomes eligible
+once R003a lands, and R005 once R003 and R003a land.

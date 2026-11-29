@@ -417,5 +417,5 @@ The deferred milestone is **not** part of this definition and its absence does n
 
 | Milestone | Class | Status | Plan | Blocking condition |
 |---|---|---|---|---|
-| M001 — truthful, durable and scalable checklist | invariant | **proposed — draft for owner review** | `plans/implementation/todo-state/001-truthful-durable-and-scalable-checklist.md` | owner confirmation of D1 (the raised ceiling and defaults); no other blocker |
-| M002 — concurrency, delegation and paging surface | capability | **deferred — eligible for fresh planning** | not written | depends on M001 |
+| M001 — truthful, durable and scalable checklist | invariant | **closed** | `plans/implementation/todo-state/001-truthful-durable-and-scalable-checklist.md` | — (D1 settled at 512 / 100 by owner direction 2026-11-28; closure `plans/closure/todo-state/001-status.md`) |
+| M002 — concurrency, delegation and paging surface | capability | **deferred — eligible for fresh planning** | not written | M001 closed; delegated assignment moved to the planning-corpus line by ADR-0069, so M002 is now only compare-and-swap and a paging surface |
