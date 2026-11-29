@@ -4883,7 +4883,6 @@ fn lsp_result_count(state: &crate::editor_lsp::EditorLspState) -> usize {
         Some(LspReadPayloadDto::Locations { locations, .. }) => locations.len(),
         Some(LspReadPayloadDto::Symbols { symbols, .. }) => symbols.len(),
         Some(LspReadPayloadDto::Highlights { highlights, .. }) => highlights.len(),
-        Some(LspReadPayloadDto::SignatureHelp { signatures, .. }) => signatures.len(),
         // One previewed file, so one entry — but only when it would actually
         // change something. A no-op format is not a result worth counting.
         Some(LspReadPayloadDto::FormatPreview(preview)) => usize::from(!preview.diff.is_empty()),

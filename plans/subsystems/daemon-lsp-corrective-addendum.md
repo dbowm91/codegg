@@ -187,6 +187,25 @@ something no code path can construct — a renderer with no producer is a claim 
 capability, not the capability. Removing it is the honest end state; the protocol variant and
 the daemon's handling of it stay, since the model still reads it.
 
+**Landed (2026-11-29).** Both renderer sites are gone: the 38-line `SignatureHelp` arm in
+`crates/codegg-tui/src/components/editor.rs` and the counting arm in
+`crates/codegg-tui/src/commands/editor.rs::lsp_result_count`. The enclosing payload match has no
+wildcard, so the variant is still *named* — as an empty arm grouped with `SemanticTokens` and
+`UnsupportedCapability`, carrying a comment that records the model-only disposition. That is the
+code's answer to the plan's stop condition S2, and it is preferable to a `_` arm because the
+adjacent comment records a deliberate no-wildcard decision: a new payload must not be able to
+slip through unrendered. `lsp.selected_index` stays; nine other render sites and the diagnostic
+and code-action paths use it.
+
+The milestone's planned behavioural test (WP3 — `lsp_read` still returns a `SignatureHelp`
+payload through the fake-LSP harness) was **not produced**, and the plan's premise for it was
+wrong: `crates/egglsp/src/test_support.rs` answers only `textDocument/publishDiagnostics`, and
+`crates/egglsp-test-server/src/main.rs` is a four-line shim over it, so no harness serves the
+operation. Adding a handler is an `egglsp` change, which §5 excludes. The "protocol, daemon and
+tool untouched" half of the acceptance criteria is proven instead by an empty
+`git diff --stat cf2edc632 -- src/core/daemon_lsp.rs src/tool/lsp.rs
+crates/codegg-protocol/src/lsp.rs crates/egglsp src/core`.
+
 Exit for this milestone is therefore the recorded disposition above plus that removal. No
 keybinding is added and no frame is recorded, because no gesture is being introduced.
 
@@ -269,7 +288,7 @@ longer open; a milestone may proceed without asking again.
 | M001 one language-to-server authority | closing | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
 | M002 honest read status | closing | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
 | M003 single service identity | closing | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
-| M004 editor parity for three operations | active — disposition recorded, `SignatureHelp` renderer removal outstanding | `plans/implementation/daemon-lsp-corrective/004-signature-help-renderer-removal.md` | — | M002; D4 model-only |
+| M004 editor parity for three operations | closing — renderer removed; the planned payload test was not producible | `plans/implementation/daemon-lsp-corrective/004-signature-help-renderer-removal.md` | — | D4 model-only |
 | M005 resolution cost | closing | — (no separate plan; the work was measured on M001's surface) | — | — |
 | M006 qualification breadth | deferred — deliberately **unplanned** | — (a plan would be a qualification exercise, not a code handoff) | — | named support targets |
 
@@ -279,6 +298,8 @@ evidence. The mapping is now derived over 42 definitions, the denial taxonomy an
 folds are total, the second-service fallback is replaced by a refusal, and resolution cost fell
 from 176.5 µs to 7.9 µs per PATH call with the per-read client-map clone cut from 229.8 µs to
 134.8 µs (cold samples recorded as unimproved and unattributed — concurrent builds shared the
-machine). M004 is model-only by owner decision, so the producer-less `SignatureHelp` renderer
-removal is the one code half outstanding; it has no implementation plan. Hosted CI was not run
-for this worktree, so local `scripts/verify.sh quick` green at `01cdd599f` is local evidence.
+machine). M004's producer-less `SignatureHelp` renderer is removed by
+`plans/implementation/daemon-lsp-corrective/004-signature-help-renderer-removal.md`, so all five
+landed milestones are `closing`; what M004 still lacks is its closure record, and its WP3
+payload test was not producible. Hosted CI was not run for this worktree, so local
+`scripts/verify.sh quick` green at `01cdd599f` is local evidence.
