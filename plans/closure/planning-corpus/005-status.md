@@ -66,6 +66,7 @@ All results below are **local**, on the reviewed tree. No hosted CI run covers t
 | `cargo test -p codegg --lib plan_corpus` | **14 passed**, 0 failed |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | **exit 0** — the gate this line had been red on |
 | `scripts/verify.sh quick` | `Quick verification passed` |
+| `scripts/verify.sh full` | exit 100 — **not green**; three runs and a `--no-fail-fast` companion sweep, detailed below |
 | `python3 scripts/check_git_forbidden_patterns.py` | PASS, 0 findings |
 | `python3 scripts/check_git_forbidden_patterns.py --self-test` | 50 injected defects each rejected; unmodified route clean |
 | `python3 scripts/check_adr_integrity.py` | passed; active ADR IDs unique, local paths resolve |
@@ -74,8 +75,36 @@ All results below are **local**, on the reviewed tree. No hosted CI run covers t
 | `python3 scripts/check_test_assertion_quality.py`, `check_test_duplication.py` | both passed |
 | `python3 scripts/check_comment_budget.py` | passed after banking |
 
-Not run: `scripts/verify.sh full` (clippy, the trusted sandbox helper build, the nextest workspace
-sweep, and the bounded feature pass). No hosted CI run. §4 claims no more than the rows above.
+`scripts/verify.sh full` (clippy, the trusted sandbox helper build, the nextest workspace sweep and
+the bounded feature pass) ran three times, and each run found something the narrowed commands above
+cannot see:
+
+1. **`9d5e5ec2f` — exit 100.** 4,941 of the 4,942 tests it executed passed.
+   `tool::todo::tests::unavailable_corpus_detail_keeps_the_linked_todo_readable` failed: the
+   linked-detail read went through `ensure_available`, which the creation step had turned into a
+   repository-creation path, so a **read** initialized `.git` and then reported a missing document
+   instead of an unavailable repository. Fixed in `79e1f70e8` — the read uses the pure
+   `repository_status`, and the test now also asserts that no `.git` appears.
+2. **`79e1f70e8` — exit 100.** 5,083 of 5,084.
+   `tool_advisor::causal_frontier::tests::m003_checked_in_receipt_matches_recomputation` failed:
+   the claims work (`6715734d2`) added three `task` actions and five `task` input properties after
+   the M003 receipt was frozen, and the canary that reconstructs the pre-M003 schema had no record of
+   them. Fixed in `df7bf1be3`; the receipt itself is untouched and the frozen fingerprint is the
+   oracle.
+3. **`df7bf1be3` — exit 100.** 5,462 of 5,463.
+   `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked`
+   aborted with `SIGABRT`: stack overflow on the default test stack. The same test passes under
+   `RUST_MIN_STACK=16777216` and still aborts without it, so the cause is a stack frame in that path,
+   not recursion.
+
+The sweep stops at the first failure, so a companion
+`cargo nextest run --workspace --locked --profile ci --no-fail-fast` was run at `df7bf1be3` to
+enumerate the whole set: **18,021 tests run, 18,006 passed, 15 failed, 11 skipped** in 423 s. None of
+the 15 is in this milestone's surface — no `plan_corpus`, `plan_corpus_repository_binding`,
+`tool::todo` or `egggit` test fails — and all are recorded in §10.
+
+No hosted CI run covers these commits. §4 claims no more than the rows above: the milestone's own
+tests are green, and the workspace sweep this line would land on is not.
 
 ## 5. Invariant review
 
@@ -87,7 +116,7 @@ sweep, and the bounded feature pass). No hosted CI run. §4 claims no more than 
 | 4. No third spawn site | Creation reuses `apply_sync_with_shape`; the guard's spawn obligations are unchanged and pass | Holds |
 | 5. `.git`-absent is not evidence of being outside a repository | `ensure_creatable_managed_root` walks the ancestors with filesystem metadata; `init_managed_repository_refuses_a_root_inside_another_repository` proves it, on a root whose own `.git` is absent | Holds |
 | 6. A refusal is not an error | `ensure_repository` maps refusal and failure to `Unavailable`; turn end asserts `None` rather than an error | Holds |
-| 7. `check_repository` stays a pure status read | `absent_and_non_repository_roots_are_typed_unavailable` (unchanged) asserts `Unavailable` **and** no `.git` created | Holds |
+| 7. `check_repository` stays a pure status read | `absent_and_non_repository_roots_are_typed_unavailable` (unchanged) asserts `Unavailable` **and** no `.git` created; `unavailable_corpus_detail_keeps_the_linked_todo_readable` now also asserts that a linked-detail read leaves no `.git` — the caller-side half of this invariant, which `verify.sh full` found violated at `9d5e5ec2f` and `79e1f70e8` fixed | Holds |
 
 ## 6. Failure and recovery review
 
@@ -145,12 +174,34 @@ four consecutive, and the post-commit run) are all clean. Every test in the crat
 were reproduced and diagnosed are fixed. Recorded as an observation, not a defect: the claim made
 here is that the crate is green on every run that was captured, not that it is proven flake-free.
 
-**Low — verification is local.** `verify.sh full` and hosted CI did not run for these commits.
+**Low — no hosted CI.** `scripts/verify.sh full` ran locally and is not green (§4); no hosted CI run
+covers these commits.
 
 **Out of scope — R002.** The remote-workspace line's live-host criteria remain unproven by design and
 are untouched here.
 
-No critical, high, or medium finding is open.
+**Medium — the line's full sweep is red outside this milestone.** The `--no-fail-fast` sweep at
+`df7bf1be3` reports 15 failures in five areas, none of them this milestone's surface:
+
+- `command_catalog_m007d` (4 tests): the served catalog carries 159 commands and 40 frontend-effect
+  forms against the reviewed 161 and 42. This line removed `/projects` and `/workspaces` (one
+  frontend-effect form each) after the reviewed classification was recorded, so the recorded numbers
+  and the catalog now disagree. Which side is authoritative is a decision this record does not make.
+- `storage_migrations::v81_to_latest_preserves_queue_and_adds_network_intent` (1).
+- `workstream_claim_m003::p002_lifecycle_cas_records_actor_versions_and_lease_generations` (1): the
+  store returns the events as `claimed, unblocked, blocked, completed` where the test records
+  `claimed, blocked, unblocked, completed` — two transitions inside one millisecond are ordered by
+  something other than their sequence.
+- `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` (1):
+  stack overflow on the default test stack; green under `RUST_MIN_STACK=16777216`.
+- `codegg-tui` render invariants (8): the recorded baseline, hint vocabulary, panel docking, panel
+  host chrome and side-panel expectations disagree with the current rendering.
+
+These failures predate P005 — none of its commits touches their subjects, and the same tree's
+`planning-corpus` tests are green. Clearing them is the work of a corrective line, not of this
+closure; they are recorded so the closure is not read as a green workspace.
+
+P005's own surface has no open critical, high, or medium finding.
 
 ## 11. Roadmap disposition
 
@@ -167,10 +218,11 @@ is not part of it. With P005 closed, all seven §11 criteria are satisfied by cl
 7. `scripts/verify.sh quick` passes and closures state what ran — P005 §4 (local only).
 
 Accordingly the roadmap is recorded **closed** for its defined scope. **P003 (Eggplan adoption for plan
-structure) remains deferred and is not closed by this record**: its dependencies are the upstream
-Eggplan gaps G1 and G2 plus a superseding ADR that widens the production-graph guard, and none of them
-can be satisfied from this repository. It moves to the registry's "Milestones eligible for fresh
-planning" so it is not lost when the roadmap closes.
+structure) is superseded, not deferred, and is not closed by this record**: the adoption it named
+shipped on the separate `eggplan-assessment-integration` line (M001–M003 + C001, closed), the guard
+forbids only the Eggplan surfaces plan structure never needed, and the residual store-into-corpus
+clause is refused by design (guard rule 5 plus ADR-0069). It stays in the registry marked **do not
+plan** so a later session cannot plan duplicate work against it.
 
 ## 12. Registry updates
 
@@ -179,8 +231,8 @@ planning" so it is not lost when the roadmap closes.
   active sections once recorded under recently closed work.
 - `Recently closed or conditionally closed work`: a P005 row with the plan, this record, and the three
   commit references.
-- `Milestones eligible for fresh planning`: P003 added, with its upstream dependencies, because it
-  outlives the roadmap.
+- `Milestones eligible for fresh planning`: P003 added, then corrected to **`superseded — do not
+  plan`** with the adoption's evidence, because it outlives the roadmap and must not be planned again.
 - **Unblock audit:** no registered plan lists P005 as a dependency, so this closure **unblocked
-  nothing**. P003 is not unblocked by it — its blockers are upstream and named above. No corrective
-  plan is created by this closure.
+  nothing**. P003 is not unblocked by it — it is superseded, not blocked (§11). No corrective plan is
+  created by this closure.
