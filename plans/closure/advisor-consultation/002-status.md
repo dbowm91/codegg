@@ -1,6 +1,6 @@
 # Advisor Consultation M002 — Closure Status
 
-Status: conditionally closed — implementation and canonical gates green; live-provider receipt not obtained
+Status: closed 2026-11-29 — implementation and canonical gates green; live-provider receipt obtained (`receipts/20261129-live-receipt.md`)
 
 Source implementation plan:
 
@@ -85,7 +85,7 @@ The one remaining `command_catalog_m007d` failure is `command_execute_refuses_a_
 
 ## 9. Live receipt
 
-**Not obtained.** No advisor provider is configured in this environment, so no real consultation row, no real status read against a provider, and no real advice disclosure were captured. Recorded as not obtained, never as passed. Every claim above is either a unit/rendered test or a command result.
+**Not obtained** at the time of writing; **obtained 2026-11-29 — see §11.** No advisor provider was configured in this environment at that time, so no real consultation row, no real status read against a provider, and no real advice disclosure were captured. Recorded as not obtained, never as passed. Every claim above is either a unit/rendered test or a command result.
 
 ## 10. Deviations
 
@@ -93,3 +93,20 @@ The one remaining `command_catalog_m007d` failure is `command_execute_refuses_a_
 - The advisor model is a named limitation rather than a protocol field, as the plan requires.
 - The parent wrote this record after the implementing worker stopped; the parent changed no production code for M002 and re-ran the gates itself.
 - The remaining `command_catalog_m007d` member and the eight `tui_render` failures are pre-existing and are not claimed as this milestone's evidence.
+
+## 11. Live receipt (2026-11-29)
+
+**Obtained.** §9's three missing observations are in hand (`receipts/20261129-live-receipt.md`):
+`/advisor` resolved against the real provider and printed the model, the 300000 ms deadline and
+the forwarding disclosure with **no per-turn count**; a live consultation row rendered with
+frontend-observed elapsed time (`✓ advisor (3.7s) (+3 lines) expand`) and the `/stop stops this
+turn` affordance; and the served text was hidden while collapsed and visible after `/expand-all`.
+
+One correction to §8, recorded rather than rewritten: the test it cites is now
+`advisor_row_renders_identity_elapsed_stop_and_collapsed_advice`
+(`crates/codegg-tui/tests/tui_render/tui_main_buffer_collapsed_layout.inc:282`). M003 removed the
+`focus` argument under ADR-0070, so the row shows identity, elapsed time, the stop affordance and
+the collapsed advice, and no target text.
+
+**Disposition:** M002 is **closed**. Its condition was the live observation, which is obtained; the
+advice-artifact finding the receipt records belongs to the line's roadmap, not to this record.

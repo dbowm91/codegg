@@ -1,6 +1,6 @@
 # Advisor Consultation M001 — Closure Status
 
-Status: conditionally closed — implementation complete and `verify.sh quick` green; live-provider receipt not obtained
+Status: closed 2026-11-29 — implementation complete, `verify.sh quick` green, and the live-provider receipt obtained (`receipts/20261129-live-receipt.md`)
 
 Source implementation plan: 
 
@@ -192,6 +192,25 @@ The three outstanding items in §1 are settled.
   which the parent confirmed against the configuration paths. It is recorded as not
   obtained, never as passed. Every scripted case in §4 stands on its own evidence.
 
-**Disposition:** M001 is conditionally closed. The implementation, the unit and
+**Disposition at the time of writing (superseded by §11):** M001 is conditionally closed. The implementation, the unit and
 integration matrix, the isolation guard and the canonical gate are complete. The
 live-provider receipt is the single item a configured deployment can still add.
+
+## 11. Live receipt (2026-11-29)
+
+**Obtained.** The single item §10 left to a configured deployment is discharged:
+`receipts/20261129-live-receipt.md` records a session on the delivered tree against
+`opencode_go/deepseek-v4.1-flash` — `/advisor` resolved live, three consultations served with
+frontend elapsed times of 3.7 s, 4.3 s and 5.1 s, and the tool row rendered in both collapsed and
+expanded states.
+
+Two limits are recorded rather than glossed. The advisor's own usage is not observable on this
+provider: a direct one-shot of the same model reports zero tokens, so `account_advisor_usage` adds
+zero even though the path runs. And the served advice was not substantive in this run — two
+self-referential refusals, then a provider tool-call echo in DSML markup, which is the artifact
+class §8 records as a separate untouched finding. The receipt discharges the *observation* this
+record required, not a claim that advice quality is adequate.
+
+**Disposition:** M001 is **closed**. The implementation, the matrix, the isolation guard, the
+canonical gate and the live-provider receipt are all in hand; the advice artifact is a named
+follow-on owned by the roadmap, not by this milestone.

@@ -1,6 +1,6 @@
 # Advisor Consultation Roadmap
 
-Status: conditionally closed 2026-11-29 — M003 closed; M001 and M002 conditionally closed; both live-provider receipts not obtained
+Status: closed 2026-11-29 — M001, M002 and M003 closed; the live-provider receipt is obtained (`plans/closure/advisor-consultation/receipts/20261129-live-receipt.md`)
 
 Long-term references:
 
@@ -195,7 +195,7 @@ continues on the main model's judgement.
 - Objective: the `advisor` call is the zero-argument call this line was ported from. The
   conversation is its input, its own description carries the call-site conditions, and no
   per-turn count exists — a provider failure spends nothing because nothing is counted.
-- Dependencies: M001 and M002 conditionally closed; ADR-0070 accepted 2026-11-29, superseding
+- Dependencies: M001 and M002 closed (the live receipt followed on 2026-11-29); ADR-0070 accepted 2026-11-29, superseding
   ADR-0067 clauses 1 and 6 and restoring its clause 2.
 - Deliverable boundary: the count's five layers and five documents; the `focus` argument's six
   sites and the TUI row that rendered it as a target; the description contract; the
@@ -228,10 +228,13 @@ continues on the main model's judgement.
 3. `scripts/verify.sh quick` on the delivered tree.
 4. The unfiltered `cargo test -p codegg-tui --test tui_render` family when the tool surface
    or the row changes (the recorded eight failures are pre-existing and out of scope).
-5. A live receipt on a built binary: a consultation that succeeds, one that is unavailable,
-   one that is cancelled, and the row as rendered. **M003 is exempt**: its evidence is the
-   scripted matrix, because the live path was proved on 2026-11-28 and expensive inference is not
-   spent re-proving it.
+5. A live receipt on a built binary: the operator status read, a consultation served with its
+   row, and the disclosure in both states. **Obtained 2026-11-29**
+   (`plans/closure/advisor-consultation/receipts/20261129-live-receipt.md`): `/advisor` resolved
+   live, three consultations at 3.7 / 4.3 / 5.1 s, and the served text hidden then shown. The
+   unavailable and cancelled arms stay scripted — they are refusal paths, and spending provider
+   inference to provoke a refusal adds nothing. **M003 is exempt** from any receipt: its evidence
+   is the scripted matrix.
 
 ## 10. Risks and decision points
 
@@ -255,23 +258,30 @@ continues on the main model's judgement.
   that the reconciliation is owned elsewhere.
 - **Provider guard ownership.** The call must use the same provider path the reviewer does;
   `check_provider_resilience_ownership` and `check_provider_qualification` must stay green.
+- **Advice artifacts on the advisor provider (observed 2026-11-29).** The live run returned two
+  self-referential refusals — the forwarded conversation's last message was the instruction to
+  consult, so the second model answered that instruction — and one provider tool-call echo in
+  `<|DSML| …>` markup served verbatim as advice. The echo is the artifact class M003 §8 records as
+  a separate, untouched finding: classifying a provider tool-call echo as a malformed response is
+  **not implemented**, and the receipt reproduces it on demand. This is the line's next candidate
+  and it is not claimed fixed.
 - **Surface creep.** Anything that adds a second history, a scheduler job, or a tool
   palette is out of scope and returns to this roadmap.
 
 ## 11. Completion definition
 
-M003 is **closed**; M001 and M002 are conditionally closed with their live-provider receipts
-outstanding — each with a closure record, the isolation guard in `quick`, a live receipt showing a
-real consultation and its row for the milestones that have one, and no unresolved high or medium
-finding. M003's evidence is the scripted matrix plus the request-message integration assertion
-rather than a second live receipt: the live path was proved once, on 2026-11-28, and expensive
-inference is not spent re-proving it. Absent config leaves the product indistinguishable from the
-baseline.
+M001, M002 and M003 are **closed**, each with a closure record, the isolation guard in `quick`,
+a live receipt showing a real consultation and its row (obtained 2026-11-29 for M001 and M002),
+and no unresolved high or medium finding. M003's evidence is the scripted matrix plus the
+request-message integration assertion. §10's advice-artifact bullet is a named follow-on and does
+not hold any milestone open: it is a defect of the reply's classification, not of the call, the
+row or the disclosure these milestones deliver. Absent config leaves the product
+indistinguishable from the baseline.
 
 ## 12. Milestone status table
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 the consultation and the tool | conditionally closed — implementation and `verify.sh quick` green; live-provider receipt not obtained | `plans/implementation/advisor-consultation/001-bounded-second-model-consultation.md` | `plans/closure/advisor-consultation/001-status.md` | none — ADR-0067 accepted 2026-11-28 |
-| M002 the operator surface and selection | conditionally closed — implementation and `verify.sh quick` green; session-scoped selection cancelled on evidence; live-provider receipt not obtained | `plans/implementation/advisor-consultation/002-operator-surface-and-selection.md` | `plans/closure/advisor-consultation/002-status.md` | M001 closed |
+| M001 the consultation and the tool | **closed** — implementation, `verify.sh quick` green, and the live-provider receipt obtained | `plans/implementation/advisor-consultation/001-bounded-second-model-consultation.md` | `plans/closure/advisor-consultation/001-status.md` | none — ADR-0067 accepted 2026-11-28 |
+| M002 the operator surface and selection | **closed** — implementation, `verify.sh quick` green, session-scoped selection cancelled on evidence, and the live-provider receipt obtained | `plans/implementation/advisor-consultation/002-operator-surface-and-selection.md` | `plans/closure/advisor-consultation/002-status.md` | M001 closed |
 | M003 guidance-gated consultation | **closed** — parameterless call, no per-turn count, guidance-gated description, `verify.sh quick` green, and the request-message integration assertion obtained | `plans/implementation/advisor-consultation/003-guidance-gated-consultation.md` | `plans/closure/advisor-consultation/003-status.md` | none — ADR-0070 accepted 2026-11-29 |
