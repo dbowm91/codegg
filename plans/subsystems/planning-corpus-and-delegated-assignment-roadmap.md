@@ -289,5 +289,5 @@ P003 is not part of this definition.
 | Milestone | Class | Status | Plan | Blocking condition |
 |---|---|---|---|---|
 | P001 corpus and section-linked items | capability | **conditionally closed** — closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | Criterion 6 only: the corpus commit cannot run, because `git add` requires a contained staging backend that does not exist for a managed non-checkout root. Every other criterion is met. |
-| P002 claim surface completion | capability | **proposed — blocked** | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | ADR-0069 acceptance |
+| P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
 | P003 Eggplan plan-structure adoption | infrastructure | **deferred — eligible after upstream gaps** | not written | Eggplan G1 and G2; a guard-widening ADR |
