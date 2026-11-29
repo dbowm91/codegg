@@ -84,7 +84,7 @@ both directions: `status`, `servers`, `capabilities`, `errors`, `root`,
 
 | # | criterion | state |
 |---|---|---|
-| 1 | `/lsp cache clear` narrows twice and runs, with a stored live frame | **partly met** — narrowing and execution proven by tests; live frame substituted, see §5 |
+| 1 | `/lsp cache clear` narrows twice and runs, with a stored live frame | **partly met** — the two narrowing steps are captured live from a real daemon (§5.1); execution is proven by tests and dispatch was accepted live, but the isolated daemon rendered no result box |
 | 2 | a catalog assertion proves a three-segment form exists whose leaf is served | met |
 | 3 | a group level resolves as `Prefix` and never `Exact` | met |
 | 4 | the census's unserved count did not grow and no exemption was added | met — still 1, manifest untouched |
@@ -102,6 +102,35 @@ because the popup window is eight rows and the root list is longer) and at
 `/lsp cache ` (the complete two-row group). **Recorded as a renegotiated
 acceptance, not as met.** A live capture would add human-inspection evidence; it
 would not add coverage.
+
+### 5.1 The live frame was afterwards captured from a real daemon
+
+The owner asked for the capture rather than the substitute, so it was taken with
+the `tui-test` skill against `target/debug/codegg` running its own daemon with
+`HOME=/tmp/cg-live/home` and workspace `/tmp/cg-live/ws` — an isolated
+environment that cannot reach the owner's daemon or configuration. 120x40. The
+frames are `/tmp/frames/lsp-level1.{txt,svg}`, `/tmp/frames/lsp-cache-level2.{txt,svg}`
+and `/tmp/frames/lsp-cache-status-selected.svg`; they sit outside the repository
+as evidence for this record, not as checked-in fixtures.
+
+What they show: `/lsp ` opens the popup with the header
+`/lsp · ↑↓ navigate · Tab complete · Enter run/open · Esc cancel` over the root
+rows `cache`, `call-neighbors`, `capabilities`, `context`, `errors`, `impact`,
+`interface`, `repair` — alphabetical, with the groups carrying no description.
+`Tab` on `cache` moves the breadcrumb to `/lsp › cache`, replaces the rows with
+`clear` and `status` and fills the composer with `/lsp cache`. `Tab` then
+`Down` then `Enter` on `status` clears the composer, which is the dispatch being
+accepted.
+
+What they do not show: a result box. The isolated daemon has no LSP service and
+no session bound, so `/lsp cache status` has nothing to report; that is an
+output-path limit of a session-less daemon, not a defect in the tree. The
+capture pipeline is validated by a control in the same session: `/tool-contracts`
+renders a `WARNING` box ("The daemon's tool contracts are unavailable"), so a
+dispatch that produces output is rendered and visible.
+
+This meets the plan's literal ask — a stored live frame of the two narrowing
+steps — and still does not supply visual proof of the command's *result*.
 
 ## 6. Verification
 
@@ -128,7 +157,9 @@ than relaxed.
 
 ## 7. What this milestone did not do
 
-- No live frame (§5), therefore criterion 1 is not literally met.
+- No visual proof of the command's result: the live frame exists (§5.1) but a
+  session-less daemon renders no box, so criterion 1's execution half is proven
+  by tests rather than by a picture.
 - No group descriptions. An intermediate node carries `summary: ""`, and the
   plan accepts that as polish; declaring a form to carry a summary is the
   `Exact`-group mistake §2 rejects.
