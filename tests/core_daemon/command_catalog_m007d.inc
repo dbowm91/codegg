@@ -160,8 +160,8 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// Reviewed classification: 159 commands, 165 forms, 110 daemon-effect and 55
-/// frontend-effect forms (CSC M002 moved fifteen; two frontend commands retired).
+/// Reviewed classification: 159 commands, 165 forms, 109 daemon-effect and 56
+/// frontend-effect forms (CSC M002 moved sixteen; two frontend commands retired).
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
     let pool = migrated_pool().await;
@@ -192,8 +192,8 @@ async fn command_catalog_carries_the_reviewed_classification() {
         165,
         "the catalog holds 165 command forms"
     );
-    assert_eq!(daemon_effect, 110, "110 forms are daemon effects");
-    assert_eq!(frontend_effect, 55, "55 forms are frontend effects");
+    assert_eq!(daemon_effect, 109, "109 forms are daemon effects");
+    assert_eq!(frontend_effect, 56, "56 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -559,7 +559,7 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    assert_eq!(frontend, 55, "55 forms are frontend effects");
+    assert_eq!(frontend, 56, "56 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -607,5 +607,5 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    assert_eq!(frontend, 55, "55 forms are frontend effects");
+    assert_eq!(frontend, 56, "56 forms are frontend effects");
 }

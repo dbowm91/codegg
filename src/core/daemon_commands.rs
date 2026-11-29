@@ -229,6 +229,25 @@ pub fn build_inner_request(
                 "expected_revision": expected_revision,
             })
         }
+        // M002: the profile first, then the revision its policy read published.
+        ("sandbox", "") => {
+            if first.is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            let expected_revision = match argument_number(rest) {
+                Ok(revision) => revision,
+                Err(()) => return Some(CommandEffect::UnreadableArgument),
+            };
+            let expected_revision = match expected_revision {
+                Some(revision) => serde_json::json!(revision),
+                None => serde_json::Value::Null,
+            };
+            json!({
+                "type": "sandbox_profile_set",
+                "sandbox_profile": first,
+                "expected_revision": expected_revision,
+            })
+        }
 
         // ── the daemon's own catalogues ──
         //
@@ -302,6 +321,26 @@ pub fn build_inner_request(
             "workspace_id": workspace_id,
             "include_archived": false,
         }),
+        // M002: the interval and the message are the argument's two tokens.
+        ("loop", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            let Some(interval) = crate::background_task_migration::parse_duration(first) else {
+                return Some(CommandEffect::UnreadableArgument);
+            };
+            let message = rest.trim_matches('"').trim();
+            if message.is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            let spec = crate::background_task_migration::loop_schedule_spec(
+                workspace_id.to_string(),
+                session_id.to_string(),
+                interval,
+                message.to_string(),
+            );
+            json!({ "type": "schedule_create", "spec": spec })
+        }
         ("goal", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -332,6 +371,79 @@ pub fn build_inner_request(
                 return Some(CommandEffect::NeedsSession);
             };
             json!({ "type": "memory_consolidate", "session_id": session_id })
+        }
+
+        // ── the skill promotion workflow ──
+        //
+        // M002: one daemon-owned request; the **action** is the form's meaning.
+        ("skill_promote", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            if first.is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            json!({
+                "type": "skill_promotion",
+                "request": {
+                    "workspace_id": workspace_id,
+                    "session_id": session_id,
+                    "action": "begin",
+                    "habit_id": first,
+                }
+            })
+        }
+        ("skill_proposals", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            json!({
+                "type": "skill_promotion",
+                "request": {
+                    "workspace_id": workspace_id,
+                    "session_id": session_id,
+                    "action": "list",
+                }
+            })
+        }
+        ("skill_proposal", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            // `publish <id> <scope>`, `reject <id>`, or a bare `<id>` to preview.
+            let trimmed = argument.trim();
+            let (action, proposal_id, target_scope) =
+                if let Some(publish) = trimmed.strip_prefix("publish") {
+                    let tokens = publish.split_whitespace().collect::<Vec<_>>();
+                    let [proposal_id, scope] = tokens.as_slice() else {
+                        return Some(CommandEffect::UnreadableArgument);
+                    };
+                    match *scope {
+                        "project" => ("publish", *proposal_id, Some("project")),
+                        "global" => ("publish", *proposal_id, Some("global")),
+                        _ => return Some(CommandEffect::UnreadableArgument),
+                    }
+                } else if let Some(reject) = trimmed.strip_prefix("reject") {
+                    let proposal_id = reject.trim();
+                    if proposal_id.is_empty() {
+                        return Some(CommandEffect::UnreadableArgument);
+                    }
+                    ("reject", proposal_id, None)
+                } else if trimmed.is_empty() {
+                    return Some(CommandEffect::UnreadableArgument);
+                } else {
+                    ("preview", trimmed, None)
+                };
+            let mut request = json!({
+                "workspace_id": workspace_id,
+                "session_id": session_id,
+                "action": action,
+                "proposal_id": proposal_id,
+            });
+            if let Some(scope) = target_scope {
+                request["target_scope"] = json!(scope);
+            }
+            json!({ "type": "skill_promotion", "request": request })
         }
 
         // ── collaboration ──
@@ -1721,6 +1833,7 @@ mod tests {
         ("approval", "", ""),
         ("reasoning", "", ""),
         ("network", "", "offline 7"),
+        ("sandbox", "", "workspace-write"),
         ("models_refresh", "", ""),
         ("nodes", "", ""),
         ("share", "", "session-1"),
@@ -1730,6 +1843,7 @@ mod tests {
         ("tasks", "", "200"),
         ("task", "", "200"),
         ("schedules", "", ""),
+        ("loop", "", "5m \"check status\""),
         ("goal", "", ""),
         ("state", "", ""),
         ("memory", "", ""),
@@ -1738,6 +1852,9 @@ mod tests {
         ("memory_remember", "", ""),
         ("memory_forget", "", ""),
         ("memory_consolidate", "", ""),
+        ("skill_promote", "", "habit-1"),
+        ("skill_proposals", "", ""),
+        ("skill_proposal", "", "publish proposal-1 project"),
         ("collaborators", "", ""),
         ("collaborators", "presence", "probe-project"),
         ("team", "", ""),
@@ -2164,6 +2281,156 @@ mod tests {
     fn a_form_with_no_row_is_not_served() {
         assert!(!serves_form("not_a_command", ""));
         assert!(!serves_form("reload", "not_a_form"));
+    }
+
+    /// M002: the three promotion forms are one request; the action is the form's meaning.
+    #[test]
+    fn the_promotion_rows_name_the_action_the_form_means() {
+        use crate::protocol::skill::{SkillPromotionActionDto, SkillTargetScopeDto};
+
+        let context = |argument: &'static str| CommandContext {
+            project_id: "project",
+            workspace_id: "workspace-1",
+            session_id: Some("session-1"),
+            argument,
+            authority: None,
+            turn_id: None,
+        };
+        let request = |command_id: &str, argument: &'static str| {
+            let Some(CommandEffect::Ready(inner)) =
+                build_inner_request(command_id, "", &context(argument))
+            else {
+                panic!("{command_id} {argument:?} must build a request");
+            };
+            let CoreRequest::SkillPromotion { request } = *inner else {
+                panic!("{command_id} must build a promotion request");
+            };
+            request
+        };
+
+        let begin = request("skill_promote", "habit-7");
+        assert_eq!(begin.action, SkillPromotionActionDto::Begin);
+        assert_eq!(begin.habit_id.as_deref(), Some("habit-7"));
+        assert_eq!(
+            (begin.workspace_id.as_str(), begin.session_id.as_str()),
+            ("workspace-1", "session-1"),
+            "the workflow is keyed on the workspace and names the session"
+        );
+
+        let list = request("skill_proposals", "");
+        assert_eq!(list.action, SkillPromotionActionDto::List);
+        assert_eq!(list.proposal_id, None);
+
+        let preview = request("skill_proposal", "proposal-3");
+        assert_eq!(preview.action, SkillPromotionActionDto::Preview);
+        assert_eq!(preview.proposal_id.as_deref(), Some("proposal-3"));
+
+        let publish = request("skill_proposal", "publish proposal-3 global");
+        assert_eq!(publish.action, SkillPromotionActionDto::Publish);
+        assert_eq!(
+            publish.target_scope,
+            Some(SkillTargetScopeDto::Global),
+            "the publication names the scope the caller asked for"
+        );
+        assert_eq!(publish.proposal_id.as_deref(), Some("proposal-3"));
+
+        let reject = request("skill_proposal", "reject proposal-3");
+        assert_eq!(reject.action, SkillPromotionActionDto::Reject);
+
+        // An unreadable scope is refused, not defaulted: it decides where the skill lands.
+        let Some(CommandEffect::UnreadableArgument) = build_inner_request(
+            "skill_proposal",
+            "",
+            &context("publish proposal-3 global-write"),
+        ) else {
+            panic!("an unknown publication scope must be refused");
+        };
+    }
+
+    /// M002: `/loop` is one durable interval schedule on the caller's session.
+    #[test]
+    fn the_loop_row_schedules_an_interval_job_on_the_callers_session() {
+        let ctx = CommandContext {
+            project_id: "project",
+            workspace_id: "workspace-1",
+            session_id: Some("session-1"),
+            argument: "5m \"check status\"",
+            authority: None,
+            turn_id: None,
+        };
+        let Some(CommandEffect::Ready(inner)) = build_inner_request("loop", "", &ctx) else {
+            panic!("loop must build a request");
+        };
+        let CoreRequest::ScheduleCreate { spec } = *inner else {
+            panic!("loop must create a durable schedule");
+        };
+        assert_eq!(
+            spec.kind.get("kind").and_then(|kind| kind.as_str()),
+            Some("interval"),
+            "a loop is an interval schedule"
+        );
+        assert_eq!(
+            spec.kind
+                .get("every")
+                .and_then(|every| every.get("secs"))
+                .and_then(|secs| secs.as_u64()),
+            Some(300),
+            "the interval is the duration the caller typed"
+        );
+        assert_eq!(
+            spec.session_id.as_deref(),
+            Some("session-1"),
+            "the schedule runs against the caller's own session"
+        );
+        assert_eq!(spec.workspace_id, "workspace-1");
+
+        // Neither an absent session nor an unreadable interval is defaulted.
+        let without_session = CommandContext {
+            session_id: None,
+            ..ctx
+        };
+        assert!(
+            matches!(
+                build_inner_request("loop", "", &without_session),
+                Some(CommandEffect::NeedsSession)
+            ),
+            "loop acts on a session and must refuse when the caller names none"
+        );
+        let bad_interval = CommandContext {
+            argument: "soon \"check status\"",
+            ..ctx
+        };
+        assert!(
+            matches!(
+                build_inner_request("loop", "", &bad_interval),
+                Some(CommandEffect::UnreadableArgument)
+            ),
+            "an interval the daemon cannot read must be its own outcome"
+        );
+    }
+
+    /// M002: the sandbox write carries the profile and the revision, so it stays checked.
+    #[test]
+    fn the_sandbox_row_carries_the_profile_and_the_revision() {
+        let ctx = CommandContext {
+            project_id: "project",
+            workspace_id: "workspace-1",
+            session_id: Some("session-1"),
+            argument: "read-only 4",
+            authority: None,
+            turn_id: None,
+        };
+        let Some(CommandEffect::Ready(inner)) = build_inner_request("sandbox", "", &ctx) else {
+            panic!("sandbox must build a request");
+        };
+        assert!(
+            matches!(
+                inner.as_ref(),
+                CoreRequest::SandboxProfileSet { sandbox_profile, expected_revision }
+                    if sandbox_profile == "read-only" && *expected_revision == Some(4)
+            ),
+            "the sandbox row must set the named profile against the revision the caller holds"
+        );
     }
 
     /// The cancel's authority is the **run's own** binding, not the caller's.

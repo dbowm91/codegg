@@ -271,7 +271,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // C002 (ADR-0060): version 4 reclassifies `compact` as a daemon effect,
     // so a version 3 client is refused.
     // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
-    version: 5,
+    // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
+    version: 6,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -508,12 +509,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "New session",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -3648,9 +3649,9 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// The catalog version moved by one from version 4 for M001's schema change.
+    /// The catalog version moved by one from version 5 for M002's reclassification.
     #[test]
-    fn the_catalog_version_moved_for_form_paths_and_metadata() {
-        assert_eq!(catalog_version(), 5);
+    fn the_catalog_version_moved_for_m002s_reclassification() {
+        assert_eq!(catalog_version(), 6);
     }
 }

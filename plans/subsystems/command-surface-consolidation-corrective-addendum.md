@@ -381,6 +381,29 @@ is the precise defect `FrontendEffect` exists to prevent. `unserved_form` alread
 true thing: the form declares a daemon effect and has no route. An honest named gap is worth
 more than a green table.
 
+**Disposition (2026-11-30).** M002 is executed as far as the handlers allow, and reading them
+overturned three of its eight daemon-serve assignments. Scope 26 → **16 reclassified, 5
+served, 3 M007 gaps kept, 2 blocked.**
+
+- **Served (5):** `/sandbox` → `SandboxProfileSet`, `/loop` → `ScheduleCreate`,
+  `/skill-promote`/`/skill-proposals`/`/skill-proposal` → one `SkillPromotion` request whose
+  action is the form's meaning. `/loop` needed the schedule policy moved out of the TUI's
+  private `durable_schedule_spec` into `background_task_migration::loop_schedule_spec`, because
+  that policy already existed twice and a third copy in the daemon row would not be a fix.
+- **Reclassified (16):** the fifteen from WP1 plus `/new`. `/new` does **not** create a session
+  — `begin_draft_session` writes no durable row, which is M005's lazy-creation reversal — so the
+  plan's `SessionCreate` route would have restored the empty "Untitled" rows M005 removed. It
+  is `FrontendEffect`/`BeginDraftSession`/`NonMutating`.
+- **Blocked (2):** `/chat-send` and `/start`. The carrier check above was half right:
+  `ChatChannelEnsure` exists, but an effect-table row returns **one** request and sending is
+  ensure-then-send; and `/start` sends no request at all — it clears frontend state and submits
+  the composer's draft, which `SessionPromptSubmit` cannot carry and which no
+  `FrontendActionDisposition` admits. Details and the acceptance table:
+  `plans/closure/command-surface-consolidation-corrective/002-status.md`.
+
+Catalog version 5 → 6, once for the milestone. Counts now 159 commands / 165 forms / 109
+daemon-effect / 56 frontend-effect; the manifest fell from 68 entries to 47 (M002 23 → 2).
+
 ### Milestone 3 — Diagnostics clusters
 
 Class: **capability**. Objective: `/lsp` 26 rows → **one** id carrying its forms, and the
@@ -565,7 +588,7 @@ longer open.
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
 | M001 census and guard | closing | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
-| M002 classification truth | active | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | — | — |
+| M002 classification truth | blocked | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | `plans/closure/command-surface-consolidation-corrective/002-status.md` | `/chat-send` needs an effect that is not one request; `/start` needs a frontend disposition that admits submitting a turn |
 | M003 diagnostics clusters | ready | `plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md` | — | M002; `/lsp` ownership split with hierarchy M004 |
 | M004 session and process clusters | ready | `plans/implementation/command-surface-consolidation-corrective/004-session-and-process-clusters.md` | — | M002; M003 (delete-then-fold) |
 | M005 catalog exemptions | ready | `plans/implementation/command-surface-consolidation-corrective/005-catalog-exemptions.md` | — | M003, M004 |

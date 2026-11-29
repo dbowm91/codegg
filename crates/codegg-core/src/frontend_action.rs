@@ -79,6 +79,7 @@ pub enum FrontendAction {
     SearchTranscript,
     OpenTerminal,
     ShowTestState,
+    BeginDraftSession,
 }
 
 impl FrontendAction {
@@ -133,6 +134,7 @@ impl FrontendAction {
             Self::SearchTranscript => "search_transcript",
             Self::OpenTerminal => "open_terminal",
             Self::ShowTestState => "show_test_state",
+            Self::BeginDraftSession => "begin_draft_session",
         }
     }
 
@@ -186,6 +188,7 @@ impl FrontendAction {
         FrontendAction::SearchTranscript,
         FrontendAction::OpenTerminal,
         FrontendAction::ShowTestState,
+        FrontendAction::BeginDraftSession,
     ];
 }
 
@@ -459,6 +462,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowTestState,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("tests", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::BeginDraftSession,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("new", "")],
     },
 ];
 

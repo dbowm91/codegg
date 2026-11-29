@@ -5789,6 +5789,7 @@ impl App {
             A::OpenTerminal => {
                 crate::commands::interactive_terminal::dispatch_terminal(self, argument)
             }
+            A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             _ => {}
         }
     }
@@ -5803,7 +5804,7 @@ impl App {
         let argument = argument.unwrap_or_default().trim();
         use crate::commands::{
             agents, appearance, change_review, chat, compaction, control, diagnostics, diff,
-            edit_history, editor, exit_control, file_tree, goals, help, import,
+            edit_history, editor, exit_control, file_tree, goals, help,
             interactive_terminal, lsp, memory, observe, panels, plugin_management, policy,
             presence, project_init, promotion, provider_connections, queue, reasoning, research,
             revert, security, session_report, session_selection, sessions, shell, skills,
@@ -5827,7 +5828,10 @@ impl App {
                 codegg_core::frontend_action::FrontendAction::OpenAgentsDialog,
                 argument,
             ),
-            B::New => sessions::dispatch_new(self),
+            B::New => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::BeginDraftSession,
+                argument,
+            ),
             B::Compact => compaction::handle_compact_session(self),
             B::Connect => provider_connections::dispatch_connect(self),
             B::Connections => provider_connections::dispatch_connections(self),

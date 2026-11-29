@@ -1,0 +1,158 @@
+# Command Surface Consolidation M002 — Status
+
+Status: **blocked** on two recorded forms. Twenty-four of the milestone's twenty-six scope
+forms now have an executed disposition; `chat_send` and `start_turn` cannot be given one
+without a decision this milestone has no authority to make.
+
+Source implementation plan:
+`plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md`
+
+Source roadmap: `plans/subsystems/command-surface-consolidation-corrective-addendum.md` §7 M002.
+
+Repository baseline reviewed: `cf2edc632`. Work landed in `1bc924735` (WP1) and this change
+(WP2, WP3, WP4, WP5).
+
+## 1. Executive finding
+
+The milestone's question is "which arm does this handler fit", and reading the handlers
+overturned three of the plan's eight daemon-serve assignments. Five forms the plan named for
+`command.execute` are served and proved; `/new` is not a daemon effect at all and is
+reclassified; `/chat-send` and `/start` cannot be expressed by the request the plan named
+them. The 26-form scope reaches: **16 reclassified, 5 served, 3 M007 gaps kept, 2 blocked**.
+
+## 2. Per-form disposition
+
+### 2.1 Served by the daemon (5, this change)
+
+Each gained an effect-table row keyed `(command_id, form)` in `build_inner_request`, an
+`EFFECT_TABLE` entry, and its exemption was removed. Catalog form `kind` and descriptor
+`capability` needed no change: every one already declared `DaemonEffect` with
+`CommandCapability::CommandExecute`, which is exactly why an unserved row was a false claim.
+
+| Form | Request it now builds | Evidence |
+|---|---|---|
+| `sandbox` | `SandboxProfileSet` | profile in the first token, `expected_revision` in the optional second — the same checked-write shape as `network` |
+| `loop` | `ScheduleCreate` | `crate::background_task_migration::loop_schedule_spec` |
+| `skill_promote` | `SkillPromotion` action `begin` | `dispatch_skill_promote` sends exactly this DTO |
+| `skill_proposals` | `SkillPromotion` action `list` | `dispatch_skill_proposals` |
+| `skill_proposal` | `SkillPromotion` action `preview`/`publish`/`reject` | `dispatch_skill_proposal` reads the same `publish <id> <scope>` / `reject <id>` / bare-`<id>` grammar |
+
+`/loop` needed one supporting change beyond the row. The spec (interval kind, subagent job,
+`build` agent, skip-if-running, run-once-now) already existed twice — in the TUI's private
+`durable_schedule_spec` and in `background_task_migration`'s legacy migration. A third copy
+in the daemon row would have been a new source of truth, so the policy moved to
+`crate::background_task_migration::loop_schedule_spec` and the TUI function now delegates to
+it. `crates/codegg-tui` depends on the root package, so both callers reach one definition.
+
+Tests: `the_promotion_rows_name_the_action_the_form_means`,
+`the_loop_row_schedules_an_interval_job_on_the_callers_session`,
+`the_sandbox_row_carries_the_profile_and_the_revision`, plus the existing closed-table and
+every-row-builds tests, which now cover 87 rows.
+
+### 2.2 Reclassified to `FrontendEffect` (16)
+
+Fifteen landed in `1bc924735` (WP1); `new` lands here.
+
+| Form | Action | Why |
+|---|---|---|
+| `agent_select`, `agents`×5, `habits`, `import`, `plan`, `research_open`, `research_runs`, `research_show`, `search`, `terminal`, `tests` | `SelectAgent`, `OpenAgentsDialog`, `ShowHabits`, `OpenImportDialog`, `ShowPlan`, `OpenResearchRun`, `ShowResearchRuns`, `ShowResearchSection`, `SearchTranscript`, `OpenTerminal` (`ProcessLaunching`), `ShowTestState` | see `1bc924735` |
+| `new` | `BeginDraftSession` (`NonMutating`) | see §3.1 |
+
+### 2.3 M007 gaps kept (3)
+
+`doctor`, `habit_dismiss`, `research` keep `unserved_form` with owner `M007`. Each handler
+does daemon work and no `Doctor*`, `Habit*` or `Research*` request exists. Not reclassified,
+per plan §6 and the addendum's `FrontendEffect` rationale.
+
+### 2.4 Blocked (2)
+
+| Form | Why no arm fits |
+|---|---|
+| `chat_send` | Plan §6 anticipated this and left it to evidence. Two facts decide it. **(a)** A row returns **one** `CoreRequest`, and sending is ensure-then-send — two. The addendum's carrier check reasoned that `ChatChannelEnsure` exists, so the daemon can resolve the channel itself; it can, but not from inside an effect-table row, and both escapes the addendum allows are out of this milestone's scope (a composed request is a protocol addition M007 owns; making the `ChatSend` handler ensure-then-send is a daemon behaviour change outside plan §5). **(b)** The channel a user is looking at is frontend state: `start_chat_send` reads `active_channel_for(app, &project_id)` from the TUI's cached chat state. The exemption keeps owner `M002` because no milestone currently owns a channel-resolving command route. |
+| `start_turn` | `turn_control::start` sends **no request at all**. It clears `stopped_turn`, clears the pending stop, and then either begins a draft session or fills the composer with `START_PROMPT` and calls `send_prompt` — preferring the draft the user typed while stopped. `SessionPromptSubmit` would need that draft text, which is composer state and absent from `CommandContext`, and it would lose the frontend state reset. Reclassification is barred by plan §14: the handler submits a turn, and `FrontendActionDisposition` admits no mutating action. |
+
+## 3. Recorded deviations — the plan was wrong on primary evidence
+
+### 3.1 `/new` → `SessionCreate` would resurrect eager creation
+
+Plan §6 says `/new` → `SessionCreate` "(the daemon resolves the directory from its trusted
+workspace-root authority)". Two things are wrong with that.
+
+- `SessionCreate` carries `directory: String` as a **required** field. `CommandContext` carries
+  `project_id`, `workspace_id`, `session_id`, `turn_id`, `argument` and `authority` — no root.
+  Serving it would have meant inventing a context field or a placeholder path.
+- More importantly, `/new` does not create a session. `dispatch_new` → `App::new_session` →
+  `begin_draft_session`, whose contract reads "It writes no durable row: the tab keeps its
+  project and workspace binding, and the first prompt creates the session through the lazy
+  path. This is the M005 reversal of eager creation, which wrote an empty 'Untitled' row on
+  every launch." Serving `SessionCreate` would have restored precisely the defect M005 removed.
+
+Disposition: `FrontendEffect` / `BeginDraftSession` / `NonMutating`, which is what the handler
+actually does. `begin_draft_session` calls `invalidate_pending_session_submit(false)`, whose own
+contract says the daemon request is deliberately *not* undone, so no durable state moves.
+
+### 3.2 `/start` → `SessionPromptSubmit` cannot carry the handler's effect
+
+Covered in §2.4. The plan's premise — that the handler submits a prompt — is true; the premise
+that a `CommandContext` can supply the text is false, and the text is deliberately the user's
+draft rather than a constant.
+
+### 3.3 WP2's acceptance phrase "from `CommandContext` alone" was doing real work
+
+It is not a formality. It is the test that separates "the daemon can perform this" from "the
+frontend must tell the daemon something only it knows". Three of the eight failed it, and the
+plan treated the phrase as satisfied in advance.
+
+## 4. Acceptance criteria, item by item
+
+| Criterion (plan §13) | State |
+|---|---|
+| 1. Every one of the 26 scope forms is served, reclassified, or a named M007 gap | **not met** — 2 forms are blocked (§2.4) |
+| 2. `unserved_form` exemptions owned by M002 number exactly the recorded gaps, and no other milestone's count moved | **not met** — M002 holds 2, and neither is an M007 gap. M003 19 / M004 16 / M005 7 / M007 3 are unchanged |
+| 3. The census reports the same unserved total minus the forms this milestone served, and the guard is clean with its self-test passing | met — unserved fell 49 → 29 (15 reclassifications, 5 serves), guard clean, 15 self-test defect classes rejected |
+| 4. No protocol variant was added and no row was deleted | met — `git diff` over `crates/codegg-protocol` is empty; no effect-table row was removed |
+| 5. `scripts/verify.sh quick` green | see §6 |
+
+## 5. Catalog version and counts
+
+Version 5 → 6, once for the milestone as WP5 requires. The bump belongs to M002's catalog
+change, which is the sixteen reclassifications; it lands here rather than with `1bc924735`
+because WP5 sequences it last.
+
+Current: **159 commands, 165 forms, 109 daemon-effect, 56 frontend-effect**, 87 effect-table
+rows. `scripts/command_surface_census.py` reports 29 unserved daemon-effect forms and 159
+catalog ids, agreeing with the catalog.
+
+Two pre-existing count assertions were stale before this milestone and were corrected, not
+relaxed: `tests/core_daemon/command_catalog_m007d.inc` pinned 161/167/125/42 after `e48908cc1`
+retired `projects` and `workspaces` (landed as `7c937eb3a`), and
+`crates/codegg-tui/src/command_route_tests.rs` pinned 40 frontend forms. Both now pin the
+current numbers and both count from the catalog rather than from a second list.
+
+## 6. Verification
+
+**Pending.** This record is written before the local gate result is known; the parent session
+owns `scripts/verify.sh quick`. Focused evidence already observed:
+`cargo test -p codegg --lib daemon_commands` 23 passed;
+`cargo test -p codegg-core --lib command_catalog` 5 passed;
+`cargo test -p codegg-tui -- command_route` 31 passed;
+`cargo test -p codegg --test core_daemon -- command_catalog_m007d` 12 passed;
+`check_command_catalog_ownership.py`, `check_frontend_action_set.py`,
+`check_test_assertion_quality.py`, `check_test_duplication.py` and
+`check_comment_budget.py` all exit 0. Hosted CI was not run for this worktree, so even a green
+local gate is local evidence.
+
+## 7. Why this milestone does not close
+
+Criterion 1 and 2 are unmet, and neither is an arithmetic disagreement: each needs a decision
+outside the milestone's authority.
+
+1. **`chat_send`** needs either a request that composes ensure-then-send (a protocol
+   addition, which M007 owns) or an effect that is not one request. The addendum's carrier
+   check already allows leaving it a route gap rather than fabricating a channel id.
+2. **`start_turn`** needs a frontend-action disposition that admits submitting a turn, or a
+   decision that `/start` is not a `DaemonEffect` at all and belongs outside the command
+   catalog's effect model.
+
+Recording either as "served" would make the catalog claim something the daemon cannot do,
+which is the defect this workstream exists to remove.
