@@ -470,21 +470,6 @@ pub(crate) fn apply_plugin_install_finished(
     app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-pub(crate) fn dispatch_plugin_info(app: &mut App, argument: &str) {
-    let args = argument;
-    if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /plugin info <plugin-id-or-name>");
-    } else {
-        crate::commands::plugin_management::show_plugin_info(app, args);
-    }
-}
-
 pub(crate) fn dispatch_plugin_enable(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
@@ -505,12 +490,6 @@ pub(crate) fn dispatch_plugin_disable(app: &mut App, argument: &str) {
     } else {
         crate::commands::plugin_management::disable_plugin(app, args);
     }
-}
-
-pub(crate) fn dispatch_plugin_doctor(app: &mut App, argument: &str) {
-    let args = argument;
-    let query_opt = if args.is_empty() { None } else { Some(args) };
-    crate::commands::plugin_management::doctor_plugin(app, query_opt);
 }
 
 pub(crate) fn dispatch_plugin_remove(app: &mut App, argument: &str) {
@@ -535,6 +514,9 @@ pub(crate) fn dispatch_plugin_install(app: &mut App, argument: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
 #[cfg(test)]
 mod tests {
     use super::*;

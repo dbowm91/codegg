@@ -88,7 +88,7 @@ fn memory_remember_receives_the_text_without_the_command_name() {
     dispatch_typed(&mut app, "/memory remember the milk");
     let command = take_command(&mut app);
     assert!(
-        matches!(&command, TuiCommand::MemoryRemember { text } if text == "remember the milk"),
+        matches!(&command, TuiCommand::MemoryRemember { text } if text == "the milk"),
         "the memory write must carry the text, not the typed line: {command:?}"
     );
 }

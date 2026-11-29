@@ -1036,7 +1036,7 @@ mod tests {
     fn built_in_command_count_matches_release_docs() {
         // Keep the builtin cache length in sync with its architecture/command.md
         // pin; dialog and template rows are outside this count.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 82);
+        assert_eq!(CommandRegistry::built_in_commands().len(), 88);
     }
 
     /// WP5: the duplicate identity was two rows, and the fix is one row plus

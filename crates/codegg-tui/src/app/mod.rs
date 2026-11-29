@@ -5771,6 +5771,19 @@ impl App {
             A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
             A::OpenImportDialog => crate::commands::import::dispatch_import(self),
             A::ShowDoctor => crate::commands::diagnostics::dispatch_doctor(self),
+            A::ShowPluginInfo => {
+                if argument.is_empty() {
+                    self.messages_state
+                        .toasts
+                        .warning("Usage: /plugin info <plugin-id-or-name>");
+                } else {
+                    crate::commands::plugin_management::show_plugin_info(self, argument);
+                }
+            }
+            A::ShowPluginDoctor => crate::commands::plugin_management::doctor_plugin(
+                self,
+                (!argument.is_empty()).then_some(argument),
+            ),
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
             A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
@@ -15590,14 +15603,14 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp context-diagnostics /tmp/test.rs");
+        dispatch(&mut app, "/lsp context diagnostics /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_context_diagnostics_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp context-diagnostics /tmp/test.rs");
+        dispatch(&mut app, "/lsp context diagnostics /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state

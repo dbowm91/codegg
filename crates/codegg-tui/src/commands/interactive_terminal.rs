@@ -2666,10 +2666,15 @@ mod tests {
     #[test]
     fn terminal_slash_identities_follow_the_catalog() {
         let registry = crate::command::CommandRegistry::new();
-        for name in ["/terminal", "/terminal list", "/terminal send"] {
-            assert!(
-                registry.find_by_name_or_alias(name).is_some(),
-                "{name} missing from the slash registry"
+        assert!(
+            registry.find_by_name_or_alias("/terminal").is_some(),
+            "/terminal missing from the slash registry"
+        );
+        for form in ["list", "send"] {
+            assert_eq!(
+                crate::command_route::split_form("terminal", form).0,
+                form,
+                "/terminal {form} is not a declared catalog form"
             );
         }
     }

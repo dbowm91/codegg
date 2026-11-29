@@ -69,7 +69,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 82 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 88 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -77,7 +77,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 82 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 88 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -355,13 +355,13 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (82 total)
+### Built-in Commands (88 total)
 
-The **82** is the length of the TUI's cached built-in rows. It is a count
-of the *cache*, not the product's command count: the daemon's catalog is
-the definition and currently carries **88** command identities over **147**
-argument forms — **86** daemon-effect forms and **61** frontend-effect forms.
-The census guards the catalog, composer rows and effect routes.
+The **88** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **88**
+command identities over **147** argument forms — **86** daemon-effect forms
+and **61** frontend-effect forms — served by **82** `BuiltinSlashAction`
+variants. The census guards the catalog, composer rows and effect routes.
 
 M003 retired twenty leaf command identities by folding their operations into
 eight families. Their forms are `/memory` (`list`, `forget`, `consolidate`,
@@ -539,7 +539,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 82**: Guarded by
+- **Built-in count is 88**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -573,7 +573,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-82 count stays in sync with this documentation. The two
+88 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count
@@ -807,8 +807,8 @@ Re-verified 2026-11-29 for CSC M004: the cached built-in rows and
 frontend-effect forms — at catalog version **10**. The census has no stubs,
 duplicates, unexecutable rows, or out-of-guard rows.
 
-Re-verified 2026-11-29 for M003: the cached built-in rows and
-`BuiltinSlashAction` variants number **82**; the daemon catalog carries
+Re-verified 2026-11-29 for M003: the cached built-in rows number **88**
+over **82** `BuiltinSlashAction` variants; the daemon catalog carries
 **88** identities over **147** forms — **86** daemon-effect and **61**
 frontend-effect forms — at catalog version **12**. The census reports no
 duplicates, stubs, unexecutable rows, or out-of-guard rows.
