@@ -201,18 +201,28 @@ Four rules make it hold:
 - **Exit conditions:** the plan's acceptance criteria hold, including stale-version refusal, sibling
   isolation, and lease expiry releasing a dead child's claim.
 
-### P003 — Eggplan adoption for plan structure (deferred)
+### P003 — Eggplan adoption for plan structure (superseded)
 
 - **Class:** infrastructure.
 - **Objective:** if dependency readiness, host evidence and deterministic closure become requirements,
   make Eggplan the plan-structure owner with its store committed to the corpus history.
 - **Dependencies:** the upstream gaps in `research/eggplan-gaps-for-codegg-planning-2026-11-28.md`
-  must be closed, and a superseding ADR must widen the production-graph guard that currently forbids its
-  Markdown and projection crates.
-- **Deliverable boundary:** not written. It is registered as eligible for fresh planning rather than
-  drafted ahead of need.
-- **Exit conditions:** to be defined when it is planned; the gating gaps are G1 (plan history) and G2
-  (an external document reference), both of which the research specifies as small additive asks.
+  would have to close for the whole of that objective, and the store-into-corpus clause additionally
+  contradicts guard rule 5 and ADR-0069 — see the correction below.
+- **Deliverable boundary:** not written, and it will not be.
+- **Exit conditions:** not applicable; this milestone is not planable as written.
+- **Correction (2026-11-29):** this entry claimed "a superseding ADR must widen the production-graph
+  guard that currently forbids its Markdown and projection crates". That was false. `eggplan-core`,
+  `eggplan-repo` and `eggplan-codegg-compat` entered the production graph with no widening at
+  all: the guard (the `Cargo.toml` note plus `scripts/check_work_plan_repository_binding.py`)
+  forbids only `eggplan-cli`/`projection`/`markdown`/`integrations`, which plan structure
+  never needed. The adoption itself shipped on the separate `eggplan-assessment-integration` line
+  (roadmap closed with M001, M002, M003 and C001): `src/work_plan_eggplan.rs` is the production
+  assessment facade and `architecture/work_plan.md` states the Eggplan repository `Plan` is
+  canonical for repository-bound plans. The residual clause — the store "committed to the corpus
+  history" — is refused **by design**, not deferred: guard rule 5 forbids copying the repository-local
+  `.eggplan` state root anywhere, CodeGG opens that store read-only, `.eggplan` is excluded from the
+  governed subject, and ADR-0069 keeps the corpus for prose. Superseded, not deferred.
 
 ### P004 — Corpus commit authority
 
@@ -324,6 +334,6 @@ P003 is not part of this definition.
 |---|---|---|---|---|
 | P001 corpus and section-linked items | capability | **closed** — criterion 6 was the only unmet criterion and **P004 discharged it**; closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None. The condition was Git staging authority: the trusted route refused `git add` unconditionally, before the configuration-surface detector it already ran could be consulted. P004 made the route admit staging under a clean certificate, and P001's own closure record is not edited. |
 | P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
-| P003 Eggplan plan-structure adoption | infrastructure | **deferred — outside this roadmap's completion definition (§11); carried to the registry's "Milestones eligible for fresh planning"** | not written | Eggplan G1 and G2; a guard-widening ADR. Not unblocked by P005. |
+| P003 Eggplan plan-structure adoption | infrastructure | **superseded — the adoption shipped on the separate `eggplan-assessment-integration` line (M001–M003 + C001, closed); the store-into-corpus clause is refused by design** | not written, and it will not be | Not blocked — obsolete. Guard rule 5 plus ADR-0069; see the §7 correction |
 | P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (**accepted 2026-11-29**) records the decision this milestone implements |
 | P005 managed repository creation | infrastructure | **closed** — closure `plans/closure/planning-corpus/005-status.md`; ADR-0071 **accepted 2026-11-29** | `plans/implementation/planning-corpus/005-managed-repository-creation.md` | None — the corpus repository is created by CodeGG at first use, and the `--work-tree` pin stays unconditional for every operation that has a repository |
