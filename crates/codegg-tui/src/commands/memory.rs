@@ -120,7 +120,7 @@ pub(crate) async fn handle_memory_search(app: &mut App, query: String) {
     if query.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-search <query>");
+            .warning("Usage: /memory search <query>");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -235,7 +235,7 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
     if id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-forget <id>");
+            .warning("Usage: /memory forget <id>");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -395,7 +395,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
     if query.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-search <query>");
+            .warning("Usage: /memory search <query>");
         return;
     }
 
@@ -424,8 +424,8 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_search",
-                "",
+                "memory",
+                "search",
                 &query,
             )
             .await
@@ -519,8 +519,8 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_remember",
-                "",
+                "memory",
+                "remember",
                 &text,
             )
             .await
@@ -552,7 +552,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     if id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-forget <id>");
+            .warning("Usage: /memory forget <id>");
         return;
     }
 
@@ -654,7 +654,7 @@ pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
                 let response = crate::command_route::send_command(
                     &core_client,
                     scope,
-                    "habits",
+                    "habit",
                     "",
                     if ready_only { "ready" } else { "" },
                 )
@@ -691,7 +691,7 @@ pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
                                 candidate.distinct_sessions
                             ));
                         }
-                        lines.push("Dismiss with /habit-dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
+                        lines.push("Dismiss with /habit dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
                         Ok(lines.join("\n"))
                     }
                     CoreResponse::Error { code, message } => Err(format!("{code}: {message}")),
@@ -736,8 +736,8 @@ pub(crate) fn start_habit_dismiss(app: &mut App, id: String) {
                 let response = crate::command_route::send_command(
                     &core_client,
                     scope,
-                    "habit_dismiss",
-                    "",
+                    "habit",
+                    "dismiss",
                     id.as_str(),
                 )
                 .await
@@ -924,7 +924,7 @@ pub(crate) fn dispatch_habit_dismiss(app: &mut App, argument: &str) {
     if id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /habit-dismiss <id> (use /habits)");
+            .warning("Usage: /habit dismiss <id> (use /habit)");
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitDismiss { id });
     } else {

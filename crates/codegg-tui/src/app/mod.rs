@@ -5818,7 +5818,21 @@ impl App {
             B::Queue => queue::open_queue_box(self),
             B::SubagentSend => subagent_steer::dispatch_addressee_command(self, argument),
             B::Reload => agents::dispatch_reload(self),
-            B::Skills => skills::dispatch_skills(self, argument),
+            B::Skill => {
+                let (form, rest) = crate::command_route::split_form("skill", argument);
+                match (form, rest.is_empty()) {
+                    ("", _) => skills::dispatch_skills(self, rest),
+                    ("promote", _) => promotion::dispatch_skill_promote(self, rest),
+                    ("proposal", _) => promotion::dispatch_skill_proposal(self, rest),
+                    ("proposals", true) => promotion::dispatch_skill_proposals(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state.toasts.warning(
+                            "Usage: /skill [name]|promote <habit id>|proposal <id|publish|reject>|proposals",
+                        );
+                    }
+                }
+            }
             B::Exit => exit_control::dispatch_exit(self),
             B::Help => help::dispatch_help(self),
             B::Tree => file_tree::dispatch_tree(self),
@@ -5862,16 +5876,16 @@ impl App {
                     "actions" => chat::dispatch_chat_action_list(self, rest),
                     "history" => chat::dispatch_chat_history(self),
                     "sync" => chat::dispatch_chat_sync(self),
+                    "read" => chat::dispatch_chat_read(self),
+                    "send" => chat::dispatch_chat_send(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state
-                            .toasts
-                            .warning("Usage: /chat [actions [message-id]|history|sync]");
+                        self.messages_state.toasts.warning(
+                            "Usage: /chat [actions [message-id]|history|read|send <text>|sync]",
+                        );
                     }
                 }
             }
-            B::ChatSend => chat::dispatch_chat_send(self, argument),
-            B::ChatRead => chat::dispatch_chat_read(self),
             B::Sessions => sessions::dispatch_sessions(self),
             B::Stop => turn_control::stop(self),
             B::StartTurn => turn_control::start(self),
@@ -5907,21 +5921,29 @@ impl App {
                     ("list", _) => memory::dispatch_memory_list(self, rest),
                     ("forget", _) => memory::dispatch_memory_forget(self, rest),
                     ("consolidate", true) => memory::dispatch_memory_consolidate(self),
+                    ("remember", _) => memory::dispatch_memory_remember(self, rest),
+                    ("search", _) => memory::dispatch_memory_search(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
                         self.messages_state
                             .toasts
-                            .warning("Usage: /memory [list [namespace]|forget <id>|consolidate]");
+                            .warning("Usage: /memory [list [namespace]|forget <id>|consolidate|remember <text>|search <query>]");
                     }
                 }
             }
-            B::MemorySearch => memory::dispatch_memory_search(self, argument),
-            B::MemoryRemember => memory::dispatch_memory_remember(self, argument),
-            B::Habits => memory::dispatch_habits(self, argument),
-            B::HabitDismiss => memory::dispatch_habit_dismiss(self, argument),
-            B::SkillPromote => promotion::dispatch_skill_promote(self, argument),
-            B::SkillProposals => promotion::dispatch_skill_proposals(self),
-            B::SkillProposal => promotion::dispatch_skill_proposal(self, argument),
+            B::Habit => {
+                let (form, rest) = crate::command_route::split_form("habit", argument);
+                match (form, rest.is_empty()) {
+                    ("", _) => memory::dispatch_habits(self, rest),
+                    ("dismiss", _) => memory::dispatch_habit_dismiss(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state
+                            .toasts
+                            .warning("Usage: /habit [ready]|dismiss <id>");
+                    }
+                }
+            }
             B::Goal => goals::dispatch_goal(self, argument),
             B::Plan => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::ShowPlan,
@@ -5951,19 +5973,30 @@ impl App {
             B::EditUndo => edit_history::dispatch_edit_undo(self, argument),
             B::EditReapply => edit_history::dispatch_edit_reapply(self, argument),
             B::EditCheckpoints => edit_history::dispatch_edit_checkpoints(self, argument),
-            B::Research => research::dispatch_research(self, argument),
-            B::ResearchRuns => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::ShowResearchRuns,
-                argument,
-            ),
-            B::ResearchOpen => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::OpenResearchRun,
-                argument,
-            ),
-            B::ResearchShow => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::ShowResearchSection,
-                argument,
-            ),
+            B::Research => {
+                let (form, rest) = crate::command_route::split_form("research", argument);
+                match form {
+                    "" => research::dispatch_research(self, rest),
+                    "runs" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowResearchRuns,
+                        rest,
+                    ),
+                    "open" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenResearchRun,
+                        rest,
+                    ),
+                    "show" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowResearchSection,
+                        rest,
+                    ),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state.toasts.warning(
+                            "Usage: /research <question>|runs|open <run_id>|show <section> <run_id>",
+                        );
+                    }
+                }
+            }
             B::SecurityReview => security::dispatch_security_review_forms(self, argument),
             B::Shell => {
                 let (form, rest) = crate::command_route::split_form("shell", argument);
@@ -5972,16 +6005,13 @@ impl App {
                     "show" => shell::dispatch_shell_show(self, rest),
                     "expand" => shell::dispatch_shell_expand(self, rest),
                     "kill" => shell::dispatch_shell_kill(self, rest),
+                    "rerun" => shell::dispatch_shell_rerun(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning("Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>");
+                        self.messages_state.toasts.warning("Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>|rerun <id|last>");
                     }
                 }
             }
-            B::ShellRerun => shell::dispatch_shell_rerun(self, argument),
-            B::Plugins => plugin_management::show_plugins(self),
-            B::TerminalList => interactive_terminal::start_terminal_list(self),
-            B::TerminalSend => interactive_terminal::dispatch_terminal_send(self, argument),
             B::Terminal => {
                 let (form, rest) = crate::command_route::split_form("terminal", argument);
                 match form {
@@ -5993,18 +6023,38 @@ impl App {
                     "resume" => interactive_terminal::dispatch_terminal_resume(self, rest),
                     "show" => interactive_terminal::dispatch_terminal_show(self, rest),
                     "focus" => interactive_terminal::dispatch_terminal_focus(self, rest),
+                    "list" => interactive_terminal::start_terminal_list(self),
+                    "send" => interactive_terminal::dispatch_terminal_send(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning("Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]");
+                        self.messages_state.toasts.warning("Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]|list|send <handle> <text>");
                     }
                 }
             }
-            B::PluginInfo => plugin_management::dispatch_plugin_info(self, argument),
-            B::PluginEnable => plugin_management::dispatch_plugin_enable(self, argument),
-            B::PluginDisable => plugin_management::dispatch_plugin_disable(self, argument),
-            B::PluginDoctor => plugin_management::dispatch_plugin_doctor(self, argument),
-            B::PluginRemove => plugin_management::dispatch_plugin_remove(self, argument),
-            B::PluginInstall => plugin_management::dispatch_plugin_install(self, argument),
+            B::Plugin => {
+                let (form, rest) = crate::command_route::split_form("plugin", argument);
+                match form {
+                    "" => plugin_management::show_plugins(self),
+                    "info" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowPluginInfo,
+                        rest,
+                    ),
+                    "doctor" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowPluginDoctor,
+                        rest,
+                    ),
+                    "enable" => plugin_management::dispatch_plugin_enable(self, rest),
+                    "disable" => plugin_management::dispatch_plugin_disable(self, rest),
+                    "remove" => plugin_management::dispatch_plugin_remove(self, rest),
+                    "install" => plugin_management::dispatch_plugin_install(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state.toasts.warning(
+                            "Usage: /plugin|info [name]|doctor [name]|enable <name>|disable <name>|remove <name>|install <path>",
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -16657,10 +16707,10 @@ mod skills_command_tests {
     use super::*;
 
     #[test]
-    fn skills_command_uses_snapshot_path_and_reports_unavailable_snapshot() {
+    fn skill_command_uses_snapshot_path_and_reports_unavailable_snapshot() {
         let mut app = App::new_for_testing("/tmp".into());
-        app.prompt_state.prompt.set_text("/skills".into());
-        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Skills, Some("/skills"));
+        app.prompt_state.prompt.set_text("/skill".into());
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Skill, Some("/skill"));
         assert!(app
             .messages_state
             .toasts

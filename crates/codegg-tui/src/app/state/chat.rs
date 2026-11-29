@@ -1464,7 +1464,7 @@ impl ChatState {
                 ];
                 if entry.messages.is_empty() {
                     lines.push("No messages yet.".to_string());
-                    lines.push("Use /chat-send <text> to start the conversation.".to_string());
+                    lines.push("Use /chat send <text> to start the conversation.".to_string());
                 } else {
                     let total = entry.messages.len();
                     let start = total.saturating_sub(MAX_CHAT_DISPLAY_MESSAGES);
@@ -1521,7 +1521,7 @@ impl ChatState {
                 }
                 lines.push(String::new());
                 lines.push(
-                    "Commands: /chat-send <text> · /chat-read · /chat history · /chat sync · /chat actions [message-id]"
+                    "Commands: /chat send <text> · /chat read · /chat history · /chat sync · /chat actions [message-id]"
                         .to_string(),
                 );
                 lines

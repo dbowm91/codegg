@@ -420,7 +420,7 @@ mod tests {
         // out here on purpose: the assertion is that the copy no longer
         // reaches for them, not that the registry still tracks them.
         let cases = [
-            (SidePanelId::Memory, "/memory-search"),
+            (SidePanelId::Memory, "/memory search"),
             (SidePanelId::Plan, "/plan"),
             (SidePanelId::Security, "/security-review-show"),
             (SidePanelId::ShellShow, "/shell list"),

@@ -34,13 +34,13 @@ capabilities as available unless a separate implementation lands.
 | `!command` | Run command, store output ephemerally (model never sees it) |
 | `!!command` | Run command, stage bounded/redacted output for the next submitted turn when configured |
 | `\!command` | Escape hatch — becomes literal chat text starting with `!`, never runs (`src/shell/types.rs:127`) |
-| `/shell-list` | Show recent shell commands with status |
-| `/shell-show <id\|last>` | Show stored output for a command |
+| `/shell list` | Show recent shell commands with status |
+| `/shell show <id\|last>` | Show stored output for a command |
 | `/shell-include <id\|last> [--tail N\|--stdout\|--stderr\|--summary\|all]` | Stage bounded/redacted output for the next submitted turn |
 | `/shell-ask <id\|last> <question>` | Submit one question and redacted evidence to the bound session |
-| `/shell-expand <id\|last> stdout\|stderr [start..end]` | Expand a byte/line region of a stored output |
-| `/shell-rerun <id\|last>` | Re-execute a previous command |
-| `/shell-kill <id\|last>` | Abort a running command |
+| `/shell expand <id\|last> stdout\|stderr [start..end]` | Expand a byte/line region of a stored output |
+| `/shell rerun <id\|last>` | Re-execute a previous command |
+| `/shell kill <id\|last>` | Abort a running command |
 
 ## How It Works
 
@@ -54,7 +54,7 @@ capabilities as available unless a separate implementation lands.
 5. stdout/stderr chunks stream as `ShellEvent::Stdout`/`ShellEvent::Stderr`
 6. `ShellOutputStore` captures output in `BoundedOutput` (head 256KB + tail 256KB)
 7. `ShellCell` renders in the message timeline with status, elapsed, exit code
-8. `/shell-list` displays the last 10 commands as `[id] <status> $ command`,
+8. `/shell list` displays the last 10 commands as `[id] <status> $ command`,
    where `<status>` is `done exit=N X.Xs`, `running X.Xs`, `timeout Xs`,
    `killed X.Xs`, or `failed`, plus a ` [promoted]` marker once the entry has
    been promoted (`src/tui/commands/shell.rs:1203-1255`)
@@ -288,4 +288,10 @@ oldest-first eviction at `src/shell/store.rs:253-255` (actually the
 `crates/codegg-config/src/schema.rs:2936` (actually `:3614`); `RouteLevel`
 at `:3483` (actually `:4271`); and the `CODEGG_ROUTING_DISABLE=1` kill switch
 at `src/tool/bash/policy.rs:322` (actually `:535`).
+
+Re-verified 2026-11-29 for M003 against
+`crates/codegg-core/src/command_catalog.rs` and
+`crates/codegg-tui/src/commands/shell.rs`: `/shell` declares the `list`, `show`,
+`expand`, `kill`, and `rerun` forms, and `handle_shell_list` supplies the recent-run
+rows described here. Updated examples use `/shell list` and sibling family forms.
 

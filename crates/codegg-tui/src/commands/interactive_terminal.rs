@@ -376,7 +376,7 @@ pub(crate) fn apply_terminal_create_finished(
         app.terminal_panel_spawn = false;
         app.messages_state
             .toasts
-            .warning("Terminal created but the TUI view is full; use /terminal-list");
+            .warning("Terminal created but the TUI view is full; use /terminal list");
         return;
     }
     // Creation mints the handle but no attachment: attach immediately so
@@ -386,7 +386,7 @@ pub(crate) fn apply_terminal_create_finished(
 
 // ── List ────────────────────────────────────────────────────────────
 
-/// Start a bounded process-list refresh from `/terminal-list`.
+/// Start a bounded process-list refresh from `/terminal list`.
 pub(crate) fn start_terminal_list(app: &mut App) {
     let workspace_id = match resolve_terminal_workspace(app) {
         Ok(workspace_id) => workspace_id,
@@ -417,8 +417,8 @@ pub(crate) fn start_terminal_list(app: &mut App) {
             let result = match crate::command_route::send_command(
                 &core_client,
                 scope,
-                "terminal_list",
-                "",
+                "terminal",
+                "list",
                 "",
             )
             .await
@@ -692,7 +692,7 @@ pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal attach <handle>");
+            .warning("No terminal selected; use /terminal list then /terminal attach <handle>");
         return;
     };
     let (Some(attachment_id), Some(from_seq)) = (
@@ -1039,7 +1039,7 @@ pub(crate) fn service_terminal_output_pull(app: &mut App) -> bool {
 // ── Input / resize (bounded, coalesced) ─────────────────────────────
 
 /// Queue explicit input bytes and flush them through one bounded M002
-/// input operation. Used by `/terminal-send`, which is an explicit command
+/// input operation. Used by `/terminal send`, which is an explicit command
 /// with a completion the caller is waiting on.
 pub(crate) fn send_terminal_input(app: &mut App, handle: String, bytes: Vec<u8>) {
     if let Err(error) = app.interactive_terminals.queue_input(&handle, &bytes) {
@@ -1278,7 +1278,7 @@ pub(crate) fn start_terminal_detach(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; choose a terminal from /terminal-list first");
+            .warning("No terminal selected; choose a terminal from /terminal list first");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
@@ -1360,7 +1360,7 @@ pub(crate) fn start_terminal_terminate(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; choose a terminal from /terminal-list first");
+            .warning("No terminal selected; choose a terminal from /terminal list first");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
@@ -1543,7 +1543,7 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     if app.interactive_terminals.view(&handle).is_none() {
         app.messages_state
             .toasts
-            .warning(&format!("Unknown terminal {handle}; use /terminal-list"));
+            .warning(&format!("Unknown terminal {handle}; use /terminal list"));
         return;
     }
     app.interactive_terminals.set_active(&handle);
@@ -1690,7 +1690,7 @@ pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal focus <handle>");
+            .warning("No terminal selected; use /terminal list then /terminal focus <handle>");
         return;
     };
     if app.interactive_terminals.focus(&handle) {
@@ -2206,7 +2206,7 @@ fn terminal_error_hint(code: &str, message: &str) -> String {
             "{code}: attachment unknown or owned by another client; re-attach ({message})"
         ),
         code if code.contains("handle_gone") => format!(
-            "{code}: terminal handle gone (removed or daemon restarted); use /terminal-list ({message})"
+            "{code}: terminal handle gone (removed or daemon restarted); use /terminal list ({message})"
         ),
         code if code.contains("not_running") => {
             format!("{code}: process already exited; input rejected ({message})")
@@ -2271,7 +2271,7 @@ pub(crate) fn dispatch_terminal(app: &mut App, argument: &str) {
             if app.interactive_terminals.view(&handle).is_none() {
                 app.messages_state
                     .toasts
-                    .warning("That terminal is gone — /terminal-list to see the rest");
+                    .warning("That terminal is gone — /terminal list to see the rest");
             } else {
                 crate::commands::interactive_terminal::show_terminal(app, handle);
             }
@@ -2303,7 +2303,7 @@ pub(crate) fn dispatch_terminal_send(app: &mut App, argument: &str) {
         _ => {
             app.messages_state
                 .toasts
-                .warning("Usage: /terminal-send <handle> <text>");
+                .warning("Usage: /terminal send <handle> <text>");
         }
     }
 }
@@ -2666,7 +2666,7 @@ mod tests {
     #[test]
     fn terminal_slash_identities_follow_the_catalog() {
         let registry = crate::command::CommandRegistry::new();
-        for name in ["/terminal", "/terminal-list", "/terminal-send"] {
+        for name in ["/terminal", "/terminal list", "/terminal send"] {
             assert!(
                 registry.find_by_name_or_alias(name).is_some(),
                 "{name} missing from the slash registry"
@@ -2930,7 +2930,7 @@ mod tests {
     #[test]
     fn terminal_error_hints_are_actionable() {
         assert!(terminal_error_hint("interactive_attachment_gone", "x").contains("re-attach"));
-        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("/terminal-list"));
+        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("/terminal list"));
         assert!(terminal_error_hint("interactive_not_running", "x").contains("already exited"));
     }
 

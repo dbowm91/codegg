@@ -1,4 +1,4 @@
-//! The `/skills` command: the effective skill registry, its precedence and its diagnostics.
+//! The `/skill` command: the effective skill registry, its precedence and its diagnostics.
 
 use crate::app::App;
 use crate::commands::close_command_mode;
@@ -34,7 +34,7 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
                     .join("; ");
                 let remaining = registry.effective.len().saturating_sub(12);
                 if remaining > 0 {
-                    entries.push_str(&format!("; {remaining} more (inspect with /skills <name>)"));
+                    entries.push_str(&format!("; {remaining} more (inspect with /skill <name>)"));
                 }
                 entries
             }

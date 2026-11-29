@@ -379,7 +379,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowSkills,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("skills", "")],
+        forms: &[("skill", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowStatus,
@@ -411,17 +411,17 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowPlugins,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugins", "")],
+        forms: &[("plugin", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowPluginInfo,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugin_info", "")],
+        forms: &[("plugin", "info")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowPluginDoctor,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugin_doctor", "")],
+        forms: &[("plugin", "doctor")],
     },
     // M007-H (D6): the log tail is permanently frontend-local — the daemon
     // discloses no log contents to a frontend. The compact form moved in
@@ -455,17 +455,17 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::OpenResearchRun,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("research_open", "")],
+        forms: &[("research", "open")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowResearchRuns,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("research_runs", "")],
+        forms: &[("research", "runs")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowResearchSection,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("research_show", "")],
+        forms: &[("research", "show")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::SearchTranscript,
@@ -625,35 +625,30 @@ mod tests {
         }
     }
 
-    /// M007-G (ADR-0057): the three read-only plugin forms each resolve to
-    /// their own declared, non-mutating action.
     #[test]
-    fn the_three_read_only_plugin_forms_are_declared_non_mutating() {
+    fn folded_frontend_forms_resolve_to_their_declared_actions() {
         let expected = [
-            ("plugins", FrontendAction::ShowPlugins),
-            ("plugin_info", FrontendAction::ShowPluginInfo),
-            ("plugin_doctor", FrontendAction::ShowPluginDoctor),
+            ("plugin", "", FrontendAction::ShowPlugins),
+            ("plugin", "info", FrontendAction::ShowPluginInfo),
+            ("plugin", "doctor", FrontendAction::ShowPluginDoctor),
+            ("research", "open", FrontendAction::OpenResearchRun),
+            ("research", "runs", FrontendAction::ShowResearchRuns),
+            ("research", "show", FrontendAction::ShowResearchSection),
+            ("skill", "", FrontendAction::ShowSkills),
         ];
-        for (command_id, action) in expected {
+        for (command_id, form, action) in expected {
+            assert_eq!(action_for_form(command_id, form), Some(action));
             assert_eq!(
-                action_for_form(command_id, ""),
-                Some(action),
-                "{command_id} must resolve to {}",
-                action.as_str()
-            );
-            let declaration = find_declaration(action)
-                .unwrap_or_else(|| panic!("{} must be declared", action.as_str()));
-            assert!(
-                matches!(
-                    declaration.disposition,
-                    FrontendActionDisposition::NonMutating
-                ),
-                "{} must be non-mutating",
-                action.as_str()
+                find_declaration(action).unwrap().disposition,
+                FrontendActionDisposition::NonMutating,
+                "{command_id}/{form} remains presentation-only"
             );
             assert!(
-                declaration.forms.contains(&(command_id, "")),
-                "{} must serve {command_id}",
+                find_declaration(action)
+                    .unwrap()
+                    .forms
+                    .contains(&(command_id, form)),
+                "{} serves {command_id}/{form}",
                 action.as_str()
             );
         }

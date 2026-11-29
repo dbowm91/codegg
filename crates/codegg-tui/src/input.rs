@@ -1954,7 +1954,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/shell-rerun <id>",
+            key: "/shell rerun <id>",
             action: "Rerun shell command",
             condition: None,
         },
@@ -2045,7 +2045,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/terminal-list",
+            key: "/terminal list",
             action: "List interactive terminals in this workspace",
             condition: None,
         },
@@ -2089,7 +2089,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/chat-send <text>",
+            key: "/chat send <text>",
             action: "Send a chat message (bare input while observing)",
             condition: None,
         },

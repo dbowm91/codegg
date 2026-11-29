@@ -15,9 +15,9 @@ re-discovering them each session.
 - **Core types & store**: `crates/codegg-core/src/memory/mod.rs`
 - **Habit observation & candidate store**: `crates/codegg-core/src/memory/habit.rs`
 - **Pattern detection**: `crates/codegg-core/src/memory/patterns.rs`
-- **TUI commands**: registered in `crates/codegg-tui/src/command.rs` (the `/memory`,
-  `/memory-search`, `/memory-list`, `/memory-remember`, `/memory-forget`,
-  `/memory-consolidate` entries) and implemented in `crates/codegg-tui/src/commands/memory.rs`
+- **TUI commands**: registered in `crates/codegg-tui/src/command.rs` (the `/memory`
+  family: `search`, `list`, `remember`, `forget`, and `consolidate`) and
+  implemented in `crates/codegg-tui/src/commands/memory.rs`
 
 This is a **core crate** module — no UI, server, or plugin
 dependencies.
@@ -86,7 +86,7 @@ memory commands.
 
 ### Consolidation Flow
 
-The daemon's manual `/memory-consolidate` command and successful post-turn
+The daemon's manual `/memory consolidate` command and successful post-turn
 auto-consolidation call the same `consolidate_session()` routine. The daemon
 resolves the session's durable `ProjectId` and reads its persisted transcript;
 TUI clients supply only the session identity. Auto-consolidation runs in a
@@ -229,7 +229,7 @@ base score, not used as a replacement. "don't use eval" → 8 + (-3) = 5.
 
 Auto-consolidation is disabled by default. When enabled, the daemon consolidates
 successful turns after the `TurnCompleted` event has been published. The manual
-`/memory-consolidate` command uses the same daemon routine and session binding.
+`/memory consolidate` command uses the same daemon routine and session binding.
 
 ## Workflow habit candidates
 
@@ -264,7 +264,7 @@ for later promotion milestones.
 
 Habit candidates are not merged into `Memory`, included in text-memory
 consolidation, or injected into the system prompt. They are inspectable through
-`/habits` and `/habits ready`; `/habit-dismiss <id>` suppresses a candidate
+`/habit` and `/habit ready`; `/habit dismiss <id>` suppresses a candidate
 explicitly. Ready state means only “eligible for a later skill proposal”; M001
 does not draft or write skills and does not refresh runtime assets.
 
@@ -273,7 +273,7 @@ does not draft or write skills and does not refresh runtime assets.
 M002 adds a user-triggered, pre-publication proposal layer beside the habit
 store. It does not write skill roots and does not refresh runtime assets.
 
-- Initiation is explicit: `/skill-promote <habit-id>` loads the `Ready`
+- Initiation is explicit: `/skill promote <habit-id>` loads the `Ready`
   candidate, captures its fingerprint/revision, creates a short-lived
   session-scoped `PromotionDraftRequest` (15-minute TTL, single-use), and
   injects a bounded drafting prompt into the current agent turn. No
@@ -289,9 +289,9 @@ store. It does not write skill roots and does not refresh runtime assets.
   `allowed-tools`, no scripts/resources sidecars, no plugin/MCP payloads).
 - Proposals persist in `~/.config/codegg/memory/skill-promotions/` with
   advisory locking, temp-file rename, digest/revision tracking, and bounded
-  counts. Preview via `/skill-proposals` and `/skill-proposal <id>`;
-  reject via `/skill-proposal reject <id>`; a new draft is a new
-  `/skill-promote` request. Rejecting never dismisses the habit, and the
+  counts. Preview via `/skill proposals` and `/skill proposal <id>`;
+  reject via `/skill proposal reject <id>`; a new draft is a new
+  `/skill promote` request. Rejecting never dismisses the habit, and the
   habit stays `Ready` (never `Promoted`) until explicit M003 publication.
 - Collision diagnostics are advisory: same-name effective skills are
   reported with source provenance; no file is overwritten or shadowed.
@@ -299,7 +299,7 @@ store. It does not write skill roots and does not refresh runtime assets.
 ## Approved publication and refresh (M003)
 
 M003 is the separate host-controlled write boundary. A user publishes a
-validated proposal with `/skill-proposal publish <proposal-id> project|global`.
+validated proposal with `/skill proposal publish <proposal-id> project|global`.
 The command captures the exact proposal revision and content digest, and the
 host derives the destination from the selected scope. The model-facing
 `skill_proposal` tool remains unable to approve or publish.
@@ -331,18 +331,18 @@ publication reports when the CodeGG skill is shadowed.
 | Command | Description |
 |---------|-------------|
 | `/memory` | Dashboard with counts and recent memories |
-| `/memory-search <query>` | Search stored memories |
-| `/memory-list [namespace]` | List by namespace (both if omitted) |
-| `/memory-remember <text>` | Remember something mid-session |
-| `/memory-forget <id>` | Delete a specific memory |
-| `/memory-consolidate` | Extract patterns from current session |
-| `/habits [ready]` | Inspect bounded workflow habit candidates |
-| `/habit-dismiss <id>` | Dismiss a habit candidate |
-| `/skill-promote <habit-id>` | Start one user-authorized skill draft from a ready habit |
-| `/skill-proposals` | List skill proposals (non-effective previews) |
-| `/skill-proposal <id>` | Preview one proposal with diagnostics and digest |
-| `/skill-proposal reject <id>` | Reject a proposal without dismissing the habit |
-| `/skill-proposal publish <id> project\|global` | Explicitly publish one validated proposal into a CodeGG-owned root |
+| `/memory search <query>` | Search stored memories |
+| `/memory list [namespace]` | List by namespace (both if omitted) |
+| `/memory remember <text>` | Remember something mid-session |
+| `/memory forget <id>` | Delete a specific memory |
+| `/memory consolidate` | Extract patterns from current session |
+| `/habit [ready]` | Inspect bounded workflow habit candidates |
+| `/habit dismiss <id>` | Dismiss a habit candidate |
+| `/skill promote <habit-id>` | Start one user-authorized skill draft from a ready habit |
+| `/skill proposals` | List skill proposals (non-effective previews) |
+| `/skill proposal <id>` | Preview one proposal with diagnostics and digest |
+| `/skill proposal reject <id>` | Reject a proposal without dismissing the habit |
+| `/skill proposal publish <id> project\|global` | Explicitly publish one validated proposal into a CodeGG-owned root |
 
 ## Invariants & Gotchas
 
@@ -354,7 +354,7 @@ publication reports when the CodeGG skill is shadowed.
   not a hard namespace limit. Individual `add()` calls can exceed 20.
 - Superseded memories are linked via `superseded_by` and excluded from reads.
   When a topic is replaced, consolidation keeps at most three superseded versions
-  and prunes the oldest first; `/memory-forget` can remove any remaining record.
+  and prunes the oldest first; `/memory forget` can remove any remaining record.
 - `is_safe_namespace()` rejects `..`, empty components, and backslash
   paths to prevent directory traversal.
 - `Memory::new()` defaults `importance` to 0.5; pattern-detected
@@ -419,3 +419,9 @@ Updated 2026-11-28 for daemon-owned M002 consolidation against
 `src/agent/turn_runtime.rs`, `src/core/daemon_ops.rs`, and
 `src/core/daemon_commands.rs`: both the manual command and successful post-turn
 path resolve durable `ProjectId` before using the shared consolidation routine.
+
+Re-verified 2026-11-29 for M003 command-family migration against
+`crates/codegg-core/src/command_catalog.rs` and `crates/codegg-tui/src/commands/memory.rs`:
+`/memory` owns the `list`, `forget`, `consolidate`, `search`, and `remember` forms;
+`/habit dismiss` and `/skill promote|proposal|proposals` are catalog forms too. The
+current slash examples use those parent/form spellings.

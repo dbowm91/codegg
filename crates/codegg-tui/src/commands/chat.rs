@@ -12,11 +12,10 @@
 //! `ChatState::begin_ensure` / `begin_history` and `apply_*` drops stale
 //! completions. Sends carry an idempotency key and merge by `message_id`,
 //! so duplicate deliveries converge without duplication. Hints
-//! (`ChatMessageCommitted` / `ChatComposingUpdated`) only flag
-//! `needs_resync`; they never spawn a task per update — the next explicit
-//! refresh (panel open, user action, or reconnect) performs the single
-//! re-fetch. Live full-message events apply directly when they target the
-//! cached active channel.
+//! (`ChatMessageCommitted` / `ChatComposingUpdated`) only flag `needs_resync`;
+//! per-update tasks never spawn. A refresh from panel open, user action, or
+//! reconnect performs one re-fetch. Live full-message events apply directly
+//! when they target the cached active channel.
 //!
 //! Security: principals come from transport authority daemon-side; this
 //! module never invents authorship and never infers permission
@@ -661,7 +660,7 @@ pub(crate) fn start_chat_send(
     if trimmed.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /chat-send <text> — message body is empty");
+            .warning("Usage: /chat send <text> — message body is empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
@@ -1225,14 +1224,8 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
             // M007-D: the argument carries the channel and the sequence the
             // frontend marked.
             let argument = format!("{cid} {last_seq}");
-            match crate::command_route::send_command(
-                &core_client,
-                scope,
-                "chat_read",
-                "",
-                &argument,
-            )
-            .await
+            match crate::command_route::send_command(&core_client, scope, "chat", "read", &argument)
+                .await
             {
                 Ok(CoreResponse::ChatReadMarker { last_read_seq, .. }) => {
                     Some(TuiCommand::ChatReadMarkerSet {

@@ -99,7 +99,7 @@ pub(crate) fn show_plugin_info(app: &mut App, query: &str) {
 /// Enable a plugin by selector.
 pub(crate) fn enable_plugin(app: &mut App, query: &str) {
     if crate::commands::plugin_catalogue::daemon_owns_plugins(app) {
-        crate::commands::plugin_catalogue::request_plugin_manage(app, "plugin_enable", query);
+        crate::commands::plugin_catalogue::request_plugin_manage(app, "enable", query);
         return;
     }
     let query = query.to_string();
@@ -133,7 +133,7 @@ pub(crate) fn enable_plugin(app: &mut App, query: &str) {
 /// Disable a plugin by selector.
 pub(crate) fn disable_plugin(app: &mut App, query: &str) {
     if crate::commands::plugin_catalogue::daemon_owns_plugins(app) {
-        crate::commands::plugin_catalogue::request_plugin_manage(app, "plugin_disable", query);
+        crate::commands::plugin_catalogue::request_plugin_manage(app, "disable", query);
         return;
     }
     let query = query.to_string();
@@ -225,12 +225,11 @@ pub(crate) fn doctor_plugin(app: &mut App, query: Option<&str>) {
 }
 
 /// Remove (uninstall) an installed plugin.
-///
-/// Unregisters from the live registry and removes the filesystem directory
-/// if it is under the canonical plugins directory.
+/// Unregister from the live registry and remove its filesystem directory only
+/// when that directory is under the canonical plugins directory.
 pub(crate) fn remove_plugin(app: &mut App, query: &str) {
     if crate::commands::plugin_catalogue::daemon_owns_plugins(app) {
-        crate::commands::plugin_catalogue::request_plugin_manage(app, "plugin_remove", query);
+        crate::commands::plugin_catalogue::request_plugin_manage(app, "remove", query);
         return;
     }
     let query = query.to_string();
@@ -275,11 +274,7 @@ pub(crate) fn remove_plugin(app: &mut App, query: &str) {
 /// The source directory must contain a `manifest.toml`.
 pub(crate) fn install_plugin(app: &mut App, source_path: &str) {
     if crate::commands::plugin_catalogue::daemon_owns_plugins(app) {
-        crate::commands::plugin_catalogue::request_plugin_manage(
-            app,
-            "plugin_install",
-            source_path,
-        );
+        crate::commands::plugin_catalogue::request_plugin_manage(app, "install", source_path);
         return;
     }
     let source_path = source_path.to_string();
@@ -484,7 +479,7 @@ pub(crate) fn dispatch_plugin_info(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /plugin-info <plugin-id-or-name>");
+            .warning("Usage: /plugin info <plugin-id-or-name>");
     } else {
         crate::commands::plugin_management::show_plugin_info(app, args);
     }
@@ -495,7 +490,7 @@ pub(crate) fn dispatch_plugin_enable(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /plugin-enable <plugin-id-or-name>");
+            .warning("Usage: /plugin enable <plugin-id-or-name>");
     } else {
         crate::commands::plugin_management::enable_plugin(app, args);
     }
@@ -506,7 +501,7 @@ pub(crate) fn dispatch_plugin_disable(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /plugin-disable <plugin-id-or-name>");
+            .warning("Usage: /plugin disable <plugin-id-or-name>");
     } else {
         crate::commands::plugin_management::disable_plugin(app, args);
     }
@@ -523,7 +518,7 @@ pub(crate) fn dispatch_plugin_remove(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /plugin-remove <plugin-id-or-name>");
+            .warning("Usage: /plugin remove <plugin-id-or-name>");
     } else {
         crate::commands::plugin_management::remove_plugin(app, args);
     }
@@ -534,7 +529,7 @@ pub(crate) fn dispatch_plugin_install(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /plugin-install <path>");
+            .warning("Usage: /plugin install <path>");
     } else {
         crate::commands::plugin_management::install_plugin(app, args);
     }

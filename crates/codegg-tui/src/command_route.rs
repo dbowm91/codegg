@@ -318,15 +318,35 @@ mod tests {
 
     #[test]
     fn a_retired_spelling_resolves_to_nothing() {
-        // M003 folded the seventeen LSP ids into `lsp` with forms, so
-        // these four all routed to the daemon before the fold. A retired name
-        // must resolve to nothing now — not to a row of its own, and not by
-        // prefix-matching the id that replaced it.
+        // Retired IDs and renamed parent identities have no route.
         for retired in [
             "lsp_doctor",
             "lsp_preview",
             "lsp_preview_apply",
             "lsp_servers",
+            "memory_search",
+            "memory_remember",
+            "chat_read",
+            "chat_send",
+            "terminal_list",
+            "terminal_send",
+            "shell_rerun",
+            "plugin_disable",
+            "plugin_enable",
+            "plugin_install",
+            "plugin_remove",
+            "plugin_info",
+            "plugin_doctor",
+            "research_open",
+            "research_runs",
+            "research_show",
+            "skill_promote",
+            "skill_proposal",
+            "skill_proposals",
+            "habit_dismiss",
+            "plugins",
+            "skills",
+            "habits",
         ] {
             assert_eq!(
                 route_for(retired, ""),
@@ -337,21 +357,33 @@ mod tests {
     }
 
     #[test]
-    fn the_mutating_plugin_forms_are_served_by_the_daemon() {
-        // M007-G (ADR-0057): the four mutating plugin forms are daemon
-        // effects with canonical runs; the three read-only ones are frontend
-        // effects and are covered by the frontend-action route instead.
-        for command_id in [
-            "plugin_enable",
-            "plugin_disable",
-            "plugin_remove",
-            "plugin_install",
-        ] {
-            assert!(
-                matches!(route_for(command_id, ""), CommandRoute::DaemonEffect { .. }),
-                "{command_id} must route to the daemon"
+    fn plugin_mutations_route_through_their_family_forms() {
+        for form in ["enable", "disable", "remove", "install"] {
+            assert_eq!(
+                route_for("plugin", form),
+                CommandRoute::DaemonEffect {
+                    command_id: "plugin",
+                    form
+                },
+                "plugin/{form} must route to the daemon"
             );
         }
+    }
+
+    #[test]
+    fn split_form_uses_the_catalog_prefix_and_preserves_the_remaining_argument() {
+        assert_eq!(
+            split_form("skill", "proposal publish proposal-1 global"),
+            ("proposal", "publish proposal-1 global")
+        );
+        assert_eq!(
+            split_form("plugin", "info sample plugin"),
+            ("info", "sample plugin")
+        );
+        assert_eq!(
+            split_form("research", "show report run-1"),
+            ("show", "report run-1")
+        );
     }
 
     #[test]
@@ -388,13 +420,14 @@ mod tests {
                 workspace_id: "workspace".to_string(),
                 session_id: Some("session".to_string()),
             },
-            "memory_search",
-            "",
+            "memory",
+            "search",
             "needle",
         );
         match request {
             CoreRequest::CommandExecute { request } => {
-                assert_eq!(request.command_id, "memory_search");
+                assert_eq!(request.command_id, "memory");
+                assert_eq!(request.form, "search");
                 assert_eq!(request.argument, "needle");
                 assert_eq!(request.scope.session_id.as_deref(), Some("session"));
                 assert_eq!(

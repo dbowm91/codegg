@@ -141,13 +141,13 @@ double-compression prevention.
 | `!command` | Ephemeral shell execution |
 | `!!command` | Auto-promoted shell execution |
 | `\!command` | Literal `!command` chat message |
-| `/shell-list` | List recent commands |
-| `/shell-show <id>` | Full detail in scrollable dialog |
-| `/shell-expand <id> stdout\|stderr [start..end]` | Expand raw output |
+| `/shell list` | List recent commands |
+| `/shell show <id>` | Full detail in scrollable dialog |
+| `/shell expand <id> stdout\|stderr [start..end]` | Expand raw output |
 | `/shell-include <id> [stdout\|stderr\|all]` | Promote output to context |
 | `/shell-ask <id>` | Ask agent about output |
-| `/shell-rerun <id>` | Re-execute command |
-| `/shell-kill <id>` | Abort running command |
+| `/shell rerun <id>` | Re-execute command |
+| `/shell kill <id>` | Abort running command |
 
 ## Key Types & APIs
 
@@ -402,3 +402,10 @@ bytes, `show_projection_metadata` true, `prefer_native_projectors` true); the
 daemon run registry caps (8 runs per principal, 512 total, `RUN_TTL_MS` =
 10 minutes); and the claim that `ShellOrigin::AgentTool` is declared but never
 constructed.
+
+Re-verified 2026-11-29 for M003 against
+`crates/codegg-core/src/command_catalog.rs` and
+`crates/codegg-tui/src/commands/shell.rs`: the `/shell` catalog forms are
+`list`, `show`, `expand`, `kill`, and `rerun`; the TUI retains the corresponding
+list/show and rerun/kill handlers. Updated command examples now use parent/form
+spelling rather than retired leaf command identities.

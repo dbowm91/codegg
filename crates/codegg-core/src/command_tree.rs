@@ -235,10 +235,6 @@ fn command_matches(command: &CommandDescriptor, token: &str) -> bool {
 
 fn command_starts_with(command: &CommandDescriptor, prefix: &str) -> bool {
     name_starts_with(command.name, prefix)
-        || command
-            .aliases
-            .iter()
-            .any(|alias| name_starts_with(alias, prefix))
 }
 
 fn resolve_in(catalog: &CommandCatalog, roots: &[Node], input: &str) -> Resolution {
@@ -571,5 +567,126 @@ mod tests {
                 form.form
             );
         }
+    }
+
+    #[test]
+    fn folded_family_forms_resolve_before_their_multi_token_arguments() {
+        let cases = [
+            (
+                "/memory search deep query",
+                "memory",
+                "search",
+                "deep query",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/chat send hello all",
+                "chat",
+                "send",
+                "hello all",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/terminal send term-1 run this",
+                "terminal",
+                "send",
+                "term-1 run this",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/shell rerun last",
+                "shell",
+                "rerun",
+                "last",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/plugin install /tmp/local plugin",
+                "plugin",
+                "install",
+                "/tmp/local plugin",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/research show report run-1",
+                "research",
+                "show",
+                "report run-1",
+                CommandKind::FrontendEffect,
+            ),
+            (
+                "/skill proposal publish p-1 global",
+                "skill",
+                "proposal",
+                "publish p-1 global",
+                CommandKind::DaemonEffect,
+            ),
+            (
+                "/habit dismiss habit-1",
+                "habit",
+                "dismiss",
+                "habit-1",
+                CommandKind::DaemonEffect,
+            ),
+        ];
+        for (input, command_id, form, argument, kind) in cases {
+            assert!(
+                matches!(
+                    resolve(input),
+                    Resolution::Exact {
+                        command_id: actual_id,
+                        form: actual_form,
+                        argument: actual_argument,
+                        kind: actual_kind,
+                        ..
+                    } if actual_id == command_id
+                        && actual_form == form
+                        && actual_argument == argument
+                        && actual_kind == kind
+                ),
+                "{input} must resolve to {command_id}/{form} with its argument"
+            );
+        }
+    }
+
+    #[test]
+    fn retired_leaf_spellings_and_renamed_parents_are_unknown() {
+        for spelling in [
+            "/memory-search query",
+            "/memory-remember text",
+            "/chat-read",
+            "/chat-send text",
+            "/terminal-list",
+            "/terminal-send handle text",
+            "/shell-rerun last",
+            "/plugins",
+            "/plugin-disable id",
+            "/plugin-enable id",
+            "/plugin-install path",
+            "/plugin-remove id",
+            "/plugin-info id",
+            "/plugin-doctor",
+            "/research-open id",
+            "/research-runs",
+            "/research-show report id",
+            "/skills",
+            "/skill-promote id",
+            "/skill-proposal id",
+            "/skill-proposals",
+            "/habits",
+            "/habit-dismiss id",
+        ] {
+            assert!(
+                matches!(resolve(spelling), Resolution::Unknown),
+                "{spelling} is retired"
+            );
+        }
+        assert!(matches!(
+            resolve("/skills-refresh"),
+            Resolution::Exact {
+                command_id: "reload",
+                ..
+            }
+        ));
     }
 }

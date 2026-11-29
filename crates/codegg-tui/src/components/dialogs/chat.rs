@@ -44,7 +44,7 @@
 //! Cursor position and the composer buffer are deliberately *not* stored
 //! in `ChatState`: they are per-window view state that has no meaning
 //! once the window closes. The message buffer, by contrast, is mirrored
-//! into the per-project draft on every edit so `/chat-send` from the
+//! into the per-project draft on every edit so `/chat send` from the
 //! command line sees the same text.
 
 use std::collections::VecDeque;

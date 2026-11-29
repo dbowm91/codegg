@@ -160,8 +160,8 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// Reviewed classification: 159 commands, 165 forms, 109 daemon-effect and 56
-/// frontend-effect forms (CSC M002 moved sixteen; two frontend commands retired).
+/// Reviewed classification: 88 commands, 147 forms, 86 daemon-effect and 61
+/// frontend-effect forms after the two-level family migration.
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
     let pool = migrated_pool().await;
@@ -186,9 +186,9 @@ async fn command_catalog_carries_the_reviewed_classification() {
         catalog.commands.len(),
         // 134 until M003 folded `diff`, `security_review_show` and
         // `security_review_cancel` into forms of `review` and `security_review`;
-        // 108: M004 folded four clusters and dropped two stubs.
-        108,
-        "the catalog holds 108 commands"
+        // 88: M003 folded twenty leaf commands into their eight parent families.
+        88,
+        "the catalog holds 88 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,

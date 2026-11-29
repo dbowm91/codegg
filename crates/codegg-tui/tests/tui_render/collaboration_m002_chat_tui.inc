@@ -1043,7 +1043,14 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
 
     // Chat slash commands are allowlisted while observing; every control
     // family stays blocked.
-    for allowed in ["/chat", "/chat-send", "/chat history", "/chat-read"] {
+    for allowed in [
+        "/chat",
+        "/chat actions",
+        "/chat history",
+        "/chat read",
+        "/chat send hello",
+        "/chat sync",
+    ] {
         assert!(
             !app.observer.blocks_command(allowed),
             "chat command should be allowed while observing: {allowed}"
@@ -1060,9 +1067,9 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
         "/new",
         "/revert",
         "/lsp repair-local",
-        "/shell-rerun",
-        "/terminal-send",
-        "/plugin-enable",
+        "/shell rerun 42",
+        "/terminal send h-1 text",
+        "/plugin enable sample",
     ] {
         assert!(
             app.observer.blocks_command(blocked),

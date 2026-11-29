@@ -477,12 +477,10 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
     let mut tokens = command.trim().trim_start_matches('/').split_whitespace();
     let normalized = tokens.next().unwrap_or("").to_lowercase();
     let form = tokens.next().unwrap_or("").to_lowercase();
-    // M003 folded three ids that each named one read into ids whose forms mix
-    // reads and mutations, so a name list can no longer express "read-only":
-    // a folded id is matched on its **form** instead. Exactly the forms the
-    // pre-fold allowlist named stay allowed, and every other form — a bare id
-    // and an undeclared spelling included — stays blocked, so the folds cannot
-    // widen authority.
+    // M003 folds command ids into families whose forms mix inspection and
+    // mutation. Match each folded id on its **form** so a family cannot widen
+    // observer authority: only previously allowed forms remain allowed, and
+    // bare or undeclared forms stay blocked.
     //
     // `/lsp` folded seventeen ids; these seven are the ones the allowlist
     // named. `/review-change` keeps `patch` for the diff route and the
@@ -507,10 +505,19 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // catalog id, so both spellings of the one `review` id are matched.
         "review-change" | "preview-review" => Some(matches!(form.as_str(), "patch" | "files")),
         "security-review" => Some(form == "show"),
-        "terminal" => Some(form == "show"),
-        "chat" => Some(form.is_empty() || matches!(form.as_str(), "actions" | "history" | "sync")),
+        "terminal" => Some(matches!(form.as_str(), "list" | "show")),
+        "chat" => Some(
+            form.is_empty()
+                || matches!(
+                    form.as_str(),
+                    "actions" | "history" | "read" | "send" | "sync"
+                ),
+        ),
         "shell" => Some(matches!(form.as_str(), "list" | "show" | "expand")),
-        "memory" => Some(form.is_empty() || form == "list"),
+        "memory" => Some(matches!(form.as_str(), "" | "list" | "search")),
+        "habit" => Some(matches!(form.as_str(), "" | "ready")),
+        "plugin" => Some(matches!(form.as_str(), "" | "info" | "doctor")),
+        "research" => Some(matches!(form.as_str(), "open" | "runs" | "show")),
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -527,8 +534,6 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // (`agent.delegate` / `job.submit` / `session.read`); the daemon
         // denies callers lacking the capability and creates nothing.
         // Free text never becomes an action: only these explicit
-        // commands can create work.
-        "chat-send" | "chat-read" |
         // Help/status/navigation (read-only).
         "help" | "status" | "sessions" | "resume" | "continue" |
         "collaborators" | "presence" | "team" |
@@ -539,14 +544,9 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "tts" | "voice" |
         "doctor" | "tree" |
         "tests" |
-        // Read-only shell/terminal inspection.
-        "terminal-list" |
-        // Read-only memory/research/tool inspection.
-        "memory-search" |
-        "habits" |
-        "research-runs" | "research-open" | "research-show" |
+        // Read-only tool inspection and the surviving aliases of `/plugin`.
         "tool-backends" | "tools" | "backends" |
-        "plugins" | "plugin-list" | "plugin-ls" | "plugin-info" | "plugin-doctor" |
+        "plugin-list" | "plugin-ls" |
         // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
         // a spelling an observer can type.
         "tui-stats" |
@@ -674,13 +674,25 @@ mod tests {
             "/shell list",
             "/shell show 42",
             "/shell expand 42 stdout",
+            "/terminal list",
             "/terminal show h-1",
             "/chat",
             "/chat actions",
             "/chat history",
+            "/chat read",
+            "/chat send hello",
             "/chat sync",
-            "/memory list",
-            "/memory-search",
+            "/memory",
+            "/memory list namespace",
+            "/memory search query",
+            "/habit",
+            "/habit ready",
+            "/plugin",
+            "/plugin info",
+            "/plugin doctor",
+            "/research open run-1",
+            "/research runs",
+            "/research show run-1",
         ] {
             assert!(
                 !state.blocks_command(allowed),
@@ -739,15 +751,21 @@ mod tests {
             "/terminal focus h-1",
             "/terminal attach h-1",
             "/terminal resume",
+            "/terminal send h-1 text",
             "/chat reply",
             "/memory forget mem-1",
             "/memory consolidate",
+            "/memory remember text",
+            "/habit dismiss h-1",
+            "/plugin disable sample",
+            "/plugin remove sample",
             "/model",
             // The id is one class-mixed command now, so the gate is
             // asserted on forms: a mutating form and the bare id both block.
             "/lsp",
             "/lsp repair-local",
             "/lsp cache-clear",
+            "/research",
             // The two review folds keep only the forms their pre-fold
             // allowlist named, so the default form and the start/cancel
             // forms are the ones that must block.
@@ -763,11 +781,10 @@ mod tests {
             "/task-del",
             "/test",
             // Shell/terminal control.
-            "/shell-rerun",
-            "/terminal-send",
+            "/shell rerun 42",
             // Plugin/policy mutations.
-            "/plugin-enable",
-            "/plugin-install",
+            "/plugin enable sample",
+            "/plugin install sample",
             // Interactive process control.
         ] {
             assert!(

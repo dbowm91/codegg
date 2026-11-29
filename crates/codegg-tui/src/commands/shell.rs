@@ -1950,7 +1950,7 @@ pub(crate) fn dispatch_shell_rerun(app: &mut App, argument: &str) {
         None => {
             app.messages_state
                 .toasts
-                .warning("Usage: /shell-rerun <id|last>");
+                .warning("Usage: /shell rerun <id|last>");
         }
     }
 }

@@ -144,15 +144,16 @@ async fn every_builtin_action_reaches_a_handler() {
 #[tokio::test]
 async fn empty_and_whitespace_arguments_dispatch_identically() {
     let actions = [
-        B::Skills,
+        B::Skill,
         B::AgentSelect,
         B::OpenDocument,
         B::Revert,
-        B::TerminalSend,
-        B::PluginInstall,
+        B::Terminal,
+        B::Plugin,
         B::Search,
         B::TaskDel,
-        B::ChatSend,
+        B::Habit,
+        B::Chat,
     ];
     for action in actions {
         let name = format!("{action:?}");
@@ -199,13 +200,17 @@ async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it
     );
 
     // The same shape holds for the other guards that precede an effect.
-    for (action, usage) in [
-        (B::Revert, "Usage: /revert <path>"),
-        (B::PluginInstall, "Usage: /plugin-install <path>"),
-        (B::PluginEnable, "Usage: /plugin-enable <plugin-id-or-name>"),
-        (B::HabitDismiss, "Usage: /habit-dismiss <id>"),
+    for (action, argument, usage) in [
+        (B::Revert, None, "Usage: /revert <path>"),
+        (B::Plugin, Some("install"), "Usage: /plugin install <path>"),
+        (
+            B::Plugin,
+            Some("enable"),
+            "Usage: /plugin enable <plugin-id-or-name>",
+        ),
+        (B::Habit, Some("dismiss"), "Usage: /habit dismiss <id>"),
     ] {
-        let refused = dispatch(action, None);
+        let refused = dispatch(action, argument);
         assert!(
             refused.queued.is_empty(),
             "{action:?} must refuse before it enqueues anything"
@@ -257,7 +262,7 @@ async fn one_representative_command_per_family_reaches_its_stated_state() {
     );
 
     // Chat: without a project the command refuses rather than guessing one.
-    let chat = dispatch(B::ChatSend, Some("hello"));
+    let chat = dispatch(B::Chat, Some("send hello"));
     assert!(chat.queued.is_empty(), "no project means no chat send");
     assert!(
         toast_lines(&chat).contains("No project selected"),

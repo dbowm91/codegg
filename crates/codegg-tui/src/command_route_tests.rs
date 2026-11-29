@@ -44,8 +44,8 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     // Memory
     ("memory", "", "Memory"),
     ("memory", "list", "Memory"),
-    ("memory_search", "", "Memory"),
-    ("memory_remember", "", "Memory"),
+    ("memory", "search", "Memory"),
+    ("memory", "remember", "Memory"),
     ("memory", "forget", "Memory"),
     // System
     ("reload", "", "System"),
@@ -60,13 +60,23 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     ("task_del", "", "Execution"),
     ("terminal", "attach", "Execution"),
     ("terminal", "resume", "Execution"),
-    ("terminal_list", "", "Execution"),
+    ("terminal", "list", "Execution"),
+    ("terminal", "send", "Execution"),
+    ("shell", "rerun", "Execution"),
     ("test", "", "Execution"),
     ("tasks", "", "Execution"),
     ("task", "", "Execution"),
     ("state", "", "Execution"),
     // Agent
     ("schedules", "", "Agent"),
+    ("habit", "dismiss", "Memory"),
+    ("skill", "promote", "Memory"),
+    ("skill", "proposal", "Memory"),
+    ("skill", "proposals", "Memory"),
+    ("plugin", "enable", "System"),
+    ("plugin", "disable", "System"),
+    ("plugin", "remove", "System"),
+    ("plugin", "install", "System"),
     // Provider
     ("models_refresh", "", "Provider"),
     // Session
@@ -85,7 +95,8 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     ("stop_observing", "", "Collaboration"),
     ("chat", "history", "Collaboration"),
     ("chat", "sync", "Collaboration"),
-    ("chat_read", "", "Collaboration"),
+    ("chat", "read", "Collaboration"),
+    ("chat", "send", "Collaboration"),
     ("observe", "", "Collaboration"),
     ("collaborators", "", "Collaboration"),
     ("collaborators", "presence", "Collaboration"),
@@ -441,24 +452,24 @@ async fn the_memory_family_is_executed_by_the_daemon() {
     let client = app.core_client.clone().expect("the recorder is the client");
 
     crate::commands::memory::start_memory_search(&mut app, "needle".to_string());
-    wait_for_requests(&recorder, 1).await;
+    wait_for_form(&recorder, "memory", "search").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_search"),
+        recorded_for_form(&recorder, "memory", "search"),
         Some((
-            "memory_search".to_string(),
-            String::new(),
+            "memory".to_string(),
+            "search".to_string(),
             "needle".to_string()
         )),
         "the search command must carry its query as the argument"
     );
 
     crate::commands::memory::start_memory_remember(&mut app, "a fact".to_string());
-    wait_for_requests(&recorder, 2).await;
+    wait_for_form(&recorder, "memory", "remember").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_remember"),
+        recorded_for_form(&recorder, "memory", "remember"),
         Some((
-            "memory_remember".to_string(),
-            String::new(),
+            "memory".to_string(),
+            "remember".to_string(),
             "a fact".to_string()
         )),
         "the remember command must carry its text as the argument"
@@ -733,12 +744,12 @@ async fn the_collaboration_family_is_executed_by_the_daemon() {
     );
 
     crate::commands::chat::start_chat_read(&mut app, "project-1".to_string());
-    wait_for_command(&recorder, "chat_read").await;
+    wait_for_form(&recorder, "chat", "read").await;
     assert_eq!(
-        recorded_for(&recorder, "chat_read"),
+        recorded_for_form(&recorder, "chat", "read"),
         Some((
-            "chat_read".to_string(),
-            String::new(),
+            "chat".to_string(),
+            "read".to_string(),
             "channel-1 0".to_string()
         )),
         "the read marker must carry the channel and the sequence as its argument"
@@ -1071,8 +1082,8 @@ async fn the_inner_response_reaches_the_presentation_verbatim() {
             workspace_id: "workspace".to_string(),
             session_id: Some("session".to_string()),
         },
-        "memory_search",
-        "",
+        "memory",
+        "search",
         "needle",
     )
     .await

@@ -266,16 +266,9 @@ impl std::error::Error for CatalogBoundError {}
 
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
-    // M007-G (ADR-0057): version 3 reclassifies the three read-only plugin
-    // forms as frontend effects, so a version 2 client is refused.
-    // C002 (ADR-0060): version 4 reclassifies `compact` as a daemon effect,
-    // so a version 3 client is refused.
-    // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
-    // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
-    // M003 folds the seventeen /lsp rows into one command with seventeen forms: version 7.
-    // M003 merges the review surface (v8); M005 brings composer rows under catalog ownership (v9).
-    // M004 consolidates session and process clusters (v10); M007 serves research and chat-send (v11).
-    version: 11,
+    // Versions 3–11 captured earlier catalog compatibility breaks; version 12
+    // completes M003's two-level family migration.
+    version: 12,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -868,14 +861,14 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "skills",
-            name: "/skills",
+            command_id: "skill",
+            name: "/skill",
             aliases: &[],
-            description: "Inspect effective skills and shadowed alternatives (/skills [name])",
+            description: "Inspect effective skills and shadowed alternatives (/skill [name])",
             category: CommandCategory::System,
             domain: CommandDomain::Memory,
             kind: CommandKind::FrontendEffect,
-            capability: None,
+            capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
                     form: "",
@@ -883,6 +876,30 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_hint: "[name]",
                     argument_required: true,
                     ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "promote",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "habit id",
+                    argument_required: true,
+                    summary: "Draft one skill proposal from a ready habit (args: habit id)",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "proposal",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "id | publish id [project|global] | reject id",
+                    argument_required: true,
+                    summary: "Preview, publish, or reject a skill proposal (args: id | publish id [project|global] | reject id)",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "proposals",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "List skill proposals",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -1377,51 +1394,29 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     summary: "Consolidate session into memories",
                     capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "memory_search",
-            name: "/memory-search",
-            aliases: &[],
-            description: "Search memories (args: query)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "search",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "query",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Search memories (args: query)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "memory_remember",
-            name: "/memory-remember",
-            aliases: &[],
-            description: "Remember something (args: text)",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "remember",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "text",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Remember something (args: text)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
         CommandDescriptor {
-            command_id: "habits",
-            name: "/habits",
+            command_id: "habit",
+            name: "/habit",
             aliases: &[],
-            description: "Inspect workflow habit candidates (args: ready)",
+            description: "Inspect workflow habit candidates (/habit [ready])",
             category: CommandCategory::Session,
             domain: CommandDomain::Memory,
             kind: CommandKind::DaemonEffect,
@@ -1434,81 +1429,13 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_required: false,
                     ..CommandForm::DEFAULT
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "habit_dismiss",
-            name: "/habit-dismiss",
-            aliases: &[],
-            description: "Dismiss a workflow habit candidate (args: id)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "dismiss",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "id",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "skill_promote",
-            name: "/skill-promote",
-            aliases: &[],
-            description: "Draft one skill proposal from a ready habit (args: habit id)",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "habit id",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "skill_proposals",
-            name: "/skill-proposals",
-            aliases: &[],
-            description: "List skill proposals",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "skill_proposal",
-            name: "/skill-proposal",
-            aliases: &[],
-            description: "Preview, publish, or reject a skill proposal (args: id | publish id [project|global] | reject id)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "id | publish id [project|global] | reject id",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Dismiss a workflow habit candidate (args: id)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -1677,64 +1604,32 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<question> [--mode <mode>] [--depth <depth>]",
                     argument_required: true,
+                    capability: Some(CommandCapability::CommandExecute),
                     ..CommandForm::DEFAULT
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "research_runs",
-            name: "/research-runs",
-            aliases: &[],
-            description: "List recent research runs",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Research,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
                 CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "research_open",
-            name: "/research-open",
-            aliases: &[],
-            description: "Show artifacts for a research run (/research-open <run_id>)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Research,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
+                    form: "open",
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "<run_id>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Show artifacts for a research run",
+                    capability: None,
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "research_show",
-            name: "/research-show",
-            aliases: &[],
-            description: "Show research runs and details (/research-show report|handoff|claims <run_id>)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Research,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "runs",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "List recent research runs",
+                    capability: None,
+                },
+                CommandForm {
+                    form: "show",
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "report|handoff|claims <run_id>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Show research runs and details",
+                    capability: None,
                 },
             ],
         },
@@ -2107,24 +2002,13 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     summary: "Kill a running shell command",
                     capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "shell_rerun",
-            name: "/shell-rerun",
-            aliases: &[],
-            description: "Re-run a shell command (args: <id|last>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "rerun",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<id|last>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Re-run a shell command (args: <id|last>)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -2177,55 +2061,33 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     summary: "Focus an interactive terminal so keystrokes go to the process",
                     capability: None,
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "terminal_list",
-            name: "/terminal-list",
-            aliases: &[],
-            description: "List interactive terminals in this workspace",
-            category: CommandCategory::System,
-            domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "list",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
-                    ..CommandForm::DEFAULT
+                    summary: "List interactive terminals in this workspace",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "terminal_send",
-            name: "/terminal-send",
-            aliases: &[],
-            description: "Send text to an interactive terminal (args: <handle> <text>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "send",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<handle> <text>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Send text to an interactive terminal (args: <handle> <text>)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
         CommandDescriptor {
-            command_id: "plugins",
-            name: "/plugins",
+            command_id: "plugin",
+            name: "/plugin",
             aliases: &["/plugin-list", "/plugin-ls"],
-            description: "List installed and built-in plugins",
+            description: "List installed and built-in plugins (/plugin)",
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
-            capability: None,
+            capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
                     form: "",
@@ -2234,119 +2096,53 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_required: false,
                     ..CommandForm::DEFAULT
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_info",
-            name: "/plugin-info",
-            aliases: &[],
-            description: "Show plugin runtime, capabilities, trust, and diagnostics (args: <plugin-id-or-name>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
                 CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "<plugin-id-or-name>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_enable",
-            name: "/plugin-enable",
-            aliases: &[],
-            description: "Enable a plugin (args: <plugin-id-or-name>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
+                    form: "disable",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Disable a plugin (args: <plugin-id-or-name>)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_disable",
-            name: "/plugin-disable",
-            aliases: &[],
-            description: "Disable a plugin (args: <plugin-id-or-name>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<plugin-id-or-name>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_doctor",
-            name: "/plugin-doctor",
-            aliases: &[],
-            description: "Diagnose plugin configuration and runtime health (args: [plugin-id-or-name])",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
+                    form: "doctor",
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "[plugin-id-or-name]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
+                    argument_required: false,
+                    summary: "Diagnose plugin configuration and runtime health (args: [plugin-id-or-name])",
+                    capability: None,
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_remove",
-            name: "/plugin-remove",
-            aliases: &[],
-            description: "Remove a local installed plugin (args: <plugin-id-or-name>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "enable",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<plugin-id-or-name>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Enable a plugin (args: <plugin-id-or-name>)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "plugin_install",
-            name: "/plugin-install",
-            aliases: &[],
-            description: "Install a plugin from a local path (args: <path>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::System,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
                 CommandForm {
-                    form: "",
+                    form: "info",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<plugin-id-or-name>",
+                    argument_required: true,
+                    summary: "Show plugin runtime, capabilities, trust, and diagnostics (args: <plugin-id-or-name>)",
+                    capability: None,
+                },
+                CommandForm {
+                    form: "install",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Install a plugin from a local path (args: <path>)",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "remove",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<plugin-id-or-name>",
+                    argument_required: true,
+                    summary: "Remove a local installed plugin (args: <plugin-id-or-name>)",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -2506,50 +2302,28 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
+                    form: "read",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Mark project chat as read up to the newest message",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "send",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<text>",
+                    argument_required: true,
+                    summary: "Send a chat message to the active project",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
                     form: "sync",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
                     summary: "Incrementally sync project chat from the cached cursor",
                     capability: Some(CommandCapability::CommandExecute),
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "chat_send",
-            name: "/chat-send",
-            aliases: &[],
-            description: "Send a chat message to the active project (/chat-send <text>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Collaboration,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<text>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "chat_read",
-            name: "/chat-read",
-            aliases: &[],
-            description: "Mark project chat as read up to the newest message (/chat-read)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Collaboration,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
                 },
             ],
         },
@@ -2840,65 +2614,140 @@ mod tests {
         }
     }
 
-    /// M007-G (ADR-0057): the seven plugin forms carry the accepted
-    /// classification — three frontend effects, four daemon effects.
     #[test]
-    fn the_seven_plugin_forms_carry_their_accepted_classification() {
-        let frontend_effects = ["plugins", "plugin_info", "plugin_doctor"];
-        let daemon_effects = [
-            "plugin_enable",
-            "plugin_disable",
-            "plugin_remove",
-            "plugin_install",
+    fn retired_leaf_commands_are_forms_of_their_eight_families() {
+        let folds = [
+            ("memory_search", "memory", "search"),
+            ("memory_remember", "memory", "remember"),
+            ("chat_read", "chat", "read"),
+            ("chat_send", "chat", "send"),
+            ("terminal_list", "terminal", "list"),
+            ("terminal_send", "terminal", "send"),
+            ("shell_rerun", "shell", "rerun"),
+            ("plugin_disable", "plugin", "disable"),
+            ("plugin_enable", "plugin", "enable"),
+            ("plugin_install", "plugin", "install"),
+            ("plugin_remove", "plugin", "remove"),
+            ("plugin_info", "plugin", "info"),
+            ("plugin_doctor", "plugin", "doctor"),
+            ("research_open", "research", "open"),
+            ("research_runs", "research", "runs"),
+            ("research_show", "research", "show"),
+            ("skill_promote", "skill", "promote"),
+            ("skill_proposal", "skill", "proposal"),
+            ("skill_proposals", "skill", "proposals"),
+            ("habit_dismiss", "habit", "dismiss"),
         ];
-        for command_id in frontend_effects {
-            let command = find_by_command_id(command_id)
-                .unwrap_or_else(|| panic!("{command_id} must be in the catalog"));
-            assert_eq!(
-                command.kind,
-                CommandKind::FrontendEffect,
-                "{command_id} is a read-only plugin form and must be a frontend effect"
-            );
+        assert_eq!(folds.len(), 20);
+        for (retired, family_id, form_path) in folds {
             assert!(
-                command.capability.is_none(),
-                "{command_id} is a frontend effect and must name no daemon capability"
+                find_by_command_id(retired).is_none(),
+                "{retired} is retired"
             );
+            let family = find_by_command_id(family_id)
+                .unwrap_or_else(|| panic!("{family_id} is the surviving family"));
             assert!(
-                !command.forms.is_empty(),
-                "{command_id} must declare at least one form"
+                family.forms.iter().any(|form| form.form == form_path),
+                "{family_id}/{form_path} replaces {retired}"
             );
-            for form in command.forms {
-                assert_eq!(
-                    form.kind,
-                    CommandKind::FrontendEffect,
-                    "{command_id}/{} must be a frontend effect",
-                    form.form
-                );
-            }
         }
-        for command_id in daemon_effects {
-            let command = find_by_command_id(command_id)
-                .unwrap_or_else(|| panic!("{command_id} must be in the catalog"));
-            assert_eq!(
-                command.kind,
-                CommandKind::DaemonEffect,
-                "{command_id} mutates plugin state and must stay a daemon effect"
-            );
-            assert_eq!(
-                command.capability,
-                Some(CommandCapability::CommandExecute),
-                "{command_id} must name the capability the daemon executes it under"
-            );
+        for (retired, family_id, name) in [
+            ("plugins", "plugin", "/plugin"),
+            ("skills", "skill", "/skill"),
+            ("habits", "habit", "/habit"),
+        ] {
             assert!(
-                !command.forms.is_empty(),
-                "{command_id} must declare at least one form"
+                find_by_command_id(retired).is_none(),
+                "{retired} was renamed"
             );
-            for form in command.forms {
+            assert_eq!(find_by_command_id(family_id).unwrap().name, name);
+        }
+    }
+
+    #[test]
+    fn folded_families_have_the_declared_form_shapes() {
+        let families: &[(&str, &[&str])] = &[
+            (
+                "memory",
+                &["", "list", "forget", "consolidate", "search", "remember"],
+            ),
+            ("chat", &["", "actions", "history", "sync", "read", "send"]),
+            (
+                "terminal",
+                &["", "attach", "resume", "show", "focus", "list", "send"],
+            ),
+            ("shell", &["list", "show", "expand", "kill", "rerun"]),
+            (
+                "plugin",
+                &[
+                    "", "disable", "doctor", "enable", "info", "install", "remove",
+                ],
+            ),
+            ("research", &["", "open", "runs", "show"]),
+            ("skill", &["", "promote", "proposal", "proposals"]),
+            ("habit", &["", "dismiss"]),
+        ];
+        for (family_id, expected) in families {
+            let family = find_by_command_id(family_id)
+                .unwrap_or_else(|| panic!("{family_id} must be catalogued"));
+            let actual = family
+                .forms
+                .iter()
+                .map(|form| form.form)
+                .collect::<std::collections::BTreeSet<_>>();
+            let expected = expected
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(actual, expected, "{family_id} has exactly its family forms");
+        }
+    }
+
+    #[test]
+    fn mixed_kind_families_keep_kind_and_capability_on_each_form() {
+        let families: &[(&str, &[(&str, CommandKind)])] = &[
+            (
+                "plugin",
+                &[
+                    ("", CommandKind::FrontendEffect),
+                    ("disable", CommandKind::DaemonEffect),
+                    ("doctor", CommandKind::FrontendEffect),
+                    ("enable", CommandKind::DaemonEffect),
+                    ("info", CommandKind::FrontendEffect),
+                    ("install", CommandKind::DaemonEffect),
+                    ("remove", CommandKind::DaemonEffect),
+                ],
+            ),
+            (
+                "skill",
+                &[
+                    ("", CommandKind::FrontendEffect),
+                    ("promote", CommandKind::DaemonEffect),
+                    ("proposal", CommandKind::DaemonEffect),
+                    ("proposals", CommandKind::DaemonEffect),
+                ],
+            ),
+            (
+                "research",
+                &[
+                    ("", CommandKind::DaemonEffect),
+                    ("open", CommandKind::FrontendEffect),
+                    ("runs", CommandKind::FrontendEffect),
+                    ("show", CommandKind::FrontendEffect),
+                ],
+            ),
+        ];
+        for (family_id, expected) in families {
+            let family = find_by_command_id(family_id).unwrap();
+            assert_eq!(family.kind, expected[0].1);
+            for (path, kind) in *expected {
+                let form = family.forms.iter().find(|form| form.form == *path).unwrap();
+                assert_eq!(form.kind, *kind, "{family_id}/{path}");
                 assert_eq!(
-                    form.kind,
-                    CommandKind::DaemonEffect,
-                    "{command_id}/{} must be a daemon effect",
-                    form.form
+                    form.capability,
+                    (*kind == CommandKind::DaemonEffect)
+                        .then_some(CommandCapability::CommandExecute),
+                    "{family_id}/{path} capability follows its own kind"
                 );
             }
         }
@@ -2991,10 +2840,9 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// M003 moved the version from 6 to 8; M005, M004, and M007 advance it to 11.
-    /// A client pinned at the previous catalog version must be refused.
+    /// M003 completes the two-level family migration at version 12.
     #[test]
-    fn the_catalog_version_includes_m007_daemon_command_routes() {
-        assert_eq!(catalog_version(), 11);
+    fn the_catalog_version_includes_the_two_level_family_migration() {
+        assert_eq!(catalog_version(), 12);
     }
 }

@@ -500,7 +500,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
         P::Memory => {
             app.messages_state
                 .toasts
-                .info("Memory needs a query — run /memory-search <query>");
+                .info("Memory needs a query — run /memory search <query>");
             PanelFill::Cannot("memory search needs a query")
         }
         // The browser mounts with `loading = true` and fills from the reply,

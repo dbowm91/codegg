@@ -1352,17 +1352,17 @@ fn test_command_palette_visible_count() {
 }
 
 #[test]
-fn skills_inspection_command_is_registered_as_a_read_only_builtin() {
+fn skill_inspection_command_is_registered_as_a_read_only_builtin() {
     use codegg_tui::command::{BuiltinSlashAction, CommandAction};
     let registry = CommandRegistry::new();
-    let command = registry.find_by_name_or_alias("/skills").unwrap();
+    let command = registry.find_by_name_or_alias("/skill").unwrap();
     assert!(matches!(
         &command.action,
-        CommandAction::Builtin(BuiltinSlashAction::Skills)
+        CommandAction::Builtin(BuiltinSlashAction::Skill)
     ));
     let mut palette = CommandPalette::new_with_registry(&registry);
-    palette.set_query("/skills");
-    assert!(palette.filtered.iter().any(|item| item.name == "/skills"));
+    palette.set_query("/skill");
+    assert!(palette.filtered.iter().any(|item| item.name == "/skill"));
 }
 
 #[test]

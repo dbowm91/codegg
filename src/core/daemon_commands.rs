@@ -412,8 +412,8 @@ pub fn build_inner_request(
             "type": "memory_list",
             "namespace": if argument.is_empty() { "user/preferences".to_string() } else { argument.to_string() },
         }),
-        ("memory_search", "") => json!({ "type": "memory_search", "query": argument }),
-        ("memory_remember", "") => json!({
+        ("memory", "search") => json!({ "type": "memory_search", "query": argument }),
+        ("memory", "remember") => json!({
             "type": "memory_remember",
             "text": argument,
             "namespace": Some("user/preferences".to_string()),
@@ -425,7 +425,7 @@ pub fn build_inner_request(
             };
             json!({ "type": "memory_consolidate", "session_id": session_id })
         }
-        ("habits", "") => {
+        ("habit", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -435,7 +435,7 @@ pub fn build_inner_request(
                 "ready_only": argument.trim() == "ready",
             })
         }
-        ("habit_dismiss", "") => {
+        ("habit", "dismiss") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -453,7 +453,7 @@ pub fn build_inner_request(
         // ── the skill promotion workflow ──
         //
         // M002: one daemon-owned request; the **action** is the form's meaning.
-        ("skill_promote", "") => {
+        ("skill", "promote") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -470,7 +470,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        ("skill_proposals", "") => {
+        ("skill", "proposals") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -483,7 +483,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        ("skill_proposal", "") => {
+        ("skill", "proposal") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -582,7 +582,7 @@ pub fn build_inner_request(
             })
         }
         // The daemon owns the channel: ensure the default, then send.
-        ("chat_send", "") => {
+        ("chat", "send") => {
             if argument.trim().is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
@@ -644,7 +644,7 @@ pub fn build_inner_request(
         }
         // The read marker of one channel. The argument carries the channel
         // and the sequence the frontend marked. The sequence is required.
-        ("chat_read", "") => {
+        ("chat", "read") => {
             let Some(last_read_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
             };
@@ -827,7 +827,7 @@ pub fn build_inner_request(
                 "turn_id": ctx.turn_id.unwrap_or(""),
             })
         }
-        ("shell_rerun", "") => {
+        ("shell", "rerun") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -927,12 +927,12 @@ pub fn build_inner_request(
         // into the row would silently change how many terminals it shows.
         //
         // M007-017: `terminal_show` is a frontend effect now.
-        ("terminal_list", "") => json!({
+        ("terminal", "list") => json!({
             "type": "interactive_process_list",
             "workspace_id": workspace_id,
             "limit": null,
         }),
-        ("terminal_send", "") => json!({
+        ("terminal", "send") => json!({
             "type": "interactive_process_input",
             "attachment_id": first,
             "data_b64": rest,
@@ -1102,7 +1102,7 @@ pub fn build_inner_request(
         // mutating forms are daemon effects, each acting on a session:
         // the `plugin.manage` grant is checked against that session's
         // project.
-        ("plugin_enable", "") => {
+        ("plugin", "enable") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -1111,7 +1111,7 @@ pub fn build_inner_request(
             }
             plugin_manage_shape(session_id, "enable", first)
         }
-        ("plugin_disable", "") => {
+        ("plugin", "disable") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -1120,7 +1120,7 @@ pub fn build_inner_request(
             }
             plugin_manage_shape(session_id, "disable", first)
         }
-        ("plugin_remove", "") => {
+        ("plugin", "remove") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -1132,7 +1132,7 @@ pub fn build_inner_request(
         // The install target is a **path**, and a path may contain
         // spaces, so the whole trimmed argument is the target here rather
         // than the argument's first token.
-        ("plugin_install", "") => {
+        ("plugin", "install") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -2094,15 +2094,15 @@ mod tests {
         ("state", "", ""),
         ("memory", "", ""),
         ("memory", "list", ""),
-        ("memory_search", "", ""),
-        ("memory_remember", "", ""),
+        ("memory", "search", ""),
+        ("memory", "remember", ""),
         ("memory", "forget", ""),
         ("memory", "consolidate", ""),
-        ("habits", "", "ready"),
-        ("habit_dismiss", "", "habit-1"),
-        ("skill_promote", "", "habit-1"),
-        ("skill_proposals", "", ""),
-        ("skill_proposal", "", "publish proposal-1 project"),
+        ("habit", "", "ready"),
+        ("habit", "dismiss", "habit-1"),
+        ("skill", "promote", "habit-1"),
+        ("skill", "proposals", ""),
+        ("skill", "proposal", "publish proposal-1 project"),
         ("collaborators", "", ""),
         ("collaborators", "presence", "probe-project"),
         ("team", "", ""),
@@ -2114,13 +2114,13 @@ mod tests {
             "",
             "compare the approaches --mode narrow-answer --depth low",
         ),
-        ("chat_send", "", "hello @reviewer"),
+        ("chat", "send", "hello @reviewer"),
         ("chat", "actions", ""),
         ("stop_observing", "", ""),
         ("task_del", "", ""),
         ("chat", "history", ""),
         ("chat", "sync", "probe 1"),
-        ("chat_read", "", "probe 1"),
+        ("chat", "read", "probe 1"),
         ("terminal", "attach", "probe 1"),
         ("terminal", "resume", "probe 1"),
         ("test", "", "probe 1"),
@@ -2135,14 +2135,14 @@ mod tests {
         ("security_review", "", "--changed"),
         ("security_review", "show", ""),
         ("security_review", "cancel", ""),
-        ("shell_rerun", "", "run-1"),
+        ("shell", "rerun", "run-1"),
         // M007-H (work package C): the daemon's own `/revert`.
         ("revert", "", "src/lib.rs"),
         ("shell", "show", "probe"),
         ("shell", "expand", "probe"),
         ("shell", "kill", "probe"),
-        ("terminal_list", "", ""),
-        ("terminal_send", "", "probe ZGF0YQ=="),
+        ("terminal", "list", ""),
+        ("terminal", "send", "probe ZGF0YQ=="),
         ("lsp", "status", ""),
         ("lsp", "servers", ""),
         ("lsp", "capabilities", "rust-analyzer"),
@@ -2161,10 +2161,10 @@ mod tests {
         ("lsp", "cross-repair", "src/lib.rs tests/foo.rs"),
         ("lsp", "call-neighbors", "src/lib.rs:1:1 incoming"),
         // M007-G (ADR-0057): the four mutating plugin forms.
-        ("plugin_enable", "", "probe-plugin"),
-        ("plugin_disable", "", "probe-plugin"),
-        ("plugin_remove", "", "probe-plugin"),
-        ("plugin_install", "", "/tmp/probe-plugin"),
+        ("plugin", "enable", "probe-plugin"),
+        ("plugin", "disable", "probe-plugin"),
+        ("plugin", "remove", "probe-plugin"),
+        ("plugin", "install", "/tmp/probe-plugin"),
     ];
 
     fn daemon_effect_forms() -> Vec<(&'static str, &'static str)> {
@@ -2220,10 +2220,10 @@ mod tests {
     /// and the target, and each refuses a call that names no session.
     #[test]
     fn the_plugin_forms_split_between_the_daemons_two_surfaces() {
-        for command_id in ["plugins", "plugin_info", "plugin_doctor"] {
+        for (command_id, form) in [("plugin", ""), ("plugin", "info"), ("plugin", "doctor")] {
             assert!(
-                !serves_form(command_id, ""),
-                "{command_id} is a read-only plugin form and the daemon must not serve it"
+                !serves_form(command_id, form),
+                "{command_id}/{form} is a read-only plugin form and the daemon must not serve it"
             );
             let ctx = CommandContext {
                 project_id: "project",
@@ -2234,18 +2234,18 @@ mod tests {
                 turn_id: None,
             };
             assert!(
-                build_inner_request(command_id, "", &ctx).is_none(),
-                "{command_id} must have no effect-table row"
+                build_inner_request(command_id, form, &ctx).is_none(),
+                "{command_id}/{form} must have no effect-table row"
             );
         }
 
         let expected = [
-            ("plugin_enable", "enable", "probe-plugin"),
-            ("plugin_disable", "disable", "probe-plugin"),
-            ("plugin_remove", "remove", "probe-plugin"),
-            ("plugin_install", "install", "/tmp/probe-plugin"),
+            ("plugin", "enable", "enable", "probe-plugin"),
+            ("plugin", "disable", "disable", "probe-plugin"),
+            ("plugin", "remove", "remove", "probe-plugin"),
+            ("plugin", "install", "install", "/tmp/probe-plugin"),
         ];
-        for (command_id, action, target) in expected {
+        for (command_id, form, action, target) in expected {
             let ctx = CommandContext {
                 project_id: "project",
                 workspace_id: "workspace",
@@ -2254,8 +2254,8 @@ mod tests {
                 authority: None,
                 turn_id: None,
             };
-            let effect = build_inner_request(command_id, "", &ctx)
-                .unwrap_or_else(|| panic!("{command_id} must have a row"));
+            let effect = build_inner_request(command_id, form, &ctx)
+                .unwrap_or_else(|| panic!("{command_id}/{form} must have a row"));
             let CommandEffect::Ready(inner) = effect else {
                 panic!("{command_id} must build a request");
             };
@@ -2278,8 +2278,8 @@ mod tests {
                 authority: None,
                 turn_id: None,
             };
-            let refused = build_inner_request(command_id, "", &without_session)
-                .unwrap_or_else(|| panic!("{command_id} must have a row"));
+            let refused = build_inner_request(command_id, form, &without_session)
+                .unwrap_or_else(|| panic!("{command_id}/{form} must have a row"));
             assert!(
                 matches!(refused, CommandEffect::NeedsSession),
                 "{command_id} must refuse a call that names no session"
@@ -2348,13 +2348,13 @@ mod tests {
             ..research_ctx
         };
         assert!(matches!(
-            build_inner_request("chat_send", "", &chat_ctx),
+            build_inner_request("chat", "send", &chat_ctx),
             Some(CommandEffect::ChatSend)
         ));
         assert!(matches!(
             build_inner_request(
-                "chat_send",
-                "",
+                "chat",
+                "send",
                 &CommandContext {
                     argument: "  ",
                     ..chat_ctx
@@ -2592,11 +2592,11 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let request = |command_id: &str, argument: &'static str| {
+        let request = |command_id: &str, form: &str, argument: &'static str| {
             let Some(CommandEffect::Ready(inner)) =
-                build_inner_request(command_id, "", &context(argument))
+                build_inner_request(command_id, form, &context(argument))
             else {
-                panic!("{command_id} {argument:?} must build a request");
+                panic!("{command_id}/{form} {argument:?} must build a request");
             };
             let CoreRequest::SkillPromotion { request } = *inner else {
                 panic!("{command_id} must build a promotion request");
@@ -2604,7 +2604,7 @@ mod tests {
             request
         };
 
-        let begin = request("skill_promote", "habit-7");
+        let begin = request("skill", "promote", "habit-7");
         assert_eq!(begin.action, SkillPromotionActionDto::Begin);
         assert_eq!(begin.habit_id.as_deref(), Some("habit-7"));
         assert_eq!(
@@ -2613,15 +2613,15 @@ mod tests {
             "the workflow is keyed on the workspace and names the session"
         );
 
-        let list = request("skill_proposals", "");
+        let list = request("skill", "proposals", "");
         assert_eq!(list.action, SkillPromotionActionDto::List);
         assert_eq!(list.proposal_id, None);
 
-        let preview = request("skill_proposal", "proposal-3");
+        let preview = request("skill", "proposal", "proposal-3");
         assert_eq!(preview.action, SkillPromotionActionDto::Preview);
         assert_eq!(preview.proposal_id.as_deref(), Some("proposal-3"));
 
-        let publish = request("skill_proposal", "publish proposal-3 global");
+        let publish = request("skill", "proposal", "publish proposal-3 global");
         assert_eq!(publish.action, SkillPromotionActionDto::Publish);
         assert_eq!(
             publish.target_scope,
@@ -2630,13 +2630,13 @@ mod tests {
         );
         assert_eq!(publish.proposal_id.as_deref(), Some("proposal-3"));
 
-        let reject = request("skill_proposal", "reject proposal-3");
+        let reject = request("skill", "proposal", "reject proposal-3");
         assert_eq!(reject.action, SkillPromotionActionDto::Reject);
 
         // An unreadable scope is refused, not defaulted: it decides where the skill lands.
         let Some(CommandEffect::UnreadableArgument) = build_inner_request(
-            "skill_proposal",
-            "",
+            "skill",
+            "proposal",
             &context("publish proposal-3 global-write"),
         ) else {
             panic!("an unknown publication scope must be refused");
@@ -3256,8 +3256,8 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("chat_read", "", &ctx) else {
-            panic!("chat_read must build a request");
+        let Some(CommandEffect::Ready(request)) = build_inner_request("chat", "read", &ctx) else {
+            panic!("chat/read must build a request");
         };
         assert!(
             matches!(

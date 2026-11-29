@@ -529,7 +529,7 @@ pub(crate) fn dispatch_research_open(app: &mut App, argument: &str) {
     if run_id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /research-open <run_id>");
+            .warning("Usage: /research open <run_id>");
     } else {
         app.handle_research_open_command(run_id);
     }
@@ -546,7 +546,7 @@ pub(crate) fn dispatch_research_show(app: &mut App, argument: &str) {
         let run_id = parts.get(1).copied().unwrap_or("").trim();
         if run_id.is_empty() {
             app.messages_state.toasts.warning(
-                "Usage: /research-show <section> <run_id> (section: report, brief, claims, handoff)",
+                "Usage: /research show <section> <run_id> (section: report, brief, claims, handoff)",
             );
         } else {
             app.open_dialog(Dialog::ResearchBrowser);

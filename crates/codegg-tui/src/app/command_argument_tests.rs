@@ -73,7 +73,7 @@ fn task_del_receives_the_id_without_the_command_name() {
 fn memory_search_receives_the_query_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-search needle");
+    dispatch_typed(&mut app, "/memory search needle");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::MemorySearch { query } if query == "needle"),
@@ -85,7 +85,7 @@ fn memory_search_receives_the_query_without_the_command_name() {
 fn memory_remember_receives_the_text_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-remember remember the milk");
+    dispatch_typed(&mut app, "/memory remember the milk");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::MemoryRemember { text } if text == "remember the milk"),
@@ -122,7 +122,7 @@ fn memory_list_without_daemon_does_not_read_a_tui_local_store() {
 fn habit_dismiss_receives_the_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/habit-dismiss habit-7");
+    dispatch_typed(&mut app, "/habit dismiss habit-7");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::HabitDismiss { id } if id == "habit-7"),
@@ -134,7 +134,7 @@ fn habit_dismiss_receives_the_id_without_the_command_name() {
 fn habits_receives_the_ready_filter_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/habits ready");
+    dispatch_typed(&mut app, "/habit ready");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::HabitList { ready_only: true }),

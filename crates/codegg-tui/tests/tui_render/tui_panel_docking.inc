@@ -1180,7 +1180,7 @@ async fn leaving_a_panel_with_the_exit_key_also_restores_the_composer_mode() {
 #[tokio::test(flavor = "current_thread")]
 async fn every_viewer_box_docks_from_the_one_shared_gesture() {
     // Only boxes with a public door are listed. `/logs`, `/tasks`, `/goal`,
-    // `/memory-search`, `/collaborators` and `/doctor` are produced by
+    // `/memory search`, `/collaborators` and `/doctor` are produced by
     // `open_info_dialog` / dedicated helpers rather than by `open_dialog`,
     // so a test cannot mount them without reaching into `dialog_state`.
     // `Theme`/`Mcp`/`Keybind` are here alongside the `InfoDialog`-backed ones

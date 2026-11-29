@@ -474,9 +474,9 @@ pub enum SidePanelId {
     Goal,
     /// `/collaborators` — project presence.
     Collaborators,
-    /// `/memory-search` — memory results.
+    /// `/memory search` — memory results.
     Memory,
-    /// `/research-runs` — recent research runs.
+    /// `/research runs` — recent research runs.
     Research,
     /// `/logs` — bounded daemon log tail plus notification history.
     Logs,
@@ -504,7 +504,7 @@ pub enum SidePanelId {
     Keybinds,
     /// `/themes` — theme picker.
     Themes,
-    /// `/plugins` — installed and built-in plugins.
+    /// `/plugin` — installed and built-in plugins.
     Plugins,
     /// `/team` — project team membership.
     Team,

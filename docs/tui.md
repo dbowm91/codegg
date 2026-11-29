@@ -44,6 +44,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
 
+Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
+
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
 | Key | Action |
