@@ -214,6 +214,22 @@ Four rules make it hold:
 - **Exit conditions:** to be defined when it is planned; the gating gaps are G1 (plan history) and G2
   (an external document reference), both of which the research specifies as small additive asks.
 
+### P004 — Corpus commit authority
+
+- **Class:** capability, correcting P001's one unmet criterion.
+- **Objective:** the trusted Git route admits staging **only** when the configuration-surface
+  certificate proves no filter command is declared, so a turn that changed a corpus document
+  produces one attributable commit and a clean turn produces none.
+- **Dependencies:** P001 (implemented). ADR-0070 is the record this milestone produces; its
+  acceptance is the owner's.
+- **Deliverable boundary:** the trusted route's admission decision for `add`, the
+  `GIT_ATTR_NOSYSTEM` pin, the corpus repository precondition and its failure degradation, and the
+  guard obligations. It does not create the corpus repository, does not discharge any other
+  operation, and does not touch C007's private-index publication.
+- **Exit conditions:** the plan's acceptance criteria hold, including a staging refusal on a
+  filter-declaring repository, exactly one labelled commit per changed turn, and a guard that
+  rejects an injected defect for each new obligation.
+
 ## 8. Cross-cutting requirements
 
 **Storage.** One additive table binding project to corpus root, repository identity, head commit and
@@ -288,6 +304,7 @@ P003 is not part of this definition.
 
 | Milestone | Class | Status | Plan | Blocking condition |
 |---|---|---|---|---|
-| P001 corpus and section-linked items | capability | **conditionally closed** — closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | Criterion 6 only: the corpus commit cannot run, because `git add` requires a contained staging backend that does not exist for a managed non-checkout root. Every other criterion is met. |
+| P001 corpus and section-linked items | capability | **closed** — criterion 6 was the only unmet criterion and **P004 discharged it**; closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None. The condition was Git staging authority: the trusted route refused `git add` unconditionally, before the configuration-surface detector it already ran could be consulted. P004 made the route admit staging under a clean certificate, and P001's own closure record is not edited. |
 | P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
 | P003 Eggplan plan-structure adoption | infrastructure | **deferred — eligible after upstream gaps** | not written | Eggplan G1 and G2; a guard-widening ADR |
+| P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (`proposed`) records the decision this milestone implements; its acceptance is the owner's |
