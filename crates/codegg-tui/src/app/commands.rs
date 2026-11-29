@@ -1552,7 +1552,7 @@ pub enum TuiCommand {
     LspStatusRefreshed {
         status: Option<String>,
     },
-    /// Request the multi-line LSP detail summary for the `/lsp-status`
+    /// Request the multi-line LSP detail summary for the `/lsp status`
     /// toast. Awaiting the LSP service is off the render path.
     LspStatusDetailRequested,
     /// Completion of a [`TuiCommand::LspStatusDetailRequested`] round trip.

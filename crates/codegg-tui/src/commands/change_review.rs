@@ -1,8 +1,8 @@
 //! M006-E: agent change-review commands.
 //!
 //! The review surface is a second *step* in front of an apply that already
-//! exists — not a new apply. Both this module and the legacy
-//! `/lsp-preview-apply` command build their request through the single
+//! exists — not a new apply. Both this module and the editor preview-apply
+//! path build their request through the single
 //! [`build_apply_request`] helper, so "there is one apply path" is a
 //! structural fact about the code rather than a convention someone has to
 //! remember.
@@ -72,7 +72,7 @@ pub enum ApplySource<'a> {
 /// Build the apply request for a pending candidate.
 ///
 /// This is the single place a `CoreRequest::LspPreviewApply` is constructed.
-/// `/lsp-preview-apply`, the review surface, and the editor's own preview
+/// The review surface and the editor's own preview
 /// chords all call it, so the paths cannot drift: same digest binding, same
 /// request shape, same daemon preconditions.
 pub fn build_apply_request(
@@ -230,7 +230,7 @@ pub fn apply_opened(app: &mut App, response: Option<CoreResponse>, error: Option
 
 /// Accept the reviewed change.
 ///
-/// This sends exactly the request `/lsp-preview-apply` sends. It does not
+/// This sends exactly the request the preview-apply path sends. It does not
 /// weaken, extend, or bypass any daemon precondition.
 pub fn accept(app: &mut App) {
     if !app.change_review_state.is_open() {
@@ -421,7 +421,7 @@ pub fn is_active(app: &App) -> bool {
 ///
 /// The form is resolved against the catalog's declared paths, so a word the
 /// catalog does not publish is read as a preview id rather than reaching a
-/// handler it does not name. `patch` was the retired `/diff` id and `files`
+/// handler it does not name. `patch` is the form for the former diff route and `files`
 /// was the `Dialog::Review` composer row, which sat outside the catalog.
 pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
     app.ui_state.command_mode = false;
@@ -548,9 +548,9 @@ mod tests {
 
     /// The one-apply-path invariant, in its value-level form.
     ///
-    /// "One apply path" is structural: both `/lsp-preview-apply` and the
-    /// review surface call `build_apply_request`, and it is the only function
-    /// that turns a preview id into a `CoreRequest`. That cannot be asserted
+    /// "One apply path" is structural: the review surface and editor both
+    /// call `build_apply_request`, the only function that turns a preview id
+    /// into a `CoreRequest`. That cannot be asserted
     /// by comparing two calls to the same function — it would be true by
     /// construction. What *is* assertable, and what actually protects the
     /// user, is the consequence: the change the review displays is the same
@@ -831,7 +831,7 @@ mod tests {
 
     /// The one-apply-path invariant.
     ///
-    /// `/lsp-preview-apply` and the review surface must not be able to drift
+    /// The review surface and editor must not be able to drift
     /// into two apply semantics. Both call `build_apply_request`, so this test
     /// is structural rather than a comparison of two hand-written
     /// constructions: if a second builder ever appears, this stops compiling

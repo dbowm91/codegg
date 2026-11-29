@@ -485,10 +485,10 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
     // widen authority.
     //
     // `/lsp` folded seventeen ids; these seven are the ones the allowlist
-    // named. `/review-change` folded `/diff` (`patch`) and the
+    // named. `/review-change` keeps `patch` for the diff route and the
     // `Dialog::Review` row (`files`), and keeps its `<preview-id>` default
     // blocked because `/review-change` was never allowed here.
-    // `/security-review` folded `/security-review-show` (`show`) and keeps
+    // `/security-review` exposes `show` for the result panel and keeps
     // its start and cancel forms blocked.
     let folded = match normalized.as_str() {
         // The `lsp` id's name and id are the same, so the form is the only

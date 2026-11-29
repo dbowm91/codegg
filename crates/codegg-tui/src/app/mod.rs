@@ -538,11 +538,11 @@ pub struct App {
     /// Reentrancy guard for the `/security-review` slash command.
     /// `Some(task_state)` while a background review is in flight;
     /// `None` when idle. Carries the `tokio::task::AbortHandle` so the
-    /// user can cancel via `/security-review-cancel`. Cleared on both
+    /// user can cancel via `/security-review cancel`. Cleared on both
     /// success and failure by the handler in `crates/codegg-tui/src/lib.rs`.
     pub security_review_running: Option<crate::task_lifecycle::SecurityReviewTaskState>,
     /// Latest completed security review receipt, kept in memory so the
-    /// user can reopen the result panel via `/security-review-show`.
+    /// user can reopen the result panel via `/security-review show`.
     ///
     /// Persistence is intentionally deferred: the codebase lacks a
     /// generic session-artifact or message-metadata mechanism that would
@@ -2960,7 +2960,7 @@ impl App {
 
     /// Store the latest completed security review receipt. Subsequent
     /// calls overwrite the previous one. The user can reopen the result
-    /// panel via `/security-review-show`.
+    /// panel via `/security-review show`.
     pub fn set_latest_security_review(
         &mut self,
         receipt: codegg::security::workflow::SecurityReviewReceipt,

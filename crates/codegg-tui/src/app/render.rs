@@ -903,7 +903,7 @@ impl App {
     /// M006-E: an open review takes over the viewport. It is a modal decision
     /// surface — the user must accept or reject — so it is the one place M006
     /// does not stay non-modal, and it is reachable only via an explicit
-    /// `/review`.
+    /// `/review-change files`.
     fn render_change_review(&mut self, frame: &mut Frame, area: Rect) {
         crate::components::change_review::ChangeReviewView::new(
             &self.change_review_state,

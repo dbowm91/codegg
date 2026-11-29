@@ -153,7 +153,7 @@ pub(crate) fn dispatch_security_review(app: &mut App, argument: &str) {
     // `TuiCommand::SecurityReviewFinished` back through
     // `tui_cmd_tx`. The `AbortHandle` is stored on the App
     // for the duration of the run so the user can cancel
-    // via `/security-review-cancel`.
+    // via `/security-review cancel`.
     let tx = app.tui_cmd_tx.clone();
     if let Some(tx) = tx {
         let run_id = id.0.clone();
@@ -192,8 +192,8 @@ pub(crate) fn dispatch_security_review(app: &mut App, argument: &str) {
 ///
 /// The form is resolved against the catalog's declared paths, so a word the
 /// catalog does not publish falls through to the start form rather than
-/// reaching a handler it does not name. `show` and `cancel` were the retired
-/// `/security-review-show` and `/security-review-cancel` ids.
+/// reaching a handler it does not name. The `show` and `cancel` forms are
+/// served under `/security-review`.
 pub(crate) fn dispatch_security_review_forms(app: &mut App, tail: &str) {
     let (form, rest) = crate::command_route::split_form("security_review", tail);
     match form {

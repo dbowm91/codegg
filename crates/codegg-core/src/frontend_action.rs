@@ -80,7 +80,7 @@ pub enum FrontendAction {
     OpenTerminal,
     ShowTestState,
     BeginDraftSession,
-    /// Review the files a change touched (the retired `/review` dialog row).
+    /// Review the files a change touched (the `/review-change files` dialog row).
     OpenReviewDialog,
 }
 
@@ -472,7 +472,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("new", "")],
     },
-    // M003: the retired `/review` dialog row. It mounts the change-review
+    // M003: the `/review-change files` dialog form. It mounts the change-review
     // dialog over the state the frontend already holds and writes nothing,
     // so it is non-mutating like the other dialog openers.
     FrontendActionDeclaration {

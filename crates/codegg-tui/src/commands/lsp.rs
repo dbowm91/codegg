@@ -11,7 +11,7 @@ use egglsp::LspWorkflowRecipe;
 /// The form is resolved against the catalog's declared paths, so this is a
 /// lookup and not a guess: a word the catalog does not publish falls through to
 /// the form list instead of reaching a handler. The handlers below keep the
-/// behaviour each retired `/lsp-*` row had.
+/// behaviour each retired LSP row had.
 pub(crate) fn dispatch_lsp(app: &mut App, tail: &str) {
     let (form, rest) = crate::command_route::split_form("lsp", tail);
     match form {

@@ -1345,8 +1345,8 @@ mod tests {
 
     #[test]
     fn agent_change_review_command_is_reachable_by_a_distinct_name() {
-        // The LSP preview review previously shared the name `/review`,
-        // which the changed-files dialog shadowed.
+        // The LSP preview review is routed by `/review-change`, separate from
+        // the changed-files dialog's `files` form.
         let commands = CommandRegistry::built_in_commands();
         let preview_review = commands
             .iter()
@@ -1774,8 +1774,8 @@ mod tests {
         // `Stats` arm, so the frame never rendered and the stale
         // `ui_state.dialog` swallowed the next keypress. It now routes to
         // the built-in action — see `stats_command_reaches_a_mountable_action`.
-        // `/review` was the fourth authority until M003 made the review panel
-        // a form of `/review-change`; `/files` is the remaining fourth.
+        // The review dialog is now the `/review-change files` form;
+        // `/files` is the remaining fourth dialog authority.
         for name in ["/models", "/mcps", "/keybinds", "/files"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(

@@ -85,7 +85,7 @@ pub(crate) fn refresh_lsp_status(app: &mut App) {
     );
 }
 
-/// Start the off-render-path fetch of the multi-line `/lsp-status` toast.
+/// Start the off-render-path fetch of the multi-line `/lsp status` toast.
 pub(crate) fn request_lsp_status_detail(app: &mut App) {
     request_lsp_server_status(app, "status", None);
 }

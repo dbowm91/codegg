@@ -1,4 +1,4 @@
-//! `/lsp-doctor` diagnostic report.
+//! LSP diagnostic report.
 //!
 //! Composes root diagnosis, server status, capability summary, cache
 //! status, and preview status into a single read-only diagnostic

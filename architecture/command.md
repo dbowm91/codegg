@@ -60,7 +60,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 167 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 137 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -331,10 +331,10 @@ separate trust class, and the desktop does not expose it.
 
 ### Built-in Commands (137 total)
 
-The **167** is the length of the TUI's cached built-in rows. It is a count
+The **137** is the length of the TUI's cached built-in rows. It is a count
 of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **159**
-commands over **167** argument forms — 126 daemon-effect forms and 41
+product has: the daemon's catalog is the definition, and it carries **131**
+commands over **157** argument forms — 100 daemon-effect forms and 57
 frontend-effect forms. The two numbers answer different questions and both
 are guarded.
 
@@ -411,8 +411,7 @@ Representative built-ins:
 | `/worktree` | | Open a workspace or worktree in the workspace view |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
-| `/lsp-servers` | `/lsp-detail` | List active LSP servers |
-| `/lsp-preview` | `/preview-show` | Show LSP preview detail |
+| `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache-status`, `cache-clear`, `context-diagnostics [path]`, `repair-local <path[:line]>`, `review-file <path>`, `impact <path:line:col>`, `test-repair <test-file> [failure-text]`, `interface <path[:symbol]>`, `cross-repair <primary> [related...]`, `call-neighbors <path:line:col> [incoming/outgoing/both]` |
 | `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
 | `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
 | `/security-review` | | Security review of changed files; `show [run-id]` reopens the result panel without a rerun, `cancel` stops an in-flight run |
@@ -485,15 +484,15 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   share one effect and still be two commands: `/memory` and `/memory-list`
   share a memory-summary effect, and each is executed under the id the user
   typed. A shared effect is not a shared identity.
-- **The diff view is daemon-owned.** `/diff` is a **daemon effect**: the
-  daemon resolves the checkout from its own durable binding, reads the
-  bytes through the read-only git fact layer and answers with the diff's
-  own bytes (`src/core/daemon_git.rs`). The frontend sends the form to the
-  daemon through `CoreRequest::CommandExecute` and renders the answer
+- **The diff view is daemon-owned.** `/review-change patch` is a **daemon
+  effect**: the daemon resolves the checkout from its own durable binding,
+  reads the bytes through the read-only git fact layer and answers with the
+  diff's own bytes (`src/core/daemon_git.rs`). The frontend sends the form to
+  the daemon through `CoreRequest::CommandExecute` and renders the answer
   (`crates/codegg-tui/src/commands/diff.rs`); it no longer spawns `git` and reads the
-  working tree itself. Every invocation opens a **canonical `Run`**, and the
-  catalog's `/diff` descriptor is unchanged — the catalog's version moves by
-  **zero** for the move.
+  working tree itself. Every invocation opens a **canonical `Run`**. The read
+  was the `diff` id when M007-I made it daemon-owned; M003 folded that id into
+  this form without changing who executes it.
 - **A kind is never inferred.** A form's kind comes from the catalog. The
   daemon may never execute a frontend-effect form, and the frontend may
   never execute a daemon-effect form directly — a daemon effect goes
@@ -544,7 +543,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-167 count stays in sync with this documentation. The two
+137 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count
@@ -747,3 +746,20 @@ Re-verified 2026-10-25 against `crates/codegg-core/src/command_catalog.rs`
 `origin/main` (`cb4ceed9d`). The daemon's catalog carries **159** commands
 over **167** argument forms — 126 daemon-effect forms and 41 frontend-effect
 forms.
+
+Re-verified 2026-11-29 for CSC M003, which folded three command families and is
+the last measurement in this log: the cached built-in rows number **137** and
+`BuiltinSlashAction` has **131** variants; the daemon's catalog carries **131**
+commands over **157** argument forms — **100** daemon-effect forms and **57**
+frontend-effect forms — at catalog version **8**. Three folds produced that
+shape. Seventeen `/lsp-*` ids became the seventeen forms of `/lsp`; the family
+is seventeen rather than twenty-six because the nine ids that could not execute
+were deleted first, not folded. `diff`, `/review`'s dialog row,
+`security-review-show` and `security-review-cancel` became the `patch` and
+`files` forms of `/review-change` and the `show` and `cancel` forms of
+`/security-review`. The second `/stats` row went away, because `/tui-stats` was
+already the catalog's declared alias of `/stats` and a second row was a second
+identity for one command. Every paragraph above this one is a dated record of
+the tree it measured rather than a live claim; the live counts are the ones in
+*How It Works* and the built-in table there, and
+`command_docs_count_matches_registry` parses them.

@@ -512,9 +512,9 @@ pub enum SidePanelId {
     Control,
     /// `/task` — the project Task view (WorkOrders).
     TaskView,
-    /// `/diff` — diff for a file.
+    /// `/review-change patch` — diff for a file.
     Diff,
-    /// `/review` — review changed files.
+    /// `/review-change files` — review changed files.
     Review,
     /// `/files` — workspace file manager.
     Files,

@@ -54,11 +54,11 @@ pub(crate) async fn handle_git_family_request(
     }
 }
 
-/// The daemon's `/diff` read (M007-I, work package A).
+/// The daemon's `/review-change patch` read (M007-I, work package A).
 ///
 /// The two branches stay mutually exclusive, exactly as the frontend's own
-/// read was. The `/diff <path>` branch reads **one** file's bytes at `HEAD`
-/// and **one** file's bytes from the working tree; the bare `/diff` branch
+/// read was. The `patch <path>` branch reads **one** file's bytes at `HEAD`
+/// and **one** file's bytes from the working tree; the bare `patch` form
 /// reads the **one** whole-tree diff and no file. Neither branch writes, so
 /// neither takes a writer permit nor a fence.
 ///

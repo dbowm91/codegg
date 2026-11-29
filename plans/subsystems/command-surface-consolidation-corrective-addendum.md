@@ -208,6 +208,12 @@ projection), **serve** (gain an effect-table row and route through `command.exec
   `impact`, `call-neighbors`, `review-file` are agent workflows dressed as slash commands.
   Either fold them into `/lsp` forms or delete them in favour of a prompt. They work; the
   question is whether they belong in the command surface at all.
+- **Landed (M003, 2026-11-29).** The nine deletions are done and the ten keeps are
+  `/lsp` forms; D1 was adopted as **fold**, so the seven agent workflows are forms
+  11–17. `/lsp` is one identity with seventeen forms. The two ids the deleted set
+  shared a job with now live where that job belongs: `lsp-preview-apply`'s apply path
+  is `/review-change`'s, and `lsp-review-diff` and `lsp-security-review` are
+  `/review-change patch` and `/security-review`.
 
 #### `/terminal` — 13 rows to 3 identities
 
@@ -260,6 +266,9 @@ projection), **serve** (gain an effect-table row and route through `command.exec
 
 - `/stats` and `/tui-stats` are two rows for one identity with two different
   descriptions; the catalog treats `/tui-stats` as an alias. One row survives.
+  **Landed (M003):** the second row is deleted and `.with_aliases(&["/tui-stats"])`
+  sits on `/stats`, so both spellings resolve to one command and the completion list
+  offers it once (composer rows 142 → 141).
 - `/task`, `/tasks`, `/schedules`, `/loop`: four rows over the job/schedule model. `/loop`
   is unserved. Proposal: `/task` survives, `/schedules` becomes a form, `/loop` goes to
   the cron surface or is served.
@@ -269,6 +278,11 @@ projection), **serve** (gain an effect-table row and route through `command.exec
 - `/review`, `/review-change`, `/diff`, `/security-review`, `/security-review-show`,
   `/security-review-cancel`, plus the dead `/lsp-review-diff` and `/lsp-security-review`:
   the review surface has eight names for three workflows.
+  **Landed (M003):** three workflows under four names. `/review-change` carries its own
+  `<preview-id>`, `patch` (the `diff` read) and `files` (the `/review` dialog);
+  `/security-review` carries its start form plus `show` and `cancel`; `/lsp review-file`
+  is the third workflow. The two dead `/lsp-*` names left with their ids rather than
+  folding, because neither could execute.
 
 Owners for the three defects outside the six clusters, recorded so the M001 exemption entries
 are not ownerless: the `/stats`+`/tui-stats` duplicate row is removed in **M003**; the
@@ -590,7 +604,7 @@ longer open.
 |---|---|---|---|---|
 | M001 census and guard | closing | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
 | M002 classification truth | blocked | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | `plans/closure/command-surface-consolidation-corrective/002-status.md` | `/chat-send` needs an effect that is not one request; `/start` needs a frontend disposition that admits submitting a turn |
-| M003 diagnostics clusters | ready | `plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md` | — | M002; `/lsp` ownership split with hierarchy M004 |
+| M003 diagnostics clusters | conditionally closed | `plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md` | `plans/closure/command-surface-consolidation-corrective/003-status.md` | hosted CI has never run for this worktree |
 | M004 session and process clusters | ready | `plans/implementation/command-surface-consolidation-corrective/004-session-and-process-clusters.md` | — | M002; M003 (delete-then-fold) |
 | M005 catalog exemptions | ready | `plans/implementation/command-surface-consolidation-corrective/005-catalog-exemptions.md` | — | M003, M004 |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |

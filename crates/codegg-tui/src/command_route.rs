@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn a_retired_spelling_resolves_to_nothing() {
-        // M003 folded the seventeen `/lsp-*` ids into `lsp` with forms, so
+        // M003 folded the seventeen LSP ids into `lsp` with forms, so
         // these four all routed to the daemon before the fold. A retired name
         // must resolve to nothing now — not to a row of its own, and not by
         // prefix-matching the id that replaced it.

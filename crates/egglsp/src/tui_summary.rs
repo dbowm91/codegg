@@ -3668,7 +3668,7 @@ mod tests {
 
     /// Proves the handler write-side logic: validate → write via
     /// `write_preview_apply_plan_atomically_enough` → mark applied only
-    /// after full success. This mirrors the `/lsp-preview-apply` TUI
+    /// after full success. This mirrors the TUI preview-apply
     /// handler path.
     #[test]
     fn handler_write_side_validate_write_mark_applied() {

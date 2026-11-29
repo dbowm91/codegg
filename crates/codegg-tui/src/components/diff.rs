@@ -181,7 +181,7 @@ impl DiffViewer {
     ///
     /// `theme` is a parameter rather than a field this box refreshes when it is
     /// opened. `DiffViewer` used to cache an `Arc<Theme>` that was set once by
-    /// its owner, so a `/diff` opened before a theme change kept drawing the old
+    /// its owner, so a `patch` view opened before a theme change kept drawing the old
     /// palette while the rest of the UI followed the new one. The owner already
     /// holds the live theme at every call site, so reading it is strictly less
     /// state — there is no path on which the value can be stale.
