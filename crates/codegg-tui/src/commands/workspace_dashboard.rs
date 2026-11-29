@@ -870,7 +870,7 @@ pub(crate) fn handle_workspace_view_key(app: &mut App, key: crossterm::event::Ke
     // painted here, so nothing may fall through to it; the route-owned
     // router in `workspace_view` owns NOR/INS, the tree, the detail and the
     // launch sheet.
-    return crate::commands::workspace_view::handle_workspace_view_key(app, key);
+    crate::commands::workspace_view::handle_workspace_view_key(app, key)
 }
 
 #[allow(dead_code)]

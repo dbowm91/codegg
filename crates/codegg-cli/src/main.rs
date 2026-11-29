@@ -1871,7 +1871,7 @@ mod cli_surface_tests {
                 proxy: true,
                 socket: Some(path),
                 no_start: true,
-            }) if path == PathBuf::from("/tmp/codegg-node.sock")
+            }) if path == std::path::Path::new("/tmp/codegg-node.sock")
         ));
     }
 

@@ -27,37 +27,6 @@ use crate::components::hint_line::HintLine;
 use crate::components::section::{Section, SectionFrame};
 use crate::theme::Theme;
 
-/// The verbs this box implements, for the panel host to reuse verbatim.
-///
-/// `handle_key` below is the implementation and this is the advertisement.
-/// `Esc`, `q`, `↑`/`↓` and `J`/`K` are deliberately absent even though
-/// `handle_key` answers all of them: `SidePanelHost::handle_key` claims
-/// `Shift+Q` as the panel exit and `insert_panel_direction_bindings` binds
-/// bare uppercase `H`/`J`/`K`/`L` (with SHIFT and with NONE, because
-/// terminals disagree about how they encode a shifted letter) as panel
-/// directions, so all of them are answered before this widget is consulted.
-/// `Esc` is absent because it is the mode switch: it means "close" in the
-/// modal box and "leave the widget's mode" in a column, and a hosted hint
-/// cannot promise one of the two. `Home`/`End`/ `PageUp`/`PageDown` are *not*
-/// panel directions, which is why this hint can still promise them.
-fn hint() -> HintLine {
-    let mut hint = HintLine::new();
-    hint.push("j/k", "move")
-        .push("^d/^u", "page")
-        .push("Home/End", "end")
-        .push("g/G", "end")
-        .push("enter", "open")
-        .push("d", "detail")
-        .push("r", "refresh")
-        .push("x", "cancel")
-        .push("u", "resume")
-        .push("t", "trigger")
-        .push("T", "rotate")
-        .push("X", "revoke")
-        .push("e", "trigger refresh");
-    hint
-}
-
 /// One rendered Task-view row (bounded, secret-free).
 #[derive(Debug, Clone)]
 pub struct TaskViewLine {
@@ -254,16 +223,12 @@ impl TaskViewDialog {
         filtered
     }
 
-    /// The selected row's line, for the persistent detail pane.
-    fn selected_line(&self) -> Option<&TaskViewLine> {
-        let selected = self.snapshot.selected_id.as_deref()?;
-        self.snapshot
-            .sections
-            .iter()
-            .flat_map(|(_, lines)| lines.iter())
-            .find(|line| line.id == selected)
-    }
-
+    /// The hint follows the view's active mode and intentionally lists only a
+    /// subset of handled keys: in Normal mode, `q` also closes and `↑`/`↓`
+    /// also move. A hosted column uses `Shift+Q` for its exit; `Esc` is the
+    /// mode switch. Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed
+    /// by `insert_panel_direction_bindings` before this widget is consulted
+    /// (with SHIFT and NONE, because terminals encode shifted letters differently).
     fn hint_line(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.insert {
@@ -437,6 +402,8 @@ impl Component for TaskViewDialog {
     }
 }
 
+// Nine distinct render inputs of this private painter; bundling them would not clarify it.
+#[allow(clippy::too_many_arguments)]
 fn render_view(
     frame: &mut Frame,
     area: Rect,
