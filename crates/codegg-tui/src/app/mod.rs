@@ -5790,6 +5790,7 @@ impl App {
                 crate::commands::interactive_terminal::dispatch_terminal(self, argument)
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
+            A::OpenReviewDialog => self.open_dialog(Dialog::Review),
             _ => {}
         }
     }
@@ -5803,7 +5804,7 @@ impl App {
         // No argument and an empty argument mean the same thing.
         let argument = argument.unwrap_or_default().trim();
         use crate::commands::{
-            agents, appearance, change_review, chat, compaction, control, diagnostics, diff,
+            agents, appearance, change_review, chat, compaction, control, diagnostics,
             edit_history, editor, exit_control, file_tree, goals, help, interactive_terminal, lsp,
             memory, observe, panels, plugin_management, policy, presence, project_init, promotion,
             provider_connections, queue, reasoning, research, revert, security, session_report,
@@ -5925,7 +5926,6 @@ impl App {
             B::Nodes => diagnostics::dispatch_nodes(self),
             B::Review => change_review::dispatch_review(self, argument),
             B::ToolBackends => diagnostics::dispatch_tool_backends(self),
-            B::Diff => diff::dispatch_diff(self, argument),
             B::Tests => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::ShowTestState,
                 argument,
@@ -5948,9 +5948,7 @@ impl App {
                 codegg_core::frontend_action::FrontendAction::ShowResearchSection,
                 argument,
             ),
-            B::SecurityReview => security::dispatch_security_review(self, argument),
-            B::SecurityReviewShow => security::dispatch_security_review_show(self),
-            B::SecurityReviewCancel => security::dispatch_security_review_cancel(self),
+            B::SecurityReview => security::dispatch_security_review_forms(self, argument),
             B::ShellInclude => shell::dispatch_shell_include(self, argument),
             B::ShellRerun => shell::dispatch_shell_rerun(self, argument),
             B::ShellKill => shell::dispatch_shell_kill(self, argument),

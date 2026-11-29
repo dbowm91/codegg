@@ -718,7 +718,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        ("security_review_show", "") => {
+        ("security_review", "show") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -733,7 +733,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        ("security_review_cancel", "") => {
+        ("security_review", "cancel") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -758,12 +758,13 @@ pub fn build_inner_request(
                 }
             })
         }
-        // M007-I (work package A): `/diff` reads the working tree against
-        // `HEAD`. The daemon owns the read: it resolves the checkout from
-        // its own durable binding and reads the bytes through the read-only
-        // git fact layer. The argument is the repository-relative path; the
-        // **empty** argument is the bare branch, which diffs the whole tree.
-        ("diff", "") => {
+        // M007-I (work package A), folded by M003 into `/review-change
+        // patch`: the read is the working tree against `HEAD`. The daemon
+        // owns it: it resolves the checkout from its own durable binding and
+        // reads the bytes through the read-only git fact layer. The argument
+        // is the repository-relative path; the **empty** argument is the bare
+        // branch, which diffs the whole tree.
+        ("review", "patch") => {
             let path = argument.trim();
             let path = if path.is_empty() {
                 serde_json::Value::Null
@@ -1874,13 +1875,13 @@ mod tests {
         ("open_document", "", "src/lib.rs"),
         ("subagent_send", "", "probe-agent"),
         ("review", "", "preview-1"),
+        ("review", "patch", "src/lib.rs"),
         ("security_review", "", "--changed"),
-        ("security_review_show", "", ""),
-        ("security_review_cancel", "", ""),
+        ("security_review", "show", ""),
+        ("security_review", "cancel", ""),
         ("shell_rerun", "", "run-1"),
         // M007-H (work package C): the daemon's own `/revert`.
         ("revert", "", "src/lib.rs"),
-        ("diff", "", "src/lib.rs"),
         ("shell_show", "", "probe"),
         ("shell_expand", "", "probe"),
         ("shell_kill", "", "probe"),

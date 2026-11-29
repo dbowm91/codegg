@@ -85,7 +85,7 @@ pub(crate) fn apply_security_review_receipt(
             .success("Security review complete — result panel opened.");
     } else {
         app.messages_state.toasts.success(
-            "Security review complete — run /security-review-show to open the result panel.",
+            "Security review complete — run /security-review show to open the result panel.",
         );
     }
 }
@@ -185,6 +185,21 @@ pub(crate) fn dispatch_security_review(app: &mut App, argument: &str) {
         app.messages_state
             .toasts
             .error("TUI command channel unavailable; cannot run security review");
+    }
+}
+
+/// Serve `/security-review <form> [args]`.
+///
+/// The form is resolved against the catalog's declared paths, so a word the
+/// catalog does not publish falls through to the start form rather than
+/// reaching a handler it does not name. `show` and `cancel` were the retired
+/// `/security-review-show` and `/security-review-cancel` ids.
+pub(crate) fn dispatch_security_review_forms(app: &mut App, tail: &str) {
+    let (form, rest) = crate::command_route::split_form("security_review", tail);
+    match form {
+        "show" => dispatch_security_review_show(app),
+        "cancel" => dispatch_security_review_cancel(app),
+        _ => dispatch_security_review(app, rest),
     }
 }
 

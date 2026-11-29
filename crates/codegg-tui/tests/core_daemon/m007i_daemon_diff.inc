@@ -8,7 +8,7 @@
 //! Three properties are proved here:
 //!
 //! 1. the daemon's answer carries the **same bytes** the frontend's own read
-//!    produced, for **both** branches — `/diff <path>` and the bare `/diff`;
+//!    produced, for **both** branches — `patch <path>` and the bare `patch`;
 //! 2. every diff invocation opens a **canonical `Run`** that is readable back
 //!    from the durable run store;
 //! 3. the frontend's arm is **gone** — the catalog form is daemon-served and
@@ -144,7 +144,7 @@ async fn diff(
     }
 }
 
-/// The bytes the frontend's own read produced, for the `/diff <path>` branch.
+/// The bytes the frontend's own read produced, for the `patch <path>` branch.
 ///
 /// The frontend read `git show HEAD:<path>` for the old side and the working
 /// tree's own bytes for the new side. The daemon must answer with the same
@@ -158,7 +158,7 @@ fn frontend_path_branch_bytes(root: &std::path::Path, path: &str) -> (String, St
     (old_content, new_content)
 }
 
-/// The bytes the frontend's own read produced, for the bare `/diff` branch.
+/// The bytes the frontend's own read produced, for the bare `patch` branch.
 ///
 /// The frontend read one `git diff` and put it on the new side; the old side
 /// was empty.
@@ -179,7 +179,7 @@ async fn the_daemons_diff_answer_carries_the_frontends_own_bytes() {
     bind_project(&pool, "m007i-project", checkout.path()).await;
     let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007i-bytes"));
 
-    // The `/diff <path>` branch.
+    // The `patch <path>` branch.
     let (expected_old, expected_new) = frontend_path_branch_bytes(checkout.path(), "README");
     let result = diff(&daemon, "m007i-project", "m007i-workspace", Some("README")).await;
     assert_eq!(
@@ -196,7 +196,7 @@ async fn the_daemons_diff_answer_carries_the_frontends_own_bytes() {
         "the answer names the path that was diffed"
     );
 
-    // The bare `/diff` branch.
+    // The bare `patch` branch.
     let (expected_old, expected_new) = frontend_bare_branch_bytes(checkout.path());
     let result = diff(&daemon, "m007i-project", "m007i-workspace", None).await;
     assert_eq!(
@@ -236,8 +236,10 @@ async fn a_diff_invocation_opens_a_canonical_run() {
                     workspace_id: "m007i-workspace".to_owned(),
                     session_id: None,
                 },
-                command_id: "diff".to_owned(),
-                form: String::new(),
+                // M003 made the diff read `review`'s `patch` form; the id
+                // and form that named it are gone.
+                command_id: "review".to_owned(),
+                form: "patch".to_owned(),
                 argument: "README".to_owned(),
                 catalog_version: version,
             },
@@ -296,15 +298,15 @@ async fn the_frontends_diff_arm_is_gone() {
     let diff_form = catalog
         .commands
         .iter()
-        .find(|command| command.command_id == "diff")
-        .expect("the catalog holds the diff command")
+        .find(|command| command.command_id == "review")
+        .expect("the catalog holds the review command")
         .forms
         .iter()
-        .find(|form| form.form.is_empty())
-        .expect("the diff command holds its empty form");
+        .find(|form| form.form == "patch")
+        .expect("the review command holds the patch form");
     assert!(
         diff_form.daemon_served,
-        "the diff form must be published as daemon-served"
+        "the patch form must be published as daemon-served"
     );
 
     // The frontend no longer constructs the read.
@@ -317,7 +319,7 @@ async fn the_frontends_diff_arm_is_gone() {
         !frontend.contains("\"git\".into(), \"diff\".into()"),
         "the frontend must not spawn git for the diff view"
     );
-    let route = codegg_tui::command_route::route_for("diff", "");
+    let route = codegg_tui::command_route::route_for("review", "patch");
     assert!(
         matches!(
             route,

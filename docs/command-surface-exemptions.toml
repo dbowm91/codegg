@@ -1,11 +1,4 @@
 [[exemption]]
-id = "tui_stats"
-form = "/tui-stats"
-defect = "duplicate_identity"
-owner_milestone = "M003"
-reason = "Duplicate identity: /stats and /tui-stats share one catalog action but carry different descriptions."
-
-[[exemption]]
 id = "/files"
 form = "Dialog::Files"
 defect = "out_of_guard"
@@ -43,13 +36,6 @@ reason = "Dialog or Template composer row is outside the Builtin catalog guard; 
 [[exemption]]
 id = "/pr"
 form = "Template::Template"
-defect = "out_of_guard"
-owner_milestone = "M005"
-reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."
-
-[[exemption]]
-id = "/review"
-form = "Dialog::Review"
 defect = "out_of_guard"
 owner_milestone = "M005"
 reason = "Dialog or Template composer row is outside the Builtin catalog guard; M005 owns catalog coverage."

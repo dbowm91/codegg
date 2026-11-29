@@ -224,7 +224,6 @@ pub enum BuiltinSlashAction {
     /// until the user accepts it.
     Review,
     ToolBackends,
-    Diff,
     Tests,
     Test,
     Revert,
@@ -236,8 +235,6 @@ pub enum BuiltinSlashAction {
     ResearchOpen,
     ResearchShow,
     SecurityReview,
-    SecurityReviewShow,
-    SecurityReviewCancel,
     ShellList,
     ShellShow,
     ShellInclude,
@@ -658,6 +655,7 @@ impl CommandRegistry {
             Command::new("/usage", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Usage))
                 .with_description("View rate limits and quota"),
             Command::new("/stats", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::TuiStats))
+                .with_aliases(&["/tui-stats"])
                 .with_description("View session analytics and cost breakdown"),
             Command::new("/queue", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Queue))
                 .with_description(
@@ -733,10 +731,6 @@ impl CommandRegistry {
                 .with_aliases(&["/bugs", "/features"])
                 .with_description("GitHub issues")
                 .with_template("Use GitHub MCP (mcp__github) to {args}"),
-            Command::new("/review", CommandCategory::Session, CommandAction::Dialog(Dialog::Review))
-                .with_description("Review changed files"),
-            Command::new("/diff", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Diff))
-                .with_description("Show diff for a file (/diff <path>)"),
             Command::new("/tests", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Tests))
                 .with_description("Show test state (/tests, /tests last, /tests failed)"),
             Command::new("/test", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Test))
@@ -763,16 +757,12 @@ impl CommandRegistry {
                 .with_description("Show remote Eggwork node host telemetry"),
             Command::new("/review-change", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Review))
                 .with_aliases(&["/preview-review"])
-                .with_description("Review a pending agent change before applying it (args: <preview-id>)"),
+                .with_description("Review a pending change, the working-tree patch, or the changed files (args: [patch [path]] | files | <preview-id>)"),
             Command::new("/tool-backends", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ToolBackends))
                 .with_aliases(&["/tools", "/backends"])
                 .with_description("Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)"),
             Command::new("/security-review", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReview))
-                .with_description("Security review of changed files (/security-review [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])"),
-            Command::new("/security-review-show", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReviewShow))
-                .with_description("Reopen the latest security review result panel (no rerun)"),
-            Command::new("/security-review-cancel", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReviewCancel))
-                .with_description("Cancel an in-flight security review"),
+                .with_description("Security review of changed files (args: [show [run-id]] | cancel | [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])"),
             Command::new("/shell-list", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellList))
                 .with_description("List recent shell commands"),
             Command::new("/shell-show", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellShow))
@@ -814,8 +804,6 @@ impl CommandRegistry {
                 .with_description("Terminate an interactive terminal process (args: [handle])"),
             Command::new("/terminal-remove", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalRemove))
                 .with_description("Remove an interactive terminal handle, freeing scrollback (args: [handle])"),
-            Command::new("/tui-stats", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TuiStats))
-                .with_description("Show TUI runtime diagnostics"),
             Command::new("/plugins", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Plugins))
                 .with_aliases(&["/plugin-list", "/plugin-ls"])
                 .with_description("List installed and built-in plugins"),
@@ -1228,8 +1216,43 @@ mod tests {
         // so both have to move together.
         //
         // 169 -> 167 for M006 (the duplicate /projects and /workspaces rows are
-        // gone); 167 -> 158 for CSC M003 WP1, whose nine /lsp rows could not run.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 142);
+        // gone); 167 -> 158 for CSC M003 WP1, whose nine /lsp rows could not run;
+        // 158 -> 142 for the WP2/WP3 fold; 142 -> 141 for WP5, which deletes the
+        // second /stats row instead of keeping two spellings of one identity;
+        // 141 -> 137 for WP4, whose four review rows became forms of the two
+        // workflows that already existed.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 137);
+    }
+
+    /// WP5: the duplicate identity was two rows, and the fix is one row plus
+    /// the alias the catalogue already declared — so both spellings still
+    /// resolve, and the completion list offers the identity once.
+    #[test]
+    fn the_stats_alias_and_name_resolve_to_one_row() {
+        let registry = CommandRegistry::new();
+        let by_name = registry
+            .find_by_name_or_alias("/stats")
+            .expect("/stats must stay registered");
+        let by_alias = registry
+            .find_by_name_or_alias("/tui-stats")
+            .expect("/tui-stats must stay resolvable through the declared alias");
+        assert_eq!(by_name.name, by_alias.name);
+        assert!(matches!(
+            by_alias.action,
+            CommandAction::Builtin(BuiltinSlashAction::TuiStats)
+        ));
+        assert_eq!(
+            registry
+                .commands()
+                .iter()
+                .filter(|command| matches!(
+                    command.action,
+                    CommandAction::Builtin(BuiltinSlashAction::TuiStats)
+                ))
+                .count(),
+            1,
+            "one row: two spellings of one identity would be two completion entries"
+        );
     }
 
     #[test]
@@ -1385,7 +1408,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 134.
+        // source-backed variant assertion; the current total is 131.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1511,7 +1534,6 @@ mod tests {
             B::Lsp,
             B::Review,
             B::ToolBackends,
-            B::Diff,
             B::Tests,
             B::Test,
             B::Revert,
@@ -1523,8 +1545,6 @@ mod tests {
             B::ResearchOpen,
             B::ResearchShow,
             B::SecurityReview,
-            B::SecurityReviewShow,
-            B::SecurityReviewCancel,
             B::ShellList,
             B::ShellShow,
             B::ShellInclude,
@@ -1754,7 +1774,9 @@ mod tests {
         // `Stats` arm, so the frame never rendered and the stale
         // `ui_state.dialog` swallowed the next keypress. It now routes to
         // the built-in action — see `stats_command_reaches_a_mountable_action`.
-        for name in ["/models", "/mcps", "/keybinds", "/review"] {
+        // `/review` was the fourth authority until M003 made the review panel
+        // a form of `/review-change`; `/files` is the remaining fourth.
+        for name in ["/models", "/mcps", "/keybinds", "/files"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),

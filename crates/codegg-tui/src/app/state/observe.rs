@@ -477,14 +477,23 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
     let mut tokens = command.trim().trim_start_matches('/').split_whitespace();
     let normalized = tokens.next().unwrap_or("").to_lowercase();
     let form = tokens.next().unwrap_or("").to_lowercase();
-    // M003 folded the seventeen `/lsp-*` ids into one `lsp` id whose forms
-    // mix reads and mutations, so a name list can no longer express "read-only
-    // LSP inspection". These seven are exactly the forms the pre-fold
-    // allowlist named; every other form — an undeclared spelling included —
-    // stays blocked, and a bare `/lsp` stays blocked because the id is both
-    // classes. The gate reads the form, so the fold cannot widen authority.
-    if normalized == "lsp" {
-        return matches!(
+    // M003 folded three ids that each named one read into ids whose forms mix
+    // reads and mutations, so a name list can no longer express "read-only":
+    // a folded id is matched on its **form** instead. Exactly the forms the
+    // pre-fold allowlist named stay allowed, and every other form — a bare id
+    // and an undeclared spelling included — stays blocked, so the folds cannot
+    // widen authority.
+    //
+    // `/lsp` folded seventeen ids; these seven are the ones the allowlist
+    // named. `/review-change` folded `/diff` (`patch`) and the
+    // `Dialog::Review` row (`files`), and keeps its `<preview-id>` default
+    // blocked because `/review-change` was never allowed here.
+    // `/security-review` folded `/security-review-show` (`show`) and keeps
+    // its start and cancel forms blocked.
+    let folded = match normalized.as_str() {
+        // The `lsp` id's name and id are the same, so the form is the only
+        // thing to read.
+        "lsp" => Some(matches!(
             form.as_str(),
             "status"
                 | "servers"
@@ -493,7 +502,15 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
                 | "root"
                 | "cache-status"
                 | "context-diagnostics"
-        );
+        )),
+        // What the user types is the registry name or its alias, not the
+        // catalog id, so both spellings of the one `review` id are matched.
+        "review-change" | "preview-review" => Some(matches!(form.as_str(), "patch" | "files")),
+        "security-review" => Some(form == "show"),
+        _ => None,
+    };
+    if let Some(allowed) = folded {
+        return allowed;
     }
     matches!(
         normalized.as_str(),
@@ -518,7 +535,7 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "timestamps" | "toggle-timestamps" | "thinking" | "toggle-thinking" |
         "tui" | "fullscreen" | "themes" | "theme" | "keybinds" |
         "tts" | "voice" |
-        "doctor" | "tree" | "diff" | "review" |
+        "doctor" | "tree" |
         "tests" |
         // Read-only shell/terminal inspection.
         "shell-list" | "shell-show" | "shell-include" | "shell-expand" |
@@ -529,7 +546,8 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "research-runs" | "research-open" | "research-show" |
         "tool-backends" | "tools" | "backends" |
         "plugins" | "plugin-list" | "plugin-ls" | "plugin-info" | "plugin-doctor" |
-        "security-review-show" |
+        // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
+        // a spelling an observer can type.
         "tui-stats" |
         // Eggwork M002: a read-only operator read of remote node host
         // telemetry. It observes hosts; it creates no work.
@@ -647,7 +665,9 @@ mod tests {
             "/stop-observing",
             "/context",
             "/search",
-            "/diff",
+            "/review-change patch",
+            "/preview-review files",
+            "/security-review show",
             "/lsp status",
             "/lsp context-diagnostics",
             "/shell-list",
@@ -712,6 +732,13 @@ mod tests {
             "/lsp",
             "/lsp repair-local",
             "/lsp cache-clear",
+            // The two review folds keep only the forms their pre-fold
+            // allowlist named, so the default form and the start/cancel
+            // forms are the ones that must block.
+            "/review-change",
+            "/review-change preview-1",
+            "/security-review",
+            "/security-review cancel",
             // Git-adjacent mutations via agent templates.
             "/pr",
             "/issue",

@@ -417,13 +417,32 @@ pub fn is_active(app: &App) -> bool {
     app.change_review_state.is_open() && app.change_review_state.focused
 }
 
-pub(crate) fn dispatch_review(app: &mut App, argument: &str) {
+/// Serve `/review-change <form> [args]`.
+///
+/// The form is resolved against the catalog's declared paths, so a word the
+/// catalog does not publish is read as a preview id rather than reaching a
+/// handler it does not name. `patch` was the retired `/diff` id and `files`
+/// was the `Dialog::Review` composer row, which sat outside the catalog.
+pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
     app.ui_state.command_mode = false;
-    let id = argument.to_string();
-    // M007-H (D4): the daemon owns the preview store, so the
-    // candidate is read from it. The TUI's own `LspTool` copy is
-    // never installed, so the old arm could not work.
-    crate::commands::change_review::open_via_daemon(app, &id);
+    let (form, rest) = crate::command_route::split_form("review", tail);
+    match form {
+        "patch" => crate::commands::diff::dispatch_diff(app, rest),
+        "files" => app.dispatch_frontend_action(
+            codegg_core::frontend_action::FrontendAction::OpenReviewDialog,
+            "",
+        ),
+        _ if rest.is_empty() => app
+            .messages_state
+            .toasts
+            .info("Usage: /review-change <form> [args]\nforms: patch [path], files, <preview-id>"),
+        _ => {
+            // M007-H (D4): the daemon owns the preview store, so the
+            // candidate is read from it. The TUI's own `LspTool` copy is
+            // never installed, so the old arm could not work.
+            open_via_daemon(app, rest);
+        }
+    }
 }
 
 #[cfg(test)]

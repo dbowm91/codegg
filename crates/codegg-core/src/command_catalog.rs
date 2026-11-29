@@ -273,7 +273,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
     // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
     // M003 folds the seventeen /lsp rows into one command with seventeen forms: version 7.
-    version: 7,
+    // M003 also merges the review surface into three workflows: version 8.
+    version: 8,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1567,25 +1568,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "diff",
-            name: "/diff",
-            aliases: &[],
-            description: "Show diff for a file (/diff <path>)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::GitReview,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "tests",
             name: "/tests",
             aliases: &[],
@@ -1949,7 +1931,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "review",
             name: "/review-change",
             aliases: &["/preview-review"],
-            description: "Review a pending agent change before applying it (args: <preview-id>)",
+            description: "Review a pending change, the working-tree patch, or the changed files (args: [patch [path]] | files | <preview-id>)",
             category: CommandCategory::System,
             domain: CommandDomain::GitReview,
             kind: CommandKind::DaemonEffect,
@@ -1960,7 +1942,31 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<preview-id>",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Review a pending agent change before applying it",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                // Filled from the retired `diff` id. The daemon reads the
+                // working tree against HEAD, and the empty argument is the
+                // whole tree, so the path is optional.
+                CommandForm {
+                    form: "patch",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "[path]",
+                    argument_required: false,
+                    summary: "Show the working-tree change as a patch",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                // Filled from the `Dialog::Review` composer row, which was
+                // outside the catalog guard. A command with forms of both
+                // kinds carries its default form's kind (see
+                // CommandDescriptor::kind).
+                CommandForm {
+                    form: "files",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Review the files this change touched",
+                    capability: None,
                 },
             ],
         },
@@ -1987,7 +1993,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "security_review",
             name: "/security-review",
             aliases: &[],
-            description: "Security review of changed files (/security-review [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])",
+            description: "Security review of changed files (args: [show [run-id]] | cancel | [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])",
             category: CommandCategory::Agent,
             domain: CommandDomain::Agent,
             kind: CommandKind::DaemonEffect,
@@ -1998,45 +2004,26 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "[--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel]",
                     argument_required: true,
-                    ..CommandForm::DEFAULT
+                    summary: "Security review of changed files",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "security_review_show",
-            name: "/security-review-show",
-            aliases: &[],
-            description: "Reopen the latest security review result panel (no rerun)",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Agent,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
+                // Filled from the retired `security_review_show` id.
                 CommandForm {
-                    form: "",
+                    form: "show",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "[run-id]",
+                    argument_required: false,
+                    summary: "Reopen the latest security review result panel (no rerun)",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                // Filled from the retired `security_review_cancel` id.
+                CommandForm {
+                    form: "cancel",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "security_review_cancel",
-            name: "/security-review-cancel",
-            aliases: &[],
-            description: "Cancel an in-flight security review",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Agent,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
+                    summary: "Cancel an in-flight security review",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -3341,9 +3328,11 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// The catalog version moved by one from version 6 for M003's /lsp fold.
+    /// M003 moved the version twice: the /lsp fold from 6 to 7, and the review
+    /// surface's merge into three workflows from 7 to 8. One assertion covers
+    /// both because a client pinned at either old version must be refused.
     #[test]
-    fn the_catalog_version_moved_for_m003s_lsp_fold() {
-        assert_eq!(catalog_version(), 7);
+    fn the_catalog_version_moved_for_m003s_folds() {
+        assert_eq!(catalog_version(), 8);
     }
 }

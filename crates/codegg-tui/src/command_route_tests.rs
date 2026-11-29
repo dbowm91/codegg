@@ -1089,7 +1089,7 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
             }
         }
     }
-    assert_eq!(checked, 56, "56 forms are frontend effects");
+    assert_eq!(checked, 57, "57 forms are frontend effects");
 }
 
 // ── The projection consumption (M007-H, D3/D4) ─────────────────────────────

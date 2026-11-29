@@ -39,7 +39,8 @@ pub(crate) fn start_diff(app: &mut App, path: String) {
                 });
             };
             let response =
-                crate::command_route::send_command(&core_client, scope, "diff", "", &path).await;
+                crate::command_route::send_command(&core_client, scope, "review", "patch", &path)
+                    .await;
             match response {
                 Ok(response) => Some(TuiCommand::DiffFinished {
                     response: Some(response),

@@ -52,7 +52,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 142 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 137 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -240,7 +240,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (134 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (131 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -329,7 +329,7 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (142 total)
+### Built-in Commands (137 total)
 
 The **167** is the length of the TUI's cached built-in rows. It is a count
 of the *cache*, and it is deliberately **not** the count of commands the
@@ -388,7 +388,7 @@ Representative built-ins:
 | `/context` | | View context window usage |
 | `/cost` | | View token usage and cost |
 | `/usage` | | View rate limits and quota |
-| `/stats` | | View session analytics and cost breakdown |
+| `/stats` | `/tui-stats` | View session analytics and cost breakdown |
 | `/subagent-send` | | Address the next composer prompt to one running subagent (`<name>` or `<task id>`, or bare for the focused tab); `/subagent-send off` clears it. Sends `TurnSteer` to the **parent turn** — the agent running now reads it and decides whether to relay |
 | `/queue` | | Open this session's waiting-prompt box: `j`/`k` move, `r` refresh, `a` add (text then delay), `e` edit in place, `[`/`]` reorder, `d` delete, `s` send the selected prompt to the turn running now |
 | `/tui` | `fullscreen` | Toggle fullscreen mode |
@@ -413,15 +413,13 @@ Representative built-ins:
 | `/issue` | `bugs`, `features` | GitHub issues |
 | `/lsp-servers` | `/lsp-detail` | List active LSP servers |
 | `/lsp-preview` | `/preview-show` | Show LSP preview detail |
-| `/review` | | Review changed files |
-| `/review-change` | `/preview-review` | M006-E: review a pending agent change before applying it (`<preview-id>`); `[a]pply or `Esc` to reject |
+| `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
 | `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
-| `/security-review` | | Security review of changed files |
+| `/security-review` | | Security review of changed files; `show [run-id]` reopens the result panel without a rerun, `cancel` stops an in-flight run |
 | `/shell-list` | | List recent shell commands |
 | `/shell-show` | | Show shell command detail |
 | `/shell-ask` | | Ask about a shell command |
 | `/test` | | Run supervised tests |
-| `/tui-stats` | | Show TUI runtime diagnostics |
 
 `/checkpoint` was removed: it was registered without any execution
 branch and no session-checkpoint operation with the promised semantics
@@ -512,7 +510,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 142**: Guarded by
+- **Built-in count is 137**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
