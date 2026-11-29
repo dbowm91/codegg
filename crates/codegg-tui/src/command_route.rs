@@ -135,8 +135,8 @@ pub enum CommandRoute {
 /// Split a typed tail into the command's longest declared form and its rest.
 ///
 /// A form is a whitespace-separated selector path, so resolution is a longest
-/// declared prefix rather than a positional guess: `/lsp cache-clear` resolves
-/// `cache-clear` and leaves an empty rest, and a tail that matches no declared
+/// declared prefix rather than a positional guess: `/lsp cache clear` resolves
+/// `cache clear` and leaves an empty rest, and a tail that matches no declared
 /// path keeps the command's empty form. Because the paths come from the
 /// catalog, a spelling the catalog does not declare can never be dispatched —
 /// which is what makes a folded family safe to introduce before the popup
@@ -383,6 +383,11 @@ mod tests {
         assert_eq!(
             split_form("research", "show report run-1"),
             ("show", "report run-1")
+        );
+        assert_eq!(split_form("lsp", "cache clear"), ("cache clear", ""));
+        assert_eq!(
+            split_form("lsp", "cache clear extra"),
+            ("cache clear", "extra")
         );
     }
 

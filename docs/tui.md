@@ -44,7 +44,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
 
-Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
+Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
@@ -67,7 +67,7 @@ The composer has Insert and Normal modes. The mode badge shows which mode is act
 
 ### Slash-command completion
 
-Type `/` to browse top-level commands; a bare slash never mixes in form children. Type a space after a parent command to browse its next level. Rows are alphabetical, and the current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` opens a parent level or runs a leaf command. If a leaf needs an argument, the composer reports its accepted-argument hint instead of dispatching it.
+Type `/` to browse top-level commands; a bare slash never mixes in form children. Type a space after a parent command to browse its next level. Rows are alphabetical, and the current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` opens a parent level or runs a leaf command. If a leaf needs an argument, the composer reports its accepted-argument hint instead of dispatching it. For `/lsp`, the first level mixes the four groups with the ten single-segment forms alphabetically; `/lsp cache ` narrows to `clear` and `status`. Group rows have no description and are navigation prefixes, not executable forms.
 
 ### Moving the caret in `[NOR]` mode
 

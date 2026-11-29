@@ -267,8 +267,9 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Versions 3–11 captured earlier catalog compatibility breaks; version 12
-    // completes M003's two-level family migration.
-    version: 12,
+    // completed M003's two-level family migration, and version 13 records M004's
+    // regrouping of the LSP forms into nested paths.
+    version: 13,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1760,7 +1761,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "cache-status",
+                    form: "cache status",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
@@ -1768,7 +1769,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "cache-clear",
+                    form: "cache clear",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
@@ -1776,7 +1777,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "context-diagnostics",
+                    form: "context diagnostics",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
@@ -1784,7 +1785,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "repair-local",
+                    form: "repair local",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path[:line]>",
                     argument_required: true,
@@ -1792,7 +1793,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "review-file",
+                    form: "review file",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
                     argument_required: true,
@@ -1808,7 +1809,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "test-repair",
+                    form: "repair test",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<test-file> [failure-text]",
                     argument_required: true,
@@ -1824,7 +1825,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     capability: Some(CommandCapability::CommandExecute),
                 },
                 CommandForm {
-                    form: "cross-repair",
+                    form: "repair cross",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<primary> [related...]",
                     argument_required: true,
@@ -2840,9 +2841,9 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// M003 completes the two-level family migration at version 12.
+    /// M004 regroups the LSP paths at catalog version 13.
     #[test]
     fn the_catalog_version_includes_the_two_level_family_migration() {
-        assert_eq!(catalog_version(), 12);
+        assert_eq!(catalog_version(), 13);
     }
 }

@@ -476,14 +476,23 @@ fn truncate_session(session_id: &str) -> String {
 pub fn is_observer_allowed_command(command: &str) -> bool {
     let mut tokens = command.trim().trim_start_matches('/').split_whitespace();
     let normalized = tokens.next().unwrap_or("").to_lowercase();
-    let form = tokens.next().unwrap_or("").to_lowercase();
+    let tail = tokens.collect::<Vec<_>>().join(" ").to_lowercase();
+    let form = if normalized == "lsp" {
+        crate::command_route::split_form("lsp", &tail).0.to_string()
+    } else {
+        tail.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
     // M003 folds command ids into families whose forms mix inspection and
     // mutation. Match each folded id on its **form** so a family cannot widen
     // observer authority: only previously allowed forms remain allowed, and
     // bare or undeclared forms stay blocked.
     //
-    // `/lsp` folded seventeen ids; these seven are the ones the allowlist
-    // named. `/review-change` keeps `patch` for the diff route and the
+    // `/lsp` folded seventeen ids; the allowlist follows the full declared
+    // path so a read-only group sibling cannot widen observer authority.
+    // `/review-change` keeps `patch` for the diff route and the
     // `Dialog::Review` row (`files`), and keeps its `<preview-id>` default
     // blocked because `/review-change` was never allowed here.
     // `/security-review` exposes `show` for the result panel and keeps
@@ -498,8 +507,8 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
                 | "capabilities"
                 | "errors"
                 | "root"
-                | "cache-status"
-                | "context-diagnostics"
+                | "cache status"
+                | "context diagnostics"
         )),
         // What the user types is the registry name or its alias, not the
         // catalog id, so both spellings of the one `review` id are matched.
@@ -652,6 +661,42 @@ mod tests {
     }
 
     #[test]
+    fn lsp_observer_allowlist_resolves_full_paths_without_widening_groups() {
+        for allowed in [
+            "/lsp status",
+            "/lsp servers",
+            "/lsp capabilities rust-analyzer",
+            "/lsp errors rust-analyzer",
+            "/lsp root src/lib.rs",
+            "/lsp cache status",
+            "/lsp context diagnostics src/lib.rs",
+        ] {
+            assert!(
+                is_observer_allowed_command(allowed),
+                "read-only LSP path {allowed} remains allowed"
+            );
+        }
+        for blocked in [
+            "/lsp cache clear",
+            "/lsp repair local src/lib.rs",
+            "/lsp repair test tests/example.rs",
+            "/lsp repair cross src/lib.rs tests/example.rs",
+            "/lsp restart rust-analyzer",
+            "/lsp stop rust-analyzer",
+            "/lsp review file src/lib.rs",
+            "/lsp cache",
+            "/lsp repair",
+            "/lsp review",
+            "/lsp unknown",
+        ] {
+            assert!(
+                !is_observer_allowed_command(blocked),
+                "mutating, grouped, or undeclared LSP path {blocked} stays blocked"
+            );
+        }
+    }
+
+    #[test]
     fn read_only_policy_blocks_every_control_family() {
         let mut state = ObserverState::new();
         assert!(!state.blocks_command("/help"));
@@ -669,8 +714,6 @@ mod tests {
             "/review-change patch",
             "/preview-review files",
             "/security-review show",
-            "/lsp status",
-            "/lsp context-diagnostics",
             "/shell list",
             "/shell show 42",
             "/shell expand 42 stdout",
@@ -760,11 +803,6 @@ mod tests {
             "/plugin disable sample",
             "/plugin remove sample",
             "/model",
-            // The id is one class-mixed command now, so the gate is
-            // asserted on forms: a mutating form and the bare id both block.
-            "/lsp",
-            "/lsp repair-local",
-            "/lsp cache-clear",
             "/research",
             // The two review folds keep only the forms their pre-fold
             // allowlist named, so the default form and the start/cancel

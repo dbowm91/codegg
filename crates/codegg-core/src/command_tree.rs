@@ -570,6 +570,28 @@ mod tests {
     }
 
     #[test]
+    fn lsp_cache_group_is_a_prefix_and_its_leaf_resolves_exactly() {
+        let Resolution::Prefix { candidates, .. } = resolve("lsp cache") else {
+            panic!("lsp cache is a navigation group, not an executable form");
+        };
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|node| node.segment)
+                .collect::<Vec<_>>(),
+            ["clear", "status"]
+        );
+        assert!(matches!(
+            resolve("lsp cache clear"),
+            Resolution::Exact {
+                command_id: "lsp",
+                form: "cache clear",
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn folded_family_forms_resolve_before_their_multi_token_arguments() {
         let cases = [
             (

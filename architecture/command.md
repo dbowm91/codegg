@@ -425,7 +425,7 @@ Representative built-ins:
 | `/worktree` | | Open a workspace or worktree in the workspace view |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
-| `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache-status`, `cache-clear`, `context-diagnostics [path]`, `repair-local <path[:line]>`, `review-file <path>`, `impact <path:line:col>`, `test-repair <test-file> [failure-text]`, `interface <path[:symbol]>`, `cross-repair <primary> [related...]`, `call-neighbors <path:line:col> [incoming/outgoing/both]` |
+| `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache status`, `cache clear`, `context diagnostics [path]`, `repair local <path[:line]>`, `repair test <test-file> [failure-text]`, `repair cross <primary> [related...]`, `review file <path>`, `impact <path:line:col>`, `interface <path[:symbol]>`, `call-neighbors <path:line:col> [incoming/outgoing/both]`. `cache`, `context`, `repair`, and `review` are navigation-only groups, not executable forms. |
 | `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
 | `/research` | | Run research on a question; `open`, `runs`, and `show` forms inspect results |
 | `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
@@ -795,3 +795,8 @@ Re-verified 2026-11-29 for M003: the cached built-in rows and
 **88** identities over **147** forms — **86** daemon-effect and **61**
 frontend-effect forms — at catalog version **12**. The census reports no
 duplicates, stubs, unexecutable rows, or out-of-guard rows.
+
+Re-verified 2026-11-29 for command-hierarchy M004: the catalog still carries
+**88** identities over **147** forms — **86** daemon-effect and **61**
+frontend-effect forms — and advances to version **13** for the seven LSP path
+re-spellings.

@@ -696,6 +696,60 @@ fn render_completions_tiny_terminal() {
     );
 }
 
+fn assert_rendered_items_in_order(buffer: &Buffer, items: &[&str]) {
+    let text = text_in_buffer(buffer);
+    let positions: Vec<usize> = items
+        .iter()
+        .map(|item| {
+            text.lines()
+                .position(|line| {
+                    line.split('│')
+                        .any(|segment| segment.trim().split_whitespace().next() == Some(*item))
+                })
+                .unwrap_or_else(|| panic!("rendered popup is missing {item}:\n{text}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "popup items are not alphabetically ordered: {items:?} in\n{text}"
+    );
+}
+
+#[test]
+fn lsp_composer_popup_narrows_through_group_levels() {
+    let mut root_app = test_app();
+    root_app.on_paste("/lsp ".to_string());
+    assert!(root_app.prompt_state.show_completions);
+    const ROOT_ROWS: [&str; 14] = [
+        "cache",
+        "call-neighbors",
+        "capabilities",
+        "context",
+        "errors",
+        "impact",
+        "interface",
+        "repair",
+        "restart",
+        "review",
+        "root",
+        "servers",
+        "status",
+        "stop",
+    ];
+    let root_frame = assert_render_ok(&mut root_app, 120, 40);
+    assert_rendered_items_in_order(&root_frame, &ROOT_ROWS[..8]);
+
+    root_app.prompt_state.completion_sel = ROOT_ROWS.len() - 1;
+    let root_tail_frame = assert_render_ok(&mut root_app, 120, 40);
+    assert_rendered_items_in_order(&root_tail_frame, &ROOT_ROWS[6..]);
+
+    let mut cache_app = test_app();
+    cache_app.on_paste("/lsp cache ".to_string());
+    assert!(cache_app.prompt_state.show_completions);
+    let cache_frame = assert_render_ok(&mut cache_app, 120, 40);
+    assert_rendered_items_in_order(&cache_frame, &["clear", "status"]);
+}
+
 #[test]
 fn render_outer_border_at_extreme_small_sizes() {
     // Cover widths/heights near 1 so the corner rendering math

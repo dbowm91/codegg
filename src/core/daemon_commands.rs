@@ -971,7 +971,7 @@ pub fn build_inner_request(
                 },
             })
         }
-        ("lsp", "cache-status") | ("lsp", "cache-clear") => {
+        ("lsp", "cache status") | ("lsp", "cache clear") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -980,18 +980,18 @@ pub fn build_inner_request(
                 "request": {
                     "session_id": session_id,
                     "server_id": "",
-                    "action": if form == "cache-clear" { "cache_clear" } else { "cache_status" },
+                    "action": if form == "cache clear" { "cache_clear" } else { "cache_status" },
                 },
             })
         }
         ("lsp", "root")
-        | ("lsp", "repair-local")
-        | ("lsp", "review-file")
-        | ("lsp", "context-diagnostics")
+        | ("lsp", "repair local")
+        | ("lsp", "review file")
+        | ("lsp", "context diagnostics")
         | ("lsp", "impact")
-        | ("lsp", "test-repair")
+        | ("lsp", "repair test")
         | ("lsp", "interface")
-        | ("lsp", "cross-repair")
+        | ("lsp", "repair cross")
         | ("lsp", "call-neighbors") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -1011,7 +1011,7 @@ pub fn build_inner_request(
             let mut failure_text = None;
             let workflow = match form {
                 "root" => "root_diagnosis",
-                "repair-local" => {
+                "repair local" => {
                     let parts: Vec<&str> = argument.splitn(3, ':').collect();
                     primary_path = parts[0];
                     line = parts.get(1).and_then(|value| value.parse::<u32>().ok());
@@ -1023,7 +1023,7 @@ pub fn build_inner_request(
                     }
                     "repair_local"
                 }
-                "review-file" | "context-diagnostics" => "review_file",
+                "review file" | "context diagnostics" => "review_file",
                 "impact" => {
                     let parts: Vec<&str> = argument.splitn(3, ':').collect();
                     if parts.len() != 3 {
@@ -1039,7 +1039,7 @@ pub fn build_inner_request(
                     column = Some(parsed_column);
                     "impact_analysis"
                 }
-                "test-repair" => {
+                "repair test" => {
                     let (path, detail) = argument.split_once(' ').unwrap_or((argument, ""));
                     primary_path = path;
                     failure_text = (!detail.is_empty()).then_some(detail);
@@ -1051,7 +1051,7 @@ pub fn build_inner_request(
                     symbol = (!name.is_empty()).then_some(name);
                     "interface_boundary"
                 }
-                "cross-repair" => {
+                "repair cross" => {
                     let paths: Vec<&str> = argument.split_whitespace().collect();
                     if paths.is_empty() || paths.len() > 9 {
                         return Some(CommandEffect::UnreadableArgument);
@@ -2149,16 +2149,16 @@ mod tests {
         ("lsp", "errors", "rust-analyzer"),
         ("lsp", "restart", "rust-analyzer"),
         ("lsp", "stop", "rust-analyzer"),
-        ("lsp", "cache-status", ""),
-        ("lsp", "cache-clear", ""),
-        ("lsp", "review-file", "src/lib.rs"),
+        ("lsp", "cache status", ""),
+        ("lsp", "cache clear", ""),
+        ("lsp", "review file", "src/lib.rs"),
         ("lsp", "impact", "src/lib.rs:1:1"),
         ("lsp", "root", "src/lib.rs"),
-        ("lsp", "context-diagnostics", "src/lib.rs"),
-        ("lsp", "repair-local", "src/lib.rs:1"),
-        ("lsp", "test-repair", "tests/foo.rs failed"),
+        ("lsp", "context diagnostics", "src/lib.rs"),
+        ("lsp", "repair local", "src/lib.rs:1"),
+        ("lsp", "repair test", "tests/foo.rs failed"),
         ("lsp", "interface", "src/lib.rs:Thing"),
-        ("lsp", "cross-repair", "src/lib.rs tests/foo.rs"),
+        ("lsp", "repair cross", "src/lib.rs tests/foo.rs"),
         ("lsp", "call-neighbors", "src/lib.rs:1:1 incoming"),
         // M007-G (ADR-0057): the four mutating plugin forms.
         ("plugin", "enable", "probe-plugin"),
@@ -2209,6 +2209,29 @@ mod tests {
             EFFECT_TABLE.len(),
             "the served daemon-effect forms and the listed rows must agree"
         );
+    }
+
+    #[test]
+    fn lsp_regrouped_forms_are_served_only_under_the_new_paths() {
+        let regrouped = [
+            ("cache status", "cache-status"),
+            ("cache clear", "cache-clear"),
+            ("repair local", "repair-local"),
+            ("repair test", "test-repair"),
+            ("repair cross", "cross-repair"),
+            ("review file", "review-file"),
+            ("context diagnostics", "context-diagnostics"),
+        ];
+        for (new_form, old_form) in regrouped {
+            assert!(
+                serves_form("lsp", new_form),
+                "new path {new_form} is served"
+            );
+            assert!(
+                !serves_form("lsp", old_form),
+                "retired flat path {old_form} is not served"
+            );
+        }
     }
 
     /// M007-G (ADR-0057): the seven plugin forms split across the daemon's
@@ -2498,7 +2521,7 @@ mod tests {
             ..ctx
         };
         assert!(matches!(
-            build_inner_request("lsp", "cross-repair", &ctx),
+            build_inner_request("lsp", "repair cross", &ctx),
             Some(CommandEffect::UnreadableArgument)
         ));
     }
