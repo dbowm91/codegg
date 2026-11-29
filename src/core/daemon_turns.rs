@@ -1691,6 +1691,30 @@ impl CoreDaemon {
                         });
                     }
                 };
+                let config = super::load_config_or_default();
+                let agents = match crate::agent::resolve_agents_with_context(
+                    &config,
+                    Some(runtime.workspace_root.as_path()),
+                ) {
+                    Ok(agents) => agents,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "agent_roster_unavailable".to_string(),
+                            message: format!("could not resolve the session agent roster: {error}"),
+                        });
+                    }
+                };
+                if !agents
+                    .iter()
+                    .any(|agent| agent.name == agent_name && agent.resolved_axes().0)
+                {
+                    return Ok(CoreResponse::Error {
+                        code: "agent_not_selectable".to_string(),
+                        message: format!(
+                            "agent '{agent_name}' is not selectable as the session agent"
+                        ),
+                    });
+                }
                 {
                     let mut selected = runtime.selected_agent.write().await;
                     *selected = Some(agent_name.clone());

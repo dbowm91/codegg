@@ -11,7 +11,6 @@ use codegg::agent::asset_context::{AssetContext, AssetContextBuilder, ProjectId}
 use codegg::agent::registry::{AgentRegistry, AgentSourceKind};
 #[cfg(test)]
 use codegg::agent::resolve_agents;
-use codegg::agent::AgentMode;
 use codegg::config::schema::Config;
 use codegg::protocol::core::{
     AssetRefreshReasonDto, AssetRefreshRequestDto, AssetRefreshScopeDto, CoreRequest, CoreResponse,
@@ -201,7 +200,42 @@ pub(crate) fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Ve
     format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
 }
 
-pub(crate) fn format_agents_list_for_root(
+pub(crate) fn format_axes(agent: &codegg::agent::Agent) -> String {
+    let (selectable, subagent, default) = agent.resolved_axes();
+    format!(
+        "selectable={}, subagent={}, default={}",
+        selectable, subagent, default
+    )
+}
+
+fn format_agent_source(source: &codegg::agent::registry::AgentSource) -> String {
+    let kind = match &source.kind {
+        AgentSourceKind::Builtin => "builtin",
+        AgentSourceKind::GlobalFile => "global",
+        AgentSourceKind::ProjectFile => "project",
+        AgentSourceKind::ConfigAgent => "config",
+        AgentSourceKind::ConfigMode => "mode",
+        AgentSourceKind::Session => "session",
+        AgentSourceKind::PluginFile => "plugin",
+    };
+    source
+        .path
+        .as_ref()
+        .map(|path| format!("{kind}: {}", path.display()))
+        .unwrap_or_else(|| format!("{kind}: generated"))
+}
+
+fn agent_index_after_reload(agents: &[codegg::agent::Agent], current_name: Option<&str>) -> usize {
+    current_name
+        .and_then(|name| agents.iter().position(|agent| agent.name == name))
+        .or_else(|| {
+            codegg::agent::file_agents::find_default_agent(agents)
+                .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+        })
+        .unwrap_or(0)
+}
+
+fn format_agents_list_for_root(
     agent_state: &AgentState,
     show_all: bool,
     workspace_root: &std::path::Path,
@@ -223,11 +257,11 @@ pub(crate) fn format_agents_list_for_root(
 
     let primary: Vec<_> = agents
         .iter()
-        .filter(|ra| matches!(ra.agent.mode, AgentMode::Primary | AgentMode::All))
+        .filter(|ra| ra.agent.resolved_axes().0 && !ra.agent.hidden)
         .collect();
     let subagents: Vec<_> = agents
         .iter()
-        .filter(|ra| matches!(ra.agent.mode, AgentMode::Subagent))
+        .filter(|ra| ra.agent.resolved_axes().1 && !ra.agent.hidden)
         .collect();
 
     let mut lines = Vec::new();
@@ -246,9 +280,15 @@ pub(crate) fn format_agents_list_for_root(
                 " "
             };
             let hidden = if ra.agent.hidden { " (hidden)" } else { "" };
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
             lines.push(format!(
-                "  {} {:<20} {}{}",
-                marker, ra.agent.name, ra.agent.description, hidden
+                "  {} {:<20} {} [{}] source={}{}",
+                marker, ra.agent.name, ra.agent.description, axes, source, hidden
             ));
         }
     }
@@ -260,9 +300,41 @@ pub(crate) fn format_agents_list_for_root(
         lines.push("Subagents:".to_string());
         for ra in &subagents {
             let hidden = if ra.agent.hidden { " (hidden)" } else { "" };
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
             lines.push(format!(
-                "    {:<20} {}{}",
-                ra.agent.name, ra.agent.description, hidden
+                "    {:<20} {} [{}] source={}{}",
+                ra.agent.name, ra.agent.description, axes, source, hidden
+            ));
+        }
+    }
+
+    let other: Vec<_> = agents
+        .iter()
+        .filter(|ra| {
+            let (selectable, subagent, _) = ra.agent.resolved_axes();
+            !ra.agent.hidden && !selectable && !subagent
+        })
+        .collect();
+    if !other.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("Other agents:".to_string());
+        for ra in &other {
+            let axes = format_axes(&ra.agent);
+            let source = ra
+                .sources
+                .last()
+                .map(format_agent_source)
+                .unwrap_or_else(|| "unknown".to_string());
+            lines.push(format!(
+                "    {:<20} {} [{}] source={}",
+                ra.agent.name, ra.agent.description, axes, source
             ));
         }
     }
@@ -275,9 +347,17 @@ pub(crate) fn format_agents_list_for_root(
             }
             lines.push("Hidden/system agents:".to_string());
             for ra in &hidden {
+                let source = ra
+                    .sources
+                    .last()
+                    .map(format_agent_source)
+                    .unwrap_or_else(|| "unknown".to_string());
                 lines.push(format!(
-                    "    {:<20} {} [{:?}]",
-                    ra.agent.name, ra.agent.description, ra.agent.mode
+                    "    {:<20} {} [{}] source={}",
+                    ra.agent.name,
+                    ra.agent.description,
+                    format_axes(&ra.agent),
+                    source
                 ));
             }
         }
@@ -315,6 +395,32 @@ pub(crate) fn format_agent_show_for_root(
     }
     lines.push(format!("description: {}", agent.description));
     lines.push(format!("mode: {:?}", agent.mode));
+    lines.push("axes:".to_string());
+    for (axis, value) in [
+        (
+            codegg::agent::registry::AgentAxis::Selectable,
+            agent.resolved_axes().0,
+        ),
+        (
+            codegg::agent::registry::AgentAxis::Subagent,
+            agent.resolved_axes().1,
+        ),
+        (
+            codegg::agent::registry::AgentAxis::Default,
+            agent.resolved_axes().2,
+        ),
+    ] {
+        let source = registry
+            .axis_source(name, axis)
+            .map(format_agent_source)
+            .unwrap_or_else(|| "unrecorded".to_string());
+        lines.push(format!(
+            "  {}: {} (source: {})",
+            axis.as_str(),
+            value,
+            source
+        ));
+    }
     if let Some(ref runtime) = agent.runtime_kind {
         lines.push(format!("runtime: {runtime:?}"));
     }
@@ -685,19 +791,10 @@ pub(crate) fn validate_agent_select(name: &str, agent_state: &AgentState) -> Res
 
     let agent = &agent_state.agents[idx];
 
-    // Reject hidden/system agents
-    if agent.hidden {
+    if !agent.resolved_axes().0 {
         return Err(format!(
-            "Agent '{}' is a hidden/system agent and cannot be selected as the active agent.",
+            "Agent '{}' is not selectable as the active agent.",
             name
-        ));
-    }
-
-    // Reject subagent-only agents
-    if matches!(agent.mode, AgentMode::Subagent) {
-        return Err(format!(
-            "Agent '{}' is a subagent-only agent and cannot be selected as the active agent. Use @{} to spawn it as a subagent.",
-            name, name
         ));
     }
 
@@ -812,40 +909,10 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
                     .agents
                     .get(app.agent_state.current_agent)
                     .map(|a| a.name.clone());
+                // A session default may be non-selectable; preserve it while present.
+                let current_index = agent_index_after_reload(&new_agents, current_name.as_deref());
                 app.agent_state.agents = new_agents;
-                if let Some(ref name) = current_name {
-                    if let Some(idx) = app.agent_state.agents.iter().position(|a| a.name == *name) {
-                        // Check if agent is still selectable (not hidden, not subagent-only)
-                        let agent = &app.agent_state.agents[idx];
-                        if !agent.hidden && !matches!(agent.mode, AgentMode::Subagent) {
-                            app.agent_state.current_agent = idx;
-                        } else {
-                            // Current agent became hidden or subagent-only, fall back
-                            if let Some(idx) = app
-                                .agent_state
-                                .agents
-                                .iter()
-                                .position(|a| a.name == "build")
-                            {
-                                app.agent_state.current_agent = idx;
-                            } else {
-                                app.agent_state.current_agent = 0;
-                            }
-                        }
-                    } else {
-                        // Current agent disappeared, fall back to default
-                        if let Some(idx) = app
-                            .agent_state
-                            .agents
-                            .iter()
-                            .position(|a| a.name == "build")
-                        {
-                            app.agent_state.current_agent = idx;
-                        } else {
-                            app.agent_state.current_agent = 0;
-                        }
-                    }
-                }
+                app.agent_state.current_agent = current_index;
             }
             app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, diags);
         }
@@ -862,6 +929,64 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_agent_browse_shows_axes_and_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp.path().join(".codegg/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("project-selectable.toml"),
+            r#"name = "project-selectable"
+selectable = true
+subagent = false
+default = false
+"#,
+        )
+        .unwrap();
+        let state = AgentState {
+            snapshot: None,
+            agents: resolve_agents(&Config::default()).unwrap_or_default(),
+            current_agent: 0,
+            current_model: String::new(),
+            models: Vec::new(),
+            model_idx: 0,
+            plan_mode: false,
+            plan_topic: None,
+        };
+
+        let output = format_agents_list_for_root(&state, false, tmp.path()).join("\n");
+        assert!(output.contains("project-selectable"));
+        assert!(output.contains("selectable=true, subagent=false, default=false"));
+        assert!(output.contains("source=project:"));
+        assert!(output.lines().any(|line| {
+            line.contains("build")
+                && line.contains("selectable=false, subagent=false, default=true")
+                && line.contains("source=builtin: generated")
+        }));
+    }
+
+    #[test]
+    fn removed_selected_agent_falls_back_to_declared_default() {
+        let agents = vec![
+            codegg::agent::Agent {
+                name: "other".to_string(),
+                selectable: true,
+                ..Default::default()
+            },
+            codegg::agent::Agent {
+                name: "declared-default".to_string(),
+                selectable: true,
+                default: true,
+                ..Default::default()
+            },
+        ];
+
+        assert_eq!(
+            agent_index_after_reload(&agents, Some("removed-user-agent")),
+            1
+        );
+    }
 
     #[test]
     fn format_agents_list_shows_primary_and_subagents() {
@@ -903,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_agent_select_rejects_subagent() {
+    fn validate_agent_select_accepts_selectable_subagent() {
         let state = AgentState {
             snapshot: None,
             agents: resolve_agents(&Config::default()).unwrap_or_default(),
@@ -914,14 +1039,12 @@ mod tests {
             plan_mode: false,
             plan_topic: None,
         };
-        // "general" is a Subagent-only agent
-        let result = validate_agent_select("general", &state);
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("subagent-only"));
+        // "general" is both selectable and spawnable.
+        assert!(validate_agent_select("general", &state).is_ok());
     }
 
     #[test]
-    fn validate_agent_select_accepts_primary() {
+    fn validate_agent_select_rejects_nonselectable_default() {
         let state = AgentState {
             snapshot: None,
             agents: resolve_agents(&Config::default()).unwrap_or_default(),
@@ -932,8 +1055,8 @@ mod tests {
             plan_mode: false,
             plan_topic: None,
         };
-        let result = validate_agent_select("build", &state);
-        assert!(result.is_ok());
+        let error = validate_agent_select("build", &state).unwrap_err();
+        assert!(error.contains("not selectable"));
     }
 
     #[test]
@@ -961,13 +1084,12 @@ mod tests {
     }
 
     #[test]
-    fn validate_agent_select_rejects_hidden() {
+    fn validate_agent_select_accepts_hidden_selectable_agent() {
         let hidden_agent = codegg::agent::Agent {
-            git_read_only: false,
             name: "compaction".to_string(),
             hidden: true,
-            mode: codegg::agent::AgentMode::Primary,
-            description: "hidden agent".to_string(),
+            selectable: true,
+            description: "hidden but selectable".to_string(),
             ..Default::default()
         };
         let state = AgentState {
@@ -980,12 +1102,7 @@ mod tests {
             plan_mode: false,
             plan_topic: None,
         };
-        let result = validate_agent_select("compaction", &state);
-        assert!(result.is_err());
-        assert!(
-            result.unwrap_err().contains("hidden"),
-            "Error should mention hidden agent"
-        );
+        assert!(validate_agent_select("compaction", &state).is_ok());
     }
 
     #[test]

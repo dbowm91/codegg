@@ -688,6 +688,7 @@ pub async fn build_test_agent_loop_with_pool_and_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -702,6 +703,9 @@ pub async fn build_test_agent_loop_with_pool_and_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -759,6 +763,7 @@ async fn build_test_agent_loop_with_permissions(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -773,6 +778,9 @@ async fn build_test_agent_loop_with_permissions(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -939,6 +947,7 @@ async fn pinned_eggsearch_agent_loop_uses_each_accepted_workspace_root() {
         registry.register(RepoSearchTool::with_search_runtime(runtime));
         let agents = vec![Agent {
             git_read_only: true,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "Pinned Eggsearch pair qualification".into(),
@@ -953,6 +962,9 @@ async fn pinned_eggsearch_agent_loop_uses_each_accepted_workspace_root() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -1146,6 +1158,7 @@ async fn verify_and_two_explicit_in_progress_todos_reach_the_model_through_agent
     let mut agent_loop = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "C007 same-session workflow qualification".into(),
@@ -1160,6 +1173,9 @@ async fn verify_and_two_explicit_in_progress_todos_reach_the_model_through_agent
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -1235,6 +1251,7 @@ async fn build_test_agent_loop_with_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -1249,6 +1266,9 @@ async fn build_test_agent_loop_with_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -3965,6 +3985,7 @@ fn build_agent_loop_with_error_config(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Test agent".to_string(),
@@ -3979,6 +4000,9 @@ fn build_agent_loop_with_error_config(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -5003,6 +5027,7 @@ async fn parent_and_subagent_batches_keep_independent_permit_owners() {
         AgentLoop::new(
             vec![Agent {
                 git_read_only: false,
+                capability: codegg::agent::AgentCapability::Full,
                 name: name.into(),
                 role: None,
                 description: name.into(),
@@ -5017,6 +5042,9 @@ async fn parent_and_subagent_batches_keep_independent_permit_owners() {
                 system_prompt: None,
                 permissions: Default::default(),
                 hidden: false,
+                selectable: true,
+                subagent: false,
+                default: false,
                 thinking_budget: None,
                 reasoning_effort: None,
                 fallback_model: None,
@@ -5313,6 +5341,7 @@ async fn test_task_tool_integration_with_subagent() {
     let agents = vec![
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".to_string(),
             role: None,
             description: "Main agent".to_string(),
@@ -5327,6 +5356,9 @@ async fn test_task_tool_integration_with_subagent() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5334,6 +5366,7 @@ async fn test_task_tool_integration_with_subagent() {
         },
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "subagent".to_string(),
             role: None,
             description: "Subagent".to_string(),
@@ -5348,6 +5381,9 @@ async fn test_task_tool_integration_with_subagent() {
             system_prompt: Some("You are a subagent".to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: false,
+            subagent: true,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5854,6 +5890,7 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
     let mut agent = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "test agent".into(),
@@ -5868,6 +5905,9 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -5998,6 +6038,7 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
     let mut denied_agent = AgentLoop::new(
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".into(),
             role: None,
             description: "test agent".into(),
@@ -6012,6 +6053,9 @@ async fn tool_program_foreground_and_background_run_through_agent_broker_and_sch
             system_prompt: None,
             permissions: Default::default(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -6187,6 +6231,7 @@ async fn test_task_tool_denied_tools_passthrough() {
     let agents = vec![
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "main".to_string(),
             role: None,
             description: "Main agent".to_string(),
@@ -6201,6 +6246,9 @@ async fn test_task_tool_denied_tools_passthrough() {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,
@@ -6208,6 +6256,7 @@ async fn test_task_tool_denied_tools_passthrough() {
         },
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "subagent".to_string(),
             role: None,
             description: "Subagent".to_string(),
@@ -6222,6 +6271,9 @@ async fn test_task_tool_denied_tools_passthrough() {
             system_prompt: Some("You are a subagent".to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: false,
+            subagent: true,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,

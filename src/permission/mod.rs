@@ -14,6 +14,7 @@ pub mod approval;
 pub mod modes;
 pub mod reviewer;
 
+use crate::agent::{AgentCapability, ResolvedAgentAuthority};
 use crate::config::schema::{AgentConfig, Config, PermissionRule};
 use crate::error::PermissionError;
 use crate::tool::ToolCategory;
@@ -1035,6 +1036,7 @@ pub struct PermissionChecker {
     config_rules: PermissionRuleset,
     session_rules: PermissionRuleset,
     agent_rules: PermissionRuleset,
+    agent_capability: AgentCapability,
     store: Arc<RwLock<PermissionStore>>,
     compiled_globs: Vec<(globset::GlobMatcher, PermissionLevel)>,
     canonicalized_config_tool_rules: Vec<CanonicalizedToolRule>,
@@ -1064,6 +1066,7 @@ impl PermissionChecker {
             config_rules,
             session_rules: PermissionRuleset::default(),
             agent_rules: PermissionRuleset::default(),
+            agent_capability: AgentCapability::Full,
             store: Arc::new(RwLock::new(store)),
             compiled_globs,
             canonicalized_config_tool_rules,
@@ -1089,6 +1092,20 @@ impl PermissionChecker {
         self.compiled_globs = compile_path_rules(&self.effective_path_rules());
         self.canonicalized_agent_tool_rules = canonicalize_tool_rules(&self.agent_rules.tool_rules);
         self
+    }
+
+    /// Carry the selected agent's resolved authority through the tool boundary.
+    pub fn with_agent_authority(mut self, authority: ResolvedAgentAuthority) -> Self {
+        self.agent_capability = authority.capability;
+        self.agent_rules = authority.permission_ruleset;
+        self.compiled_globs = compile_path_rules(&self.effective_path_rules());
+        self.canonicalized_agent_tool_rules = canonicalize_tool_rules(&self.agent_rules.tool_rules);
+        self
+    }
+
+    /// Capability available to argv-aware checks such as `check_with_args`.
+    pub fn agent_capability(&self) -> AgentCapability {
+        self.agent_capability
     }
 
     /// Apply any built-in mode declared in `config.mode` as agent-level
@@ -1510,6 +1527,16 @@ impl PermissionChecker {
         args: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
+        // A `verify` agent executes only what the read-only classifier places. This runs
+        // before every approval, persistent-decision and policy path, so the answer is a
+        // refusal rather than an `ask`: a convergence verifier has no human attached, and
+        // an `ask` would park on an answer that never arrives.
+        if self.agent_capability == AgentCapability::Verify && matches!(tool, "bash" | "terminal") {
+            if !args.is_some_and(verify_classifies_command_read_only) {
+                return PermissionResult::Deny;
+            }
+        }
+
         if self.effective_policy_denies(tool, path, args).await
             || (self.legacy_exec_mode && self.configured_policy_denies(tool, path, args).await)
         {
@@ -2359,6 +2386,48 @@ fn build_config_ruleset(
     }
 }
 
+/// Whether a `verify` agent's shell command stays inside the read-only family set.
+///
+/// Classification has to be sound before it is permissive: `matches_bash_command`
+/// globs the whole string, so `cat*` would otherwise match `cat x; rm -rf y`. A
+/// command is therefore refused when any character could hide a second command or a
+/// write (substitution, control operators, redirection, escapes), and otherwise every
+/// top-level segment must independently name a read-only family.
+///
+/// This is deliberately stricter than "a redirect to a tracked path is refused":
+/// every redirection is refused, because resolving which path a redirect targets is a
+/// second classifier and ADR-0069 rule 3 forbids one.
+pub fn verify_classifies_command_read_only(command: &str) -> bool {
+    fn opaque(text: &str) -> bool {
+        text.chars().any(|c| {
+            matches!(
+                c,
+                '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\\' | '\n'
+            )
+        })
+    }
+
+    let families = default_bash_allow_patterns();
+    let segments =
+        split_top_level_segments(command).unwrap_or_else(|| vec![command.trim().to_string()]);
+    if segments.is_empty() {
+        return false;
+    }
+    segments.iter().all(|segment| {
+        let segment = segment.trim();
+        if segment.is_empty() || opaque(segment) {
+            return false;
+        }
+        families.iter().any(|pattern| {
+            if pattern == segment {
+                return true;
+            }
+            Glob::new(pattern)
+                .map(|glob| glob.compile_matcher().is_match(segment))
+                .unwrap_or(false)
+        })
+    })
+}
 /// Default bash commands that are read-only and non-destructive.
 /// These are auto-allowed without user confirmation.
 pub fn default_bash_allow_patterns() -> Vec<String> {
@@ -2752,6 +2821,62 @@ impl DoomLoopDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verify_classifier_allows_each_read_only_family() {
+        // Each family's own representative must classify, so adding a family to the
+        // list cannot leave the verifier unable to run it.
+        for pattern in default_bash_allow_patterns() {
+            let command = pattern.trim_end_matches('*');
+            assert!(
+                verify_classifies_command_read_only(command),
+                "family `{pattern}` must classify read-only, got a refusal for `{command}`"
+            );
+        }
+    }
+
+    #[test]
+    fn the_verify_classifier_refuses_mutation_and_opaque_commands() {
+        for command in [
+            "rm -rf /",
+            "cargo test && rm -rf /",
+            "cat Cargo.toml; rm -rf src",
+            "cat $(rm -rf src)",
+            "cargo test > tracked.txt",
+            "ls `rm -rf /`",
+            // ADR-0069 rule 7: a script body is not statically enumerable.
+            "bash scripts/verify.sh",
+        ] {
+            assert!(
+                !verify_classifies_command_read_only(command),
+                "`{command}` must be refused under the verify capability"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_verify_agent_is_refused_an_unclassified_command_rather_than_asked() {
+        let authority = ResolvedAgentAuthority {
+            selectable: true,
+            subagent: false,
+            default: false,
+            capability: AgentCapability::Verify,
+            permission_ruleset: PermissionRuleset::default(),
+        };
+        let checker = PermissionChecker::new(None, None).with_agent_authority(authority);
+
+        let refused = checker.check_bash(None, Some("rm -rf /"), None).await;
+        assert!(
+            matches!(refused, PermissionResult::Deny),
+            "an unclassifiable command must deny, never park on an ask: got {refused:?}"
+        );
+
+        let classified = checker.check_bash(None, Some("cargo test"), None).await;
+        assert!(
+            !matches!(classified, PermissionResult::Deny),
+            "a classified family must not be refused by the capability gate, got {classified:?}"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn read_only_tools_short_circuit_to_allow() {

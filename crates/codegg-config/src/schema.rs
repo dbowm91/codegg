@@ -436,6 +436,8 @@ pub struct Config {
     /// When absent or when `model` is absent, `Automatic` escalations safely
     /// defer to the human (M003 behavior preserved).
     pub approval_reviewer: Option<ApprovalReviewerConfig>,
+    /// Optional bounded second-model consultation. It grants no tool authority.
+    pub advisor: Option<AdvisorConfig>,
     pub compaction: Option<CompactionConfig>,
     pub subagent: Option<SubagentConfig>,
     pub skills: Option<SkillsConfig>,
@@ -1762,6 +1764,9 @@ pub struct AgentConfig {
     pub color: Option<String>,
     pub steps: Option<u32>,
     pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub subagent: Option<bool>,
+    pub default: Option<bool>,
     pub disable: Option<bool>,
     pub permission: Option<HashMap<String, PermissionRule>>,
     pub tools: Option<HashMap<String, bool>>,
@@ -1952,6 +1957,62 @@ impl ApprovalReviewerConfig {
         if other.max_equivalent_denials.is_some() {
             self.max_equivalent_denials
                 .clone_from(&other.max_equivalent_denials);
+        }
+    }
+}
+
+/// Configuration for one bounded second-model consultation.
+///
+/// This section is intentionally separate from the local `tool_advisor`, which
+/// only ranks tool exposure. Missing `model` keeps consultation off.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct AdvisorConfig {
+    /// `provider/model`, or a bare id resolved only against the turn provider.
+    pub model: Option<String>,
+    /// Deadline in milliseconds (default 300_000, clamp 30_000..=300_000).
+    pub deadline_ms: Option<u64>,
+    /// Advice character cap (default 6_000, clamp 1_000..=16_384).
+    pub max_output_chars: Option<usize>,
+    /// Provider-scoped reasoning effort selection.
+    pub reasoning_effort: Option<String>,
+    /// Reasoning token budget selection.
+    pub thinking_budget: Option<usize>,
+}
+
+impl AdvisorConfig {
+    pub fn resolved_model(&self) -> Option<String> {
+        self.model.as_ref().and_then(|model| {
+            let model = model.trim();
+            (!model.is_empty() && model.len() <= 256 && !model.contains('\0'))
+                .then(|| model.to_owned())
+        })
+    }
+
+    pub fn resolved_deadline_ms(&self) -> u64 {
+        self.deadline_ms.unwrap_or(300_000).clamp(30_000, 300_000)
+    }
+
+    pub fn resolved_max_output_chars(&self) -> usize {
+        self.max_output_chars.unwrap_or(6_000).clamp(1_000, 16_384)
+    }
+
+    /// Merge non-absent fields from a later config layer.
+    pub fn merge(&mut self, other: &Self) {
+        if other.model.is_some() {
+            self.model.clone_from(&other.model);
+        }
+        if other.deadline_ms.is_some() {
+            self.deadline_ms = other.deadline_ms;
+        }
+        if other.max_output_chars.is_some() {
+            self.max_output_chars = other.max_output_chars;
+        }
+        if other.reasoning_effort.is_some() {
+            self.reasoning_effort.clone_from(&other.reasoning_effort);
+        }
+        if other.thinking_budget.is_some() {
+            self.thinking_budget = other.thinking_budget;
         }
     }
 }
@@ -4717,6 +4778,71 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisor_config_is_additive_and_distinct_from_tool_advisor() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.advisor.is_none());
+
+        let defaults = AdvisorConfig::default();
+        assert_eq!(defaults.resolved_deadline_ms(), 300_000);
+        assert_eq!(defaults.resolved_max_output_chars(), 6_000);
+
+        let low = AdvisorConfig {
+            deadline_ms: Some(1),
+            max_output_chars: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(low.resolved_deadline_ms(), 30_000);
+        assert_eq!(low.resolved_max_output_chars(), 1_000);
+
+        let high = AdvisorConfig {
+            deadline_ms: Some(u64::MAX),
+            max_output_chars: Some(usize::MAX),
+            ..Default::default()
+        };
+        assert_eq!(high.resolved_deadline_ms(), 300_000);
+        assert_eq!(high.resolved_max_output_chars(), 16_384);
+
+        let legacy: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","max_consultations_per_turn":2}}"#,
+        )
+        .expect("the removed legacy count is ignored");
+        let legacy_advisor = legacy.advisor.expect("advisor block is retained");
+        assert_eq!(
+            legacy_advisor.resolved_model().as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert!(serde_json::to_value(legacy_advisor)
+            .expect("advisor config serializes")
+            .get("max_consultations_per_turn")
+            .is_none());
+
+        let both: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","reasoning_effort":"high","thinking_budget":512},"tool_advisor":{"enabled":true}}"#
+        ).expect("both independent config sections parse");
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.resolved_model())
+                .as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.reasoning_effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(
+            both.advisor.as_ref().and_then(|v| v.thinking_budget),
+            Some(512)
+        );
+        assert_eq!(
+            both.tool_advisor.as_ref().and_then(|v| v.enabled),
+            Some(true)
+        );
+    }
 
     fn valid_discovery_root(path: &str, id: &str) -> DiscoveryRootConfig {
         DiscoveryRootConfig {

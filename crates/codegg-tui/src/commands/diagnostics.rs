@@ -709,6 +709,58 @@ pub(crate) fn dispatch_lsp_status(app: &mut App) {
     app.enqueue_tui_command(TuiCommand::LspStatusDetailRequested);
 }
 
+pub(crate) fn dispatch_advisor_status(app: &mut App, argument: &str) {
+    app.ui_state.command_mode = false;
+    let Some(client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("advisor: not connected to a core client");
+        return;
+    };
+    let scope = crate::command_route::scope_for(app);
+    let tx = app.tui_cmd_tx.clone();
+    let argument = argument.to_owned();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "advisor_status",
+        async move {
+            let (message, is_error) =
+                match crate::command_route::send_command(&client, scope, "advisor", "", &argument)
+                    .await
+                {
+                    Ok(codegg::protocol::core::CoreResponse::CommandExecute { result }) => {
+                        let is_error = !matches!(
+                            result.status,
+                            codegg::protocol::core::CommandOutcomeStatusDto::Completed
+                        );
+                        let message = if result.lines.is_empty() {
+                            result.summary
+                        } else {
+                            result.lines.join(" · ")
+                        };
+                        (message, is_error)
+                    }
+                    Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
+                        (format!("{code}: {message}"), true)
+                    }
+                    Ok(response) => (format!("advisor: unexpected response: {response:?}"), true),
+                    Err(error) => (format!("advisor: {error}"), true),
+                };
+            Some(TuiCommand::AdvisorStatusLoaded { message, is_error })
+        },
+    );
+}
+
+pub(crate) fn apply_advisor_status(app: &mut App, message: String, is_error: bool) {
+    if is_error {
+        app.messages_state.toasts.error(&message);
+    } else {
+        app.messages_state.toasts.info(&message);
+    }
+}
+
 pub(crate) fn dispatch_nodes(app: &mut App) {
     // Eggwork M002: a read-only operator read of the remote
     // nodes' host telemetry. It never touches the queue and

@@ -134,6 +134,8 @@ pub enum BuiltinSlashAction {
     Connect,
     Connections,
     Status,
+    /// Read the daemon-owned bounded advisor configuration status.
+    Advisor,
     Policy,
     Approval,
     Sandbox,
@@ -584,6 +586,8 @@ impl CommandRegistry {
                 .with_aliases(&["quit", "q"])
                 .with_description("Exit the app"),
             Command::new("/status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Status)).with_description("View status"),
+            Command::new("/advisor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Advisor))
+                .with_description("Show bounded advisor configuration and forwarding disclosure"),
             Command::new("/policy", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Policy))
                 .with_description("Show effective approval mode and sandbox profile (/policy)"),
             Command::new("/approval", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Approval))
@@ -1312,7 +1316,11 @@ mod tests {
         // /projects (alias /project) and /workspaces rows are gone; /workspace
         // is the survivor. The same pin lives in architecture/command.md via
         // command_docs_count_matches_registry.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 167);
+        //
+        // 167 -> 168 for M002 of the advisor-consultation line: `/advisor` is
+        // the daemon-owned bounded advisor status surface. The same pin lives in
+        // architecture/command.md via command_docs_count_matches_registry.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 168);
     }
 
     #[test]
@@ -1519,6 +1527,10 @@ mod tests {
             B::Connect,
             B::Connections,
             B::Status,
+            // M002: `/advisor`. Same omission the three comments above record:
+            // the variant reached the enum and the registry, so the "no surplus"
+            // arm had 160 registry variants against 159 listed ones.
+            B::Advisor,
             B::Policy,
             B::Approval,
             B::Sandbox,

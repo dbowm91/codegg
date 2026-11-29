@@ -340,7 +340,7 @@ impl App {
                     .agent_state
                     .agents
                     .iter()
-                    .filter(|a| !a.hidden)
+                    .filter(|a| a.resolved_axes().0)
                     .collect();
                 self.dialog_state.agent_dialog.set_agents(visible);
                 self.dialog_state.agent_dialog.initialize_selection(

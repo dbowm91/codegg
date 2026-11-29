@@ -1945,6 +1945,7 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
             output: output.clone().unwrap_or_default(),
             status: status.clone(),
             duration_ms: None,
+            started_at: None,
             exit_code: None,
             output_lines: None,
             expanded: false,

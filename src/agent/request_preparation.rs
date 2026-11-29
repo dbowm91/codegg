@@ -917,7 +917,59 @@ impl AgentLoop {
         (prompt, tool)
     }
 
+    async fn advisor_tool_available(&mut self) -> bool {
+        if self
+            .services
+            .tool_registry
+            .get(crate::advisor::ADVISOR_TOOL_NAME)
+            .is_none()
+        {
+            return false;
+        }
+        if self.advisor_resolution.is_none() {
+            let config = self.services.config.advisor.clone();
+            let registry = std::sync::Arc::clone(&self.services.provider_registry);
+            let turn_provider_id = self.services.provider.id().to_owned();
+            let session_id = (!self.session_id.is_empty())
+                .then(|| std::sync::Arc::from(self.session_id.as_str()));
+            self.advisor_resolution = Some(
+                crate::advisor::resolve(config.as_ref(), &registry, &turn_provider_id, session_id)
+                    .await,
+            );
+        }
+        matches!(self.advisor_resolution, Some(Ok(Some(_))))
+    }
+
+    pub(super) fn advisor_batch_context(
+        &self,
+        messages: &[Message],
+    ) -> Option<crate::advisor::AdvisorBatchContext> {
+        if self
+            .services
+            .tool_registry
+            .get(crate::advisor::ADVISOR_TOOL_NAME)
+            .is_none()
+        {
+            return None;
+        }
+        let advisor = match self.advisor_resolution.as_ref()? {
+            Ok(Some(advisor)) => advisor.clone(),
+            Ok(None) | Err(_) => return None,
+        };
+        let context_window = advisor.context_window;
+        Some(crate::advisor::AdvisorBatchContext::new(
+            advisor,
+            crate::advisor::project_messages(
+                messages,
+                self.original_user_prompt.as_deref(),
+                context_window,
+            ),
+            std::sync::Arc::clone(&self.advisor_turn_state),
+        ))
+    }
+
     pub(super) async fn build_tool_definitions(&mut self) -> Vec<crate::provider::ToolDefinition> {
+        let advisor_available = self.advisor_tool_available().await;
         let model = self
             .services
             .agents
@@ -1053,7 +1105,7 @@ impl AgentLoop {
                     let hook_result = plugin_svc.dispatch_tool_definition(input).await;
                     if let Some(tools) = hook_result.output.get("tools").and_then(|v| v.as_array())
                     {
-                        return tools
+                        let mut definitions: Vec<_> = tools
                             .iter()
                             .filter_map(|t| {
                                 Some(crate::provider::ToolDefinition {
@@ -1064,10 +1116,13 @@ impl AgentLoop {
                                 })
                             })
                             .collect();
+                        append_advisor_definition(&mut definitions, advisor_available);
+                        return definitions;
                     }
                 }
 
                 definitions.extend(self.services.deferred_tool_definitions.iter().cloned());
+                append_advisor_definition(&mut definitions, advisor_available);
                 return definitions;
             }
         }
@@ -1399,6 +1454,7 @@ impl AgentLoop {
 
         let mut result = definitions;
         result.extend(self.services.deferred_tool_definitions.iter().cloned());
+        append_advisor_definition(&mut result, advisor_available);
 
         if let Some(ref plugin_svc) = self.plugin_service {
             let input = serde_json::json!({
@@ -1407,7 +1463,7 @@ impl AgentLoop {
             });
             let hook_result = plugin_svc.dispatch_tool_definition(input).await;
             if let Some(tools) = hook_result.output.get("tools").and_then(|v| v.as_array()) {
-                return tools
+                let mut definitions: Vec<_> = tools
                     .iter()
                     .filter_map(|t| {
                         Some(crate::provider::ToolDefinition {
@@ -1418,10 +1474,25 @@ impl AgentLoop {
                         })
                     })
                     .collect();
+                append_advisor_definition(&mut definitions, advisor_available);
+                return definitions;
             }
         }
 
         result
+    }
+}
+
+fn append_advisor_definition(
+    definitions: &mut Vec<crate::provider::ToolDefinition>,
+    available: bool,
+) {
+    if available
+        && !definitions
+            .iter()
+            .any(|definition| definition.name == crate::advisor::ADVISOR_TOOL_NAME)
+    {
+        definitions.push(crate::advisor::tool_definition());
     }
 }
 

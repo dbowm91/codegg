@@ -26,6 +26,7 @@ pub mod job_notification_recovery;
 pub mod r#loop;
 mod loop_output;
 pub mod mention;
+pub mod names;
 pub mod policy;
 pub mod processor;
 pub mod progress_recovery;
@@ -59,8 +60,9 @@ use crate::config::schema::Config;
 use crate::error::AgentError;
 pub use definition::{
     builtin_agents, is_model_alias, resolve_agents_with_context, resolve_model_alias, Agent,
-    AgentMode, AgentRuntimeKind, ResolvedAgentExecutionProfile, EMERGENCY_DEFAULT_MODEL,
-    EMERGENCY_DEFAULT_WORKHORSE_MODEL, MODEL_ALIAS_FRONTIER, MODEL_ALIAS_WORKHORSE,
+    AgentCapability, AgentMode, AgentRuntimeKind, ResolvedAgentAuthority,
+    ResolvedAgentExecutionProfile, EMERGENCY_DEFAULT_MODEL, EMERGENCY_DEFAULT_WORKHORSE_MODEL,
+    MODEL_ALIAS_FRONTIER, MODEL_ALIAS_WORKHORSE,
 };
 pub use file_agents::{
     find_agent_by_name, find_default_agent, list_visible_agents, load_agent_from_file,

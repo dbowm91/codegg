@@ -327,6 +327,14 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
         note: "",
     },
     StrategyEntry {
+        section: "advisor",
+        shape: MergeShape::FieldByField,
+        rule: AttributionRule::LastContaining,
+        combine_depth: 1,
+        inherited_paths: &[],
+        note: "",
+    },
+    StrategyEntry {
         section: "daemon",
         shape: MergeShape::FieldByField,
         rule: AttributionRule::LastContaining,

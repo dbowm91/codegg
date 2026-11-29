@@ -172,13 +172,22 @@ impl ExecMode {
 
         let project_root = std::env::current_dir().ok();
         let all_agents = agent::resolve_agents_with_context(&config, project_root.as_deref())?;
-        let agent_name = input.agent.unwrap_or_else(|| "build".to_string());
-        if !all_agents.iter().any(|a| a.name == agent_name) {
-            return Err(AppError::Other(anyhow::anyhow!(
-                "Agent not found: {}",
-                agent_name
-            )));
-        }
+        let agent_name = if let Some(name) = input.agent {
+            let candidate = all_agents
+                .iter()
+                .find(|candidate| candidate.name == name)
+                .ok_or_else(|| AppError::Other(anyhow::anyhow!("Agent not found: {name}")))?;
+            if !candidate.resolved_axes().0 {
+                return Err(AppError::Other(anyhow::anyhow!(
+                    "Agent '{name}' is not selectable as the active agent"
+                )));
+            }
+            name
+        } else {
+            crate::agent::file_agents::find_default_agent(&all_agents)
+                .map(|agent| agent.name.clone())
+                .ok_or_else(|| AppError::Other(anyhow::anyhow!("No default agent is available")))?
+        };
 
         let permission_checker = PermissionChecker::new(
             Some(&config),
@@ -250,6 +259,7 @@ impl ExecMode {
             // reservation to violate and processes stay unrestricted.
             None,
         );
+        loop_instance.set_agent(&agent_name)?;
         loop_instance.set_workspace_id(codegg_core::workspace::WorkspaceId::new());
         loop_instance.set_workspace_path_policy(
             codegg_core::workspace_services::WorkspacePathPolicy::for_root(

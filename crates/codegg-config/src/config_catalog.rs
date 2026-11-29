@@ -48,6 +48,7 @@ pub(crate) fn sentinel_config() -> Config {
         mcp: Some(HashMap::new()),
         permission: Some(PermissionConfig::default()),
         approval_reviewer: Some(ApprovalReviewerConfig::default()),
+        advisor: Some(AdvisorConfig::default()),
         compaction: Some(CompactionConfig::default()),
         subagent: Some(SubagentConfig::default()),
         skills: Some(SkillsConfig::default()),

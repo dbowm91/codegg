@@ -585,6 +585,11 @@ pub enum TuiCommand {
         summary: String,
         is_error: bool,
     },
+    /// Completion of the daemon-owned `/advisor` status read.
+    AdvisorStatusLoaded {
+        message: String,
+        is_error: bool,
+    },
     /// Run diagnostics (search backend, MCP, providers). The result is
     /// logged at `codegg::doctor` and surfaced as a toast. The
     /// handler in `tui_cmd.rs` performs the actual async work.

@@ -85,6 +85,7 @@ impl Provider for CatalogProvider {
 fn create_test_agent(name: &str, model: &str) -> Agent {
     Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         role: None,
         description: format!("Test agent {}", name),
@@ -99,6 +100,9 @@ fn create_test_agent(name: &str, model: &str) -> Agent {
         system_prompt: Some("You are a delegated test agent".to_string()),
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,

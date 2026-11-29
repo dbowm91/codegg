@@ -159,10 +159,20 @@ impl HeadlessRuntime {
         }
 
         let agents = agent::resolve_agents_with_context(&config, Some(&options.workspace_root))?;
-        let agent_name = options.agent.unwrap_or_else(|| "build".to_string());
-        if !agents.iter().any(|candidate| candidate.name == agent_name) {
-            return Err(HeadlessError::AgentNotFound(agent_name));
-        }
+        let agent_name = if let Some(name) = options.agent {
+            let candidate = agents
+                .iter()
+                .find(|candidate| candidate.name == name)
+                .ok_or_else(|| HeadlessError::AgentNotFound(name.clone()))?;
+            if !candidate.resolved_axes().0 {
+                return Err(HeadlessError::AgentNotSelectable(name));
+            }
+            name
+        } else {
+            crate::agent::file_agents::find_default_agent(&agents)
+                .map(|agent| agent.name.clone())
+                .ok_or_else(|| HeadlessError::AgentNotFound("default".to_string()))?
+        };
 
         let provider = match injected_provider {
             Some(provider) => provider,
@@ -314,6 +324,8 @@ pub enum HeadlessError {
     Config(#[from] crate::config::error::ConfigError),
     #[error("agent not available: {0}")]
     AgentNotFound(String),
+    #[error("agent is not selectable as the active agent: {0}")]
+    AgentNotSelectable(String),
     #[error("agents could not be resolved: {0}")]
     Agents(#[from] AgentError),
     #[error("provider not available: {0}")]
@@ -329,6 +341,9 @@ impl From<HeadlessError> for AppError {
         match error {
             HeadlessError::Config(error) => AppError::Config(error.into()),
             HeadlessError::AgentNotFound(agent) => AppError::Agent(AgentError::NotFound(agent)),
+            HeadlessError::AgentNotSelectable(agent) => AppError::Other(anyhow::anyhow!(
+                "Agent '{agent}' is not selectable as the active agent"
+            )),
             HeadlessError::Agents(error) => AppError::Agent(error),
             HeadlessError::ProviderNotFound(provider) => {
                 AppError::Other(anyhow::anyhow!("Provider not found: {provider}"))

@@ -325,6 +325,9 @@ pub fn build_session_tool_registry(
         // pre-spawn check see the same authority.
         process_admission: process_admission.clone(),
     });
+    // This refusing stub is installed only on the owning session registry.
+    // Delegated loops build an independent narrowed registry and cannot advertise it.
+    tool_registry.register(crate::advisor::AdvisorTool);
 
     if let (Some(pool), Some(session_id), Some(root)) = (
         pool.clone(),
@@ -406,6 +409,7 @@ pub fn build_session_tool_registry(
             Some(session_id.to_string()),
             Vec::new(),
         )
+        .with_spawnable_agents(runtime.spawnable_agent_names())
         .with_parent_model(parent_model.clone())
         .with_default_working_directory(working_directory.clone())
         .with_orchestration_config(config.orchestration.clone())

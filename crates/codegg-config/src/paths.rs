@@ -506,6 +506,12 @@ pub fn merge_configs(configs: &[Config]) -> Config {
                 None => merged.approval_reviewer = Some(v.clone()),
             }
         }
+        if let Some(ref v) = config.advisor {
+            match &mut merged.advisor {
+                Some(existing) => existing.merge(v),
+                None => merged.advisor = Some(v.clone()),
+            }
+        }
         if let Some(ref v) = config.daemon {
             match &mut merged.daemon {
                 Some(existing) => existing.merge(v),
@@ -1180,6 +1186,7 @@ mod tests {
     fn test_merge_configs_preserves_single_layer_sections() {
         let raw = r#"{
             "approval_reviewer": { "model": "fixture/reviewer" },
+            "advisor": { "model": "fixture/advisor", "deadline_ms": 120000 },
             "daemon": { "enabled": true },
             "scheduler": { "enabled": true },
             "tool_deferral": { "defer_loading": true },
@@ -1206,6 +1213,10 @@ mod tests {
                 .as_ref()
                 .and_then(|c| c.model.as_deref()),
             Some("fixture/reviewer")
+        );
+        assert_eq!(
+            merged.advisor.as_ref().and_then(|c| c.model.as_deref()),
+            Some("fixture/advisor")
         );
         assert_eq!(merged.daemon.as_ref().and_then(|c| c.enabled), Some(true));
         assert_eq!(

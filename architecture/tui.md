@@ -1982,6 +1982,23 @@ Two exceptions to the one-row header, and both are deliberate:
   the summary (duration, exit code) is dropped so the name, the counter and
   the affordance survive. The affordance is never clipped.
 
+### Advisor consultation row (M002)
+
+`/advisor` is a daemon-catalog-owned status read. The daemon resolves `[advisor]`
+through the shared `crate::advisor::resolve` path with the selected session's provider
+context, bounded to five seconds. The status distinguishes off, resolved, and configured
+but unresolvable, and includes the deadline and the forwarding disclosure.
+Model changes remain configuration edits because the session selection is for the turn's
+provider/model, not an independent advisor selection.
+
+The consultation itself uses the ordinary tool-call disclosure. The call takes **no
+arguments** — the conversation is its input — so the row shows the tool's identity alone and
+never a target, and completed advice stays collapsed until expanded. While running, the row shows elapsed
+time measured locally from the observed `ToolStarted`; the existing render cadence
+refreshes it, and the matching `ToolCompleted` freezes the value. Neither event publishes
+the advisor model or elapsed duration, so the row does not claim a model. Its guidance
+points to `/stop`, which stops the turn; there is no per-consultation cancel action.
+
 ### A row resolves to its part, not to its message
 
 `crates/codegg-tui/src/components/messages/layout.rs` records the **part boundaries**

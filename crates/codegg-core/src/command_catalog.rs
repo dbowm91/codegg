@@ -329,6 +329,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "advisor",
+            name: "/advisor",
+            aliases: &[],
+            description: "Show bounded advisor configuration and forwarding disclosure",
+            category: CommandCategory::System,
+            domain: CommandDomain::Provider,
+            kind: CommandKind::DaemonEffect,
+            capability: Some(CommandCapability::CommandExecute),
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "policy",
             name: "/policy",
             aliases: &[],

@@ -77,6 +77,76 @@ impl LspAgentContextInput {
     }
 }
 
+pub(crate) fn security_review_lsp_context_input(
+    mut input: LspAgentContextInput,
+    bundle: &crate::security::runtime::SecurityEvidenceBundle,
+) -> LspAgentContextInput {
+    input.security_review_mode = true;
+    input.review_mode = true;
+    input.changed_files = bundle
+        .targets
+        .iter()
+        .map(|target| target.file_path.clone())
+        .collect();
+    input.hunks = bundle
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| egglsp::hunk_context::HunkDescriptor {
+            id: format!("security-target-{index}"),
+            file_path: target.file_path.to_string_lossy().into_owned(),
+            old_range: None,
+            new_range: target.line.map(|line| egglsp::hunk_context::HunkLineRange {
+                start_line: line.saturating_sub(1),
+                end_line: line.saturating_sub(1),
+            }),
+            header: None,
+            added_lines: 0,
+            removed_lines: 0,
+            context_lines: 0,
+        })
+        .collect();
+    input
+}
+
+pub(crate) fn create_m004_lsp_service_scope(
+    profile: codegg_core::approval::SandboxProfile,
+    network_intent: codegg_core::approval::NetworkIntent,
+    workspace_root: std::path::PathBuf,
+    lsp_config: crate::config::schema::LspConfig,
+    live_process_budget: Option<Arc<egglsp::launch::LspLiveProcessBudget>>,
+) -> Option<Arc<crate::lsp::m004::M004LspServiceScope>> {
+    if !profile.requires_filesystem_containment() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match crate::lsp::m004::M004LspServiceScope::new_with_network_intent_and_live_process_budget(
+            profile,
+            network_intent,
+            workspace_root,
+            crate::lsp::config_lsp_to_egglsp(lsp_config),
+            live_process_budget,
+        ) {
+            Ok(scope) => Some(scope),
+            Err(error) => {
+                tracing::warn!(%error, "constrained LSP service could not be constructed");
+                None
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (
+            network_intent,
+            workspace_root,
+            lsp_config,
+            live_process_budget,
+        );
+        None
+    }
+}
+
 /// Everything needed to execute one agent turn.
 ///
 /// This struct captures the raw inputs from a `TurnSubmit` request so the
@@ -366,32 +436,13 @@ impl TurnRuntime for DefaultTurnRuntime {
         let profile = input
             .sandbox_profile
             .unwrap_or(codegg_core::approval::SandboxProfile::WorkspaceWrite);
-        let m004_lsp_scope: Option<Arc<crate::lsp::m004::M004LspServiceScope>> = if profile
-            .requires_filesystem_containment()
-        {
-            #[cfg(target_os = "linux")]
-            {
-                match crate::lsp::m004::M004LspServiceScope::new_with_network_intent_and_live_process_budget(
-                    profile,
-                    input.network_intent.unwrap_or_default(),
-                    input.execution.workspace_root.clone(),
-                    crate::lsp::config_lsp_to_egglsp(input.config.lsp.clone().unwrap_or_default()),
-                    input.lsp_process_budget.clone(),
-                ) {
-                    Ok(scope) => Some(scope),
-                    Err(error) => {
-                        tracing::warn!(%error, "constrained LSP service could not be constructed");
-                        None
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                None
-            }
-        } else {
-            None
-        };
+        let m004_lsp_scope = create_m004_lsp_service_scope(
+            profile,
+            input.network_intent.unwrap_or_default(),
+            input.execution.workspace_root.clone(),
+            input.config.lsp.clone().unwrap_or_default(),
+            input.lsp_process_budget.clone(),
+        );
         let lsp_service = if profile.requires_filesystem_containment() {
             m004_lsp_scope.as_ref().map(|scope| scope.service())
         } else {
@@ -792,33 +843,10 @@ impl TurnRuntime for DefaultTurnRuntime {
                 AppError::Other(anyhow::anyhow!("security review scope failed: {error}"))
             })?;
 
-            let mut security_context = lsp_context_input.take().unwrap_or_default();
-            security_context.security_review_mode = true;
-            security_context.review_mode = true;
-            security_context.changed_files = bundle
-                .targets
-                .iter()
-                .map(|target| target.file_path.clone())
-                .collect();
-            security_context.hunks = bundle
-                .targets
-                .iter()
-                .enumerate()
-                .map(|(index, target)| egglsp::hunk_context::HunkDescriptor {
-                    id: format!("security-target-{index}"),
-                    file_path: target.file_path.to_string_lossy().into_owned(),
-                    old_range: None,
-                    new_range: target.line.map(|line| egglsp::hunk_context::HunkLineRange {
-                        start_line: line.saturating_sub(1),
-                        end_line: line.saturating_sub(1),
-                    }),
-                    header: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    context_lines: 0,
-                })
-                .collect();
-            lsp_context_input = Some(security_context);
+            lsp_context_input = Some(security_review_lsp_context_input(
+                lsp_context_input.take().unwrap_or_default(),
+                &bundle,
+            ));
             Some(bundle)
         } else {
             None
@@ -1016,6 +1044,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             .and_then(|pin| pin.try_lock().ok().map(|guard| guard.clone()));
         let compiled_prompt = crate::agent::prompt::PromptCompiler::compile(
             crate::agent::prompt::PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Primary,
                 agent: &selected_agent,
                 model_profile: &model_profile,
                 config: &config,

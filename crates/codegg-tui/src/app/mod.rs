@@ -846,7 +846,9 @@ impl App {
     pub fn with_config(project_dir: String, cfg: Option<&codegg::config::schema::Config>) -> Self {
         let focus_manager = crate::components::component::FocusManager::new();
         let agents = builtin_agents();
-        let current_agent = agents.iter().position(|a| a.name == "build").unwrap_or(0);
+        let current_agent = codegg::agent::file_agents::find_default_agent(&agents)
+            .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            .unwrap_or(0);
         // No shipped model defaults. The model list starts empty and is
         // populated only by real discovery (or by models the operator
         // declares in config). Seeding it with a compiled-in catalog
@@ -1563,7 +1565,9 @@ impl App {
     pub fn new_for_testing(project_dir: String) -> Self {
         let focus_manager = crate::components::component::FocusManager::new();
         let agents = builtin_agents();
-        let current_agent = agents.iter().position(|a| a.name == "build").unwrap_or(0);
+        let current_agent = codegg::agent::file_agents::find_default_agent(&agents)
+            .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            .unwrap_or(0);
         // Tests start with no models; they opt in explicitly via
         // `set_models`. See `with_config` for why nothing is seeded.
         let models: Vec<String> = Vec::new();
@@ -5821,6 +5825,7 @@ impl App {
             B::Connect => provider_connections::dispatch_connect(self),
             B::Connections => provider_connections::dispatch_connections(self),
             B::Status => session_report::dispatch_status(self),
+            B::Advisor => diagnostics::dispatch_advisor_status(self, argument),
             B::Policy => policy::dispatch_policy(self),
             B::Approval => policy::dispatch_approval(self, argument),
             B::Sandbox => policy::dispatch_sandbox(self, argument),
@@ -6562,7 +6567,7 @@ impl App {
                         .agents
                         .iter()
                         .enumerate()
-                        .filter(|(_, a)| !a.hidden)
+                        .filter(|(_, a)| a.resolved_axes().0)
                         .map(|(i, _)| i)
                         .collect();
                     if let Some(&real_idx) = visible.get(idx) {
@@ -6632,7 +6637,7 @@ impl App {
                     .agents
                     .iter()
                     .enumerate()
-                    .filter(|(_, a)| !a.hidden)
+                    .filter(|(_, a)| a.resolved_axes().0)
                     .map(|(i, _)| i)
                     .collect();
                 if idx < visible.len() {
@@ -6973,17 +6978,17 @@ impl App {
             .agents
             .iter()
             .enumerate()
-            .filter(|(_, a)| !a.hidden)
+            .filter(|(_, agent)| agent.resolved_axes().0)
             .map(|(i, _)| i)
             .collect();
         if visible.is_empty() {
             return;
         }
-        let cur_pos = visible
+        let next_pos = visible
             .iter()
             .position(|&i| i == self.agent_state.current_agent)
+            .map(|current| (current + 1) % visible.len())
             .unwrap_or(0);
-        let next_pos = (cur_pos + 1) % visible.len();
         self.agent_state.current_agent = visible[next_pos];
     }
 
@@ -11655,7 +11660,10 @@ impl App {
         let current_agent = current_name
             .as_deref()
             .and_then(|name| agents.iter().position(|agent| agent.name == name))
-            .or_else(|| agents.iter().position(|agent| agent.name == "build"))
+            .or_else(|| {
+                codegg::agent::file_agents::find_default_agent(&agents)
+                    .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            })
             .unwrap_or(0);
 
         self.agent_state.agents = agents;
@@ -17849,6 +17857,7 @@ mod row_precise_disclosure_tests {
                     output: "running 3 tests\ntest result: ok".to_string(),
                     status: ToolStatus::Completed,
                     duration_ms: Some(7),
+                    started_at: None,
                     exit_code: Some(0),
                     output_lines: Some(2),
                     expanded: false,

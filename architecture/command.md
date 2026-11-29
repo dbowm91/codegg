@@ -34,7 +34,7 @@ frontend-action set and creates **no** `Run`.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 167 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 168 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -222,7 +222,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (159 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (160 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -311,12 +311,12 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (167 total)
+### Built-in Commands (168 total)
 
-The **167** is the length of the TUI's cached built-in rows. It is a count
+The **168** is the length of the TUI's cached built-in rows. It is a count
 of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **159**
-commands over **167** argument forms — 126 daemon-effect forms and 41
+product has: the daemon's catalog is the definition, and it carries **160**
+commands over **166** argument forms — 126 daemon-effect forms and 40
 frontend-effect forms. The two numbers answer different questions and both
 are guarded.
 
@@ -483,7 +483,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   never execute a daemon-effect form directly — a daemon effect goes
   through `CoreRequest::CommandExecute`, and the daemon authorizes it under
   `command.execute` and audits it as a canonical `Run`.
-- **Built-in count is 167**: Guarded by
+- **Built-in count is 168**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -720,3 +720,30 @@ Re-verified 2026-10-25 against `crates/codegg-core/src/command_catalog.rs`
 `origin/main` (`cb4ceed9d`). The daemon's catalog carries **159** commands
 over **167** argument forms — 126 daemon-effect forms and 41 frontend-effect
 forms.
+
+Re-verified 2026-11-28 while closing advisor M002 and roster M001. The live
+numbers moved again, in both directions in one pass: **168** built-in rows in
+the TUI cache, **160** `BuiltinSlashAction` variants, and a daemon catalog of
+**160** commands over **166** argument forms — 126 daemon-effect and 40
+frontend-effect. The command total is confirmed by counting `command_id:`
+descriptors in `crates/codegg-core/src/command_catalog.rs` and the form total
+by counting its `form:` fields; both are the values above.
+
+Two changes produced that: the M006 corrective of the Workspace/panel line
+removed the duplicate `/projects` (alias `/project`) and `/workspaces` rows,
+and M002 of the advisor-consultation line added `/advisor`, the
+daemon-owned bounded advisor status surface. The *variant* count moved for the
+second change only because `BuiltinSlashAction::Advisor` was missing from
+`all_builtin_variants()`: the enum and the registry both held it, so the
+exhaustive list was one short and
+`every_builtin_action_is_referenced_by_a_canonical_command` failed on the
+registry/exhaustive-list mismatch rather than on a missing command. That is
+the same omission the `/nodes`, `/queue` and `/subagent-send` notes above
+record — the fourth occurrence, because the list is hand-maintained and the
+"no surplus" arm is the only thing that sees it.
+
+The count regexes reach three of these claims (`168 built-in`, `(168 total)`,
+`Built-in count is 168`); `**168** is the length of the TUI's cached built-in
+rows` is prose they cannot see, so it was corrected by hand against the
+registry. All four were then re-checked by re-running both `command_docs_*`
+tests, which parse this file.

@@ -7,6 +7,98 @@
 
 use super::*;
 
+#[cfg(test)]
+mod agent_axis_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use codegg::agent::asset_context::{AssetContextBuilder, ProjectId};
+    use codegg::agent::registry::AgentRegistry;
+    use codegg::config::schema::Config;
+
+    #[test]
+    fn project_selectable_agent_is_available_in_cycle_and_picker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp.path().join(".codegg/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("project-selectable.toml"),
+            r#"name = "project-selectable"
+selectable = true
+subagent = false
+default = false
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            agents_dir.join("project-spawn-only.toml"),
+            r#"name = "project-spawn-only"
+mode = "subagent"
+selectable = false
+subagent = true
+default = false
+"#,
+        )
+        .unwrap();
+        let context = AssetContextBuilder::new()
+            .with_synthetic_project_id(ProjectId::new())
+            .with_workspace_root(tmp.path())
+            .build()
+            .unwrap();
+        let agents = AgentRegistry::load_for_context(&Config::default(), &context)
+            .unwrap()
+            .into_agents();
+
+        let selectable_index = agents
+            .iter()
+            .position(|agent| agent.name == "project-selectable")
+            .expect("project selectable agent is loaded");
+        let spawn_only_index = agents
+            .iter()
+            .position(|agent| agent.name == "project-spawn-only")
+            .expect("project spawn-only agent is loaded");
+        assert!(agents[selectable_index].resolved_axes().0);
+        assert!(agents[spawn_only_index].resolved_axes().1);
+
+        let mut picker = crate::components::dialogs::agent::AgentDialog::new(Arc::new(
+            crate::theme::Theme::default(),
+        ));
+        picker.set_agents(agents.iter().collect());
+        assert!(picker
+            .agents
+            .iter()
+            .any(|agent| agent.name == "project-selectable"));
+        assert!(!picker
+            .agents
+            .iter()
+            .any(|agent| agent.name == "project-spawn-only"));
+
+        let selectable_indices: Vec<usize> = agents
+            .iter()
+            .enumerate()
+            .filter(|(_, agent)| agent.resolved_axes().0)
+            .map(|(index, _)| index)
+            .collect();
+        let position = selectable_indices
+            .iter()
+            .position(|index| *index == selectable_index)
+            .expect("project selectable agent participates in the cycle");
+        let previous = selectable_indices
+            [(position + selectable_indices.len() - 1) % selectable_indices.len()];
+        assert!(!selectable_indices.contains(&spawn_only_index));
+
+        let mut app = App::new_for_testing(tmp.path().to_string_lossy().into_owned());
+        app.set_agents(agents);
+        app.agent_state.current_agent = previous;
+        app.process_msg(TuiMsg::CycleAgent);
+        assert_eq!(app.agent_state.current_agent, selectable_index);
+        assert_eq!(
+            app.agent_state.agents[app.agent_state.current_agent].name,
+            "project-selectable"
+        );
+    }
+}
+
 impl App {
     pub fn process_msg(&mut self, msg: TuiMsg) {
         tracing::debug!(target: "codegg::tui::app", "process_msg: {:?}", msg);

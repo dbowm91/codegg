@@ -6,7 +6,7 @@ Rust 1.89+, edition 2021.
 
 ```bash
 scripts/verify.sh quick   # canonical sanity: rustfmt, the generated-asset
-                          # checks, 94 guard scripts, and a workspace check
+                          # checks, 99 guard scripts, and a workspace check
 scripts/verify.sh full    # quick + clippy (-D warnings) + the trusted sandbox
                           # helper build (the sandboxed integration tests load it
                           # from the profile directory) + nextest workspace sweep
@@ -117,9 +117,9 @@ scripts/verify.sh scoped [base-ref]  # quick's guards + only the tests the chang
 ## Change-triggered guards
 
 `verify.sh quick` runs the routine subset: rustfmt, the two generated-asset
-checks, 94 guard scripts, and a workspace `cargo check`. CI
+checks, 99 guard scripts, and a workspace `cargo check`. CI
 (`.github/workflows/ci.yml`) is one bounded `verify` job: the same generated-asset
-checks, 80 guard scripts, fmt, clippy, and the workspace test sweep.
+checks, 85 guard scripts, fmt, clippy, and the workspace test sweep.
 
 CI is a strict **subset** of `quick` — it runs nothing that quick does not.
 As measured on 2026-11-11, quick runs **14 guards CI omits**: the client and

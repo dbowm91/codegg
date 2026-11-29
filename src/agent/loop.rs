@@ -308,6 +308,9 @@ pub struct AgentLoop {
     /// `reviewer::denial_key_for`. Bounds repeated reviewer denials of the
     /// same normalized action so Automatic cannot loop unboundedly.
     pub(super) reviewer_denial_counts: HashMap<String, usize>,
+    pub(super) advisor_turn_state: Arc<std::sync::Mutex<crate::advisor::AdvisorTurnState>>,
+    pub(super) advisor_resolution:
+        Option<Result<Option<crate::advisor::ResolvedAdvisor>, crate::advisor::AdvisorError>>,
     pub(super) original_user_prompt: Option<String>,
     pub(super) current_user_prompt: Option<String>,
     /// C001 exact ingress identity and fail-closed provenance state.
@@ -368,13 +371,11 @@ impl AgentLoop {
         writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
         process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     ) -> Self {
+        let default_name = crate::agent::file_agents::find_default_agent(&agents)
+            .map(|agent| agent.name.clone())
+            .unwrap_or_default();
         let mut map = HashMap::new();
-        let mut default_name = "build".to_string();
-
         for agent in &agents {
-            if agent.name == "build" {
-                default_name = agent.name.clone();
-            }
             map.insert(agent.name.clone(), agent.clone());
         }
 
@@ -671,6 +672,10 @@ impl AgentLoop {
             max_tool_calls: None,
             checkpoint_batch_seq: 0,
             reviewer_denial_counts: HashMap::new(),
+            advisor_turn_state: Arc::new(std::sync::Mutex::new(
+                crate::advisor::AdvisorTurnState::default(),
+            )),
+            advisor_resolution: None,
             goal_wall_clock: std::sync::Mutex::new(crate::goal::runtime::GoalWallClock::default()),
             cancel_rx: None,
             tool_cancellation: tokio_util::sync::CancellationToken::new(),
@@ -1320,6 +1325,10 @@ impl AgentLoop {
         // provider is ever reached.
         self.state.run_provider_responses = 0;
         self.state.run_input_tokens = 0;
+        self.advisor_turn_state = Arc::new(std::sync::Mutex::new(
+            crate::advisor::AdvisorTurnState::default(),
+        ));
+        self.advisor_resolution = None;
         self.state.run_output_tokens = 0;
         // The hard token cap reads `total_tokens`, which mirrors the run
         // accumulator. Reset it with the accumulator so a previous run's
@@ -2163,7 +2172,8 @@ impl AgentLoop {
             let tool_results = if let Some(results) = fenced_results {
                 results
             } else {
-                crate::agent::tool_batch::ToolBatchExecutor::new(self)
+                let advisor_context = self.advisor_batch_context(&request.messages);
+                crate::agent::tool_batch::ToolBatchExecutor::new(self, advisor_context)
                     .execute(&tool_calls)
                     .await?
             };

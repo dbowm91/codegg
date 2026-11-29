@@ -1134,6 +1134,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::DoctorResult { summary, is_error } => {
             apply_doctor_result(app, summary, is_error);
         }
+        TuiCommand::AdvisorStatusLoaded { message, is_error } => {
+            super::super::commands::diagnostics::apply_advisor_status(app, message, is_error);
+        }
         TuiCommand::ShareSessionFinished {
             session_id,
             session,
