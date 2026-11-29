@@ -187,7 +187,7 @@ it now would document behaviour that does not exist. It follows the authority de
 
 ## 11. Roadmap disposition
 
-P001 is conditionally closed. P002 is **unblocked**: it needs ADR-0069 and nothing from P001's commit path,
+P001 is conditionally closed. P002 is **unblocked**: it needs ADR-0074 and nothing from P001's commit path,
 and its instruction reference is deliberately typed as its own opaque two-field value rather than P001's
 `PlanAddress`, so it does not inherit this conditionality. P003 remains deferred.
 

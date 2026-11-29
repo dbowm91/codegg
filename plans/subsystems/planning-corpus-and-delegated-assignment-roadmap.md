@@ -10,7 +10,7 @@ Long-term references:
 
 Related ADRs:
 
-- `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md` — **proposed**, and the
+- `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md` — **proposed**, and the
   gate for every milestone here.
 - `plans/adrs/ADR-0003-long-horizon-work-state-and-context-epochs.md` — accepted; the checklist stays a
   bounded projection and the durable plan stays the structural authority.
@@ -149,11 +149,11 @@ Four rules make it hold:
 
 **Hard**
 
-- Every milestone → **ADR-0069 acceptance** (accepted 2026-11-28; satisfied). It fixes the corpus
+- Every milestone → **ADR-0074 acceptance** (accepted 2026-11-28; satisfied). It fixes the corpus
   location, the read grant, the delegation channel and the removal of `subagent_todo_access`.
 - P001 → **todo-state M001** (closed; satisfied). An address on an item is only durable once item ids
   survive a reload and an incremental write can name an item.
-- P002 → ADR-0069 only. It touches the claim store and the `task` tool, which M001 does not touch.
+- P002 → ADR-0074 only. It touches the claim store and the `task` tool, which M001 does not touch.
 
 **Interface**
 
@@ -182,7 +182,7 @@ Four rules make it hold:
 - **Objective:** a checklist item can reference a section of a project planning corpus, prove the
   reference at write time, resolve it on demand, and report staleness precisely — with the injected
   block staying bounded and byte-stable.
-- **Dependencies:** ADR-0069; M001.
+- **Dependencies:** ADR-0074; M001.
 - **Deliverable boundary:** corpus identity plus binding table, section resolver, corpus repository
   lifecycle, `plan_ref` on items, resolution through `todoread` detail, spine split. It does not
   include claim changes, an editor jump, or Eggplan.
@@ -195,7 +195,7 @@ Four rules make it hold:
 - **Objective:** a parent can assign work as claims with dependencies and a lease, and a child can
   complete, block or unblock its own claim with a bounded note and an instruction reference — every
   transition compare-and-swap checked.
-- **Dependencies:** ADR-0069.
+- **Dependencies:** ADR-0074.
 - **Deliverable boundary:** store note and lease defaults, three new tool actions, an instruction
   reference on the claim, an owner-filtered board, additive projection fields.
 - **Exit conditions:** the plan's acceptance criteria hold, including stale-version refusal, sibling
@@ -208,7 +208,7 @@ Four rules make it hold:
   make Eggplan the plan-structure owner with its store committed to the corpus history.
 - **Dependencies:** the upstream gaps in `research/eggplan-gaps-for-codegg-planning-2026-11-28.md`
   would have to close for the whole of that objective, and the store-into-corpus clause additionally
-  contradicts guard rule 5 and ADR-0069 — see the correction below.
+  contradicts guard rule 5 and ADR-0074 — see the correction below.
 - **Deliverable boundary:** not written, and it will not be.
 - **Exit conditions:** not applicable; this milestone is not planable as written.
 - **Correction (2026-11-29):** this entry claimed "a superseding ADR must widen the production-graph
@@ -222,7 +222,7 @@ Four rules make it hold:
   canonical for repository-bound plans. The residual clause — the store "committed to the corpus
   history" — is refused **by design**, not deferred: guard rule 5 forbids copying the repository-local
   `.eggplan` state root anywhere, CodeGG opens that store read-only, `.eggplan` is excluded from the
-  governed subject, and ADR-0069 keeps the corpus for prose. Superseded, not deferred.
+  governed subject, and ADR-0074 keeps the corpus for prose. Superseded, not deferred.
 
 ### P004 — Corpus commit authority
 
@@ -230,7 +230,7 @@ Four rules make it hold:
 - **Objective:** the trusted Git route admits staging **only** when the configuration-surface
   certificate proves no filter command is declared, so a turn that changed a corpus document
   produces one attributable commit and a clean turn produces none.
-- **Dependencies:** P001 (implemented). ADR-0070 is the record this milestone produces, **accepted
+- **Dependencies:** P001 (implemented). ADR-0075 is the record this milestone produces, **accepted
   2026-11-29**.
 - **Deliverable boundary:** the trusted route's admission decision for `add`, the
   `GIT_ATTR_NOSYSTEM` pin, the corpus repository precondition and its failure degradation, and the
@@ -246,7 +246,7 @@ Four rules make it hold:
 - **Objective:** the corpus repository has an owner inside CodeGG. A root that is an existing
   directory outside any other repository becomes a corpus repository with `main` as its unborn
   branch, while the work-tree pin stays unconditional for every operation that has a repository.
-- **Dependencies:** P004 (closed; ADR-0070 accepted). ADR-0071 is the record this milestone
+- **Dependencies:** P004 (closed; ADR-0075 accepted). ADR-0076 is the record this milestone
   produces and is **accepted 2026-11-29**; the milestone closed with the acceptance, recorded at
   `plans/closure/planning-corpus/005-status.md`.
 - **Deliverable boundary:** the typed `egggit` creation entry point and its internal argv shape,
@@ -256,7 +256,7 @@ Four rules make it hold:
   addressing.
 - **Exit conditions:** the plan's acceptance criteria hold, including a fixed argv unreachable by
   plumbing, `git init` still failing through the public route, four refusals that create nothing,
-  and owner acceptance of ADR-0071.
+  and owner acceptance of ADR-0076.
 
 ## 8. Cross-cutting requirements
 
@@ -333,7 +333,7 @@ P003 is not part of this definition.
 | Milestone | Class | Status | Plan | Blocking condition |
 |---|---|---|---|---|
 | P001 corpus and section-linked items | capability | **closed** — criterion 6 was the only unmet criterion and **P004 discharged it**; closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None. The condition was Git staging authority: the trusted route refused `git add` unconditionally, before the configuration-surface detector it already ran could be consulted. P004 made the route admit staging under a clean certificate, and P001's own closure record is not edited. |
-| P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
-| P003 Eggplan plan-structure adoption | infrastructure | **superseded — the adoption shipped on the separate `eggplan-assessment-integration` line (M001–M003 + C001, closed); the store-into-corpus clause is refused by design** | not written, and it will not be | Not blocked — obsolete. Guard rule 5 plus ADR-0069; see the §7 correction |
-| P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (**accepted 2026-11-29**) records the decision this milestone implements |
-| P005 managed repository creation | infrastructure | **closed** — closure `plans/closure/planning-corpus/005-status.md`; ADR-0071 **accepted 2026-11-29** | `plans/implementation/planning-corpus/005-managed-repository-creation.md` | None — the corpus repository is created by CodeGG at first use, and the `--work-tree` pin stays unconditional for every operation that has a repository |
+| P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0074 discharged; the surface completed with no new store, table family or tool |
+| P003 Eggplan plan-structure adoption | infrastructure | **superseded — the adoption shipped on the separate `eggplan-assessment-integration` line (M001–M003 + C001, closed); the store-into-corpus clause is refused by design** | not written, and it will not be | Not blocked — obsolete. Guard rule 5 plus ADR-0074; see the §7 correction |
+| P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0075 (**accepted 2026-11-29**) records the decision this milestone implements |
+| P005 managed repository creation | infrastructure | **closed** — closure `plans/closure/planning-corpus/005-status.md`; ADR-0076 **accepted 2026-11-29** | `plans/implementation/planning-corpus/005-managed-repository-creation.md` | None — the corpus repository is created by CodeGG at first use, and the `--work-tree` pin stays unconditional for every operation that has a repository |

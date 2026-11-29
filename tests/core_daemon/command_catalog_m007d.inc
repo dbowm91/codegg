@@ -228,7 +228,7 @@ async fn command_execute_refuses_a_frontend_effect() {
     let pool = migrated_pool().await;
     let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007d-frontend"));
     let version = codegg_core::command_catalog::catalog_version();
-    let result = execute(&daemon, "projects", "", "", version).await;
+    let result = execute(&daemon, "help", "", "", version).await;
 
     assert_eq!(
         result.status,

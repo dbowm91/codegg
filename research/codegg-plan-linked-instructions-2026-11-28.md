@@ -13,7 +13,7 @@ command was run for this record.
 > ("reversing the subagent stance") no longer describes the direction. The corpus, address and
 > context-economics findings below stand. Git is also not a requirement: what auditability needs is
 > a history medium that retains prior content. The ADR that resulted is
-> `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md` (**proposed**), and
+> `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md` (**proposed**), and
 > the plans are P001 and P002 of
 > `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`.
 

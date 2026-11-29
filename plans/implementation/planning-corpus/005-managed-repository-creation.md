@@ -1,14 +1,14 @@
 # Planning Corpus Milestone 005 — Managed Repository Creation
 
-Status: implemented, awaiting ADR-0071 acceptance
-Repository baseline: `48442a1b4` (ADR-0070 acceptance); P004 code at `35d6a415c`
+Status: implemented, awaiting ADR-0076 acceptance
+Repository baseline: `48442a1b4` (ADR-0075 acceptance); P004 code at `35d6a415c`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md` §7
 Long-term requirements: `plans/000-long-term-specification.md` §24, §29;
 `plans/002-long-term-roadmap.md` Phase 19
-Applicable ADRs: `plans/adrs/ADR-0071-managed-repository-creation-on-the-trusted-git-route.md`
-(proposed), `plans/adrs/ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md`
-(accepted), `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md` (accepted)
+Applicable ADRs: `plans/adrs/ADR-0076-managed-repository-creation-on-the-trusted-git-route.md`
+(proposed), `plans/adrs/ADR-0075-trusted-git-staging-authority-under-a-certified-configuration-surface.md`
+(accepted), `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md` (accepted)
 Primary class: infrastructure
 
 ## 1. Objective
@@ -19,7 +19,7 @@ makes the trusted route safe stays unconditional for every operation that has a 
 
 ## 2. Why this milestone is ready
 
-- ADR-0070 is accepted, so the trusted route's staging authority is settled and this milestone
+- ADR-0075 is accepted, so the trusted route's staging authority is settled and this milestone
   does not reopen it.
 - The corpus commit path already exists (P004) and reports unavailability without failing a turn,
   which is the surface creation has to slot into.
@@ -54,7 +54,7 @@ makes the trusted route safe stays unconditional for every operation that has a 
 ## 5. Scope
 
 In: the typed creation entry point, its preconditions, the corpus lifecycle step, the guard
-obligations, the tests, ADR-0071, this plan, and the roadmap/registry rows.
+obligations, the tests, ADR-0076, this plan, and the roadmap/registry rows.
 
 Out: contained-execution repository creation; creation of a repository that already has any
 identity; corpus schema or addressing changes; R002 live-host evidence.
@@ -81,7 +81,7 @@ identity; corpus schema or addressing changes; R002 live-host evidence.
 3. **Corpus lifecycle.** `ensure_available` creates when status is not `Available`; refusal and
    failure degrade to `Unavailable`. Evidence: turn-end creation test, nested-root refusal test.
 4. **Guard and docs.** Evidence: guard plus `--self-test`; `architecture/git.md`.
-5. **Planning artifacts.** ADR-0071 (proposed), this plan, roadmap and registry rows.
+5. **Planning artifacts.** ADR-0076 (proposed), this plan, roadmap and registry rows.
 
 ## 8. Failure, cancellation, restart, contention semantics
 
@@ -132,7 +132,7 @@ scripts/verify.sh quick
 
 - `architecture/git.md`: a `Managed repository creation` subsection, and the pin's exception named
   where the pin is described.
-- `plans/adrs/ADR-0071-managed-repository-creation-on-the-trusted-git-route.md`
+- `plans/adrs/ADR-0076-managed-repository-creation-on-the-trusted-git-route.md`
 - `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md` §7 and §12
 - `plans/registry.md`
 
@@ -150,11 +150,11 @@ scripts/verify.sh quick
 
 Stop and report rather than improvise if: the pin cannot stay unconditional for the repository
 shape; creation would require a second Git spawn site; a nested corpus root would be created
-rather than refused; or ADR-0071 would have to be recorded as accepted to finish.
+rather than refused; or ADR-0076 would have to be recorded as accepted to finish.
 
 ## 15. Closure evidence required
 
-Owner acceptance of ADR-0071, plus the command results in §11 recorded in a closure record. Until
+Owner acceptance of ADR-0076, plus the command results in §11 recorded in a closure record. Until
 then this milestone is `closing`, not `closed`: the decision it implements is still `proposed`.
 
 ## 16. Handoff notes

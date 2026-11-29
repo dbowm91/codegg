@@ -1019,6 +1019,7 @@ mod tests {
 
         profile.task_state_policy.require_single_in_progress = true;
         let constrained = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1032,6 +1033,7 @@ mod tests {
 
         profile.task_state_policy.require_single_in_progress = false;
         let permissive = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,

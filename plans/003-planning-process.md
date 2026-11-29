@@ -319,7 +319,7 @@ This is an initial decomposition, not a fixed release list. A subsystem boundary
 
 ## 13. Planning corpus documents and anchors
 
-For projects using the planning corpus defined by ADR-0069:
+For projects using the planning corpus defined by ADR-0074:
 
 - The corpus is one repository per project, outside the workspace checkout, with a read-only root.
   Do not treat the checkout as the corpus root or grant ordinary tools corpus write authority.
@@ -333,5 +333,5 @@ For projects using the planning corpus defined by ADR-0069:
 - The section body remains in the corpus document. A checklist address is a reference, not a place to
   copy instructions; consult the ordinary read surface when the body is needed.
 
-See `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md` and the active P001
+See `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md` and the active P001
 implementation plan for the resolver and address contract.

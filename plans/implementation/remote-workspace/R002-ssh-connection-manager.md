@@ -1,6 +1,6 @@
 # Remote Workspace Milestone R002 — SSH connection manager
 
-Status: ready for handoff (ADR-0068 accepted 2026-11-28)
+Status: ready for handoff (ADR-0073 accepted 2026-11-28)
 
 Repository baseline: `77f32ebed` (`origin/feat/auto-20261126-cae46b00`)
 
@@ -15,9 +15,9 @@ Long-term requirements:
 
 Applicable ADRs:
 
-- `plans/adrs/ADR-0068-ssh-transport-trust-and-host-configuration-surface.md`
+- `plans/adrs/ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`
   (**proposed** — must be accepted before implementation opens)
-- `plans/adrs/ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md`
+- `plans/adrs/ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md`
   (companion; not a dependency of this milestone)
 
 Primary class: **infrastructure**
@@ -35,7 +35,7 @@ only that a host can be reached, trusted and described — never that a workspac
 
 ## 2. Why this milestone is ready
 
-Not ready yet: ADR-0068 is `proposed`. Nothing else gates it. It is independent of R001 and
+Not ready yet: ADR-0073 is `proposed`. Nothing else gates it. It is independent of R001 and
 R003a, so it is one of three parallel first tracks.
 
 ## 3. Current implementation evidence
@@ -78,7 +78,7 @@ At baseline `77f32ebed`:
 ### In scope
 
 - A `src/remote/` module: launcher, trust store, fixed probe, typed taxonomy.
-- The `codegg` and `system` configuration sources, per host, as ADR-0068 decides them.
+- The `codegg` and `system` configuration sources, per host, as ADR-0073 decides them.
 - One `ControlMaster` per host with a bounded `ControlPersist`.
 - `codegg remote probe <host>` as a **read-only** local diagnostic verb.
 - `codegg remote trust <host>` as the only writer of the trust store.
@@ -89,7 +89,7 @@ At baseline `77f32ebed`:
 - Any remote CodeGG process, node, socket or wire (R003a).
 - Any durable host table, registration or workspace (R003).
 - Artifact resolution, install, version selection (R004).
-- Password or keyboard-interactive authentication (refused by ADR-0068 D6).
+- Password or keyboard-interactive authentication (refused by ADR-0073 D6).
 - Agent forwarding, X11 forwarding, remote port forwarding.
 - A TUI surface of any kind.
 
@@ -116,7 +116,7 @@ At baseline `77f32ebed`:
 ### Runtime and concurrency
 
 - The launcher builds an explicit argument vector — never a shell string — and pins, per
-  ADR-0068 D7: `BatchMode`, `StrictHostKeyChecking=yes`, explicit
+  ADR-0073 D7: `BatchMode`, `StrictHostKeyChecking=yes`, explicit
   `UserKnownHostsFile` and `GlobalKnownHostsFile`, `PermitLocalCommand=no`,
   `ForwardAgent=no`, `ForwardX11=no`, `ControlMaster`, `ControlPath`,
   `ControlPersist`, `ConnectTimeout`, `ServerAliveInterval`/`ServerAliveCountMax`, and
@@ -236,7 +236,7 @@ Acceptance evidence: both guards pass, and each fails on a deliberately removed 
 - The trust store is new; its first creation is within the daemon's data directory with
   owner-only permissions.
 - A host trusted interactively in the user's own file is **not** trusted here; the refusal
-  says so explicitly, which is the ADR-0068 D3 consequence and must not read as a bug.
+  says so explicitly, which is the ADR-0073 D3 consequence and must not read as a bug.
 
 ## 10. Required tests
 
@@ -306,7 +306,7 @@ and no closure may cite the LAN host in the research record as automated evidenc
    unauthenticated fingerprint; `codegg remote trust` records it only after an explicit
    confirmation.
 3. A changed host key refuses and has no override path.
-4. The child's argument vector contains every pin ADR-0068 requires and no permissive option.
+4. The child's argument vector contains every pin ADR-0073 requires and no permissive option.
 5. Cancelling a forking remote command leaves no surviving process on the host.
 6. Both static guards fail when the new spawn site's declaration is removed.
 7. Nothing is persisted except the trust entry, and no workspace can be registered as a result
@@ -316,7 +316,7 @@ and no closure may cite the LAN host in the research record as automated evidenc
 
 Stop and report rather than improvise when:
 
-- ADR-0068 is not accepted, or its decision on the configuration source is changed while the
+- ADR-0073 is not accepted, or its decision on the configuration source is changed while the
   work is open;
 - pinning a required option proves impossible on a supported platform;
 - the probe cannot be made locale- and shell-independent without interpolation;

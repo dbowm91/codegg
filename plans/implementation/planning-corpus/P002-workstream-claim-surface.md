@@ -1,11 +1,11 @@
 # Planning corpus Milestone P002 — Workstream Claim Surface Completion
 
-Status: **ready for handoff** — ADR-0069 accepted 2026-11-28
+Status: **ready for handoff** — ADR-0074 accepted 2026-11-28
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`
 Long-term requirements: `plans/000-long-term-specification.md` §16, §26, §29
-Applicable ADRs: `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md`
+Applicable ADRs: `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md`
 (accepted 2026-11-28, gating); ADR-0032 (accepted).
 Primary class: capability
 
@@ -21,7 +21,7 @@ note — with no new store and no new tool family.
 
 ## 2. Why this milestone is blocked, and what unblocks it
 
-**ADR-0069 is proposed.** It decides that claims, not child checklists, are the assignment channel. If the
+**ADR-0074 is proposed.** It decides that claims, not child checklists, are the assignment channel. If the
 owner chooses child checklists instead, this milestone is superseded and its work should not start.
 
 Nothing else gates it. The store, the states, the transitions, the compare-and-swap and the event log
@@ -240,7 +240,7 @@ No full sweep or clippy run is required by this plan. Report exactly what ran in
 
 ## 14. Stop conditions
 
-1. **ADR-0069 chooses child checklists.** Stop; this milestone is superseded rather than adapted.
+1. **ADR-0074 chooses child checklists.** Stop; this milestone is superseded rather than adapted.
 2. **The action enum must grow beyond the three** to express the ask. Stop and report; a fourth spelling of
    the same transition is surface sprawl.
 3. **The note wants to become an instruction field** — longer than its bound, or carrying prose steps.

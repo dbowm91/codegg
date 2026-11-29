@@ -3,15 +3,15 @@
 Status: closed
 Source implementation plan: `plans/implementation/planning-corpus/005-managed-repository-creation.md`
 Source subsystem roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md` §7
-Repository baseline reviewed: `48442a1b4` (ADR-0070 acceptance); P004 code at `35d6a415c`
+Repository baseline reviewed: `48442a1b4` (ADR-0075 acceptance); P004 code at `35d6a415c`
 
 Implementation commits:
 
 - `bab7cb8ab` — `fix(lint)`: the pre-existing findings that kept the workspace lint gate red
 - `94f0676ef` — `feat(egggit)`: managed repository creation, and two bounded flaky tests
-- `56ae2d17c` — `feat(planning-corpus)`: creation at first use, guard, docs, ADR-0071, this plan
+- `56ae2d17c` — `feat(planning-corpus)`: creation at first use, guard, docs, ADR-0076, this plan
 
-ADR: `plans/adrs/ADR-0071-managed-repository-creation-on-the-trusted-git-route.md` — **accepted
+ADR: `plans/adrs/ADR-0076-managed-repository-creation-on-the-trusted-git-route.md` — **accepted
 2026-11-29** by the repository owner, after the implementation landed. The decision text is unchanged
 from the proposed version.
 
@@ -221,12 +221,12 @@ Accordingly the roadmap is recorded **closed** for its defined scope. **P003 (Eg
 structure) is superseded, not deferred, and is not closed by this record**: the adoption it named
 shipped on the separate `eggplan-assessment-integration` line (M001–M003 + C001, closed), the guard
 forbids only the Eggplan surfaces plan structure never needed, and the residual store-into-corpus
-clause is refused by design (guard rule 5 plus ADR-0069). It stays in the registry marked **do not
+clause is refused by design (guard rule 5 plus ADR-0074). It stays in the registry marked **do not
 plan** so a later session cannot plan duplicate work against it.
 
 ## 12. Registry updates
 
-- Subsystem row: `active` → **`closed`**, recording ADR-0071's acceptance and P005's closure.
+- Subsystem row: `active` → **`closed`**, recording ADR-0076's acceptance and P005's closure.
 - `Active implementation plans`: the P005 row is removed, per the rule that closed rows leave the
   active sections once recorded under recently closed work.
 - `Recently closed or conditionally closed work`: a P005 row with the plan, this record, and the three

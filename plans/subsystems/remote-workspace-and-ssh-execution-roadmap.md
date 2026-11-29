@@ -16,10 +16,10 @@ Long-term references:
 
 Related ADRs:
 
-- `plans/adrs/ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md`
+- `plans/adrs/ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md`
   (**proposed**) — target identity, the node's authority boundary, the wire, tool
   classification
-- `plans/adrs/ADR-0068-ssh-transport-trust-and-host-configuration-surface.md`
+- `plans/adrs/ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`
   (**proposed**) — the `ssh` launcher, trust store, configuration surface, credentials,
   cancellation
 - `plans/adrs/ADR-0046-composable-linux-execution-isolation.md` and the sandbox line —
@@ -214,11 +214,11 @@ Four load-bearing properties:
 
 ```text
             +--> R001 target model and storage --+
-            |        (ADR-0067)                  |
+            |        (ADR-0072)                  |
 R002 --------+                                    +--> R003 config and registration --+
- (ADR-0068) |                                    |        (needs R001+R002+R003a)     |
+ (ADR-0073) |                                    |        (needs R001+R002+R003a)     |
             +--> R003a node role and proxy ------+                                    |
-                     (ADR-0067)                                                         |
+                     (ADR-0072)                                                         |
                                                                                         v
                                                                               R005 tool wire and forwarding
                                                                                         |
@@ -237,9 +237,9 @@ project produces release binaries, and nothing in v1 depends on it.
 
 | Edge | Kind | State |
 |---|---|---|
-| R001 needs ADR-0067 accepted | hard (decision) | **open** |
-| R002 needs ADR-0068 accepted | hard (decision) | **open** |
-| R003a needs ADR-0067 accepted | hard (decision) | **open** |
+| R001 needs ADR-0072 accepted | hard (decision) | **open** |
+| R002 needs ADR-0073 accepted | hard (decision) | **open** |
+| R003a needs ADR-0072 accepted | hard (decision) | **open** |
 | R003 needs R001, R002, R003a | hard (interface) | not started |
 | R005 needs R003 and R003a | hard (interface) | not started |
 | R006, R007 need R005 | hard (interface) | not started |
@@ -257,7 +257,7 @@ Objective: a workspace carries an execution target; a remote root is a value tha
 resolver can accept; storage records it; **no behaviour change** (a remote workspace is still
 refused everywhere).
 
-Dependencies: ADR-0067 accepted.
+Dependencies: ADR-0072 accepted.
 
 Deliverable boundary: `WorkspaceRecord` and the `workspace` table gain a target;
 `TargetRoot` exists; `ExecutionContext` carries a target; migration and layout version;
@@ -282,7 +282,7 @@ Objective: the daemon can reach a host through the system `ssh` with strict host
 policy, a typed failure taxonomy, bounded deadlines, one multiplexed connection per host, and
 process-group cancellation — and can report what it found, without any remote CodeGG process.
 
-Dependencies: ADR-0068 accepted.
+Dependencies: ADR-0073 accepted.
 
 Deliverable boundary: the launcher, the fixed probe script, the typed taxonomy, the host
 trust store, the process-surface declarations, and a read-only diagnostic verb
@@ -296,7 +296,7 @@ names which of those it is.
 Exit conditions: the plan's §13 criteria, including a host-key mismatch refusal with no path
 that auto-accepts, and a cancelled forking command leaving no orphan.
 
-Deferred work: the interactive-authentication path (out of scope by ADR-0068 D6);
+Deferred work: the interactive-authentication path (out of scope by ADR-0073 D6);
 persistent host records (R003).
 
 Plan: `plans/implementation/remote-workspace/R002-ssh-connection-manager.md`
@@ -309,7 +309,7 @@ Objective: a host and a remote directory can be registered durably, with the roo
 **host** canonicalized, under the existing authorization model, and a remote workspace row is
 refused by every tool until R005.
 
-Dependencies: R001, R002, R003a; ADR-0068 for the config surface.
+Dependencies: R001, R002, R003a; ADR-0073 for the config surface.
 
 Deliverable boundary: the host table and its migration, `RemoteHost*` and
 `WorkspaceRegisterRemote` request surface, the trust verb, authorization descriptors, audit
@@ -336,7 +336,7 @@ daemon with a `0600` unix socket in a `0700` directory, a stdio proxy, a **real*
 `ToolRegistry` constructed at the remote root, obtained-isolation reporting, and a refusal
 to run when no enforceable sandbox profile is available.
 
-Dependencies: ADR-0067 accepted.
+Dependencies: ADR-0072 accepted.
 
 Deliverable boundary: the wire crate, the node binary role, the lifecycle methods
 (`initialize`, `attach`, `detach`, `health`, `shutdown`), the registry construction
@@ -456,7 +456,7 @@ Class: **capability** — future
 Objective: one coordinator places work across several targets by capability and locality,
 using leases and fencing, with Eggwork serving the batch half.
 
-Dependencies: Phase 15. A remote workspace already constrains placement (ADR-0067 D7), so
+Dependencies: Phase 15. A remote workspace already constrains placement (ADR-0072 D7), so
 this milestone extends one system rather than reconciling two.
 
 ## 8. Cross-cutting requirements
@@ -480,7 +480,7 @@ this milestone extends one system rather than reconciling two.
 
 ### Security and authorization
 
-- Strict host keys; CodeGG's own trust store; no TOFU; no auto-accept (ADR-0068).
+- Strict host keys; CodeGG's own trust store; no TOFU; no auto-accept (ADR-0073).
 - Credentials by reference only; no key material in payloads, labels, logs, transcripts or
   artifacts.
 - Registration is a configuration act under the existing `LocalOwner`-only rule, extended
@@ -546,12 +546,12 @@ this milestone extends one system rather than reconciling two.
 
 | # | Risk or decision | Disposition |
 |---|---|---|
-| D1 | SSH configuration surface and its local-execution risk | ADR-0068 (proposed). Gates R002; nothing else may assume its answer |
-| D2 | Target identity and the node's authority boundary | ADR-0067 (proposed). Gates R001 and R003a |
+| D1 | SSH configuration surface and its local-execution risk | ADR-0073 (proposed). Gates R002; nothing else may assume its answer |
+| D2 | Target identity and the node's authority boundary | ADR-0072 (proposed). Gates R001 and R003a |
 | D3 | Which side stores artifacts | Decided in R005's plan; the constraint (bounded, typed overflow, resumable) is fixed now |
 | D4 | Node discovery: PATH through the login shell, or an explicit command per host | R003. Both, with PATH as the default, is the current expectation and is not yet a decision |
 | D5 | Remote PTY authorization | Owned by the authorization corrective's R001 ADR. R008 stays blocked; v1 refuses |
-| D6 | Does a remote workspace become a job target? | No in v1 (ADR-0067 D7). R009 extends placement rather than adding a second system |
+| D6 | Does a remote workspace become a job target? | No in v1 (ADR-0072 D7). R009 extends placement rather than adding a second system |
 | D7 | Node privileges on a shared host | Phase 15. v1 uses the SSH user's uid and says so |
 | R1 | The `workspace` table rebuild | The highest mechanical risk in R001; a populated-database migration test is mandatory and an unsafe rebuild is a stop condition |
 | R2 | Remote isolation differs per host | Obtained-fact reporting plus fail-closed; no host is assumed capable |
@@ -593,6 +593,6 @@ that this line's contracts make possible.
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
 | R009 multi-target placement | future | — | — | Phase 15 |
 
-ADR-0067 and ADR-0068 were accepted on 2026-11-28. R001 is **closed**, R002 is
+ADR-0072 and ADR-0073 were accepted on 2026-11-28. R001 is **closed**, R002 is
 **conditionally closed** on live-host evidence, and R003a is **closed**. R003 becomes eligible now
 that all three of its inputs have closure records, and R005 once R003 lands.

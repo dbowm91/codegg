@@ -10,7 +10,7 @@ Repository baseline reviewed: `e172841c8`
 Implementation commits:
 
 - `b32c7ddbe` — the certified-staging discharge, the attributes pin, the corpus repository
-  precondition and failure degradation, the guard obligations, `architecture/git.md`, ADR-0070 and the
+  precondition and failure degradation, the guard obligations, `architecture/git.md`, ADR-0075 and the
   P004 plan
 - `fbf299f76` — the clippy repair this line's earlier commits (P001, R001, R003a, P002) needed before
   the lint gate could be reported honestly
@@ -130,7 +130,7 @@ hosted evidence.**
 
 **Not run:** hosted CI; `scripts/verify.sh full` (the nextest workspace sweep, the trusted sandbox
 helper build, and the bounded feature pass); any live corpus holding authored documents; and any
-Git-filter measurement on a host other than this one. The Git mechanics recorded in ADR-0070 were
+Git-filter measurement on a host other than this one. The Git mechanics recorded in ADR-0075 were
 measured on this host with git 2.56.1 — a repository-declared clean filter runs on `status`,
 `diff`, `add`, `commit -a` and `commit -- <tracked path>`, and not on `log`, `rev-parse`,
 `ls-files` or `cat-file`. Every corpus test uses a synthetic fixture repository.
@@ -212,7 +212,7 @@ authorization was widened was replaced, because the route can now do one operati
 
 - `architecture/git.md` — the discharge, its four narrowing conditions, the attributes pin, and the
   two residuals.
-- `plans/adrs/ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md` —
+- `plans/adrs/ADR-0075-trusted-git-staging-authority-under-a-certified-configuration-surface.md` —
   the decision, its drivers, the measured Git mechanics, and the options considered. **Status
   `accepted` as of 2026-11-29** — a factual correction: it was `proposed` when this record was
   written, and the owner accepted it in session on that date without changing the decision text.
@@ -237,7 +237,7 @@ a defect.
    `--work-tree` pin, which was left intact rather than relaxed. The reason text states the
    precondition and what to do about it.
 3. **The discharge inherits the detector's pre-flight window.** Severity: low, and unchanged in kind
-   from every read the route already admits. Recorded in `architecture/git.md` and ADR-0070.
+   from every read the route already admits. Recorded in `architecture/git.md` and ADR-0075.
 4. **No live corpus exists.** Severity: moderate. Every test uses a synthetic fixture repository;
    no test resolves an address against a corpus a user actually wrote, so slug ambiguity in real
    documents remains unmeasured — it is P001's stop condition 5.
@@ -269,10 +269,10 @@ conditionally closed on live-host evidence, which this milestone neither supplie
 
 - **Roadmap §12**: the P001 row moves from `conditionally closed` to `closed`, naming this record as
   the discharge and stating that P001's own closure record is not edited; a P004 row is added as
-  `closed`, with ADR-0070 (`accepted` 2026-11-29) named as the decision it implements.
+  `closed`, with ADR-0075 (`accepted` 2026-11-29) named as the decision it implements.
 - **Roadmap §7**: a P004 milestone entry is added with its class, objective, dependencies,
   deliverable boundary and exit conditions.
-- **`plans/registry.md`**: the planning-corpus subsystem row records P004 closed and ADR-0070
+- **`plans/registry.md`**: the planning-corpus subsystem row records P004 closed and ADR-0075
   accepted (2026-11-29); the P001 row moves to *Recently closed or conditionally closed work* with the condition
   marked discharged; a P004 row is added in both the implementation-plan and recently-closed
   sections.

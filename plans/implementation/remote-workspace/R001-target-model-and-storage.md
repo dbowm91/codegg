@@ -1,6 +1,6 @@
 # Remote Workspace Milestone R001 — Target model and storage
 
-Status: ready for handoff (ADR-0067 accepted 2026-11-28)
+Status: ready for handoff (ADR-0072 accepted 2026-11-28)
 
 Repository baseline: `77f32ebed` (`origin/feat/auto-20261126-cae46b00`)
 
@@ -16,7 +16,7 @@ Long-term requirements:
 
 Applicable ADRs:
 
-- `plans/adrs/ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md`
+- `plans/adrs/ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md`
   (**proposed** — must be accepted before implementation opens)
 
 Primary class: **invariant**
@@ -30,7 +30,7 @@ remote workspace remains refused by every existing entry point.
 
 ## 2. Why this milestone is ready
 
-It is not ready yet, and this record says so rather than implying it: ADR-0067 is
+It is not ready yet, and this record says so rather than implying it: ADR-0072 is
 `proposed`. Nothing else gates it. It has no dependency on R002 or R003a, so it can run as
 one of three parallel first tracks.
 
@@ -300,7 +300,7 @@ closure may cite a command it did not run.
 Stop and report rather than improvise when:
 
 - the `workspace` table rebuild cannot be done safely inside the migration framework, or
-  would require a nullable root (both are ADR-0067 D4 territory);
+  would require a nullable root (both are ADR-0072 D4 territory);
 - a `ExecutionContext` construction site cannot choose a target without inventing behaviour
   that belongs to R002 or R005;
 - the guard's successor invariant cannot be expressed without weakening it;

@@ -1,6 +1,6 @@
 # Remote Workspace Milestone R003a — Node role and proxy
 
-Status: ready for handoff (ADR-0067 accepted 2026-11-28)
+Status: ready for handoff (ADR-0072 accepted 2026-11-28)
 
 Repository baseline: `77f32ebed` (`origin/feat/auto-20261126-cae46b00`)
 
@@ -16,9 +16,9 @@ Long-term requirements:
 
 Applicable ADRs:
 
-- `plans/adrs/ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md`
+- `plans/adrs/ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md`
   (**proposed** — must be accepted before implementation opens)
-- `plans/adrs/ADR-0068-ssh-transport-trust-and-host-configuration-surface.md` (transport;
+- `plans/adrs/ADR-0073-ssh-transport-trust-and-host-configuration-surface.md` (transport;
   not a dependency of this milestone)
 
 Primary class: **infrastructure**
@@ -36,7 +36,7 @@ and serves health — never that a remote workspace runs anything.
 
 ## 2. Why this milestone is ready
 
-Not ready yet: ADR-0067 is `proposed`. Nothing else gates it. It is independent of R001 and
+Not ready yet: ADR-0072 is `proposed`. Nothing else gates it. It is independent of R001 and
 R002 — the node speaks stdio to a local socket, so it can be built and tested with no SSH
 anywhere.
 
@@ -123,7 +123,7 @@ At baseline `77f32ebed`:
   store rooted in its **own disposable scratch** (`<node-dir>/scratch/`) and states in its
   closure that this scratch is node-local working space, not a session artifact store. If the
   factory cannot express that without duplicating tool construction, that is a **stop
-  condition** — a second tool implementation is forbidden by ADR-0067 D1/§3.
+  condition** — a second tool implementation is forbidden by ADR-0072 D1/§3.
 
 ### Protocol and DTOs
 

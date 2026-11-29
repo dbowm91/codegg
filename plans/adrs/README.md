@@ -57,6 +57,15 @@ records the original migration contract and
 `plans/closure/linux-execution-isolation/012-status.md` records its historical
 evidence. The current canonical mapping is recorded in
 `plans/adrs/linux-command-adr-id-migration.md`.
+
+## Planning-corpus identity migration (2026-11-29)
+
+The merge with `feat/auto-20261126-cae46b00` produced two active records for each of ADR-0067
+through ADR-0070. The upstream lane's allocations are published; this line's were not. Following
+the rule the two migrations above applied, the upstream allocations keep their numbers and this
+line's five records take ADR-0072 through ADR-0076, with their decision, status and acceptance
+dates unchanged. The mapping, the archived originals with their source blobs and SHA-256 digests,
+and the change boundary are recorded in `plans/adrs/planning-corpus-adr-id-migration.md`.
 ## Status lifecycle
 
 ```text
@@ -227,9 +236,9 @@ remains rejected. Accepted ADR-0002 and ADR-0032 are unmodified and the legacy
 isolated behavior is unchanged.
 Check concurrent branch ADR identity allocation before integration.
 
-## ADR-0070 trusted Git staging authority (accepted 2026-11-29)
+## ADR-0075 trusted Git staging authority (accepted 2026-11-29)
 
-`ADR-0070-trusted-git-staging-authority-under-a-certified-configuration-surface.md` was **accepted**
+`ADR-0075-trusted-git-staging-authority-under-a-certified-configuration-surface.md` was **accepted**
 by the repository owner on 2026-11-29, after the P004 implementation landed at
 `plans/implementation/planning-corpus/004-corpus-commit-authority.md`. Acceptance authorizes the
 trusted route's certificate-conditional staging admission and its use by the daemon-owned planning
@@ -238,23 +247,23 @@ capability-bearing surface **and** the caller opted in through `GitEnvPolicy`, t
 argv-only, the model-facing `Add` preflight still refuses under the default policy, `add` is the
 only operation discharged, and `GIT_ATTR_NOSYSTEM=1` pins the system-wide attributes file off — a
 separate authority that `GIT_CONFIG_NOSYSTEM` never disabled. It does not amend ADR-0044's private
-object view or contained-execution boundary, ADR-0069's requirement that the corpus commit, or
+object view or contained-execution boundary, ADR-0074's requirement that the corpus commit, or
 ADR-0003.
 
-ADR-0069's section records that ADR-0070 was the next free number at its allocation; that number is
-now spent, and ADR-0071 is the next free number, subject to the same cross-branch check. Other
-branches were not exhaustively searched; if one has already allocated ADR-0070, renumber rather than
+ADR-0074's section records that ADR-0075 was the next free number at its allocation; that number is
+now spent, and ADR-0076 is the next free number, subject to the same cross-branch check. Other
+branches were not exhaustively searched; if one has already allocated ADR-0075, renumber rather than
 merging two decisions into one file.
 
-## ADR-0071 managed repository creation (accepted 2026-11-29)
+## ADR-0076 managed repository creation (accepted 2026-11-29)
 
-`ADR-0071-managed-repository-creation-on-the-trusted-git-route.md` was **accepted** by the
-repository owner on 2026-11-29, in the same direction that accepted ADR-0070, after the P005
+`ADR-0076-managed-repository-creation-on-the-trusted-git-route.md` was **accepted** by the
+repository owner on 2026-11-29, in the same direction that accepted ADR-0075, after the P005
 implementation landed at
 `plans/implementation/planning-corpus/005-managed-repository-creation.md`. Acceptance authorizes
 CodeGG to create the managed corpus repository on the trusted route. It answers the
-question ADR-0070 left out of scope — how the corpus repository comes to exist — without reopening
-ADR-0070's staging authority, ADR-0069's decision that the corpus is committed, or ADR-0044's
+question ADR-0075 left out of scope — how the corpus repository comes to exist — without reopening
+ADR-0075's staging authority, ADR-0074's decision that the corpus is committed, or ADR-0044's
 contained-execution boundary. The decision: `egggit` owns both the creation argv and the argv
 shape, so no caller can reach `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
 `<directory>` operand; the `--work-tree` pin stays unconditional for every shape that has a
@@ -266,17 +275,18 @@ closed with this acceptance:
 `plans/closure/planning-corpus/005-status.md` records the evidence, and it did not change the
 decision text.
 
-ADR-0070's section records that ADR-0071 was the next free number at its allocation; that number is
-now spent, and ADR-0072 is the next free number, subject to the same cross-branch check. Other
-branches were not exhaustively searched; if one has already allocated ADR-0071, renumber rather than
+ADR-0075's section records that ADR-0076 was the next free number at its allocation; that number is
+now spent, and ADR-0077 is the next free number after the identity migration recorded in
+`plans/adrs/planning-corpus-adr-id-migration.md`. Other
+branches were not exhaustively searched; if one has already allocated ADR-0076, renumber rather than
 merging two decisions into one file.
 
-## ADR-0069 planning corpus authority (accepted 2026-11-28)
+## ADR-0074 planning corpus authority (accepted 2026-11-28)
 
-`ADR-0069-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
+`ADR-0074-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
 owner on 2026-11-28, in the same direction that accepted
-`ADR-0067-remote-workspace-target-identity-and-node-execution-boundary.md` and
-`ADR-0068-ssh-transport-trust-and-host-configuration-surface.md`. Acceptance authorizes todo-state
+`ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md` and
+`ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`. Acceptance authorizes todo-state
 M001 and milestones P001 and P002 of
 `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`; P001 still takes its item
 model and storage number from M001, which lands first. The decision grants a
@@ -288,12 +298,12 @@ durable-plan-database option is not reopened), and does not amend ADR-0032's own
 coordination. Git is **not** required by the decision: what it requires is a history medium that
 retains prior content, because a digest-only ledger cannot show what changed.
 
-ADR-0067 and ADR-0068 were allocated in the same worktree by the remote-workspace line; all three
+ADR-0072 and ADR-0073 were allocated in the same worktree by the remote-workspace line; all three
 were accepted together, so the acceptance also authorizes R001, R002 and R003a at
 `plans/implementation/remote-workspace/`. This worktree's `plans/adrs/` maximum at allocation was
-ADR-0069, and the next free number was ADR-0070 — now allocated, subject to the cross-branch check ADR-0065's note
-records. Other branches were not exhaustively searched; if one has already allocated ADR-0067,
-ADR-0068 or ADR-0069, renumber rather than merging two decisions into one file.
+ADR-0074, and the next free number was ADR-0075 — now allocated, subject to the cross-branch check ADR-0065's note
+records. Other branches were not exhaustively searched; if one has already allocated ADR-0072,
+ADR-0073 or ADR-0074, renumber rather than merging two decisions into one file.
 
 ## ADR-0064 root compile-unit ownership (accepted 2026-11-21)
 

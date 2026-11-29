@@ -1,13 +1,13 @@
 # Planning corpus Milestone P001 — Corpus and Section-Linked Checklist Items
 
-Status: **active** — ADR-0069 accepted 2026-11-28 and todo-state M001 closed, so both original gates are
+Status: **active** — ADR-0074 accepted 2026-11-28 and todo-state M001 closed, so both original gates are
 discharged. Packages A and B are implemented; C–F are in progress. The two "blockers" a handoff raised are
 settled in §2: neither needed an ADR amendment or a widened grant.
 Repository baseline: `77f32ebed072dcbd58ae9981c7983eb50494a538`
 
 Source roadmap: `plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`
 Long-term requirements: `plans/000-long-term-specification.md` §24, §26, §29
-Applicable ADRs: `plans/adrs/ADR-0069-planning-corpus-authority-and-delegated-assignment.md`
+Applicable ADRs: `plans/adrs/ADR-0074-planning-corpus-authority-and-delegated-assignment.md`
 (accepted 2026-11-28, gating); ADR-0003 (accepted).
 Primary class: capability
 
@@ -23,7 +23,7 @@ a precise staleness signal.
 
 ## 2. What gated this milestone, and how each gate closed
 
-The two original gates are discharged: ADR-0069 was accepted 2026-11-28 and todo-state M001 has landed.
+The two original gates are discharged: ADR-0074 was accepted 2026-11-28 and todo-state M001 has landed.
 
 A handoff review then raised two further blockers and stopped. Both were checked against source and
 neither is a blocker, which is recorded here so the next reader does not re-derive them:
@@ -38,7 +38,7 @@ neither is a blocker, which is recorded here so the next reader does not re-deri
   the corpus root stays in no writer root, execution root or sandbox allowance (I5, criterion 5).
 - **"The registry says Git is not a hard requirement, so the medium is unchosen."** That sentence is
   about the long-term specification: what auditability needs is *a* history medium that retains prior
-  content. ADR-0069, once accepted, settles it for this line by choosing Git. Acceptance is the decision;
+  content. ADR-0074, once accepted, settles it for this line by choosing Git. Acceptance is the decision;
   the specification's latitude is not a pending choice.
 - **"D/E need the R003a-protected `src/tool/factory.rs`."** They do not. Tool construction is
   `ToolRegistry::with_options` in `src/tool/mod.rs`, which is where these tools are registered; the
@@ -359,7 +359,7 @@ disposition entry; and everything that was not run.
 
 ## 16. Handoff notes
 
-**Before resuming, confirm the parent decisions in §2.** ADR-0069 and M001 are satisfied; lifecycle writer authorization and tool-factory ownership remain open.
+**Before resuming, confirm the parent decisions in §2.** ADR-0074 and M001 are satisfied; lifecycle writer authorization and tool-factory ownership remain open.
 
 **Resolution uses the existing read tool.** If a second reader appears in the change, stop: the design's
 whole efficiency argument is one reader, one permission path, one cache.

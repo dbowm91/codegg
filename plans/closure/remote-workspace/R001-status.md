@@ -139,4 +139,4 @@ R001's own gate.
 - Remote-workspace row: R001 **closed** (this record), R002 **conditionally closed**, R003a in
   flight.
 - The registry's blocked-work rows for R001/R002/R003a were already moved to dependency-ready when
-  ADR-0067 and ADR-0068 were accepted; R001's row moves from ready to closed here.
+  ADR-0072 and ADR-0073 were accepted; R001's row moves from ready to closed here.
