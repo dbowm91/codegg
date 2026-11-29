@@ -18,16 +18,22 @@ Primary class: **capability**.
 
 ## 1. Objective
 
-The three forms that declare a daemon effect and have no typed request get one, so
+The four forms that declare a daemon effect and have no typed request get one, so
 `unserved_form` reaches zero for every surviving row. Each is a variant inside an existing
 request family — not a new protocol family — with a capability, an effect-table row, a daemon
 handler and a test.
 
+**Four, not three.** This plan was written against three (`doctor`, `habit_dismiss`,
+`research`). `/chat-send` joined the set when plan `002` §6 assigned a failing serve to this
+milestone, and it is the largest of the four: a row returns one request and sending is
+ensure-then-send, so it is the only one that may need more than a single new variant.
+
 ## 2. Why this milestone is ready
 
-- The set is exactly three and it is enumerated by the manifest, not by memory:
-  `docs/command-surface-exemptions.toml` carries `doctor`, `habit_dismiss` and `research` with
-  `owner_milestone = "M007"`. The other 46 unserved forms belong to M002, M003 and M004.
+- The set is exactly four and it is enumerated by the manifest, not by memory:
+  `docs/command-surface-exemptions.toml` carries `chat_send`, `doctor`, `habit_dismiss` and
+  `research` with `owner_milestone = "M007"`. The other 24 unserved forms belong to M002, M003
+  and M004.
 - M002's classification rule has landed and this milestone is its last resort: a form is served,
   reclassified to a frontend effect, or is a **named route gap owned by M007**.
 - Each gap has been read to its handler, so the request shape is derived from what the code
@@ -172,9 +178,10 @@ row; the manifest.
 ## 13. Acceptance criteria
 
 1. No `unserved_form` exemption remains for any surviving row owned by M007.
-2. Each of the three forms executes end to end through `command.execute`.
-3. The frontend holds no second path for any of the three.
-4. `check_audit_coverage.py` is green with three new operations classified.
+2. Each of the four forms executes end to end through `command.execute`.
+3. The frontend holds no second path for any of the four.
+4. `check_audit_coverage.py` is green with every new operation classified — `chat_send` is the
+   one whose operation count is not fixed in advance.
 5. `scripts/verify.sh quick` exits 0.
 
 ## 14. Stop conditions
@@ -203,5 +210,5 @@ that replaced a bootstrap — and it is the clearest place to see whether the da
 the state these forms report. If it does not, stop condition S2 fires early and cheaply instead
 of after two request families have been added.
 
-The three gaps are the only ones this milestone owns. If the census grows a fourth while this
+The four gaps are the only ones this milestone owns. If the census grows a fifth while this
 work is in flight, that is M002's classification being incomplete, not M007's scope growing.
