@@ -225,14 +225,19 @@ forms: it deletes the nine unserved rows and folds the ten diagnostics plus D1's
 workflows. This milestone then **adds the second level** by grouping those flat forms under
 `preview`/`server`/`cache`/`repair`/`review`. The two are sequential — neither may hold
 `command_catalog.rs` while the other does.
-Exit: `/lsp cache clear` narrows twice and runs, with a recorded frame showing both steps;
-and a catalog assertion that `/lsp preview apply` exists as a three-segment form whose leaf
-carries an effect row. The frame uses `cache clear` because `/lsp-cache-clear` is served
-today, while `preview apply` currently executes through `change_review`'s own
-`CoreRequest::LspPreviewApply` construction — the consolidation addendum §7 M003 records
-that, and deleting the flat `preview*` rows there is a duplicate judgement rather than a
-repair. Proving the nesting on a served leaf and asserting the preview form separately keeps
-the frame from measuring a row that has no route yet.
+Exit: `/lsp cache clear` narrows twice and runs, with a recorded frame showing both steps, and
+a catalog assertion that a three-segment form under `/lsp` carries a served leaf.
+
+**The `preview apply` assertion is withdrawn (2026-11-28).** This exit used to require
+`/lsp preview apply` to exist as a three-segment form with a served leaf. That contradicts the
+consolidation addendum's §4.3 delete list, which removes `lsp-preview`, `lsp-preview-apply`,
+`lsp-preview-clear`, `lsp-preview-refresh` and `lsp-previews` as duplicate or unexecutable — so
+M004 would have had to resurrect five rows its predecessor deleted, which the delete-then-fold
+rule forbids and which would re-add the duplication the consolidation exists to remove. The
+`preview` group is therefore empty unless the consolidation milestone's closure record says the
+preview surface survived, in which case the group is built from what survived and the assertion
+is re-derived rather than restored. Prove the nesting on `cache clear` and `repair local`, both
+served by then.
 
 ### 7.5 M005 — Top-level budget
 
@@ -284,8 +289,12 @@ None. No table, no migration, no layout bump.
 
 `CommandExecute` already carries `(command_id, form, argument)`, so the wire shape does not
 change; the values do. Each catalog edit bumps the catalog version once, and a stale
-version is already refused. A retired hyphenated spelling is a compatibility surface: it
-resolves for at least one release and is never listed.
+version is already refused. **A retired hyphenated spelling resolves to nothing.** There is no legacy support: the id
+is deleted rather than aliased, so a typed `/memory-search` hits the tree's `Unknown` arm and
+the composer says so. This contradicts what an earlier revision of this section said (a
+spelling that "resolves for at least one release"); the owner's 2026-11-28 answer replaced
+that, and the reason is that an alias keeps the second name alive in the resolver — the very
+crowding the migration exists to remove.
 
 ### Security and authorization
 
@@ -379,10 +388,10 @@ closure record states which one it measured.
 |---|---|---|---|---|
 | M001 schema and shared tree | closing | `plans/implementation/command-hierarchy-and-completion/001-catalog-schema-and-command-tree.md` | — | — |
 | M002 completion UX | closing | `plans/implementation/command-hierarchy-and-completion/002-level-aware-completion.md` | — | — |
-| M003 two-level family migration | ready — **no implementation plan** | — | — | consolidation M003/M004 deletions must land first |
-| M004 LSP three-level | ready — **no implementation plan** | — | — | M003; consolidation M003 |
-| M005 top-level list rule | ready — **no implementation plan** | — | — | M003, M004 |
-| M006 documentation, guard, parity note | ready — **no implementation plan** | — | — | M005 |
+| M003 two-level family migration | ready | `plans/implementation/command-hierarchy-and-completion/003-two-level-family-migration.md` | — | consolidation M003/M004 deletions must land first |
+| M004 LSP three-level | ready | `plans/implementation/command-hierarchy-and-completion/004-lsp-three-level.md` | — | M003; consolidation M003 |
+| M005 top-level list rule | ready | `plans/implementation/command-hierarchy-and-completion/005-top-level-budget.md` | — | M003, M004 |
+| M006 documentation, guard, parity note | ready | `plans/implementation/command-hierarchy-and-completion/006-documentation-guard-parity.md` | — | M005 |
 
 M001 and M002 have landed and are **closing**: the catalog carries per-form `summary` and
 `capability`, a `command_tree` with a total resolver, and the composer's popup completes that
@@ -390,7 +399,10 @@ tree with `Tab`, wrap and a breadcrumb; `cargo test -p codegg-tui -- completion`
 `tui_render` family carry the evidence, and local `scripts/verify.sh quick` is green at
 `01cdd599f`. Neither is `closed` — a landed commit is not closure evidence, and no
 `plans/closure/command-hierarchy-and-completion/00N-status.md` exists. The owner resolved D1–D5
-on 2026-11-28, so M003 is unblocked as a *decision*; what it lacks is a bounded acceptance. Note
-the `no implementation plan` marks: **four** of these six milestone rows (M003–M006) have prose
-here and no handoff document, and a milestone dispatched from roadmap prose has already stalled
-twice elsewhere. Write the plan before starting the writer.
+on 2026-11-28, so M003 is unblocked as a *decision*; what it lacks is a bounded acceptance. All six rows now have a handoff document. M001 and M002 were planned and landed; M003–M006
+received plans on 2026-11-29 against baseline `cf2edc632`, and writing them corrected the
+roadmap in three places rather than restating it: §7.4's `/lsp preview apply` exit is withdrawn
+because the consolidation milestone deletes those rows, §8 no longer promises a compatibility
+release for a retired spelling, and M005 turns out to be a measurement milestone because
+`resolve_in` already returns a level-0 prefix for a bare `/`. Read the plan before the prose: a
+milestone dispatched from roadmap prose alone has stalled twice in this workstream.

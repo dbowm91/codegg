@@ -269,9 +269,9 @@ longer open; a milestone may proceed without asking again.
 | M001 one language-to-server authority | closing | `plans/implementation/daemon-lsp-corrective/001-one-language-server-authority.md` | — | — |
 | M002 honest read status | closing | `plans/implementation/daemon-lsp-corrective/002-honest-read-status.md` | — | M001 |
 | M003 single service identity | closing | `plans/implementation/daemon-lsp-corrective/003-single-service-identity.md` | — | — |
-| M004 editor parity for three operations | active — disposition recorded, `SignatureHelp` renderer removal outstanding | — **no implementation plan** | — | M002; D4 model-only |
+| M004 editor parity for three operations | active — disposition recorded, `SignatureHelp` renderer removal outstanding | `plans/implementation/daemon-lsp-corrective/004-signature-help-renderer-removal.md` | — | M002; D4 model-only |
 | M005 resolution cost | closing | — (no separate plan; the work was measured on M001's surface) | — | — |
-| M006 qualification breadth | deferred | — | — | named support targets |
+| M006 qualification breadth | deferred — deliberately **unplanned** | — (a plan would be a qualification exercise, not a code handoff) | — | named support targets |
 
 M001–M003 and M005 have landed and are **closing**; none is `closed`, because no
 `plans/closure/daemon-lsp-corrective/00N-status.md` exists and a landed commit is not closure

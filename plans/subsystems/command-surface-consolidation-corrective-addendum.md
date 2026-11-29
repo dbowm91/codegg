@@ -191,7 +191,7 @@ of one surviving identity), **reclassify** (frontend effect whose work is render
 projection), **serve** (gain an effect-table row and route through `command.execute`),
 **fix** (works but wrong), **delete** (duplicated or unexecutable).
 
-#### `/lsp` — 26 rows to 8 identities
+#### `/lsp` — 26 rows to one identity (17 forms, or 10 if D1 deletes)
 
 - **keep as `/lsp` forms (10):** `status`, `servers`, `capabilities`, `errors`, `root`,
   `restart`, `stop`, `cache-status`, `cache-clear`, `context-diagnostics`. `status` and
@@ -383,7 +383,21 @@ more than a green table.
 
 ### Milestone 3 — Diagnostics clusters
 
-Class: **capability**. Objective: `/lsp` 26 → 8 identities, and the review surface 8 → 3.
+Class: **capability**. Objective: `/lsp` 26 rows → **one** id carrying its forms, and the
+review surface 8 names → 3 workflows.
+
+**Target corrected 2026-11-28.** This milestone's objective said "26 → 8 identities", which
+§4.3's own disposition cannot produce: 10 keep-as-form + 7 D1 + 9 delete = 26 rows, and if
+both the keep list and the D1 list become forms of `/lsp` the result is **one** identity, not
+eight. The eight is not derivable from any list in this document and is withdrawn rather than
+silently reinterpreted. The reachable targets are the two the disposition states: `/lsp` with
+17 forms if D1 folds, or 10 forms if D1 deletes, and the review surface reduced to three
+workflows — change review (`/review-change`, absorbing `/diff`), security review
+(`/security-review`, absorbing `show`/`cancel`), and per-file review (which D1 either folds
+into `/lsp` as `review-file` or deletes). The row count, not the identity count, is what M001's
+census measures; the plan
+`plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md`
+carries both numbers and the arithmetic that produces them.
 Work: delete the 9 unexecutable `/lsp` rows; fold the ten diagnostics into forms; resolve
 D1; merge `/security-review*` and `/review*` into one workflow with forms.
 Exit: every surviving row executes; the deleted rows' capabilities are still reachable
@@ -552,15 +566,21 @@ longer open.
 |---|---|---|---|---|
 | M001 census and guard | closing | `plans/implementation/command-surface-consolidation-corrective/001-census-and-guard.md` | — | — |
 | M002 classification truth | active | `plans/implementation/command-surface-consolidation-corrective/002-classification-and-ownership.md` | — | — |
-| M003 diagnostics clusters | ready — **no implementation plan** | — | — | M002; `/lsp` ownership split with hierarchy M004 |
-| M004 session and process clusters | ready — **no implementation plan** | — | — | M002; M003 (delete-then-fold) |
-| M005 catalog exemptions | ready — **no implementation plan** | — | — | M003, M004 |
+| M003 diagnostics clusters | ready | `plans/implementation/command-surface-consolidation-corrective/003-diagnostics-clusters.md` | — | M002; `/lsp` ownership split with hierarchy M004 |
+| M004 session and process clusters | ready | `plans/implementation/command-surface-consolidation-corrective/004-session-and-process-clusters.md` | — | M002; M003 (delete-then-fold) |
+| M005 catalog exemptions | ready | `plans/implementation/command-surface-consolidation-corrective/005-catalog-exemptions.md` | — | M003, M004 |
 | M006 (withdrawn — superseded) | withdrawn | — | — | see `command-hierarchy-and-completion-roadmap.md` §7.2, §7.5 |
-| M007 effect route coverage | proposed — **no implementation plan** | — | — | M002 |
+| M007 effect route coverage | ready | `plans/implementation/command-surface-consolidation-corrective/007-effect-route-coverage.md` | — | M002's classification rule, which has landed |
 
 The deletion decisions D1–D5 are accepted (2026-11-28), so M002–M005 are unblocked. M001
 has landed (commit `f6e0ec04`) and changed no user-visible command, but it is **closing**, not
 `closed`: `plans/closure/command-surface-consolidation-corrective/001-status.md` does not exist,
-and under `plans/003-planning-process.md` a landed commit is not closure evidence. M002's plan is
-the one bounded handoff this workstream currently has; M003, M004, M005 and M007 are written here
-as prose only, and a milestone dispatched from prose has already stalled twice.
+and under `plans/003-planning-process.md` a landed commit is not closure evidence.
+
+Every remaining milestone now has a handoff document, written 2026-11-29 against baseline
+`cf2edc632`: M002's remainder as plan `002`, and M003, M004, M005 and M007 as plans `003`, `004`,
+`005` and `007`. The prose in §7 stays as the milestone contract; the plans are the bounded
+acceptance, and they carry five corrections this section's table could not produce on its own
+(§4.3's `/shell` parent does not exist, `/memory consolidate` is already served, `/terminal` is
+unserved, `/lsp`'s 'eight identities' is not derivable, and `/chat-history`+`/chat-sync` are
+served rows being reclassified). Read the plan before the prose.
