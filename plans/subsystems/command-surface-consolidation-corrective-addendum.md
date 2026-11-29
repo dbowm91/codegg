@@ -402,7 +402,8 @@ served, 3 M007 gaps kept, 2 blocked.**
   `plans/closure/command-surface-consolidation-corrective/002-status.md`.
 
 Catalog version 5 → 6, once for the milestone. Counts now 159 commands / 165 forms / 109
-daemon-effect / 56 frontend-effect; the manifest fell from 68 entries to 47 (M002 23 → 2).
+daemon-effect / 56 frontend-effect; the manifest fell from 68 entries to 47 (M002 23 → 1, and
+M007 3 → 4 because a failing `/chat-send` is a protocol addition, which plan §6 gives to M007).
 
 ### Milestone 3 — Diagnostics clusters
 

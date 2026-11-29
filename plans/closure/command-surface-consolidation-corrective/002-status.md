@@ -68,7 +68,7 @@ per plan §6 and the addendum's `FrontendEffect` rationale.
 
 | Form | Why no arm fits |
 |---|---|
-| `chat_send` | Plan §6 anticipated this and left it to evidence. Two facts decide it. **(a)** A row returns **one** `CoreRequest`, and sending is ensure-then-send — two. The addendum's carrier check reasoned that `ChatChannelEnsure` exists, so the daemon can resolve the channel itself; it can, but not from inside an effect-table row, and both escapes the addendum allows are out of this milestone's scope (a composed request is a protocol addition M007 owns; making the `ChatSend` handler ensure-then-send is a daemon behaviour change outside plan §5). **(b)** The channel a user is looking at is frontend state: `start_chat_send` reads `active_channel_for(app, &project_id)` from the TUI's cached chat state. The exemption keeps owner `M002` because no milestone currently owns a channel-resolving command route. |
+| `chat_send` | Plan §6 anticipated this and left it to evidence. Two facts decide it. **(a)** A row returns **one** `CoreRequest`, and sending is ensure-then-send — two. The addendum's carrier check reasoned that `ChatChannelEnsure` exists, so the daemon can resolve the channel itself; it can, but not from inside an effect-table row, and both escapes the addendum allows are out of this milestone's scope (a composed request is a protocol addition M007 owns; making the `ChatSend` handler ensure-then-send is a daemon behaviour change outside plan §5). **(b)** The channel a user is looking at is frontend state: `start_chat_send` reads `active_channel_for(app, &project_id)` from the TUI's cached chat state. Owner **`M007`**, which is what plan §6 prescribes for a `/chat-send` that fails WP2: the missing request is a protocol addition, and M007 is the only milestone that adds variants. |
 | `start_turn` | `turn_control::start` sends **no request at all**. It clears `stopped_turn`, clears the pending stop, and then either begins a draft session or fills the composer with `START_PROMPT` and calls `send_prompt` — preferring the draft the user typed while stopped. `SessionPromptSubmit` would need that draft text, which is composer state and absent from `CommandContext`, and it would lose the frontend state reset. Reclassification is barred by plan §14: the handler submits a turn, and `FrontendActionDisposition` admits no mutating action. |
 
 ## 3. Recorded deviations — the plan was wrong on primary evidence
@@ -108,7 +108,7 @@ plan treated the phrase as satisfied in advance.
 | Criterion (plan §13) | State |
 |---|---|
 | 1. Every one of the 26 scope forms is served, reclassified, or a named M007 gap | **not met** — 2 forms are blocked (§2.4) |
-| 2. `unserved_form` exemptions owned by M002 number exactly the recorded gaps, and no other milestone's count moved | **not met** — M002 holds 2, and neither is an M007 gap. M003 19 / M004 16 / M005 7 / M007 3 are unchanged |
+| 2. `unserved_form` exemptions owned by M002 number exactly the recorded gaps, and no other milestone's count moved | **not met** — M002 holds 1, and it is not an M007 gap. M003 19 / M004 16 / M005 7 are unchanged; M007 moved 3 → 4 because plan §6 assigns a failing `/chat-send` to it |
 | 3. The census reports the same unserved total minus the forms this milestone served, and the guard is clean with its self-test passing | met — unserved fell 49 → 29 (15 reclassifications, 5 serves), guard clean, 15 self-test defect classes rejected |
 | 4. No protocol variant was added and no row was deleted | met — `git diff` over `crates/codegg-protocol` is empty; no effect-table row was removed |
 | 5. `scripts/verify.sh quick` green | see §6 |
@@ -147,9 +147,9 @@ local gate is local evidence.
 Criterion 1 and 2 are unmet, and neither is an arithmetic disagreement: each needs a decision
 outside the milestone's authority.
 
-1. **`chat_send`** needs either a request that composes ensure-then-send (a protocol
-   addition, which M007 owns) or an effect that is not one request. The addendum's carrier
-   check already allows leaving it a route gap rather than fabricating a channel id.
+1. **`chat_send`** moved to **M007** as plan §6 directs: it needs a request that composes
+   ensure-then-send, which is a protocol addition. The addendum's carrier check already allows
+   leaving it a route gap rather than fabricating a channel id.
 2. **`start_turn`** needs a frontend-action disposition that admits submitting a turn, or a
    decision that `/start` is not a `DaemonEffect` at all and belongs outside the command
    catalog's effect model.
