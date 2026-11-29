@@ -429,6 +429,28 @@ impl Default for GitEnvPolicy {
     }
 }
 
+/// The argv shape a trusted invocation is built for.
+///
+/// The shape is internal rather than caller-supplied: [`GitEnvPolicy::apply`]
+/// and [`GitEnvPolicy::apply_sync`] always build [`Self::Repository`], and
+/// [`Self::RepositoryCreation`] is reachable only through
+/// [`init_managed_repository`], which constructs its own argv.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustedArgvShape {
+    /// A selected repository: `--work-tree` is pinned to it.
+    Repository,
+    /// A repository that does not exist yet: there is no worktree to pin, and
+    /// Git rejects `--work-tree` without `--git-dir`.
+    RepositoryCreation,
+}
+
+impl TrustedArgvShape {
+    /// Whether the shape pins `--work-tree` to the selected root.
+    fn pins_worktree(self) -> bool {
+        matches!(self, Self::Repository)
+    }
+}
+
 impl GitEnvPolicy {
     /// Opt into staging under a clean configuration-surface certificate.
     ///
@@ -446,6 +468,20 @@ impl GitEnvPolicy {
         argv: &[String],
         cwd: &Path,
     ) -> Result<GitAsyncCommand, GitExecutionPolicyOutcome> {
+        self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)
+    }
+
+    /// Construct an async command for a named argv shape.
+    ///
+    /// The shape is not a caller knob: [`Self::apply`] always selects
+    /// [`TrustedArgvShape::Repository`], and the creation shape is reachable
+    /// only through [`init_managed_repository`].
+    fn apply_with_shape(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        shape: TrustedArgvShape,
+    ) -> Result<GitAsyncCommand, GitExecutionPolicyOutcome> {
         // The classification is argv-only and runs first, so a caller-supplied
         // `-c`, `--git-dir`, `--work-tree` or `-C` is refused before any
         // repository state is inspected.
@@ -456,7 +492,7 @@ impl GitEnvPolicy {
         let object_view = prepare_private_object_view(argv, cwd)?;
         ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = Command::new("git");
-        add_trusted_git_overrides(&mut cmd, argv, &worktree);
+        add_trusted_git_overrides(&mut cmd, argv, &worktree, shape);
         cmd.current_dir(cwd);
         apply_environment(&mut cmd, self, &worktree, argv);
         if let Some(view) = &object_view {
@@ -476,6 +512,17 @@ impl GitEnvPolicy {
         argv: &[String],
         cwd: &Path,
     ) -> Result<GitSyncCommand, GitExecutionPolicyOutcome> {
+        self.apply_sync_with_shape(argv, cwd, TrustedArgvShape::Repository)
+    }
+
+    /// Construct a synchronous command for a named argv shape. See
+    /// [`Self::apply_with_shape`].
+    fn apply_sync_with_shape(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        shape: TrustedArgvShape,
+    ) -> Result<GitSyncCommand, GitExecutionPolicyOutcome> {
         // The classification is argv-only and runs first, so a caller-supplied
         // `-c`, `--git-dir`, `--work-tree` or `-C` is refused before any
         // repository state is inspected.
@@ -486,7 +533,7 @@ impl GitEnvPolicy {
         let object_view = prepare_private_object_view(argv, cwd)?;
         ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = StdCommand::new("git");
-        add_trusted_git_overrides(&mut cmd, argv, &worktree);
+        add_trusted_git_overrides(&mut cmd, argv, &worktree, shape);
         cmd.current_dir(cwd);
         isolate_child_process_group(&mut cmd);
         apply_environment(&mut cmd, self, &worktree, argv);
@@ -763,8 +810,12 @@ fn capabilities_for_report(
     capabilities
 }
 
-fn add_trusted_git_overrides<C>(cmd: &mut C, argv: &[String], worktree: &Path)
-where
+fn add_trusted_git_overrides<C>(
+    cmd: &mut C,
+    argv: &[String],
+    worktree: &Path,
+    shape: TrustedArgvShape,
+) where
     C: CommandArguments,
 {
     // These options take precedence over repository-local config and prevent
@@ -801,7 +852,15 @@ where
     // a trusted read into an arbitrary host path. A newly created nested
     // repository is consequently data inside this root; it cannot retarget
     // an operation that was admitted for the root repository.
-    cmd.arg(format!("--work-tree={}", worktree.display()));
+    //
+    // Repository creation is the one shape that omits the pin: Git rejects
+    // `--work-tree` without `--git-dir`, and there is no repository
+    // configuration yet for the pin to protect against. What keeps that true
+    // is the creation precondition, which refuses any root that already holds
+    // a Git directory entry.
+    if shape.pins_worktree() {
+        cmd.arg(format!("--work-tree={}", worktree.display()));
+    }
     cmd.arg("--no-pager");
     if argv.get(1).is_some_and(|arg| {
         matches!(
@@ -1858,6 +1917,117 @@ pub async fn run_with_timeout_and_policy(
     .await
     .map_err(|error| EgggitError::Join(error.to_string()))?
 }
+
+/// Create a Git repository at `root` through the trusted route.
+///
+/// The argv is built here rather than accepted from the caller, so the
+/// creation shape cannot be widened by argument plumbing: nothing can supply
+/// `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+/// `<directory>` operand, and the initial branch is fixed.
+///
+/// `root` must already exist as a real directory outside any repository.
+/// Anything else is refused with a typed
+/// [`GitExecutionPolicyOutcome::InvalidRequest`] instead of letting Git
+/// discover an enclosing repository.
+pub async fn init_managed_repository(
+    root: &Path,
+    policy: &GitEnvPolicy,
+) -> Result<GitCommandOutput, EgggitError> {
+    init_managed_repository_with_timeout(root, DEFAULT_READ_TIMEOUT, policy).await
+}
+
+/// [`init_managed_repository`] bounded by an explicit `timeout`.
+pub async fn init_managed_repository_with_timeout(
+    root: &Path,
+    timeout: Duration,
+    policy: &GitEnvPolicy,
+) -> Result<GitCommandOutput, EgggitError> {
+    ensure_creatable_managed_root(root)?;
+    let argv = managed_repository_init_argv();
+    let cwd = root.to_path_buf();
+    let rendered = argv.join(" ");
+    let policy = policy.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = policy
+            .apply_sync_with_shape(&argv, &cwd, TrustedArgvShape::RepositoryCreation)
+            .map_err(EgggitError::Policy)?;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let GitSyncCommand {
+            command,
+            _object_view,
+        } = cmd;
+        run_command_with_view(command, _object_view, timeout, &rendered)
+    })
+    .await
+    .map_err(|error| EgggitError::Join(error.to_string()))?
+}
+
+/// The exact argv of a managed repository creation.
+///
+/// Private on purpose: the creation shape is only as narrow as its caller's
+/// inability to add arguments to it.
+fn managed_repository_init_argv() -> Vec<String> {
+    ["git", "init", "--initial-branch=main"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// Refuse any root where `git init` would do something other than create one
+/// new repository at exactly `root`.
+///
+/// The check is filesystem-only. `GIT_CEILING_DIRECTORIES` hides an enclosing
+/// repository from Git, so "no `.git` here" is not evidence that this root is
+/// outside one, and asking Git would answer with the truncated view the
+/// environment policy created. Every ancestor is therefore examined directly,
+/// which is what makes `root` the repository the caller meant.
+fn ensure_creatable_managed_root(root: &Path) -> Result<(), EgggitError> {
+    let refusal =
+        |reason: String| EgggitError::Policy(GitExecutionPolicyOutcome::InvalidRequest { reason });
+    let metadata = std::fs::symlink_metadata(root).map_err(|error| {
+        refusal(format!(
+            "{} is not an existing directory: {error}",
+            root.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(refusal(format!("{} is a symbolic link", root.display())));
+    }
+    if !metadata.is_dir() {
+        return Err(refusal(format!("{} is not a directory", root.display())));
+    }
+    if is_repository_root(root) {
+        return Err(refusal(format!(
+            "{} already holds a Git repository",
+            root.display()
+        )));
+    }
+    // Bounded by the path's own depth: an ancestor repository further up than
+    // this cannot be described as enclosing the root in any useful sense.
+    for ancestor in root.ancestors().skip(1).take(MANAGED_ROOT_ANCESTOR_LIMIT) {
+        if is_repository_root(ancestor) {
+            return Err(refusal(format!(
+                "{} is inside the Git repository at {}",
+                root.display(),
+                ancestor.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `directory` is a repository root: a `.git` entry of either kind
+/// (a directory, or the file a linked worktree and a submodule use), or the
+/// bare layout, whose own directory is the Git directory.
+fn is_repository_root(directory: &Path) -> bool {
+    directory.join(".git").symlink_metadata().is_ok()
+        || directory.join("HEAD").is_file() && directory.join("objects").is_dir()
+}
+
+/// How many ancestors a creation precondition examines. Deeper nesting than
+/// this is not a workspace layout CodeGG creates.
+const MANAGED_ROOT_ANCESTOR_LIMIT: usize = 64;
 
 /// Spawn `cmd`, drain stdout/stderr on their own threads so a large-output
 /// child cannot deadlock on a full pipe, and enforce `timeout` against the
@@ -3029,11 +3199,13 @@ mod tests {
             !String::from_utf8_lossy(&output.stdout).contains("outside object must stay hidden"),
             "trusted Git output exposed an object introduced by a raced alternate"
         );
+        // Retention is guaranteed by the lease, not by the cache: a cached
+        // view is retired as soon as it holds no lease and the bound needs
+        // the slot, which is correct. So the assertion runs while `command`
+        // still leases it — the same guarantee the sibling generation test
+        // states as "an active lease retains its old view".
+        assert!(view.is_dir(), "an active lease retains the immutable view");
         drop(command);
-        assert!(
-            view.is_dir(),
-            "the daemon cache retains the immutable view for later trusted reads"
-        );
     }
 
     #[test]
@@ -3976,8 +4148,15 @@ mod tests {
         std::fs::create_dir_all(&hooks).expect("hooks dir");
         let marker = dir.path().join("global-hook-ran");
         let hook = hooks.join("post-commit");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display()))
-            .expect("write global post-commit hook");
+        // Record the commit the hook ran against. `GIT_CONFIG_GLOBAL` is
+        // process-global, so another test's raw `git commit` inherits it and
+        // runs this hook too; naming this commit is what keeps the assertion
+        // about the trusted route instead of about the whole process.
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ngit rev-parse HEAD >> '{}'\n", marker.display()),
+        )
+        .expect("write global post-commit hook");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
             .expect("make global hook executable");
@@ -4015,7 +4194,19 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(!marker.exists(), "global hooks must remain disabled");
+        let committed = super::run(&["rev-parse".into(), "HEAD".into()], &root)
+            .await
+            .expect("read the trusted commit id");
+        let committed = String::from_utf8_lossy(&committed.stdout)
+            .trim()
+            .to_string();
+        let hook_runs = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert!(
+            !hook_runs
+                .lines()
+                .any(|recorded| recorded.trim() == committed),
+            "the trusted commit must not run the global post-commit hook: {hook_runs}"
+        );
 
         let log = super::run(
             &["log".into(), "-1".into(), "--format=%an <%ae>".into()],
@@ -4116,5 +4307,161 @@ mod tests {
         let result =
             run_with_timeout(&["status".to_string()], &missing, Duration::from_secs(1)).await;
         assert!(matches!(result, Err(EgggitError::NotARepository(_))));
+    }
+
+    #[test]
+    fn managed_repository_init_argv_is_exact_and_classifies_as_trusted() {
+        let argv = super::managed_repository_init_argv();
+        assert_eq!(
+            argv,
+            vec!["git", "init", "--initial-branch=main"],
+            "the creation argv is fixed, not caller-composed"
+        );
+        assert!(
+            matches!(
+                super::classify_git_request(&argv),
+                super::GitExecutionPolicyOutcome::AllowedTrustedNonExecutable
+            ),
+            "the creation argv must classify as trusted non-executable"
+        );
+    }
+
+    #[test]
+    fn creation_shape_omits_the_worktree_pin_the_repository_shape_keeps() {
+        let root = tempfile::tempdir().expect("root");
+        let argv = super::managed_repository_init_argv();
+        let args = |cmd: &StdCommand| {
+            cmd.get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let creation = GitEnvPolicy::default()
+            .apply_sync_with_shape(
+                &argv,
+                root.path(),
+                super::TrustedArgvShape::RepositoryCreation,
+            )
+            .expect("creation command");
+        let creation = args(&creation.command);
+        assert!(
+            !creation.iter().any(|arg| arg.starts_with("--work-tree=")),
+            "creation cannot pin a worktree Git does not have: {creation:?}"
+        );
+        assert!(
+            creation.iter().any(|arg| arg == "init"),
+            "the creation argvs subcommand is init: {creation:?}"
+        );
+
+        let pinned = GitEnvPolicy::default()
+            .apply_sync(&argv, root.path())
+            .expect("repository command");
+        assert!(
+            args(&pinned.command)
+                .iter()
+                .any(|arg| arg.starts_with("--work-tree=")),
+            "the public apply must keep pinning --work-tree"
+        );
+    }
+
+    #[tokio::test]
+    async fn init_through_the_public_run_is_still_refused_by_the_worktree_pin() {
+        let root = tempfile::tempdir().expect("root");
+        let output = run_with_timeout(&["init".to_string()], root.path(), Duration::from_secs(10))
+            .await
+            .expect("a refused init still returns Git output");
+        assert!(
+            !output.status.success(),
+            "the public route must not create a repository: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!root.path().join(".git").exists(), "nothing may be created");
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_creates_a_main_branch_repository() {
+        let root = tempfile::tempdir().expect("root");
+        let output = super::init_managed_repository(root.path(), &GitEnvPolicy::default())
+            .await
+            .expect("create repository");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            root.path().join(".git").is_dir(),
+            "the creation writes a Git directory at the root"
+        );
+        // A freshly created repository has no commit, so `rev-parse` reports
+        // the unborn branch as `HEAD`. The symbolic ref is the observable.
+        let head = std::fs::read_to_string(root.path().join(".git/HEAD")).expect("read HEAD");
+        assert_eq!(head.trim(), "ref: refs/heads/main");
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_root_that_already_holds_a_repository() {
+        let dir = tempfile::tempdir().expect("dir");
+        let existing = dir.path().join("existing");
+        std::fs::create_dir_all(existing.join(".git")).expect("existing Git dir");
+        let bare = dir.path().join("bare");
+        std::fs::create_dir_all(bare.join("objects")).expect("bare objects");
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").expect("bare HEAD");
+
+        for root in [existing, bare] {
+            let outcome = super::init_managed_repository(&root, &GitEnvPolicy::default()).await;
+            assert!(
+                matches!(
+                    outcome,
+                    Err(EgggitError::Policy(
+                        super::GitExecutionPolicyOutcome::InvalidRequest { .. }
+                    ))
+                ),
+                "{} must be a typed refusal: {outcome:?}",
+                root.display()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_root_inside_another_repository() {
+        let dir = tempfile::tempdir().expect("dir");
+        let outer = dir.path().join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(outer.join(".git")).expect("outer Git dir");
+        std::fs::create_dir_all(&inner).expect("inner dir");
+
+        let outcome = super::init_managed_repository(&inner, &GitEnvPolicy::default()).await;
+        assert!(
+            matches!(
+                outcome,
+                Err(EgggitError::Policy(
+                    super::GitExecutionPolicyOutcome::InvalidRequest { ref reason }
+                )) if reason.contains("inside the Git repository")
+            ),
+            "an enclosing repository must be refused by the ancestor walk: {outcome:?}"
+        );
+        assert!(!inner.join(".git").exists(), "no repository may be created");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_symlinked_root() {
+        let dir = tempfile::tempdir().expect("dir");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&target).expect("target dir");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let outcome = super::init_managed_repository(&link, &GitEnvPolicy::default()).await;
+        assert!(
+            matches!(
+                outcome,
+                Err(EgggitError::Policy(
+                    super::GitExecutionPolicyOutcome::InvalidRequest { ref reason }
+                )) if reason.contains("symbolic link")
+            ),
+            "a symlinked root must be refused: {outcome:?}"
+        );
+        assert!(!target.join(".git").exists(), "nothing may be created");
     }
 }
