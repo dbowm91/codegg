@@ -863,6 +863,7 @@ async fn catalog_project(pool: &sqlx::SqlitePool, name: &str) -> ProjectId {
     let now = chrono::Utc::now();
     let workspace = WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: std::path::PathBuf::from(format!("/tmp/trigger-{n}")),
         display_name: format!("Trigger test workspace {n}"),
         created_at: now,

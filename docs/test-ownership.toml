@@ -671,6 +671,16 @@ targets = [
   "tool_program_m017_notification_confirmation",
 ]
 
+# The ssh transport foundation (R002): the launcher's argv and trust policy,
+# the trust store's single-writer rule, and the fixed probe's parser. The
+# family names the module because it asserts what that module builds, not
+# what any one call site does.
+[[groups]]
+id = "root_remote_workspace"
+member = "codegg"
+paths = ["src/remote/**"]
+targets = ["remote_workspace"]
+
 # The contained managed-worktree creation (C008): the creation seam, the
 # contained child, the grant it runs with, and the mount view. The hosted
 # Linux qualification lane names it by target name.

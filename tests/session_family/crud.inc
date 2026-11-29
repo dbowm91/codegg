@@ -809,14 +809,18 @@ async fn test_todo_set_and_list() {
 
     let items = vec![
         TodoItemInput {
+            id: None,
             content: "Task 1".to_string(),
             status: "pending".to_string(),
             priority: "high".to_string(),
+            blocker: None,
         },
         TodoItemInput {
+            id: None,
             content: "Task 2".to_string(),
             status: "completed".to_string(),
             priority: "low".to_string(),
+            blocker: None,
         },
     ];
 
@@ -851,9 +855,11 @@ async fn test_todo_add() {
         .unwrap();
 
     let item = TodoItemInput {
+        id: None,
         content: "New task".to_string(),
         status: "pending".to_string(),
         priority: "medium".to_string(),
+        blocker: None,
     };
 
     let todo = todo_store.add(&session.id, item).await.unwrap();
@@ -885,9 +891,11 @@ async fn test_todo_clear() {
         .unwrap();
 
     let items = vec![TodoItemInput {
+        id: None,
         content: "Task".to_string(),
         status: "pending".to_string(),
         priority: "medium".to_string(),
+        blocker: None,
     }];
 
     todo_store.set(&session.id, items).await.unwrap();
