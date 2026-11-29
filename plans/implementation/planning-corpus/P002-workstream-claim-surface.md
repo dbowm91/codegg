@@ -86,7 +86,8 @@ already exist; the tool does not expose three of them.
 
 ### 6.2 Store
 
-- One additive migration for the two columns; the number is taken at handoff, after M001's v96 and P001's
+- One additive migration for the two columns. **Reserved at v99**: R001 took v96, todo-state M001 took v97 and
+  P001 takes v98, so P002 is v99 and moves `STORAGE_LAYOUT_VERSION` to 99. The number was taken at handoff, after
   table if P001 lands first.
 - The existing CAS path is reused unchanged; no new transition logic.
 - Reading a claim returns the note and the instruction reference.
