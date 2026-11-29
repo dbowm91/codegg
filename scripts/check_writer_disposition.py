@@ -220,6 +220,7 @@ PROCESS_SURFACE_FILES = (
     "src/hooks/mod.rs",
     "src/tool/formatter.rs",
     "src/shell/runtime.rs",
+    "src/remote/launcher.rs",
 )
 
 # A process launch is a writer root even when the module performs no

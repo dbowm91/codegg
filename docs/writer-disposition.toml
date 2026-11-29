@@ -942,6 +942,26 @@ kind = "process"
 note = "The human `!` shell. Human-originated rather than model-originated, and its principal and authority path are materially stronger, but it is still a process writer of the checkout."
 
 # ---------------------------------------------------------------------------
+# Local administrative SSH transport. The fixed R002 probe is read-only on
+# the remote host; trust writes only the explicit local known-hosts entry.
+# The SSH child can reach a host outside any local checkout and is not a
+# model-facing workspace writer.
+# ---------------------------------------------------------------------------
+
+[[root]]
+id = "module.remote_ssh_launcher"
+path = "src/remote/launcher.rs"
+surface = "process"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "RemoteConnectionManager"
+locator = "the explicit HostDescriptor and fixed probe target"
+lifetime = "bounded invocation; process-group cleanup on cancellation"
+kind = "process"
+note = "R002 local administrative transport only: a fixed read-only probe or an explicitly confirmed trust handshake. No workspace registration, remote CodeGG process, job, or model-driven command exists in this milestone."
+
+# ---------------------------------------------------------------------------
 # Explicitly out of contract. Recorded so the boundary is visible, not implied.
 # ---------------------------------------------------------------------------
 

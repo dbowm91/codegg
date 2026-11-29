@@ -428,6 +428,12 @@ run_guards() {
     echo "==> python3 scripts/check_writer_disposition.py"
     (cd "$REPO_ROOT" && python3 scripts/check_writer_disposition.py)
 
+    echo "==> python3 scripts/check_remote_trust_policy.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_remote_trust_policy.py --self-test)
+
+    echo "==> python3 scripts/check_remote_trust_policy.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_remote_trust_policy.py)
+
     echo "==> python3 scripts/check_process_denial.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_process_denial.py --self-test)
 

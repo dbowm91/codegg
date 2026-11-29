@@ -77,6 +77,7 @@ pub mod policy_surface;
 pub mod preflight;
 pub mod protocol_conversions;
 pub mod python_script;
+pub mod remote;
 pub mod research;
 pub mod run_rerun;
 pub mod scheduler;

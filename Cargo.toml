@@ -503,6 +503,10 @@ path = "tests/projection_replay/mod.rs"
 name = "session_family"
 path = "tests/session_family/mod.rs"
 
+[[test]]
+name = "remote_workspace"
+path = "tests/remote_workspace.rs"
+
 [profile.release]
 lto = "thin"
 strip = true

@@ -445,6 +445,11 @@ enum Commands {
         #[command(subcommand)]
         command: mcp::cli::McpCommand,
     },
+    /// Diagnose or explicitly trust an SSH host (local only; no remote CodeGG process)
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
     /// Run a deep research query
     Research {
         /// The research question
@@ -526,6 +531,78 @@ enum Commands {
             help = "Serve the protocol on stdin/stdout (the only v1 transport)"
         )]
         stdio: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "lowercase")]
+enum RemoteConfigSource {
+    #[default]
+    Codegg,
+    System,
+}
+
+#[derive(Args, Clone, Debug)]
+struct RemoteHostArgs {
+    /// SSH host name or address (never a command-line option).
+    host: String,
+    /// SSH port.
+    #[arg(long, default_value_t = 22)]
+    port: u16,
+    /// Optional SSH user.
+    #[arg(long)]
+    user: Option<String>,
+    /// Reference a private-key file; key material is never read by CodeGG.
+    #[arg(long, conflicts_with = "identity_agent")]
+    identity_file: Option<PathBuf>,
+    /// Reference an SSH agent socket; the socket is not copied or logged.
+    #[arg(long, conflicts_with = "identity_file")]
+    identity_agent: Option<PathBuf>,
+    /// Configuration source. System mode may execute commands from SSH config.
+    #[arg(long, value_enum, default_value_t = RemoteConfigSource::Codegg)]
+    config_source: RemoteConfigSource,
+    /// Acknowledge that system SSH config can execute local commands on this machine.
+    #[arg(long)]
+    confirm_system_config_risk: bool,
+}
+
+impl RemoteHostArgs {
+    fn descriptor(&self) -> codegg::remote::HostDescriptor {
+        use codegg::remote::{ConfigSource, HostDescriptor, IdentityReference};
+        let mut host = HostDescriptor::new(self.host.clone());
+        host.port = self.port;
+        host.user = self.user.clone();
+        host.identity = self
+            .identity_file
+            .clone()
+            .map(IdentityReference::File)
+            .or_else(|| {
+                self.identity_agent
+                    .clone()
+                    .map(IdentityReference::AgentSocket)
+            });
+        host.config_source = match self.config_source {
+            RemoteConfigSource::Codegg => ConfigSource::Codegg,
+            RemoteConfigSource::System => ConfigSource::System,
+        };
+        host
+    }
+}
+
+#[derive(Subcommand, Clone, Debug)]
+enum RemoteCommand {
+    /// Read-only SSH host facts; does not register a workspace.
+    Probe {
+        #[command(flatten)]
+        host: RemoteHostArgs,
+        /// Remote directory to inspect; interpreted only by the fixed remote probe.
+        #[arg(long, default_value = ".")]
+        path: String,
+    },
+    /// Review an unauthenticated fingerprint and explicitly add host trust.
+    Trust {
+        #[command(flatten)]
+        host: RemoteHostArgs,
     },
 }
 
@@ -2144,6 +2221,7 @@ async fn main() -> Result<(), AppError> {
             Commands::Mcp { command } => {
                 mcp::cli::exec_mcp_command(command.clone())?;
             }
+            Commands::Remote { command } => cmd_remote(command).await?,
             Commands::Research {
                 question,
                 mode,
@@ -3629,6 +3707,69 @@ fn cmd_config(command: ConfigSubcommand) -> Result<(), AppError> {
             config_show_exit(&show)
         }
     }
+}
+
+async fn cmd_remote(command: &RemoteCommand) -> Result<(), AppError> {
+    let (host_args, path) = match command {
+        RemoteCommand::Probe { host, path } => (host, Some(path.as_str())),
+        RemoteCommand::Trust { host } => (host, None),
+    };
+    let descriptor = host_args.descriptor();
+    let data_dir = codegg::storage::paths::DaemonPaths::default_data_root();
+    let manager = codegg::remote::RemoteConnectionManager::new(data_dir);
+    if descriptor.config_source == codegg::remote::ConfigSource::System
+        && host_args.confirm_system_config_risk
+    {
+        eprintln!("Risk acknowledged: resolving system SSH config may execute local commands on this machine.");
+    }
+    let result = match path {
+        Some(path) => {
+            let facts = manager
+                .probe(&descriptor, path, host_args.confirm_system_config_risk)
+                .await
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+            println!("host: {}:{}", descriptor.host, descriptor.port);
+            println!("os: {}", facts.os);
+            println!("architecture: {}", facts.arch);
+            println!("libc: {}", facts.libc);
+            println!("home: {} (writable: {})", facts.home, facts.home_writable);
+            println!(
+                "exec-capable (real ELF copy): {}",
+                facts
+                    .exec_capable
+                    .map_or("unknown", |value| if value { "yes" } else { "no" })
+            );
+            println!("disk (KiB total, used, available): {}", facts.disk);
+            println!("shell: {}", facts.shell);
+            println!(
+                "CodeGG: {}",
+                facts.codegg_version.as_deref().unwrap_or("not present")
+            );
+            println!(
+                "Landlock: {}",
+                if facts.landlock {
+                    "present"
+                } else {
+                    "not detected"
+                }
+            );
+            println!(
+                "bubblewrap: {}",
+                if facts.bubblewrap {
+                    "present"
+                } else {
+                    "not detected"
+                }
+            );
+            println!("target directory: {}", facts.target_canonical);
+            Ok(())
+        }
+        None => manager
+            .trust_interactively(&descriptor, host_args.confirm_system_config_risk)
+            .await
+            .map_err(|error| AppError::Other(anyhow::anyhow!(error))),
+    };
+    result
 }
 
 fn cmd_auth(command: AuthSubcommand) -> Result<(), AppError> {
