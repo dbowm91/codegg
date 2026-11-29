@@ -140,7 +140,7 @@ pub enum TargetRootError {
 impl TargetRoot {
     pub fn new(value: impl Into<String>) -> Result<Self, TargetRootError> {
         let value = value.into();
-        if value.as_bytes().len() > MAX_TARGET_ROOT_LENGTH {
+        if value.len() > MAX_TARGET_ROOT_LENGTH {
             return Err(TargetRootError::TooLong);
         }
         if value.contains('\0') {
@@ -181,9 +181,10 @@ impl<'de> Deserialize<'de> for TargetRoot {
 
 /// Workspace execution identity. SSH targets carry only an opaque host
 /// reference and a validated text root; they carry no transport or credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkspaceTarget {
+    #[default]
     Local,
     Ssh {
         host: RemoteHostRef,
@@ -201,12 +202,6 @@ impl WorkspaceTarget {
             Self::Local => None,
             Self::Ssh { host, root } => Some((host, root)),
         }
-    }
-}
-
-impl Default for WorkspaceTarget {
-    fn default() -> Self {
-        Self::Local
     }
 }
 
@@ -1242,7 +1237,7 @@ fn resolve_remote_path(
             working_directory.as_str().trim_end_matches('/')
         )
     };
-    if joined.as_bytes().len() > MAX_TARGET_ROOT_LENGTH {
+    if joined.len() > MAX_TARGET_ROOT_LENGTH {
         return Err(PathPolicyError::TargetPathTooLong);
     }
     let resolved = normalize_remote_absolute(&joined);

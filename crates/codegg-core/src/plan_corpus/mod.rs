@@ -126,8 +126,8 @@ pub fn resolve_section(
         .filter_map(|(index, heading)| (heading.anchor == address.anchor).then_some(index))
         .collect();
     match matches.as_slice() {
-        [] => return Err(ResolveError::MissingAnchor(address.anchor.clone())),
-        [_, _, ..] => return Err(ResolveError::AmbiguousAnchor(address.anchor.clone())),
+        [] => Err(ResolveError::MissingAnchor(address.anchor.clone())),
+        [_, _, ..] => Err(ResolveError::AmbiguousAnchor(address.anchor.clone())),
         [index] => {
             let heading = &headings[*index];
             let end_exclusive = headings

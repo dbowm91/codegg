@@ -200,6 +200,9 @@ pub fn build_session_tool_registry(
 /// Build the canonical session registry with an explicit optional run-store root.
 /// The execution node uses its own disposable scratch directory; ordinary sessions
 /// retain the workspace-local default above.
+// Keep this established public wiring signature explicit; bundling its resolved inputs would
+// churn the API and callers for this lint alone.
+#[allow(clippy::too_many_arguments)]
 pub fn build_session_tool_registry_with_run_store_root(
     config: &Config,
     pool: Option<SqlitePool>,

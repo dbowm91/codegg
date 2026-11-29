@@ -24,6 +24,19 @@ use codegg_config::schema::SessionTemplate;
 /// Row type returned by usage queries (id, session_id, provider, model,
 /// input_tokens, output_tokens, cached_tokens, cost_usd, timestamp).
 type UsageRow = (String, String, String, String, i64, i64, i64, f64, i64);
+type TodoInsertValues = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+);
 
 /// How many of the most recent messages a forked session inherits.
 ///
@@ -837,19 +850,7 @@ impl SessionStore {
                 .map_err(db_error)?;
         }
 
-        let todo_values: Vec<(
-            String,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-            i64,
-        )> = import
+        let todo_values: Vec<TodoInsertValues> = import
             .todos
             .iter()
             .enumerate()
@@ -1378,19 +1379,7 @@ impl SessionStore {
         .await
         .map_err(db_error)?;
 
-        let mut todo_values: Vec<(
-            String,
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-            i64,
-        )> = Vec::new();
+        let mut todo_values: Vec<TodoInsertValues> = Vec::new();
         for todo in &todos {
             todo_values.push((
                 child_id.clone(),
@@ -2039,19 +2028,7 @@ async fn insert_todo_items(
     existing: Option<&[TodoItem]>,
 ) -> Result<Vec<TodoItem>, StorageError> {
     let now = Utc::now().timestamp_millis();
-    let rows: Vec<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-        i64,
-        i64,
-    )> = items
+    let rows: Vec<TodoInsertValues> = items
         .iter()
         .enumerate()
         .map(|(position, item)| {
@@ -2168,7 +2145,7 @@ impl TodoStore {
             .execute(&mut *tx)
             .await
             .map_err(db_error)?;
-        let stored = insert_todo_items(&mut *tx, session_id, &items, None).await?;
+        let stored = insert_todo_items(&mut tx, session_id, &items, None).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(stored)
     }
@@ -2210,8 +2187,7 @@ impl TodoStore {
             .execute(&mut **tx)
             .await
             .map_err(db_error)?;
-        let stored =
-            insert_todo_items(&mut **tx, session_id, &inputs, Some(&current_models)).await?;
+        let stored = insert_todo_items(&mut tx, session_id, &inputs, Some(&current_models)).await?;
         tx.commit().await.map_err(db_error)?;
         Ok(stored)
     }
@@ -3707,7 +3683,7 @@ mod todo_store_tests {
     async fn persisted_ids_and_blockers_survive_reload_and_operations_are_atomic() {
         let (_directory, pool, store) = fixture(1).await;
         let policy = TaskStatePolicy::explicit_todo();
-        let initial = vec![
+        let initial = [
             todo("stable-a", "first", TodoStatus::Pending, None),
             todo("stable-b", "blocked", TodoStatus::Blocked, Some("waiting")),
         ];
