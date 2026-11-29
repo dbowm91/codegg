@@ -60,7 +60,7 @@ pub enum CorpusLifecycleStatus {
 }
 
 pub const CORPUS_REPOSITORY_UNAVAILABLE_REASON: &str =
-    "The corpus root must be the top level of its own Git repository. CodeGG does not create the repository or run `git init`, because the trusted route pins `--work-tree` and `git init` rejects that combination; create and initialize the repository out of band at the corpus root.";
+    "The corpus root must be the top level of its own Git repository. CodeGG creates one there when the root is an existing directory outside any other repository and holds no Git directory entry; a root inside another repository, a bare repository, a symlink, or a root whose Git directory entry CodeGG does not own stays unavailable and must be corrected out of band.";
 
 impl PlanCorpusRepositoryBinding {
     /// Resolve the per-project corpus root. CODEGG_PLANNING_CORPUS_ROOT is
@@ -125,14 +125,36 @@ impl PlanCorpusRepositoryBinding {
         Ok(())
     }
 
-    /// Bind this project and report whether its corpus root is a repository.
-    /// This only creates the directory layout; repository creation is out of band.
+    /// Bind this project and report whether its corpus root is a repository,
+    /// creating the repository when the root is one CodeGG may create.
     pub async fn ensure_available(
         &self,
         pool: &SqlitePool,
     ) -> Result<CorpusStatus, PlanCorpusBindingError> {
         self.ensure_bound(pool).await?;
-        self.repository_status().await
+        self.ensure_repository().await
+    }
+
+    /// Create the corpus repository when the root does not have one yet.
+    ///
+    /// Creation is a lifecycle step, not part of [`Self::repository_status`]:
+    /// that read stays pure. A refusal (the root is inside another repository,
+    /// is bare, is a symlink, or already holds a Git directory entry) and a
+    /// failed `git init` both degrade to `Unavailable` rather than an error,
+    /// because neither is a fault of the binding.
+    async fn ensure_repository(&self) -> Result<CorpusStatus, PlanCorpusBindingError> {
+        let status = self.repository_status().await?;
+        if matches!(status, CorpusStatus::Available) {
+            return Ok(status);
+        }
+        // `repository_status` created the directory layout, which is the one
+        // precondition creation needs beyond the refusals it makes itself.
+        match egggit::process::init_managed_repository(&self.root, &corpus_git_policy()).await {
+            Ok(output) if output.status.success() => self.repository_status().await,
+            Ok(_) | Err(_) => Ok(CorpusStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+            )),
+        }
     }
 
     pub async fn repository_status(&self) -> Result<CorpusStatus, PlanCorpusBindingError> {
@@ -984,15 +1006,15 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_reason_retains_the_approved_git_route_explanation() {
+    fn unavailable_reason_explains_which_roots_stay_unavailable() {
         assert_eq!(
             CORPUS_REPOSITORY_UNAVAILABLE_REASON,
-            "The corpus root must be the top level of its own Git repository. CodeGG does not create the repository or run `git init`, because the trusted route pins `--work-tree` and `git init` rejects that combination; create and initialize the repository out of band at the corpus root."
+            "The corpus root must be the top level of its own Git repository. CodeGG creates one there when the root is an existing directory outside any other repository and holds no Git directory entry; a root inside another repository, a bare repository, a symlink, or a root whose Git directory entry CodeGG does not own stays unavailable and must be corrected out of band."
         );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn turn_end_without_a_repository_returns_typed_unavailable() {
+    async fn turn_end_creates_the_corpus_repository_when_the_root_is_creatable() {
         let base = tempfile::tempdir().expect("corpus base");
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -1015,13 +1037,18 @@ mod tests {
         let outcome = binding
             .commit_if_dirty(&pool, "session-1", "turn-1")
             .await
-            .expect("repository unavailability does not fail turn-end processing");
+            .expect("repository creation does not fail turn-end processing");
         assert_eq!(
-            outcome,
-            Some(CorpusLifecycleStatus::Unavailable(
-                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into()
-            ))
+            outcome, None,
+            "a freshly created corpus repository has nothing to commit"
         );
-        assert!(!binding.root.join(".git").exists());
+        assert!(
+            binding.root.join(".git").is_dir(),
+            "turn end creates the corpus repository inside the bound root"
+        );
+        assert_eq!(
+            binding.repository_status().await.expect("re-read status"),
+            CorpusStatus::Available
+        );
     }
 }

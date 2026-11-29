@@ -393,6 +393,37 @@ contained route is a separate, explicitly named path, not a change to what
 the ordinary process boundary allows. ADR-0044 remains proposed and owns the
 mutable object-read and metadata-promotion classes; neither is granted here.
 
+### Managed repository creation
+
+`egggit::process::init_managed_repository` (and its `_with_timeout` form) is
+the only way CodeGG creates a repository. The argv is built inside `egggit` —
+`git init --initial-branch=main` — and is not a parameter, so nothing can reach
+`--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+`<directory>` operand. ADR-0071 owns the decision.
+
+Creation is an argv *shape*, not a caller option. The public `apply`/`apply_sync`
+always build the repository shape and pin `--work-tree`; only the creation shape
+omits the pin, because Git rejects it there (`--work-tree` without `--git-dir` is
+a fatal error, and `git init --work-tree=X` is an unknown option). So
+`apply(["git", "init"])` still pins and still fails — asserted by a test, not
+assumed.
+
+The shape is safe only because creation is refused before any child is spawned
+when the root is not an existing real directory, is a symbolic link, holds any
+`.git` entry (the directory, or the file a linked worktree and a submodule use),
+holds the bare layout (`HEAD` plus `objects`), or lies inside another
+repository. That last case is decided by a bounded walk over the path's
+ancestors using **filesystem metadata**, never a Git invocation:
+`GIT_CEILING_DIRECTORIES` hides an enclosing repository from Git, so a Git answer
+would be truncated by this module's own environment policy. A refusal returns
+`InvalidRequest` and creates nothing.
+
+The corpus binding turns this into a lifecycle step rather than a status read:
+`check_repository` stays pure, and `PlanCorpusRepositoryBinding::ensure_available`
+(which `commit_if_dirty` already calls) creates the repository when the status is
+not `Available`. A refusal or a failed `init` reports `Unavailable`; neither fails
+a turn.
+
 ### Mutation path
 
 `GitMutationExecutor::execute` runs the full 8-step pipeline:
@@ -659,7 +690,9 @@ action regardless of routing mode.
    `GIT_PAGER=cat`, `PAGER=cat`, `GPG_TTY=""`; adds fixed Git config
    overrides for executable repository settings; pins `--work-tree` to the
    canonical root supplied by the daemon, caps upward repository discovery at
-   its parent, and disables system/global Git configuration; returns typed outcomes for
+   its parent, and disables system/global Git configuration; the pin is omitted
+   for the one creation shape, which has no repository to pin (see "Managed
+   repository creation"); returns typed outcomes for
    caller-supplied global config/repository redirects and capability needs
    before spawn. An unknown Git subcommand is classified as a contained
    repository-alias capability rather than sent to Git.

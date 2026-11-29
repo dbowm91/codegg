@@ -482,7 +482,9 @@ def check_trusted_git_execution_policy(root: Optional[Path] = None) -> List[Find
         "classify_git_request(argv)",
         "GitExecutionPolicyOutcome",
         "RequiresContainedExecution",
-        "add_trusted_git_overrides(&mut cmd, argv, &worktree)",
+        "add_trusted_git_overrides(&mut cmd, argv, &worktree, shape)",
+        "self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)",
+        "self.apply_sync_with_shape(argv, cwd, TrustedArgvShape::Repository)",
         'cmd.arg(format!("--work-tree={}", worktree.display()))',
         'cmd.env("GIT_CONFIG_NOSYSTEM", "1".into())',
         "pub fn apply(",
@@ -891,7 +893,14 @@ CONFIG_SURFACE_REFUSAL_CALL_RE = re.compile(
 )
 DETECTOR_NAME = CONFIG_SURFACE_REFUSAL_NAME
 DETECTOR_CALL_RE = CONFIG_SURFACE_REFUSAL_CALL_RE
-DETECTOR_ROUTE_METHODS: Tuple[str, ...] = ("apply", "apply_sync")
+# The methods that build a child process own the configuration-surface
+# mediation, because a method that never assembles a command never needs it.
+# Since repository creation introduced a second argv shape, that is the
+# shape-carrying pair rather than the public pair — and the public pair is
+# separately required to delegate to it (see `required` in
+# `check_trusted_git_execution_policy`), so a route cannot drop the
+# mediation by no longer delegating.
+DETECTOR_ROUTE_METHODS: Tuple[str, ...] = ("apply_with_shape", "apply_sync_with_shape")
 
 
 def _strip_line_comments(text: str) -> str:
@@ -1747,6 +1756,13 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
         (
             "the trusted route loses the system config denial",
             lambda text: _delete_line(text, 'cmd.env("GIT_CONFIG_NOSYSTEM", "1".into());'),
+            "trusted-git-policy-incomplete",
+        ),
+        (
+            "the public async route stops delegating to the shape-carrying method",
+            lambda text: _delete_line(
+                text, "self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)"
+            ),
             "trusted-git-policy-incomplete",
         ),
         (

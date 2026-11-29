@@ -246,6 +246,26 @@ now spent, and ADR-0071 is the next free number, subject to the same cross-branc
 branches were not exhaustively searched; if one has already allocated ADR-0070, renumber rather than
 merging two decisions into one file.
 
+## ADR-0071 managed repository creation (proposed 2026-11-29)
+
+`ADR-0071-managed-repository-creation-on-the-trusted-git-route.md` is **proposed**. It answers the
+question ADR-0070 left out of scope — how the corpus repository comes to exist — without reopening
+ADR-0070's staging authority, ADR-0069's decision that the corpus is committed, or ADR-0044's
+contained-execution boundary. The decision: `egggit` owns both the creation argv and the argv
+shape, so no caller can reach `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+`<directory>` operand; the `--work-tree` pin stays unconditional for every shape that has a
+repository, so `apply(["git", "init"])` still fails; creation is refused for a symlink, a
+non-directory, any existing `.git` entry, the bare layout, and any root inside another repository,
+which is decided by a bounded filesystem walk because `GIT_CEILING_DIRECTORIES` hides an enclosing
+repository from Git; and a refusal degrades to `Unavailable` rather than an error. The plan at
+`plans/implementation/planning-corpus/005-managed-repository-creation.md` is implemented and stays
+`closing` until the owner accepts this ADR.
+
+ADR-0070's section records that ADR-0071 was the next free number at its allocation; that number is
+now spent, and ADR-0072 is the next free number, subject to the same cross-branch check. Other
+branches were not exhaustively searched; if one has already allocated ADR-0071, renumber rather than
+merging two decisions into one file.
+
 ## ADR-0069 planning corpus authority (accepted 2026-11-28)
 
 `ADR-0069-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
