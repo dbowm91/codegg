@@ -21,7 +21,10 @@ pub(crate) fn dispatch_status(app: &mut App) {
     if let Some(line) = app.policy_ui.status_line() {
         status.push_str(&format!(" | {}", line));
     }
-    app.messages_state.toasts.info(&status);
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Stats,
+        vec![status],
+    );
 }
 
 pub(crate) fn dispatch_context(app: &mut App) {
@@ -45,19 +48,24 @@ pub(crate) fn dispatch_plan(app: &mut App, argument: &str) {
     // that answer. The local checklist is **gone**: a second
     // copy of the plan is a second source of truth.
     if !argument.trim().is_empty() {
-        app.messages_state
-            .toasts
-            .warning("The plan is the daemon's; /plan takes no argument");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["The plan is the daemon's; /plan takes no argument".to_string()],
+        );
         return;
     }
     let Some(plan) = app.session_state_derived.plan.clone() else {
-        app.messages_state
-            .toasts
-            .info("No plan published by the daemon");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Stats,
+            vec!["No plan published by the daemon".to_string()],
+        );
         return;
     };
     if plan.items.is_empty() {
-        app.messages_state.toasts.info("Plan is empty");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Stats,
+            vec!["Plan is empty".to_string()],
+        );
         return;
     }
     let items: Vec<String> = plan

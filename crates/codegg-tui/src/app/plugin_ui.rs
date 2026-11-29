@@ -17,11 +17,14 @@ impl App {
         use codegg::protocol::ui::UiEffect;
 
         // Capability gate: reject effects the client does not support.
-        // Degrade to a summary toast so the effect is not silently lost.
+        // Retain a short Usage result so the rejected instruction is not lost.
         if !self.ui_state.plugin_ui_caps.supports_effect(&effect) {
             let summary = Self::degrade_effect_to_summary(&effect);
             if !summary.is_empty() {
-                self.messages_state.toasts.info(&summary);
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![summary],
+                );
             }
             return PluginUiApplyResult::Unsupported(
                 "effect type not supported by client capabilities".to_string(),

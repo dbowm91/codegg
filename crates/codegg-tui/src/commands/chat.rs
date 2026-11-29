@@ -33,6 +33,13 @@ use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{ChatChannelDto, ChatMessageDto, CoreRequest, CoreResponse};
 use std::sync::Arc;
 
+fn show_chat_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
+
 /// Maximum body bytes accepted by the composer (matches the daemon
 /// bound; oversized input fails fast with a typed error and the draft
 /// retained instead of a wasted round-trip).
@@ -138,9 +145,6 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
         app.chat.begin_history(&project_id, &bind_channel)
     };
     let Some(request_id) = request_id else {
-        app.messages_state
-            .toasts
-            .warning("Invalid project locator — chat history not loaded");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -424,9 +428,6 @@ pub(crate) fn apply_chat_history_loaded(
                 false,
                 reconnect_epoch,
             );
-            app.messages_state
-                .toasts
-                .warning(&format!("Chat history failed: {err}"));
         }
         refresh_chat_panel(app);
     }
@@ -644,9 +645,6 @@ pub(crate) fn apply_chat_sync_loaded(
             false,
             reconnect_epoch,
         );
-        app.messages_state
-            .toasts
-            .warning(&format!("Chat sync failed: {err}"));
         refresh_chat_panel(app);
     }
 }
@@ -665,9 +663,7 @@ pub(crate) fn start_chat_send(
 ) {
     let trimmed = body.trim().to_string();
     if trimmed.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-send <text> — message body is empty");
+        show_chat_usage(app, "Usage: /chat-send <text> — message body is empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
@@ -676,9 +672,6 @@ pub(crate) fn start_chat_send(
             trimmed.clone(),
             "chat_body_too_large: message exceeds 8 KiB".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Message exceeds 8 KiB and was not sent — draft retained; shorten and retry");
         refresh_chat_panel(app);
         return;
     }
@@ -687,9 +680,6 @@ pub(crate) fn start_chat_send(
             || reply.len() > crate::app::state::chat::MAX_CHAT_LOCATOR_LEN
             || reply.bytes().any(|b| b == 0 || b.is_ascii_control())
         {
-            app.messages_state
-                .toasts
-                .warning("Invalid reply target — message not sent");
             return;
         }
     }
@@ -707,9 +697,6 @@ pub(crate) fn start_chat_send(
             trimmed.clone(),
             "Core unavailable — check daemon status with /doctor".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat send failed: core unavailable — draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -829,7 +816,7 @@ pub(crate) fn apply_chat_message_sent(
     project_id: String,
     channel_id: String,
     message: Option<ChatMessageDto>,
-    duplicate: bool,
+    _duplicate: bool,
     draft: String,
     error: Option<String>,
     unauthorized: bool,
@@ -843,9 +830,6 @@ pub(crate) fn apply_chat_message_sent(
             draft,
             "Chat unavailable — daemon does not support project chat".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat unavailable — daemon does not support project chat; draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -856,9 +840,6 @@ pub(crate) fn apply_chat_message_sent(
             "project_not_found: not authorized for project chat".to_string(),
         );
         // Privacy-preserving: identical message for denied vs absent.
-        app.messages_state
-            .toasts
-            .warning("Chat unavailable for this project — draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -871,23 +852,14 @@ pub(crate) fn apply_chat_message_sent(
         } else {
             channel_id.clone()
         };
-        if app
+        let _ = app
             .chat
-            .apply_sent(&project_id, &channel, &message, reconnect_epoch)
-            && !duplicate
-        {
-            app.messages_state
-                .toasts
-                .info(&format!("Sent to chat (#{})", message.seq));
-        }
+            .apply_sent(&project_id, &channel, &message, reconnect_epoch);
         refresh_chat_panel(app);
         return;
     }
     if let Some(err) = error {
         app.chat.note_failed_send(&project_id, draft, err.clone());
-        app.messages_state
-            .toasts
-            .warning(&format!("Chat send failed: {err} — draft retained"));
         refresh_chat_panel(app);
     }
 }
@@ -905,21 +877,13 @@ pub(crate) fn start_chat_edit(
 ) {
     let trimmed = new_body.trim().to_string();
     if trimmed.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-edit <message-id> <new-text>");
+        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
-        app.messages_state
-            .toasts
-            .warning("Edited body exceeds 8 KiB — edit not sent");
         return;
     }
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the message window loads");
         return;
     };
     let Some(expected_revision) = app.chat.get(&project_id).and_then(|e| {
@@ -928,15 +892,13 @@ pub(crate) fn start_chat_edit(
             .find(|m| m.message_id == message_id)
             .map(|m| m.revision)
     }) else {
-        app.messages_state
-            .toasts
-            .warning("Message not in the local window — run /chat-history first, then retry");
+        show_chat_usage(
+            app,
+            "Message not in the local window — run /chat-history first, then retry",
+        );
         return;
     };
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat edit failed: core unavailable");
         return;
     }
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1031,11 +993,7 @@ pub(crate) fn apply_chat_edit_finished(
         return;
     }
     if let Some(message) = message {
-        if app.chat.apply_event_edited(&message) {
-            app.messages_state
-                .toasts
-                .info(&format!("Edited message (r{})", message.revision));
-        }
+        let _ = app.chat.apply_event_edited(&message);
         refresh_chat_panel(app);
         let _ = (project_id, channel_id);
         return;
@@ -1056,9 +1014,6 @@ pub(crate) fn start_chat_redact(
     reason: Option<String>,
 ) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the message window loads");
         return;
     };
     let expected_revision = app.chat.get(&project_id).and_then(|e| {
@@ -1068,9 +1023,6 @@ pub(crate) fn start_chat_redact(
             .map(|m| m.revision)
     });
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat redact failed: core unavailable");
         return;
     }
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1159,12 +1111,9 @@ pub(crate) fn apply_chat_redact_finished(
         return;
     }
     if error.is_none() {
-        if app
+        let _ = app
             .chat
-            .apply_event_redacted(&project_id, &channel_id, &message_id, revision)
-        {
-            app.messages_state.toasts.info("Message redacted");
-        }
+            .apply_event_redacted(&project_id, &channel_id, &message_id, revision);
         refresh_chat_panel(app);
         return;
     }
@@ -1187,18 +1136,10 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
                 (channel, newest)
             }
             None => {
-                app.messages_state
-                    .toasts
-                    .info("No chat channel cached — open /chat first");
                 return;
             }
         },
-        None => {
-            app.messages_state
-                .toasts
-                .info("No chat loaded for this project — open /chat first");
-            return;
-        }
+        None => return,
     };
     if app.core_client.is_none() {
         // Local-only fallback still clears the badge optimistically;
@@ -1291,15 +1232,9 @@ pub(crate) fn apply_chat_read_marker_set(
 /// Set or clear the caller's ephemeral composing lease (content-free).
 pub(crate) fn start_chat_composing(app: &mut App, project_id: String, composing: bool) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the channel resolves");
         return;
     };
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat composing failed: core unavailable");
         return;
     }
     let core_client = app.core_client.clone();
@@ -1503,15 +1438,9 @@ pub(crate) fn start_chat_switch_channel(app: &mut App, project_id: String, chann
 /// issuing a round-trip that would fail opaquely.
 pub(crate) fn start_chat_load_older(app: &mut App, project_id: String) {
     if !app.chat.backward_paging {
-        app.messages_state.toasts.warning(
-            "This daemon does not support loading older chat history — it must be restarted or upgraded",
-        );
         return;
     }
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel loaded — nothing older to fetch");
         return;
     };
     // Anchor strictly before the oldest retained message so the page
@@ -1521,9 +1450,6 @@ pub(crate) fn start_chat_load_older(app: &mut App, project_id: String) {
         .get(&project_id)
         .and_then(|entry| entry.messages.front().map(|m| m.seq));
     let Some(request_id) = app.chat.begin_history_older(&project_id, &channel_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid channel locator — older history not loaded");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1931,9 +1857,10 @@ fn start_chat_action_submit(
     payload: ChatActionSubmitDto,
 ) {
     if message_id.is_empty() || message_id.len() > 128 {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-action-* <message-id> … — invalid message id");
+        show_chat_usage(
+            app,
+            "Usage: /chat-action-* <message-id> … — invalid message id",
+        );
         return;
     }
     let prompt_len = match &payload {
@@ -1946,16 +1873,10 @@ fn start_chat_action_submit(
             &project_id,
             "chat_invalid_input: action prompt exceeds 8 KiB".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Action prompt exceeds 8 KiB and was not submitted");
         refresh_chat_panel(app);
         return;
     }
     let Some(request_id) = app.chat.begin_action(&project_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid project for chat action");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1965,9 +1886,6 @@ fn start_chat_action_submit(
             &project_id,
             "Core unavailable — check daemon status with /doctor".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat action failed: core unavailable");
         refresh_chat_panel(app);
         return;
     }
@@ -2084,16 +2002,14 @@ pub(crate) fn start_chat_action_list(
 ) {
     if let Some(ref target) = message_id {
         if target.is_empty() || target.len() > 128 {
-            app.messages_state
-                .toasts
-                .warning("Usage: /chat-action-list [message-id] — invalid message id");
+            show_chat_usage(
+                app,
+                "Usage: /chat-action-list [message-id] — invalid message id",
+            );
             return;
         }
     }
     let Some(request_id) = app.chat.begin_action(&project_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid project for chat action list");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -2213,7 +2129,7 @@ pub(crate) fn apply_chat_action_submitted(
     project_id: String,
     channel_id: String,
     action: Option<ChatActionDto>,
-    duplicate: bool,
+    _duplicate: bool,
     error: Option<String>,
     unauthorized: bool,
     unsupported: bool,
@@ -2225,9 +2141,6 @@ pub(crate) fn apply_chat_action_submitted(
             &project_id,
             "Chat actions unavailable — daemon does not support chat actions".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat actions unavailable — daemon does not support chat actions");
         refresh_chat_panel(app);
         return;
     }
@@ -2241,9 +2154,6 @@ pub(crate) fn apply_chat_action_submitted(
     }
     if let Some(error) = error {
         app.chat.note_failed_action(&project_id, error.clone());
-        app.messages_state
-            .toasts
-            .warning(&format!("Chat action failed: {error}"));
         refresh_chat_panel(app);
         return;
     }
@@ -2255,21 +2165,13 @@ pub(crate) fn apply_chat_action_submitted(
         refresh_chat_panel(app);
         return;
     };
-    if app.chat.apply_action_submitted(
+    let _ = app.chat.apply_action_submitted(
         request_id,
         &project_id,
         &channel_id,
         &action,
         reconnect_epoch,
-    ) {
-        if duplicate {
-            app.messages_state
-                .toasts
-                .info("Chat action already submitted — retry converged");
-        } else {
-            app.messages_state.toasts.success("Chat action submitted");
-        }
-    }
+    );
     refresh_chat_panel(app);
 }
 
@@ -2342,9 +2244,6 @@ pub(crate) fn dispatch_chat_send(app: &mut App, argument: &str) {
     close_command_mode(app);
     let body = argument.to_string();
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_send(app, project_id, body, None);
@@ -2354,22 +2253,15 @@ pub(crate) fn dispatch_chat_reply(app: &mut App, argument: &str) {
     close_command_mode(app);
     let rest = argument;
     let Some((target, body)) = rest.split_once(' ') else {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-reply <message-id> <text>");
+        show_chat_usage(app, "Usage: /chat-reply <message-id> <text>");
         return;
     };
     let body = body.trim();
     if body.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-reply <message-id> <text>");
+        show_chat_usage(app, "Usage: /chat-reply <message-id> <text>");
         return;
     }
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_send(
@@ -2383,9 +2275,6 @@ pub(crate) fn dispatch_chat_reply(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_chat_history(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(app);
@@ -2401,9 +2290,6 @@ pub(crate) fn dispatch_chat_history(app: &mut App) {
 pub(crate) fn dispatch_chat_sync(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_sync(app, project_id);
@@ -2412,9 +2298,6 @@ pub(crate) fn dispatch_chat_sync(app: &mut App) {
 pub(crate) fn dispatch_chat_read(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_read(app, project_id);
@@ -2424,21 +2307,14 @@ pub(crate) fn dispatch_chat_edit(app: &mut App, argument: &str) {
     close_command_mode(app);
     let rest = argument;
     let Some((target, body)) = rest.split_once(' ') else {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-edit <message-id> <new-text>");
+        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
         return;
     };
     if body.trim().is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-edit <message-id> <new-text>");
+        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
         return;
     }
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_edit(
@@ -2453,9 +2329,7 @@ pub(crate) fn dispatch_chat_redact(app: &mut App, argument: &str) {
     close_command_mode(app);
     let rest = argument;
     if rest.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-redact <message-id> [reason]");
+        show_chat_usage(app, "Usage: /chat-redact <message-id> [reason]");
         return;
     }
     let (target, reason) = match rest.split_once(' ') {
@@ -2463,9 +2337,6 @@ pub(crate) fn dispatch_chat_redact(app: &mut App, argument: &str) {
         _ => (rest.trim().to_string(), None),
     };
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_redact(app, project_id, target, reason);
@@ -2478,16 +2349,11 @@ pub(crate) fn dispatch_chat_composing(app: &mut App, argument: &str) {
         "on" | "true" | "1" | "start" => true,
         "off" | "false" | "0" | "stop" | "clear" => false,
         _ => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /chat-composing on|off");
+            show_chat_usage(app, "Usage: /chat-composing on|off");
             return;
         }
     };
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_composing(app, project_id, composing);
@@ -2503,15 +2369,13 @@ pub(crate) fn dispatch_chat_action_task(app: &mut App, argument: &str) {
     let agent = parts.next().unwrap_or_default().trim();
     let prompt = parts.next().unwrap_or_default().trim();
     if message_id.is_empty() || workspace_id.is_empty() || agent.is_empty() || prompt.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-action-task <message-id> <workspace-id> <agent> <prompt>");
+        show_chat_usage(
+            app,
+            "Usage: /chat-action-task <message-id> <workspace-id> <agent> <prompt>",
+        );
         return;
     }
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_action_task(
@@ -2533,15 +2397,13 @@ pub(crate) fn dispatch_chat_action_review(app: &mut App, argument: &str) {
     let agent = parts.next().unwrap_or_default().trim();
     let prompt = parts.next().unwrap_or_default().trim();
     if message_id.is_empty() || workspace_id.is_empty() || agent.is_empty() || prompt.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat-action-review <message-id> <workspace-id> <agent> <prompt>");
+        show_chat_usage(
+            app,
+            "Usage: /chat-action-review <message-id> <workspace-id> <agent> <prompt>",
+        );
         return;
     }
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_action_review(
@@ -2563,9 +2425,6 @@ pub(crate) fn dispatch_chat_action_list(app: &mut App, argument: &str) {
         Some(rest.to_string())
     };
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_action_list(app, project_id, message_id);

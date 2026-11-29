@@ -296,6 +296,17 @@ injects the defect and proves the guard rejects it:
   finite, closed over the catalog's frontend-effect forms, and carries no
   mutating disposition. A frontend that dispatches an undeclared action is a
   defect, and the guard catches it.
+- `check_toast_disposition.py` — every toast-emitting call site in
+  `crates/codegg-tui/src` carries a recorded disposition in
+  `docs/toast-disposition.toml`, keyed by `path` + `symbol` + constructor, never
+  by line number. It fails on an unrecorded site **and** on a stale entry — the
+  half most manifests omit — and a `removed` tombstone fails if its call comes
+  back. The scanner blanks comments and string/char literals before matching,
+  because 641 of the tree's 1,142 calls put `.toasts` and the level call on
+  separate lines: a single-line grep finds 501 of them and reports success.
+  The manifest's `allowed-constructors` is the set the tree may use — a
+  constructor outside it fails at the site — and what each constructor may
+  express is stated on the constructor itself in `components/toast.rs`.
 - `check_existing_worktree_read_only.py` — a selected managed checkout remains
   an exclusive read-only child profile: the scheduler arms the sentinel, the
   worker narrows sandbox authority and keeps only `read`/`list`/`glob`, and
@@ -603,7 +614,7 @@ Rules that keep the surfaces honest:
 | User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md` |
 | Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `themes.md`, `playwright.md`, `repository-init.md` |
 | Reference | `security-semantics.md`, `TROUBLESHOOTING.md`, `execution-ownership.md` (+ `execution-ownership.toml` manifest), `dependency-maintenance.md`, `windows-acl-leases.md` |
-| Guard manifests (machine-read; do not hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `comment-budget.toml` |
+| Guard manifests (machine-read; do not hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `comment-budget.toml` |
 | Historical evidence | `validation/` (closure records; line numbers are pinned to old SHAs by design — do not "refresh" them) |
 
 `codegg.example.jsonc` is the annotated config example; validate it with

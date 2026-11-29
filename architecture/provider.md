@@ -682,9 +682,14 @@ derives its `ProviderInfo` from the target connection's `provider_kind`
 its `display_name`. It used to construct a fixed `eggpool`/`Eggpool` row, so
 rotating an OpenCode Go credential prompted for an Eggpool one — the correct
 action against the wrong subject, with nothing on screen to contradict it.
-`App::rotation_provider_label` applies the same derivation to the "Rotating
-`<provider>` credential (probe in progress)…" toast, which was left hardcoded to
-Eggpool after the dialog label was fixed.
+The subject is named on the dialog and nowhere else. The same paragraph used to
+reach the operator twice: a toast repeated it as "Rotating `<provider>` credential
+(probe in progress)…", from a second copy of the derivation
+(`App::rotation_provider_label`) that was itself left hardcoded to Eggpool for a
+while after the dialog row was fixed. The toast is gone — it was an echo of the
+operator's own submit — and the wait it used to announce is now a line the
+dialog's Review step renders while `operation_id` is set, so a probe in flight
+is still visible without a second surface claiming the same state.
 
 **A failed rotation says so.** The completion arm clears the failed credential
 (out of memory hygiene) and sets a dialog error naming the failure and the now

@@ -72,9 +72,10 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
     }
     let total = prefs.len() + proj.len();
     if total == 0 {
-        app.messages_state
-            .toasts
-            .info("No memories yet. Use /memory-remember <text> to save something.");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            vec!["No memories yet. Use /memory-remember <text> to save something.".to_string()],
+        );
         return;
     }
     let mut lines = vec![format!("Memory Summary ({} total):", total)];
@@ -150,9 +151,10 @@ pub(crate) async fn handle_memory_search(app: &mut App, query: String) {
                 .cloned()
                 .unwrap_or_default();
             if results.is_empty() {
-                app.messages_state
-                    .toasts
-                    .info(&format!("No memories found matching '{}'", query));
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::MemoryResults,
+                    vec![format!("No memories found matching '{}'", query)],
+                );
             } else {
                 let lines: Vec<String> = results
                     .iter()
@@ -218,9 +220,10 @@ pub(crate) async fn handle_memory_remember(app: &mut App, text: String) {
         },
     );
     match core_client.request(request).await {
-        Ok(CoreResponse::Json { .. }) | Ok(CoreResponse::Ack) => {
-            app.messages_state.toasts.info("Remembered")
-        }
+        Ok(CoreResponse::Json { .. }) | Ok(CoreResponse::Ack) => app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            vec!["Remembered".to_string()],
+        ),
         Ok(CoreResponse::Error { message, .. }) => app
             .messages_state
             .toasts
@@ -262,7 +265,10 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if deleted {
-                app.messages_state.toasts.info("Memory deleted");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::MemoryResults,
+                    vec!["Memory deleted".to_string()],
+                );
             } else {
                 app.messages_state
                     .toasts
@@ -651,14 +657,10 @@ pub(crate) fn apply_memory_result(app: &mut App, toast_message: String, is_error
         app.messages_state.toasts.error(&toast_message);
     } else {
         let lines: Vec<String> = toast_message.lines().map(|s| s.to_string()).collect();
-        if lines.len() > 3 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::MemoryResults,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&toast_message);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            lines,
+        );
     }
 }
 
@@ -764,14 +766,10 @@ pub(crate) fn apply_habit_result(app: &mut App, message: String, is_error: bool)
         app.messages_state.toasts.error(&message);
     } else {
         let lines: Vec<String> = message.lines().map(str::to_string).collect();
-        if lines.len() > 3 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::MemoryResults,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&message);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            lines,
+        );
     }
 }
 
@@ -833,24 +831,29 @@ pub(crate) fn dispatch_memory_consolidate(app: &mut App) {
     app.handle_memory_command(Some(("consolidate", "")));
 }
 
+fn warn_habit_store_unavailable(app: &mut App) {
+    app.messages_state.toasts.warning("Habit store unavailable");
+}
+
 pub(crate) fn dispatch_habits(app: &mut App, argument: &str) {
     let ready_only = argument == "ready";
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitList { ready_only });
     } else {
-        app.messages_state.toasts.warning("Habit store unavailable");
+        warn_habit_store_unavailable(app);
     }
 }
 
 pub(crate) fn dispatch_habit_dismiss(app: &mut App, argument: &str) {
     let id = argument.to_string();
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /habit-dismiss <id> (use /habits)");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /habit-dismiss <id> (use /habits)".to_string()],
+        );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitDismiss { id });
     } else {
-        app.messages_state.toasts.warning("Habit store unavailable");
+        warn_habit_store_unavailable(app);
     }
 }

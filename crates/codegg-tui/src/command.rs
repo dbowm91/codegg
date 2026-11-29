@@ -217,6 +217,8 @@ pub enum BuiltinSlashAction {
     /// Read-only window over recent daemon log lines and the retained
     /// toast history.
     Logs,
+    /// Open the retained notification history without daemon log lines.
+    Toast,
     ToolContracts,
     LspStatus,
     /// Eggwork M002: read-only view of the configured remote nodes' host
@@ -786,6 +788,8 @@ impl CommandRegistry {
                 .with_description("Run diagnostics (search backend, MCP, providers)"),
             Command::new("/logs", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Logs))
                 .with_description("Show recent daemon log lines and past notifications"),
+            Command::new("/toast", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Toast))
+                .with_description("Show the notification history without daemon log lines"),
             Command::new("/lsp-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStatus))
                 .with_description("Show LSP server status and diagnostics"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
@@ -1320,7 +1324,8 @@ mod tests {
         // 167 -> 168 for M002 of the advisor-consultation line: `/advisor` is
         // the daemon-owned bounded advisor status surface. The same pin lives in
         // architecture/command.md via command_docs_count_matches_registry.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 168);
+        // 168 -> 169 for `/toast`, the notification-history-only view.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 169);
     }
 
     #[test]
@@ -1476,7 +1481,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 160.
+        // source-backed variant assertion; the current total is 161.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1602,6 +1607,7 @@ mod tests {
             B::Search,
             B::Doctor,
             B::Logs,
+            B::Toast,
             B::ToolContracts,
             B::LspStatus,
             B::LspPreviews,

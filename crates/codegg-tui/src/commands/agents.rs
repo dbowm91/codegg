@@ -817,12 +817,6 @@ pub(crate) fn dispatch_agent_select(app: &mut App, argument: &str) {
     match crate::commands::agents::validate_agent_select(&name, &app.agent_state) {
         Ok(idx) => {
             app.agent_state.current_agent = idx;
-            let agent = &app.agent_state.agents[idx];
-            let model = app.agent_state.current_model.clone();
-            app.messages_state.toasts.info(&format!(
-                "selected agent: {} (model: {})",
-                agent.name, model
-            ));
         }
         Err(e) => {
             app.messages_state.toasts.error(&e);
@@ -871,33 +865,35 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
                 true,
                 &workspace_root,
             );
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "show" => {
             if subargs.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /agents show <name>");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /agents show <name>".to_string()],
+                );
                 return;
             }
             let lines =
                 crate::commands::agents::format_agent_show_for_root(subargs, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "diff" => {
             if subargs.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /agents diff <name>");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /agents diff <name>".to_string()],
+                );
                 return;
             }
             let lines =
                 crate::commands::agents::format_agent_diff_for_root(subargs, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "validate" => {
             let (lines, _) = crate::commands::agents::format_agents_validate_inner(&workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
         "reload" | "rebuild" => {
             let (new_agents, diags) =
@@ -914,14 +910,14 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
                 app.agent_state.agents = new_agents;
                 app.agent_state.current_agent = current_index;
             }
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, diags);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, diags);
         }
         _ => {
             // Treat unknown subcommand as agent name for convenience
             // e.g., `/agents build` shows that agent
             let lines =
                 crate::commands::agents::format_agent_show_for_root(subcmd, &workspace_root);
-            app.show_short_or_info(crate::components::dialogs::info::InfoType::Agents, lines);
+            app.open_info_dialog(crate::components::dialogs::info::InfoType::Agents, lines);
         }
     }
 }

@@ -92,17 +92,13 @@ pub fn arm_addressee_from_focused_tab(app: &mut App) -> bool {
     true
 }
 
-/// Arm the composer and say so.
+/// Arm the composer for its next prompt.
 ///
 /// One place, because the sentence is the contract: it names the **parent** as
 /// the recipient, and a second copy would be a second thing to keep honest when
 /// ADR-0041's failure modes are exactly the ones this wording exists to avoid.
 fn adopt(app: &mut App, addressee: SubagentAddressee) {
-    let name = addressee.label().to_string();
     app.prompt_state.subagent_addressee = Some(addressee);
-    app.messages_state.toasts.info(&format!(
-        "Your next prompt goes to the agent running this turn, addressed to {name}."
-    ));
 }
 
 /// `/subagent-send [off | <name or task id>]`.
@@ -187,11 +183,7 @@ fn find_row(app: &App, value: &str) -> AddresseeMatch {
 /// badge is visible, but "undo it" must not require knowing which chord clears
 /// it.
 pub fn disarm_addressee(app: &mut App) {
-    if app.prompt_state.subagent_addressee.take().is_some() {
-        app.messages_state
-            .toasts
-            .info("Subagent addressee cleared — your next prompt starts a normal turn.");
-    }
+    app.prompt_state.subagent_addressee = None;
 }
 
 /// Hand one addressed reply to the controlling parent turn.

@@ -95,6 +95,15 @@ run_guards() {
     echo "==> python3 scripts/check_frontend_action_set.py"
     (cd "$REPO_ROOT" && python3 scripts/check_frontend_action_set.py)
 
+    # The notification surface: every toast-emitting call site in
+    # crates/codegg-tui/src carries a recorded disposition, and an entry whose
+    # calls are gone fails too. Adding a toast without deciding what it is for
+    # is how the surface grew to 1142 calls, one line at a time.
+    echo "==> python3 scripts/check_toast_disposition.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py --self-test)
+    echo "==> python3 scripts/check_toast_disposition.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py)
+
     # The desktop tree is a separate Cargo workspace that the root check
     # never compiles, so the hosted desktop qualification is the only
     # automated gate it has. A guard which is not run automatically cannot

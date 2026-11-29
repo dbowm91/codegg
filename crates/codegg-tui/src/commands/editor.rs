@@ -157,9 +157,6 @@ fn open_document_as_tab(app: &mut App, path: &str, scope: DocumentScope) -> bool
         && app.editor_state.path.as_deref() == Some(path)
         && app.editor_state.scope == scope
     {
-        app.messages_state
-            .toasts
-            .info("Document is already open in the editor");
         enter_editor_normal(app);
         return false;
     }
@@ -1590,9 +1587,9 @@ fn structural_selection_step(app: &mut App, expand: bool) {
                 EditorLspReadArgument::None,
             );
         } else {
-            app.messages_state
-                .toasts
-                .info("No current syntax selection to shrink");
+            app.editor_state.notice = Some(EditorNotice::Note(
+                "No current syntax selection to shrink".to_string(),
+            ));
         }
         return;
     }
@@ -1616,11 +1613,12 @@ fn structural_selection_step(app: &mut App, expand: bool) {
         index.checked_sub(1)
     };
     let Some(next) = next else {
-        app.messages_state.toasts.info(if expand {
+        let message = if expand {
             "No larger syntax range is available"
         } else {
             "No smaller syntax range is available"
-        });
+        };
+        app.editor_state.notice = Some(EditorNotice::Note(message.to_string()));
         return;
     };
     app.editor_state.lsp.selection_range_index = next;
@@ -2169,14 +2167,14 @@ fn accept_selected_completion(app: &mut App) {
         || app.editor_state.generation != scope.read_scope.generation
     {
         app.editor_state.completion.clear();
-        app.messages_state
-            .toasts
-            .info("Completion expired — re-trigger to refresh");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Completion expired — re-trigger to refresh".to_string(),
+        ));
         return;
     }
     let candidate = app.editor_state.completion.selected_candidate().cloned();
     let Some(candidate) = candidate else {
-        app.messages_state.toasts.info("No completion selected");
+        app.editor_state.notice = Some(EditorNotice::Note("No completion selected".to_string()));
         return;
     };
     let edit = match &candidate.applicability {
@@ -2202,7 +2200,6 @@ fn accept_selected_completion(app: &mut App) {
             };
             app.editor_state
                 .set_notice(EditorNotice::Rejected(message.to_string()));
-            app.messages_state.toasts.warning(message);
             return;
         }
     };
@@ -2218,16 +2215,16 @@ fn accept_selected_completion(app: &mut App) {
     };
     if attachment.document_id != scope.document_id || attachment.revision != scope.revision {
         app.editor_state.completion.clear();
-        app.messages_state
-            .toasts
-            .info("Completion expired — re-trigger to refresh");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Completion expired — re-trigger to refresh".to_string(),
+        ));
         return;
     }
     let stay_insert = app.editor_state.mode() == EditorMode::Insert;
     let Some(resolved) = editor::resolve_completion_edit(&snapshot, &edit, stay_insert) else {
-        app.messages_state
-            .toasts
-            .warning("Completion no longer applies to the current text");
+        app.editor_state.notice = Some(EditorNotice::Rejected(
+            "Completion no longer applies to the current text".to_string(),
+        ));
         return;
     };
     submit_edit(&mut app.editor_state, resolved);
@@ -2393,7 +2390,6 @@ where
         + 'static,
 {
     if !app.editor_state.is_open() {
-        app.messages_state.toasts.info("No document is open");
         return;
     }
     if app.editor_state.is_busy() {
@@ -2554,14 +2550,6 @@ pub(crate) fn apply_document_deleted(
             app,
             false,
             super::agents::AssetRefreshTrigger::Internal,
-        );
-        app.messages_state.toasts.info(
-            format!(
-                "Deleted {} ({})",
-                path,
-                crate::commands::agent_editor::scope_label(scope)
-            )
-            .as_str(),
         );
     }
 }
@@ -3011,13 +2999,13 @@ fn apply_clipboard_text(app: &mut App, verb: ClipboardVerb, read: Option<String>
         return;
     }
     let Some(text) = read else {
-        app.messages_state
-            .toasts
-            .warning("Clipboard unavailable — nothing to paste");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Clipboard unavailable — nothing to paste".to_string(),
+        ));
         return;
     };
     if text.is_empty() {
-        app.messages_state.toasts.warning("Clipboard is empty");
+        app.editor_state.notice = Some(EditorNotice::Note("Clipboard is empty".to_string()));
         return;
     }
     apply_paste_text(app, verb, &text);
@@ -3043,7 +3031,9 @@ fn apply_register_text(app: &mut App, verb: ClipboardVerb, register: RegisterNam
         return;
     };
     match read {
-        Err(refusal) => app.messages_state.toasts.warning(&refusal.message()),
+        Err(refusal) => {
+            app.editor_state.notice = Some(EditorNotice::Note(refusal.message()));
+        }
         Ok(text) => apply_paste_text(app, verb, &text),
     }
 }
@@ -4029,7 +4019,8 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::F(7) => {
             let Some(query) = editor_word_at_cursor(&app.editor_state) else {
-                app.messages_state.toasts.info("No symbol at the cursor");
+                app.editor_state.notice =
+                    Some(EditorNotice::Note("No symbol at the cursor".to_string()));
                 return true;
             };
             start_editor_lsp_read(
@@ -4336,7 +4327,8 @@ fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
             // picker to supply one. The token under the cursor is what F7
             // already uses, and it is the only query a keypress can carry.
             let Some(query) = editor_word_at_cursor(&app.editor_state) else {
-                app.messages_state.toasts.info("No symbol at the cursor");
+                app.editor_state.notice =
+                    Some(EditorNotice::Note("No symbol at the cursor".to_string()));
                 return;
             };
             start_editor_lsp_read(
@@ -4628,9 +4620,9 @@ fn open_editor_rename_prompt(app: &mut App) {
 /// `/` search and the LSP jumps follow, so all three land the same way.
 fn goto_editor_line(app: &mut App, line: usize) {
     if line == 0 {
-        app.messages_state
-            .toasts
-            .warning("`:0` is not a line — the first line is `:1`");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "`:0` is not a line — the first line is `:1`".to_string(),
+        ));
         return;
     }
     let Some(session) = app.editor_state.session.as_mut() else {
@@ -4688,9 +4680,9 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         }
         EditorCommandName::Open => {
             let Some(path) = argument else {
-                app.messages_state
-                    .toasts
-                    .warning("`:open` needs a workspace-relative path");
+                app.editor_state.notice = Some(EditorNotice::Note(
+                    "`:open` needs a workspace-relative path".to_string(),
+                ));
                 return;
             };
             open_editor(app, &path);
@@ -4703,16 +4695,16 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         // would be a jump to somewhere the reader did not ask for.
         EditorCommandName::GotoLine => {
             let Some(argument) = argument else {
-                app.messages_state
-                    .toasts
-                    .warning("`:goto` needs a line number");
+                app.editor_state.notice = Some(EditorNotice::Note(
+                    "`:goto` needs a line number".to_string(),
+                ));
                 return;
             };
             let trimmed = argument.trim();
             let Ok(line) = trimmed.parse::<usize>() else {
-                app.messages_state
-                    .toasts
-                    .warning(&format!("`:{trimmed}` is not a line number"));
+                app.editor_state.notice = Some(EditorNotice::Note(format!(
+                    "`:{trimmed}` is not a line number"
+                )));
                 return;
             };
             goto_editor_line(app, line);
@@ -4734,7 +4726,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         | EditorCommandName::SelectRegex => {
             let Some(pattern) = argument.filter(|value| !value.trim().is_empty()) else {
                 let message = format!("`:{}` needs a regex pattern", command.spec());
-                app.messages_state.toasts.warning(&message);
+                app.editor_state.notice = Some(EditorNotice::Note(message));
                 return;
             };
             run_selection_regex(&mut app.editor_state, command, pattern);
@@ -4755,7 +4747,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             let name = match checked_new_name(argument.as_deref()) {
                 Ok(name) => name,
                 Err(reason) => {
-                    app.messages_state.toasts.warning(&reason);
+                    app.editor_state.notice = Some(EditorNotice::Note(reason));
                     return;
                 }
             };
@@ -4822,9 +4814,9 @@ fn refuse_quit_with_unsaved_draft(app: &mut App) -> bool {
         crate::app::state::editor::EditorStatus::DirtyLocal
             | crate::app::state::editor::EditorStatus::Flushing
     ) {
-        app.messages_state
-            .toasts
-            .warning("Unsaved changes — use `:w` to write first, or `:q!` to discard them");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Unsaved changes — use `:w` to write first, or `:q!` to discard them".to_string(),
+        ));
         return true;
     }
     false
@@ -4985,9 +4977,9 @@ fn open_selected_lsp_target(app: &mut App) {
             _ => None,
         });
     let Some(target) = target else {
-        app.messages_state
-            .toasts
-            .info("This result has no validated workspace-relative target");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "This result has no validated workspace-relative target".to_string(),
+        ));
         return;
     };
     match normalize_relative_path(&target) {
@@ -5006,10 +4998,9 @@ fn open_selected_lsp_target(app: &mut App) {
 /// review it opens is M016's carried review, so the candidate reviewed is
 /// the candidate applied.
 ///
-/// An action with no candidate is not a failure. The panel already said why
-/// it cannot be applied, and this says the same thing in the place the user
-/// pressed the key — the same words, from the same helper, so the two
-/// cannot drift apart.
+/// An action with no candidate is not a failure. The panel already says why
+/// it cannot be applied, so this keypress does not echo that reason in another
+/// surface.
 fn open_selected_code_action(app: &mut App) {
     use codegg::protocol::lsp::LspReadPayloadDto;
     let Some(actions) = app
@@ -5025,21 +5016,19 @@ fn open_selected_code_action(app: &mut App) {
         return;
     };
     let Some(action) = actions.get(app.editor_state.lsp.selected_index) else {
-        app.messages_state.toasts.info("No code action is selected");
+        app.editor_state.notice =
+            Some(EditorNotice::Note("No code action is selected".to_string()));
         return;
     };
-    if let Some(reason) = crate::editor_lsp::code_action_unavailable_reason(action) {
-        app.messages_state
-            .toasts
-            .info(&format!("\"{}\" cannot be applied: {reason}", action.title));
+    if crate::editor_lsp::code_action_unavailable_reason(action).is_some() {
         return;
     }
     let Some(candidate) = action.candidate.clone() else {
         // A daemon-minted action carries a candidate or a reason, never
         // neither. Refuse rather than open a review of nothing.
-        app.messages_state
-            .toasts
-            .info("This code action carries no preview");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "This code action carries no preview".to_string(),
+        ));
         return;
     };
     crate::commands::change_review::open_carried(app, candidate);
@@ -7445,7 +7434,7 @@ fn yank_editor_ranges_with(
     };
     let text = read_range_text(&snapshot, &ranges);
     if text.is_empty() {
-        app.messages_state.toasts.warning("Nothing to yank");
+        app.editor_state.notice = Some(EditorNotice::Note("Nothing to yank".to_string()));
         return;
     }
     publish_yank(app, target, &text, copy);
@@ -7488,9 +7477,10 @@ fn publish_yank(
             // stated refusal, not a write to a register that would then lie
             // about the last search.
             RegisterName::Search => {
-                app.messages_state
-                    .toasts
-                    .warning("the search register is read-only — it holds the last search pattern");
+                app.editor_state.notice = Some(EditorNotice::Rejected(
+                    "the search register is read-only — it holds the last search pattern"
+                        .to_string(),
+                ));
                 return;
             }
             named => {
@@ -7536,12 +7526,11 @@ fn note_truncation(
     }
 }
 
-/// Say what the gesture did, in one toast.
+/// Record a refusal in the editor's persistent notice surface.
 ///
-/// A truncation and a refused clipboard are both refusals and both belong on
-/// screen, so they compose into one sentence rather than two toasts racing
-/// each other. A write that reached no register and no clipboard is the
-/// `space` family's plain copy, and keeps its original wording.
+/// A successful yank needs no echo: its text is already in the selected
+/// register (and, when available, the clipboard). Failures stay visible in
+/// the editor instead of producing a toast for the direct keypress.
 fn report_yank(
     app: &mut App,
     bytes: usize,
@@ -7557,26 +7546,18 @@ fn report_yank(
         if let Some(error) = clipboard {
             message.push_str(&format!("; clipboard unavailable: {error}"));
         }
-        app.messages_state.toasts.warning(&message);
+        app.editor_state.notice = Some(EditorNotice::Rejected(message));
         return;
     }
-    match (written, clipboard) {
-        (Some(register), Some(error)) => app.messages_state.toasts.warning(&format!(
-            "Copied {bytes} bytes to {}; clipboard unavailable: {error}",
-            register.label()
-        )),
-        (Some(register), None) => app
-            .messages_state
-            .toasts
-            .info(&format!("Copied {bytes} bytes to {}", register.label())),
-        (None, Some(error)) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Clipboard unavailable: {error}")),
-        (None, None) => app
-            .messages_state
-            .toasts
-            .info(&format!("Copied {bytes} bytes")),
+    if let Some(error) = clipboard {
+        let message = match written {
+            Some(register) => format!(
+                "Copied {bytes} bytes to {}; clipboard unavailable: {error}",
+                register.label()
+            ),
+            None => format!("Clipboard unavailable: {error}"),
+        };
+        app.editor_state.notice = Some(EditorNotice::Rejected(message));
     }
 }
 
@@ -7684,9 +7665,10 @@ pub(crate) fn dispatch_open_document(app: &mut App, argument: &str) {
     // response. It issues no open request of its own.
     let path = argument;
     if path.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)".to_string()],
+        );
     } else {
         crate::commands::editor::open_editor_via_command(app, path);
     }
@@ -11094,10 +11076,17 @@ mod tests {
         park_on_app(&mut app, 0);
         apply_clipboard_text(&mut app, ClipboardVerb::PasteAfter, None);
         assert_eq!(text_on_app(&app), "abc");
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "a clipboard the system refused must still say so"
+        assert!(
+            app.editor_state.notice.as_ref().is_some_and(|notice| {
+                notice
+                    .message()
+                    .contains("Clipboard unavailable — nothing to paste")
+            }),
+            "the failed read is stated in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct paste is not toasted"
         );
 
         let (state, _daemon) = opened_writer("abc").await;
@@ -11105,10 +11094,16 @@ mod tests {
         park_on_app(&mut app, 0);
         apply_clipboard_text(&mut app, ClipboardVerb::PasteAfter, Some(String::new()));
         assert_eq!(text_on_app(&app), "abc");
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "a clipboard holding nothing is not the same failure, and says so too"
+        assert!(
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("Clipboard is empty") }),
+            "an empty clipboard is stated separately in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct paste is not toasted"
         );
     }
 
@@ -11504,14 +11499,15 @@ mod tests {
         apply_register_text(&mut app, ClipboardVerb::PasteAfter, RegisterName::Blackhole);
         assert_eq!(text_on_app(&app), "alpha\nbeta\n", "the paste refused");
         let reported = app
-            .messages_state
-            .toasts
-            .history()
-            .map(|toast| toast.message.clone())
-            .collect::<Vec<_>>();
+            .editor_state
+            .notice
+            .as_ref()
+            .map(|notice| notice.message());
         assert!(
-            reported.iter().any(|message| message.contains("blackhole")),
-            "and said why: {reported:?}"
+            reported
+                .as_deref()
+                .is_some_and(|message| message.contains("blackhole")),
+            "and said why in the editor notice: {reported:?}"
         );
     }
 
@@ -11531,21 +11527,21 @@ mod tests {
         );
         assert_eq!(text_on_app(&app), "abc", "nothing was inserted");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("register `q` is empty")),
-            "the refusal names the register"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("register `q` is empty") }),
+            "the refusal names the register in the editor notice"
         );
 
         apply_register_text(&mut app, ClipboardVerb::PasteBefore, RegisterName::Search);
         assert_eq!(text_on_app(&app), "abc");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("no search has been accepted")),
-            "`/` before a search says so"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("no search has been accepted") }),
+            "`/` before a search says so in the editor notice"
         );
 
         let presentation = app
@@ -11611,11 +11607,11 @@ mod tests {
         }
         assert_eq!(text_on_app(&app), "abc");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("register `a` is empty")),
-            "the route reaches the register paste and reports the refusal"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("register `a` is empty") }),
+            "the route reaches the register paste and reports the refusal in the editor"
         );
     }
 
@@ -15712,16 +15708,16 @@ mod tests {
 
         press_space(&mut app, 'Y');
 
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "the refusal is reported, not swallowed"
-        );
-        let toast = app.messages_state.toasts.iter().last().expect("a toast");
         assert!(
-            toast.message.contains("Nothing to yank"),
-            "the message is the one `space y` uses: {:?}",
-            toast.message
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("Nothing to yank") }),
+            "the refusal remains visible in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct yank is not toasted"
         );
     }
 
@@ -16697,12 +16693,18 @@ mod tests {
         handle_editor_key(&mut app, key(KeyCode::Enter));
 
         assert_no_read(&mut reads).await;
-        let reported = reported(&app);
         assert!(
-            reported
-                .iter()
-                .any(|message| message.contains("needs a new name")),
-            "the refusal says what is missing, got {reported:?}"
+            reported(&app).is_empty(),
+            "the rename refusal belongs in the editor notice, not toast history"
+        );
+        assert!(
+            matches!(
+                app.editor_state.notice.as_ref(),
+                Some(crate::app::state::editor::EditorNotice::Note(message))
+                    if message.contains("needs a new name")
+            ),
+            "the editor notice says what is missing, got {:?}",
+            app.editor_state.notice
         );
     }
 
@@ -16717,13 +16719,21 @@ mod tests {
         run_editor_command(&mut app, EditorCommandName::RenamePreview, Some(over_long));
 
         assert_no_read(&mut reads).await;
-        let reported = reported(&app);
         assert!(
-            reported.iter().any(|message| message.contains(&format!(
-                "{}-byte limit",
-                codegg_protocol::lsp::MAX_LSP_NEW_NAME_BYTES
-            ))),
-            "the refusal names the bound, got {reported:?}"
+            reported(&app).is_empty(),
+            "the rename refusal belongs in the editor notice, not toast history"
+        );
+        assert!(
+            matches!(
+                app.editor_state.notice.as_ref(),
+                Some(crate::app::state::editor::EditorNotice::Note(message))
+                    if message.contains(&format!(
+                        "{}-byte limit",
+                        codegg_protocol::lsp::MAX_LSP_NEW_NAME_BYTES
+                    ))
+            ),
+            "the editor notice names the bound, got {:?}",
+            app.editor_state.notice
         );
     }
 
@@ -17124,17 +17134,27 @@ mod tests {
             !app.change_review_state.is_open(),
             "an action that cannot be applied must not open a review"
         );
-        let messages: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|toast| toast.message.clone())
-            .collect();
+        let panel_action =
+            app.editor_state
+                .lsp
+                .read_result
+                .as_ref()
+                .and_then(|result| match result.payload.as_ref() {
+                    Some(codegg::protocol::lsp::LspReadPayloadDto::CodeActions {
+                        actions, ..
+                    }) => actions.first(),
+                    _ => None,
+                });
         assert!(
-            messages.iter().any(
-                |message| message.contains("Run the test suite") && message.contains("command")
-            ),
-            "the toast must name the action and the reason, got: {messages:?}"
+            panel_action.is_some_and(|action| {
+                action.title == "Run the test suite"
+                    && crate::editor_lsp::code_action_unavailable_reason(action).is_some()
+            }),
+            "the result panel keeps the action and its unavailable reason"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "the action panel already shows this reason, so it is not repeated in a toast"
         );
     }
 

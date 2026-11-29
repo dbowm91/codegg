@@ -988,7 +988,6 @@ pub enum TuiCommand {
         session: Option<codegg::protocol::dto::Session>,
         agent: Option<String>,
         model: Option<String>,
-        template_name: String,
         error: Option<String>,
     },
     /// Completion of a user-initiated new session (Ctrl+N, `/new`).
@@ -1144,7 +1143,6 @@ pub enum TuiCommand {
     ProjectLifecycleFinished {
         picker_request_id: u64,
         project_id: String,
-        restored: bool,
         error: Option<String>,
     },
     /// Completion of permanent project destruction.

@@ -9,6 +9,13 @@ use crate::task_lifecycle::TuiTaskKind;
 use codegg::core::CoreClient;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 
+fn show_task_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
+
 pub(crate) const SCHEDULE_DISPLAY_ID_LEN: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,9 +247,6 @@ pub(crate) fn start_list_tasks(app: &mut App) {
         .as_ref()
         .and_then(|session| session.workspace_id.clone())
     else {
-        app.messages_state
-            .toasts
-            .warning("Task schedules require an active workspace");
         return;
     };
     let request_id = app.dialog_state.task_list_request.begin();
@@ -317,16 +321,12 @@ pub(crate) fn apply_tasks_listed(
     if !app.dialog_state.task_list_request.finish(request_id) {
         return;
     }
-    if tasks.is_empty() {
-        app.messages_state.toasts.info("No background tasks");
+    let lines = if tasks.is_empty() {
+        vec!["No background tasks".to_string()]
     } else {
-        let list: Vec<String> = tasks.iter().map(durable_schedule_task_line).collect();
-        if list.len() > 5 {
-            app.open_info_dialog(crate::components::dialogs::info::InfoType::TaskList, list);
-        } else {
-            app.messages_state.toasts.info(&list.join(" | "));
-        }
-    }
+        tasks.iter().map(durable_schedule_task_line).collect()
+    };
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::TaskList, lines);
 }
 
 pub(crate) fn start_delete_task(app: &mut App, id: String) {
@@ -337,9 +337,6 @@ pub(crate) fn start_delete_task(app: &mut App, id: String) {
         .and_then(|session| session.workspace_id.clone())
         .is_none()
     {
-        app.messages_state
-            .toasts
-            .warning("Task schedules require an active workspace");
         return;
     };
     let request_id = app.dialog_state.task_delete_request.begin();
@@ -431,8 +428,8 @@ pub(crate) fn start_delete_task(app: &mut App, id: String) {
 pub(crate) fn apply_task_operation_finished(
     app: &mut App,
     request_id: u64,
-    op: String,
-    task_id: Option<String>,
+    _op: String,
+    _task_id: Option<String>,
     error: Option<String>,
 ) {
     if let Some(err) = error {
@@ -446,36 +443,16 @@ pub(crate) fn apply_task_operation_finished(
         app.messages_state.toasts.warning(&err);
         return;
     }
-    if !app.dialog_state.task_delete_request.finish(request_id) {
-        return;
-    }
-    match op.as_str() {
-        "delete" => {
-            app.messages_state.toasts.info("Task deleted");
-        }
-        "schedule" => {
-            let display_id = schedule_display_id(task_id.as_deref().unwrap_or(""));
-            app.messages_state
-                .toasts
-                .info(&format!("Task {} scheduled", display_id));
-        }
-        _ => {
-            app.messages_state.toasts.info(&format!("{} completed", op));
-        }
-    }
+    // Nothing follows, so the completion is the whole tail: a request this
+    // frontend no longer owns is discarded by finish() returning false.
+    let _ = app.dialog_state.task_delete_request.finish(request_id);
 }
 
 pub(crate) fn start_task_schedule(app: &mut App, interval_secs: u64, message: String) {
     let Some(session) = app.session_state.session.as_ref() else {
-        app.messages_state
-            .toasts
-            .warning("Task schedules require an active session");
         return;
     };
     let Some(workspace_id) = session.workspace_id.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Task schedules require an active workspace");
         return;
     };
     let request_id = app.dialog_state.task_delete_request.begin();
@@ -602,31 +579,19 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
     use crate::task_lifecycle::TuiTaskKind;
 
     if prompt.trim().is_empty() {
-        app.messages_state
-            .toasts
-            .error("Subagent prompt cannot be empty");
         return;
     }
 
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Core client unavailable; subagents require the daemon scheduler");
         return;
     };
 
     let Some(session) = app.session_state.session.clone() else {
-        app.messages_state
-            .toasts
-            .error("No active session for subagent");
         return;
     };
     let context = match app.project_execution_context() {
         Ok(context) => context,
-        Err(error) => {
-            app.messages_state.toasts.error(&error);
-            return;
-        }
+        Err(_) => return,
     };
     let session_id = context
         .session_id
@@ -757,19 +722,14 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
 
 pub(crate) fn apply_subagent_spawn_finished(
     app: &mut App,
-    agent_name: String,
-    task_id: u64,
+    _agent_name: String,
+    _task_id: u64,
     _prompt: String,
     error: Option<String>,
 ) {
     if let Some(err) = error {
         app.messages_state.toasts.error(&err);
-        return;
     }
-    app.messages_state.toasts.info(&format!(
-        "Spawned subagent '{}' with task #{}",
-        agent_name, task_id
-    ));
 }
 
 pub(crate) fn handle_file_diff_stats_ready(
@@ -816,9 +776,10 @@ pub(crate) fn dispatch_loop(app: &mut App, argument: &str) {
     // spelling was already removed by the extraction point.
     let parts: Vec<&str> = argument.splitn(2, ' ').collect();
     if parts.len() < 2 {
-        app.messages_state
-            .toasts
-            .warning("Usage: /loop <interval> \"<message>\" (e.g. /loop 5m \"check status\")");
+        show_task_usage(
+            app,
+            "Usage: /loop <interval> \"<message>\" (e.g. /loop 5m \"check status\")",
+        );
     } else if let Some(duration) = codegg::background_task_migration::parse_duration(parts[0]) {
         let message = parts[1].trim_matches('"').to_string();
         if let Some(ref tx) = app.tui_cmd_tx {
@@ -829,36 +790,27 @@ pub(crate) fn dispatch_loop(app: &mut App, argument: &str) {
                     message,
                 },
             );
-        } else {
-            app.messages_state
-                .toasts
-                .error("Command channel unavailable");
         }
     } else {
-        app.messages_state
-            .toasts
-            .warning("Invalid interval. Examples: 30s, 5m, 1h, 1d");
+        show_task_usage(app, "Invalid interval. Examples: 30s, 5m, 1h, 1d");
     }
 }
 
 pub(crate) fn dispatch_schedules(app: &mut App) {
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::ListTasks);
-    } else {
-        app.messages_state.toasts.info("No background tasks");
     }
 }
 
 pub(crate) fn dispatch_task_del(app: &mut App, argument: &str) {
     let id = argument;
     if id.is_empty() {
-        app.messages_state.toasts.warning(
+        show_task_usage(
+            app,
             "Usage: /task-del <id> (use the ID shown by /tasks; full schedule IDs also work)",
         );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::DeleteTask { id: id.to_string() });
-    } else {
-        app.messages_state.toasts.warning("Scheduler not available");
     }
 }
 

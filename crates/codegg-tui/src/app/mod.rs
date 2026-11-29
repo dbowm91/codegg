@@ -16,6 +16,7 @@ mod commands;
 mod compact_command_tests;
 mod input;
 mod modal;
+pub(crate) use modal::LogsView;
 #[path = "plugin_ui.rs"]
 mod plugin_effects;
 pub mod present_card;
@@ -359,6 +360,10 @@ pub struct App {
     /// M002: the panel the walk is filling asynchronously. A box that arrives
     /// for it is docked into the column instead of mounting over it.
     pub(crate) dock_on_open: Option<crate::panels::SidePanelId>,
+    /// A one-shot body view for the next Logs open, set by `/toast` and taken
+    /// (and cleared) by `open_logs_window`, so a filtered view never leaks
+    /// into a later panel selection.
+    pub(crate) pending_logs_view: Option<LogsView>,
     pub status_bar: StatusBarWidget,
     /// M007 frontend-local cache of the daemon-resolved runtime policy
     /// (approval mode / sandbox profile / enforcement / reviewer
@@ -1213,6 +1218,7 @@ impl App {
                 &saved_panel_layout,
             ),
             dock_on_open: None,
+            pending_logs_view: None,
             status_bar: StatusBarWidget::new(Arc::clone(&theme)),
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
@@ -1810,6 +1816,7 @@ impl App {
             sidebar: SidebarWidget::new(Arc::clone(&theme)),
             panel_host: crate::panels::SidePanelHost::new(),
             dock_on_open: None,
+            pending_logs_view: None,
             status_bar: StatusBarWidget::new(Arc::clone(&theme)),
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
@@ -1974,23 +1981,15 @@ impl App {
 
     /// Latch a turn failure so the main buffer can keep saying what went wrong.
     ///
-    /// Every turn-failure site used to call `toasts.error` alone. That made the
-    /// whole record of a dead turn a message that expires in seconds, which is
-    /// the wrong lifetime for the one thing a user needs while deciding whether
-    /// to retry: the reason it stopped.
-    ///
-    /// The toast stays — it is the notification, and `/logs` retains it — but the
-    /// latch is what outlives it. Deliberately *not* cleared on a timer: the
-    /// user reading the reason must not have it vanish, and the user who has
-    /// resumed has already cleared it via the next `TurnStarted`.
+    /// Every turn-failure site used to call `toasts.error` alone. The persistent
+    /// `last_error` row now retains the reason until the next `TurnStarted`, so a
+    /// transient toast would only repeat the text already on screen.
     ///
     /// Only genuine turn failures route here. Shell staging, clipboard, and
-    /// `/theme` errors are transient command feedback and stay toast-only, or
-    /// the strip would report a turn failure that never happened.
+    /// `/theme` errors are transient command feedback; they do not belong in the
+    /// turn-failure row.
     pub fn report_turn_error(&mut self, message: impl Into<String>) {
-        let message = message.into();
-        self.session_state.last_error = Some(message.clone());
-        self.messages_state.toasts.error(&message);
+        self.session_state.last_error = Some(message.into());
     }
 
     /// Release a turn that never started, with a reason the user can act on.
@@ -3022,14 +3021,12 @@ impl App {
     pub fn cancel_security_review(&mut self) -> bool {
         if let Some(state) = self.security_review_running.take() {
             self.task_registry.cancel(state.task_id);
-            self.messages_state
-                .toasts
-                .info("Security review cancelled.");
             true
         } else {
-            self.messages_state
-                .toasts
-                .warning("No security review is running.");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No security review is running.".to_string()],
+            );
             false
         }
     }
@@ -5029,9 +5026,6 @@ impl App {
                     if let Some(picker) = &self.dialog_state.theme_picker {
                         if let Some(theme) = picker.selected_theme() {
                             self.ui_state.theme = Arc::new(theme.clone());
-                            self.messages_state
-                                .toasts
-                                .info(&format!("Theme: {}", theme.name));
                         }
                     }
                     self.dialog_state.theme_picker = None;
@@ -5048,59 +5042,19 @@ impl App {
                         if mcp.action_mode {
                             if let Some(action) = mcp.selected_action_name() {
                                 match action {
-                                    "Configure OAuth" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state.toasts.info(&format!(
-                                                "OAuth for {} - configure in .codegg/mcp.json",
-                                                server.name
-                                            ));
-                                        }
-                                    }
                                     "Browse Resources" => {
                                         mcp.browse_mode = BrowseMode::Resources { selected: 0 };
                                         mcp.action_mode = false;
                                     }
-                                    "Disconnect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Disconnecting {}...", server.name));
-                                        }
-                                    }
-                                    "Reconnect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Reconnecting {}...", server.name));
-                                        }
-                                    }
-                                    "Connect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Connecting {}...", server.name));
-                                        }
-                                    }
-                                    "Remove" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Removing {}...", server.name));
-                                        }
-                                    }
-                                    "Wait" => {
-                                        self.messages_state
-                                            .toasts
-                                            .info("Server is connecting, please wait...");
-                                    }
-                                    "Configure" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state.toasts.info(&format!(
-                                                "Configure {} - edit .codegg/mcp.json",
-                                                server.name
-                                            ));
-                                        }
-                                    }
+                                    // The rest describe where a server's lifecycle is
+                                    // configured (".codegg/mcp.json"); not one of them was
+                                    // ever wired to an effect. Each used to acknowledge
+                                    // itself with a toast — several claiming work that never
+                                    // happened ("Disconnecting foo...") — so the
+                                    // acknowledgements are gone. That the dialog still offers
+                                    // them is a pre-existing defect in this surface, recorded
+                                    // as F3 in
+                                    // plans/closure/tui-notification-surface/002-004-status.md.
                                     _ => {}
                                 }
                             }
@@ -5111,11 +5065,7 @@ impl App {
                 }
                 Dialog::Share => {
                     if let Some(ref mut share) = self.dialog_state.share_dialog {
-                        if share.copy_url() {
-                            self.messages_state.toasts.info("URL copied to clipboard!");
-                        } else {
-                            self.messages_state.toasts.error("Failed to copy URL");
-                        }
+                        let _ = share.copy_url();
                     }
                 }
                 Dialog::Import => {
@@ -5647,9 +5597,6 @@ impl App {
             }
             crate::command::CommandAction::Process => {
                 if self.prompt_state.pending_send {
-                    self.messages_state
-                        .toasts
-                        .warning("Still waiting for previous prompt to finish");
                     return;
                 }
                 let args = raw_input
@@ -5687,9 +5634,6 @@ impl App {
             }
             crate::command::CommandAction::Template => {
                 if self.prompt_state.pending_send {
-                    self.messages_state
-                        .toasts
-                        .warning("Still waiting for previous prompt to finish");
                     return;
                 }
                 let template = cmd
@@ -5724,10 +5668,13 @@ impl App {
             }
             crate::command::CommandAction::Plugin => {
                 crate::commands::close_command_mode(self);
-                self.messages_state.toasts.info(&format!(
-                    "{} is a plugin command; use the plugin panel to run it",
-                    cmd.name
-                ));
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![format!(
+                        "{} is a plugin command; use the plugin panel to run it",
+                        cmd.name
+                    )],
+                );
             }
             crate::command::CommandAction::Builtin(builtin) => {
                 // The single extraction point: the typed line is resolved to
@@ -5899,6 +5846,10 @@ impl App {
             B::Search => transcript::dispatch_search(self, argument),
             B::Doctor => diagnostics::dispatch_doctor(self),
             B::Logs => diagnostics::dispatch_logs(self),
+            B::Toast => {
+                self.pending_logs_view = Some(LogsView::Notifications);
+                crate::commands::panels::select_panel(self, crate::panels::SidePanelId::Logs);
+            }
             B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
             B::LspStatus => diagnostics::dispatch_lsp_status(self),
             B::Nodes => diagnostics::dispatch_nodes(self),
@@ -6169,19 +6120,9 @@ impl App {
             self.clear_selection();
             return;
         }
-        match codegg::util::clipboard::copy_to_clipboard(&trimmed) {
-            Ok(()) => {
-                let lines = trimmed.lines().count();
-                let message = format!(
-                    "Copied selection to clipboard ({lines} line{})",
-                    if lines == 1 { "" } else { "s" }
-                );
-                self.messages_state.toasts.info(&message);
-            }
-            Err(err) => {
-                let message = format!("Clipboard unavailable: {err}");
-                self.messages_state.toasts.error(&message);
-            }
+        if let Err(err) = codegg::util::clipboard::copy_to_clipboard(&trimmed) {
+            let message = format!("Clipboard unavailable: {err}");
+            self.messages_state.toasts.error(&message);
         }
         self.clear_selection();
     }
@@ -7894,9 +7835,10 @@ impl App {
         self.ui_state.routes.navigate_to(Route::Home);
         // A fresh session is a draft now: say what the next key does, since
         // no row and no system message appear until the first prompt.
-        self.messages_state
-            .toasts
-            .info("New session — the first prompt creates it");
+        self.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["New session — the first prompt creates it".to_string()],
+        );
     }
 
     /// Enter the pre-session draft state: the tab has a project and a
@@ -7967,7 +7909,10 @@ impl App {
             "list" => {
                 let names = self.theme_registry.names();
                 if names.is_empty() {
-                    self.messages_state.toasts.warning("No themes available");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["No themes available".to_string()],
+                    );
                 } else {
                     let preview = names
                         .iter()
@@ -7980,23 +7925,27 @@ impl App {
                     } else {
                         String::new()
                     };
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Themes: {}{}", preview, extra));
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!("Themes: {}{}", preview, extra)],
+                    );
                 }
             }
             "use" => {
                 if let Some(name) = parts.next() {
                     if self.apply_theme(name) {
                         self.persist_theme_selection(name);
-                        self.messages_state.toasts.info(&format!("Theme: {}", name));
                     } else {
-                        self.messages_state
-                            .toasts
-                            .error(&format!("Unknown theme: {}", name));
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![format!("Unknown theme: {}", name)],
+                        );
                     }
                 } else {
-                    self.messages_state.toasts.error("Usage: /theme use <name>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /theme use <name>".to_string()],
+                    );
                 }
             }
             "reload" => {
@@ -8014,12 +7963,15 @@ impl App {
                     // default theme id (Cyber Red).
                     self.apply_theme(codegg::theme::registry::DEFAULT_THEME_ID);
                 }
-                self.messages_state.toasts.info("Theme registry reloaded");
             }
             "diagnostics" => {
                 let diags = self.theme_registry.diagnostics();
+                let mut diagnostics = Vec::new();
                 if diags.is_empty() {
-                    self.messages_state.toasts.info("No theme diagnostics");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["No theme diagnostics".to_string()],
+                    );
                 } else {
                     for d in diags {
                         let level = match d.level {
@@ -8027,25 +7979,29 @@ impl App {
                             codegg::theme::validate::ThemeDiagnosticLevel::Error => "error",
                         };
                         let field = d.field.as_deref().unwrap_or("-");
-                        self.messages_state.toasts.info(&format!(
+                        diagnostics.push(format!(
                             "[{}] {} / {}: {}",
                             level, d.theme_id, field, d.message
                         ));
                     }
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        diagnostics,
+                    );
                 }
             }
             other => {
                 // If the argument looks like a theme name, apply it directly.
                 if self.apply_theme(other) {
                     self.persist_theme_selection(other);
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Theme: {}", other));
                 } else {
-                    self.messages_state.toasts.error(&format!(
-                        "Unknown theme subcommand or name: {} (try /theme list, use, reload, diagnostics)",
-                        other
-                    ));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!(
+                            "Unknown theme subcommand or name: {} (try /theme list, use, reload, diagnostics)",
+                            other
+                        )],
+                    );
                 }
             }
         }
@@ -8072,20 +8028,15 @@ impl App {
     /// open the whole transcript at once. Model prose is not a disclosure and
     /// is not touched: it is never collapsed, so there is nothing to expand.
     ///
-    /// The outcome is reported in the same toast surface the `/thinking`
-    /// command uses, because the gesture changes what the buffer shows and
-    /// the user needs to know which way it went.
+    /// The buffer is the feedback: every part's disclosure state is visible in
+    /// the column, so the gesture does not announce itself. It used to report
+    /// "all details expanded"/"collapsed", which repeated what the operator had
+    /// just done and could see.
     pub(crate) fn expand_all_disclosures(&mut self) {
         let expand = self.messages_state.messages.any_disclosure_collapsed();
         self.messages_state
             .messages
             .set_all_disclosures_expanded(expand);
-        let msg = if expand {
-            "all details expanded"
-        } else {
-            "all details collapsed"
-        };
-        self.messages_state.toasts.info(msg);
     }
 
     pub(crate) fn toggle_tts(&mut self) {
@@ -8097,19 +8048,12 @@ impl App {
                         let text = msg.text_content();
                         if !text.is_empty() {
                             self.send_notification_speak_to_daemon(text);
-                            self.messages_state.toasts.info("TTS speak sent to daemon");
                             return;
                         }
                     }
                 }
-                self.messages_state
-                    .toasts
-                    .info("TTS enabled (daemon: nothing selected to speak)");
             } else {
                 self.send_notification_stop_to_daemon();
-                self.messages_state
-                    .toasts
-                    .info("TTS disabled (daemon: stop sent)");
             }
             return;
         }
@@ -8132,7 +8076,6 @@ impl App {
                     }
                 }
             }
-            self.messages_state.toasts.info("TTS enabled");
         } else {
             let tts = self.ui_state.tts.clone();
             self.task_registry
@@ -8141,7 +8084,6 @@ impl App {
                         tracing::debug!("TTS stop error: {}", e);
                     }
                 });
-            self.messages_state.toasts.info("TTS disabled");
         }
     }
 
@@ -8157,7 +8099,6 @@ impl App {
                     tracing::debug!("TTS stop error: {}", e);
                 }
             });
-        self.messages_state.toasts.info("TTS stopped");
     }
 
     /// Send a TTS speak request to the daemon's `NotificationRouter` via
@@ -8168,7 +8109,7 @@ impl App {
         let Some(client) = self.core_client.clone() else {
             self.messages_state
                 .toasts
-                .info("TTS: no core client; cannot route to daemon");
+                .error("TTS: no core client; cannot route to daemon");
             return;
         };
         let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
@@ -8193,7 +8134,7 @@ impl App {
         let Some(client) = self.core_client.clone() else {
             self.messages_state
                 .toasts
-                .info("TTS: no core client; cannot stop daemon TTS");
+                .error("TTS: no core client; cannot stop daemon TTS");
             return;
         };
         let request = codegg::core::new_request(
@@ -8205,7 +8146,6 @@ impl App {
                 tracing::debug!("core facade notification_stop failed: {}", e);
             }
         });
-        self.messages_state.toasts.info("TTS stop sent to daemon");
     }
 
     pub(crate) fn toggle_fullscreen(&mut self) {
@@ -8213,10 +8153,8 @@ impl App {
         use std::io::Write;
         if self.ui_state.fullscreen {
             let _ = std::io::stdout().write_all(b"\x1b[?1049h");
-            self.messages_state.toasts.info("Fullscreen mode enabled");
         } else {
             let _ = std::io::stdout().write_all(b"\x1b[?1049l");
-            self.messages_state.toasts.info("Fullscreen mode disabled");
         }
     }
 
@@ -8226,16 +8164,13 @@ impl App {
             if let Err(e) = std::process::Command::new(&editor).arg(file).spawn() {
                 self.messages_state
                     .toasts
-                    .info(&format!("Failed to open editor: {}", e));
-            } else {
-                self.messages_state
-                    .toasts
-                    .info(&format!("Opening {} in {}", file, editor));
+                    .error(&format!("Failed to open editor: {}", e));
             }
         } else {
-            self.messages_state
-                .toasts
-                .info("No recently edited file to open");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No recently edited file to open".to_string()],
+            );
         }
     }
 
@@ -8243,21 +8178,16 @@ impl App {
         match subcmd {
             "" | "last" => {
                 let state = &self.session_state_derived;
-                match &state.test_state {
+                let mut lines = Vec::new();
+                lines.push(match &state.test_state {
                     codegg::session::state::TestState::Unknown => {
-                        self.messages_state
-                            .toasts
-                            .info("Test state: unknown (no tests run yet)");
+                        "Test state: unknown (no tests run yet)".to_string()
                     }
                     codegg::session::state::TestState::Stale => {
-                        self.messages_state
-                            .toasts
-                            .info("Test state: stale (files changed since last run)");
+                        "Test state: stale (files changed since last run)".to_string()
                     }
                     codegg::session::state::TestState::Running { command } => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Test state: running ({})", command));
+                        format!("Test state: running ({})", command)
                     }
                     codegg::session::state::TestState::Passed {
                         command,
@@ -8266,10 +8196,7 @@ impl App {
                         let duration_str = duration_ms
                             .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
                             .unwrap_or_default();
-                        self.messages_state.toasts.info(&format!(
-                            "Test state: passed{} | command: {}",
-                            duration_str, command
-                        ));
+                        format!("Test state: passed{} | command: {}", duration_str, command)
                     }
                     codegg::session::state::TestState::Failed {
                         command,
@@ -8279,36 +8206,36 @@ impl App {
                         let duration_str = duration_ms
                             .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
                             .unwrap_or_default();
-                        self.messages_state.toasts.info(&format!(
+                        format!(
                             "Test state: failed{} | command: {} | {}",
                             duration_str, command, summary
-                        ));
+                        )
                     }
-                }
+                });
                 let file_count = state.changed_files.len();
                 if file_count > 0 {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Changed files since last run: {}", file_count));
+                    lines.push(format!("Changed files since last run: {}", file_count));
                 }
+                self.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
             }
             "failed" => {
                 let state = &self.session_state_derived;
-                match &state.test_state {
+                let line = match &state.test_state {
                     codegg::session::state::TestState::Failed { summary, .. } => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Failed tests: {}", summary));
+                        format!("Failed tests: {}", summary)
                     }
-                    _ => {
-                        self.messages_state.toasts.info("No failed tests");
-                    }
-                }
+                    _ => "No failed tests".to_string(),
+                };
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Stats,
+                    vec![line],
+                );
             }
             _ => {
-                self.messages_state
-                    .toasts
-                    .warning("Usage: /tests [last|failed]");
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /tests [last|failed]".to_string()],
+                );
             }
         }
     }
@@ -8335,9 +8262,13 @@ impl App {
                 let proj = mem_store.list(&project_namespace);
                 let total = prefs.len() + proj.len();
                 if total == 0 {
-                    self.messages_state
-                        .toasts
-                        .info("No memories yet. Use /memory-remember <text> to save something.");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::MemoryResults,
+                        vec![
+                            "No memories yet. Use /memory-remember <text> to save something."
+                                .to_string(),
+                        ],
+                    );
                 } else {
                     let mut lines = vec![format!("Memory Summary ({} total):", total)];
                     if !prefs.is_empty() {
@@ -8368,21 +8299,26 @@ impl App {
                             lines.push(format!("    ... and {} more", proj.len() - 5));
                         }
                     }
-                    self.messages_state.toasts.info(&lines.join("\n"));
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::MemoryResults,
+                        lines,
+                    );
                 }
             }
             Some(("search", query)) => {
                 if query.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-search <query>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /memory-search <query>".to_string()],
+                    );
                     return;
                 }
                 let results = mem_store.search(query);
                 if results.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("No memories found matching '{}'", query));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::MemoryResults,
+                        vec![format!("No memories found matching '{}'", query)],
+                    );
                 } else {
                     let lines: Vec<String> = results
                         .iter()
@@ -8401,33 +8337,36 @@ impl App {
                     } else {
                         format!("Found {} memory:\n{}", results.len(), lines.join("\n"))
                     };
-                    self.messages_state.toasts.info(&msg);
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::MemoryResults,
+                        msg.lines().map(str::to_string).collect(),
+                    );
                 }
             }
             Some(("remember", text)) => {
                 if text.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-remember <text to remember>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /memory-remember <text to remember>".to_string()],
+                    );
                     return;
                 }
                 let memory = codegg::memory::Memory::new("user/preferences", text);
                 mem_store.add(memory);
-                self.messages_state.toasts.info("Remembered");
             }
             Some(("forget", id)) => {
                 if id.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /memory-forget <id>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /memory-forget <id>".to_string()],
+                    );
                     return;
                 }
-                if mem_store.delete(id).is_some() {
-                    self.messages_state.toasts.info("Memory deleted");
-                } else {
-                    self.messages_state
-                        .toasts
-                        .warning(&format!("Memory '{}' not found", id));
+                if mem_store.delete(id).is_none() {
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::MemoryResults,
+                        vec![format!("Memory '{}' not found", id)],
+                    );
                 }
             }
             Some(("consolidate", _)) => {
@@ -8436,9 +8375,6 @@ impl App {
                 let core_client = self.core_client.clone();
                 let mem_store_clone = mem_store.clone();
                 let project_identity = self.active_workspace_root().unwrap_or_default();
-                self.messages_state
-                    .toasts
-                    .info("Consolidating session memories...");
                 self.task_registry
                     .spawn(TuiTaskKind::Memory, "memory-consolidate", async move {
                         let messages =
@@ -8477,18 +8413,16 @@ impl App {
                     });
             }
             Some((cmd, _)) => {
-                self.messages_state
-                    .toasts
-                    .warning(&format!("Unknown memory command: /{}", cmd));
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![format!("Unknown memory command: /{}", cmd)],
+                );
             }
         }
     }
 
     pub(crate) fn handle_research_command(&mut self, args: &str) {
         if self.prompt_state.pending_send {
-            self.messages_state
-                .toasts
-                .warning("Still waiting for previous prompt to finish");
             return;
         }
 
@@ -8516,9 +8450,10 @@ impl App {
 
         let question = question_parts.join(" ");
         if question.is_empty() {
-            self.messages_state
-                .toasts
-                .warning("Usage: /research <question> [--mode <mode>] [--depth <depth>]");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /research <question> [--mode <mode>] [--depth <depth>]".to_string()],
+            );
             return;
         }
 
@@ -8543,9 +8478,6 @@ impl App {
         // `ResearchService` alone would pass even if this handler stopped
         // passing the runtime along.
         let service = self.research_service(project_dir);
-        self.messages_state
-            .toasts
-            .info(&format!("Starting research: {}", question));
 
         self.task_registry
             .spawn(TuiTaskKind::Research, "research-answer", async move {
@@ -8641,34 +8573,20 @@ impl App {
     /// the copy, because the focused component is a clone of the dialog and a
     /// clone cannot reach the composer.
     ///
-    /// The outcome is always reported. A silent no-op would teach the user
-    /// that the key is dead, which is the failure the claim table exists to
-    /// prevent.
-    ///
-    /// The report names the **size** of the selection rather than its text.
-    /// Toasts are retained for `/logs`, and a preview of the composer's
-    /// contents in a retained log is a copy of the user's text in a place
-    /// they did not ask for it to be.
+    /// Successful copy and an empty selection are silent: the selection is
+    /// already visible, and a toast would echo a direct user action. Clipboard
+    /// failures remain explicit without copying the selected text into logs.
     ///
     /// The selection survives the copy: it is a read, and a user who copies
     /// and then deletes wants the same range both times.
     fn copy_composer_selection(&mut self) {
         let Some(text) = self.prompt_state.prompt.selected_text() else {
-            self.messages_state
-                .toasts
-                .info("Nothing to copy — the composer has no selection");
             return;
         };
-        let characters = text.chars().count();
-        match codegg::util::clipboard::copy_to_clipboard(&text) {
-            Ok(()) => self
-                .messages_state
+        if let Err(error) = codegg::util::clipboard::copy_to_clipboard(&text) {
+            self.messages_state
                 .toasts
-                .success(&format!("Copied {characters} characters")),
-            Err(error) => self
-                .messages_state
-                .toasts
-                .error(&format!("Could not copy: {error}")),
+                .error(&format!("Could not copy: {error}"));
         }
     }
 
@@ -8768,38 +8686,6 @@ impl App {
                 }
             },
         );
-    }
-
-    /// Provider name for a connection being rotated, derived the same way
-    /// [`Self::open_connection_rotation_dialog`] derives it: the target's
-    /// `provider_kind` with the `other:` storage prefix stripped, falling back
-    /// to the connection's `display_name`, then to a generic word when the
-    /// connection list has not loaded.
-    ///
-    /// The rotation toast used to say "Eggpool" unconditionally, so rotating
-    /// an `other:opencode_go` credential announced the wrong provider in the
-    /// one message the user sees while the probe runs.
-    fn rotation_provider_label(&self, connection_id: &str) -> String {
-        self.dialog_state
-            .connection_selection_dialog
-            .as_ref()
-            .and_then(|dialog| {
-                dialog
-                    .connections
-                    .iter()
-                    .find(|connection| connection.id == connection_id)
-            })
-            .map(|connection| {
-                let kind = connection.provider_kind.as_str();
-                let stripped = kind.strip_prefix("other:").unwrap_or(kind).trim();
-                if stripped.is_empty() {
-                    connection.display_name.clone()
-                } else {
-                    stripped.to_string()
-                }
-            })
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| "provider".to_string())
     }
 
     fn open_connection_rotation_dialog(&mut self, connection_id: String, expected_revision: u64) {
@@ -8938,7 +8824,6 @@ impl App {
                     self.dialog_state.import_dialog = None;
                     self.close_dialog();
                     crate::commands::sessions::start_activate_session(self, session.id);
-                    self.messages_state.toasts.info("Session imported");
                 }
             }
             super::components::dialogs::import::ImportState::Error => {
@@ -9016,7 +8901,6 @@ impl App {
         }
         // Rotation keeps the existing masked-credential editor path.
         if let Some((connection_id, expected_revision)) = rotation_target.clone() {
-            let rotation_label = self.rotation_provider_label(&connection_id);
             let Ok(api_key) = SecretInput::new(api_key_text.clone()) else {
                 let message = "Credential is invalid".to_string();
                 if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
@@ -9107,9 +8991,6 @@ impl App {
                     })
                 },
             );
-            self.messages_state.toasts.info(&format!(
-                "Rotating {rotation_label} credential (probe in progress)…"
-            ));
             return;
         }
 
@@ -9290,12 +9171,6 @@ impl App {
                 })
             },
         );
-        // `provider_display` moved into the task above; toast from the entry
-        // name cloned earlier.
-        self.messages_state.toasts.info(&format!(
-            "Connecting to {} (probe in progress)…",
-            entry.name
-        ));
     }
 
     fn on_char(&mut self, c: char) {
@@ -10092,26 +9967,12 @@ impl App {
                         debug_log!("composer claim: open line below");
                     }
                     ComposerVerb::Undo => {
-                        // The verb reports in **both** branches. A silent
-                        // no-op would teach the user that the key is dead,
-                        // and "nothing to undo" is a different fact from
-                        // "nothing happened".
-                        if self.prompt_state.prompt.undo() {
-                            self.messages_state.toasts.info("Undid the last edit");
-                            debug_log!("composer claim: undo");
-                        } else {
-                            self.messages_state.toasts.warning("Nothing to undo");
-                            debug_log!("composer claim: undo with nothing to undo");
-                        }
+                        self.prompt_state.prompt.undo();
+                        debug_log!("composer claim: undo");
                     }
                     ComposerVerb::Redo => {
-                        if self.prompt_state.prompt.redo() {
-                            self.messages_state.toasts.info("Redid the last edit");
-                            debug_log!("composer claim: redo");
-                        } else {
-                            self.messages_state.toasts.warning("Nothing to redo");
-                            debug_log!("composer claim: redo with nothing to redo");
-                        }
+                        self.prompt_state.prompt.redo();
+                        debug_log!("composer claim: redo");
                     }
                     ComposerVerb::WordForward => {
                         self.prompt_state.prompt.cursor_word_forward();
@@ -10157,28 +10018,13 @@ impl App {
                         debug_log!("composer claim: delete selection");
                     }
                     ComposerVerb::Paste => {
-                        // The clipboard is best-effort, and the verb always
-                        // reports what it did. A silent no-op would teach the
-                        // user that the key is dead, and the report is also
-                        // the only evidence of *what* was pasted — the
-                        // pasted text is not echoed back, because the
-                        // composer can hold a secret.
-                        match codegg::util::clipboard::read_from_clipboard() {
-                            Some(text) if !text.is_empty() => {
-                                let characters = text.chars().count();
+                        // The composer itself shows pasted text; do not toast a direct-action result.
+                        if let Some(text) = codegg::util::clipboard::read_from_clipboard() {
+                            if !text.is_empty() {
                                 self.prompt_state.prompt.paste(text);
-                                self.messages_state
-                                    .toasts
-                                    .info(&format!("Pasted {characters} characters"));
-                                debug_log!("composer claim: paste");
-                            }
-                            _ => {
-                                self.messages_state
-                                    .toasts
-                                    .warning("Nothing to paste — the clipboard is empty");
-                                debug_log!("composer claim: paste with nothing to paste");
                             }
                         }
+                        debug_log!("composer claim: paste");
                     } // There is deliberately **no catch-all arm**. M006 closed
                       // the claim table, so every verb has a behaviour, and an
                       // exhaustive match turns "the table and the runner
@@ -11787,9 +11633,6 @@ impl App {
     }
 
     pub fn refresh_models(&mut self) {
-        self.messages_state
-            .toasts
-            .info("Refreshing model cache in background...");
         let core_client = self.core_client.clone();
         let cmd_tx = self.tui_cmd_tx.clone();
         // M007-D: the daemon owns the effect. The refresh is the
@@ -12599,11 +12442,7 @@ impl App {
         match &current {
             CenterTabRef::Main => return,
             CenterTabRef::Subagent(id) => {
-                if let Some(tab) = self.ui_state.subagents.tabs.remove_tab(id) {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Closed {}", tab.label()));
-                }
+                let _ = self.ui_state.subagents.tabs.remove_tab(id);
             }
             CenterTabRef::File(id) => {
                 crate::commands::editor::close_file_tab(self, id);
@@ -13193,16 +13032,20 @@ impl App {
             .map(|pending| pending.perm_id.clone())
     }
 
+    fn refuse_permission_response_while_observing(&mut self) {
+        self.messages_state.toasts.warning(
+            "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
+        );
+        self.dialog_state.permission_dialog = None;
+        self.dialog_state.permission_perm_id = None;
+        self.close_dialog();
+    }
+
     pub fn submit_permission_response(&mut self, allowed: bool) {
         // Presence M003: observers can never answer permission requests
         // for the observed session.
         if self.observer.blocks_permission_response() {
-            self.messages_state.toasts.warning(
-                "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
-            );
-            self.dialog_state.permission_dialog = None;
-            self.dialog_state.permission_perm_id = None;
-            self.close_dialog();
+            self.refuse_permission_response_while_observing();
             return;
         }
         if let Some(ref perm_id) = self.dialog_state.permission_perm_id {
@@ -13222,12 +13065,7 @@ impl App {
     pub fn on_permission_confirm(&mut self) -> Option<(bool, usize)> {
         // Presence M003: same negative as `submit_permission_response`.
         if self.observer.blocks_permission_response() {
-            self.messages_state.toasts.warning(
-                "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
-            );
-            self.dialog_state.permission_dialog = None;
-            self.dialog_state.permission_perm_id = None;
-            self.close_dialog();
+            self.refuse_permission_response_while_observing();
             return None;
         }
         let pd = self.dialog_state.permission_dialog.as_ref()?;
@@ -13360,7 +13198,10 @@ impl App {
             self.ui_state.timeline_selected = count - 1;
             self.ui_state.timeline_visible = true;
         } else {
-            self.messages_state.toasts.info("No messages in timeline");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No messages in timeline".to_string()],
+            );
         }
     }
 
@@ -13383,10 +13224,6 @@ impl App {
                     .messages
                     .select_index(self.ui_state.timeline_selected);
                 self.ui_state.timeline_visible = false;
-                self.messages_state.toasts.info(&format!(
-                    "Jumped to message {}",
-                    self.ui_state.timeline_selected
-                ));
             }
             Some(InputAction::Cancel) => {
                 self.ui_state.timeline_visible = false;
@@ -13795,9 +13632,6 @@ impl App {
         md.push_str("- Run targeted tests first.\n");
 
         let _ = codegg::util::clipboard::copy_to_clipboard(&md);
-        self.messages_state
-            .toasts
-            .info("Handoff exported to clipboard");
     }
 }
 
@@ -14961,6 +14795,34 @@ mod lsp_command_dispatch_tests {
         Arc::new(LspTool::new(svc))
     }
 
+    fn assert_lsp_report(app: &App, command: &str, expected: Option<&str>) {
+        assert_eq!(
+            app.ui_state.dialog,
+            Dialog::Context,
+            "{command} output should open the persistent context dialog"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "{command} output belongs in the report dialog, not a toast"
+        );
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("the LSP report should be mounted in an InfoDialog");
+        assert!(
+            !report.trim().is_empty(),
+            "{command} report dialog should contain its output"
+        );
+        if let Some(expected) = expected {
+            assert!(
+                report.contains(expected),
+                "{command} report should contain {expected:?}, got: {report:?}"
+            );
+        }
+    }
+
     fn dispatch(app: &mut App, query: &str) {
         let name = query
             .split_whitespace()
@@ -15054,11 +14916,11 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_root_with_path_produces_toast() {
+    fn lsp_root_with_path_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-root /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-root /tmp/test.rs", None);
     }
 
     // ── /lsp-restart ──
@@ -15113,11 +14975,11 @@ mod lsp_command_dispatch_tests {
     // ── /lsp-cache-status ──
 
     #[test]
-    fn lsp_cache_status_with_tool_produces_toast() {
+    fn lsp_cache_status_with_tool_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-cache-status");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-cache-status", None);
     }
 
     #[test]
@@ -15222,11 +15084,19 @@ mod lsp_command_dispatch_tests {
     // ── /lsp-preview-clear ──
 
     #[test]
-    fn lsp_preview_clear_no_args_produces_toast() {
+    fn lsp_preview_clear_no_args_stays_silent() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-preview-clear");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "clearing previews is a direct action; the command must not toast its own outcome"
+        );
+        assert_eq!(
+            app.ui_state.dialog,
+            Dialog::None,
+            "clearing previews opens no report"
+        );
     }
 
     #[test]
@@ -15238,11 +15108,19 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_preview_clear_all_produces_toast() {
+    fn lsp_preview_clear_all_stays_silent() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-preview-clear --all");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "clearing all previews is a direct action; the command must not toast its own outcome"
+        );
+        assert_eq!(
+            app.ui_state.dialog,
+            Dialog::None,
+            "clearing previews opens no report"
+        );
     }
 
     #[test]
@@ -15325,13 +15203,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_repair_local_with_path_produces_toast() {
+    fn lsp_repair_local_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-repair-local /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-repair-local /tmp/test.rs:10:5", None);
     }
 
     #[test]
@@ -15352,13 +15230,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_repair_hunk_with_path_produces_toast() {
+    fn lsp_repair_hunk_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-repair-hunk /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-repair-hunk /tmp/test.rs", None);
     }
 
     #[test]
@@ -15379,13 +15257,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_review_file_with_path_produces_toast() {
+    fn lsp_review_file_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-review-file /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-review-file /tmp/test.rs", None);
     }
 
     #[test]
@@ -15398,13 +15276,13 @@ mod lsp_command_dispatch_tests {
     // ── /lsp-review-diff ──
 
     #[test]
-    fn lsp_review_diff_no_args_produces_toast() {
+    fn lsp_review_diff_no_args_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-review-diff");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-review-diff", None);
     }
 
     #[test]
@@ -15417,13 +15295,13 @@ mod lsp_command_dispatch_tests {
     // ── /lsp-security-review ──
 
     #[test]
-    fn lsp_security_review_no_args_produces_toast() {
+    fn lsp_security_review_no_args_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-security-review");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-security-review", None);
     }
 
     #[test]
@@ -15444,13 +15322,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_impact_with_target_produces_toast() {
+    fn lsp_impact_with_target_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-impact /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-impact /tmp/test.rs:10:5", None);
     }
 
     #[test]
@@ -15471,13 +15349,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_test_repair_with_file_produces_toast() {
+    fn lsp_test_repair_with_file_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-test-repair /tmp/test_test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-test-repair /tmp/test_test.rs", None);
     }
 
     #[test]
@@ -15498,13 +15376,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_interface_with_path_produces_toast() {
+    fn lsp_interface_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-interface /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-interface /tmp/test.rs", None);
     }
 
     #[test]
@@ -15525,13 +15403,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_cross_repair_with_path_produces_toast() {
+    fn lsp_cross_repair_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-cross-repair /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-cross-repair /tmp/test.rs", None);
     }
 
     #[test]
@@ -15552,13 +15430,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_call_neighbors_with_target_produces_toast() {
+    fn lsp_call_neighbors_with_target_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-call-neighbors /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-call-neighbors /tmp/test.rs:10:5", None);
     }
 
     #[test]
@@ -15589,23 +15467,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_doctor_with_path_produces_toast() {
+    fn lsp_doctor_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-doctor /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("LSP Doctor")),
-            "doctor toast must contain 'LSP Doctor', got: {texts:?}"
-        );
+        assert_lsp_report(&app, "/lsp-doctor /tmp/test.rs", Some("LSP Doctor"));
     }
 
     #[test]
@@ -15646,13 +15514,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_context_diagnostics_with_path_produces_toast() {
+    fn lsp_context_diagnostics_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp-context-diagnostics /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp-context-diagnostics /tmp/test.rs", None);
     }
 
     #[test]
@@ -17243,18 +17111,18 @@ mod reasoning_strip_warning_tests {
     }
 
     #[test]
-    fn a_passthrough_provider_gets_the_plain_confirmation() {
+    fn a_passthrough_provider_selection_is_visible_without_a_toast() {
         let mut app = app_with_model("openai/gpt-5");
         app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
 
+        assert!(
+            app.ui_state.reasoning_mode.requests_reasoning(),
+            "the selected reasoning mode is visible in the buffer"
+        );
         let toasts = toast_messages(&app);
         assert!(
-            toasts.iter().any(|t| t.contains("Extended thinking")),
-            "expected the normal confirmation, got {toasts:?}"
-        );
-        assert!(
-            !toasts.iter().any(|t| t.contains("drops this setting")),
-            "a pass-through provider must not be warned about, got {toasts:?}"
+            toasts.is_empty(),
+            "a pass-through provider needs no warning, and a direct selection must not toast: {toasts:?}"
         );
     }
 
@@ -17268,9 +17136,17 @@ mod reasoning_strip_warning_tests {
         // fixed ladder, so "all the way to Off" is a walk to the end of the
         // option set, not a fixed number of steps.
         let mut app = app_with_model("openrouter/anthropic/claude");
+        let mut toast_count_before_off = None;
         for _ in 0..16 {
             if app.ui_state.reasoning_mode == codegg::protocol::core::ReasoningMode::Off {
                 break;
+            }
+            let next = crate::commands::reasoning::next_mode(
+                &app.ui_state.reasoning_mode,
+                &crate::commands::reasoning::option_set(&app),
+            );
+            if next == codegg::protocol::core::ReasoningMode::Off {
+                toast_count_before_off = Some(app.messages_state.toasts.iter().count());
             }
             app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
         }
@@ -17279,13 +17155,10 @@ mod reasoning_strip_warning_tests {
             codegg::protocol::core::ReasoningMode::Off,
             "expected the cycle to land on Off"
         );
-        // Toasts accumulate, so the two earlier effort steps are still
-        // queued; only the most recent one describes the Off step.
-        let toasts = toast_messages(&app);
-        let last = toasts.last().expect("the cycle always toasts");
-        assert!(
-            !last.contains("drops this setting"),
-            "Off must not warn on a stripping provider, got {last:?}"
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            toast_count_before_off.expect("the model's option cycle must pass through Off"),
+            "Off is visible in the selected mode and must not add a direct-action toast"
         );
     }
 }
@@ -17583,11 +17456,14 @@ mod connection_rotation_tests {
         assert_eq!(connect.providers.len(), 1);
     }
 
-    /// The rotation toast named Eggpool for every provider. It is the only
-    /// feedback between pressing Enter and the probe returning, so it has to
-    /// name the connection actually being rotated.
+    /// The rotation dialog named Eggpool for every provider. It used to
+    /// construct a fixed row, so rotating an `other:opencode_go` credential
+    /// asked for an Eggpool one — right action, wrong subject, and nothing on
+    /// screen to contradict it. The toast that carried a second copy of this
+    /// derivation is gone; the dialog's own row is now the only place it is
+    /// read, so this asserts that row.
     #[test]
-    fn rotation_provider_label_follows_the_rotation_target() {
+    fn rotation_dialog_names_the_connection_it_rotates() {
         let mut app = App::new_for_testing("rotation-label".to_string());
         let mut dialog =
             crate::components::dialogs::connection_selection::ConnectionSelectionDialog::new(
@@ -17600,11 +17476,23 @@ mod connection_rotation_tests {
         ];
         app.dialog_state.connection_selection_dialog = Some(dialog);
 
-        assert_eq!(app.rotation_provider_label("conn-go"), "opencode_go");
-        assert_eq!(app.rotation_provider_label("conn-eggpool"), "eggpool");
+        app.open_connection_rotation_dialog("conn-go".to_string(), 1);
+        let connect = app
+            .dialog_state
+            .connect_dialog
+            .as_ref()
+            .expect("rotation opens the masked credential editor");
+        assert_eq!(connect.providers[0].id, "opencode_go");
+        assert_eq!(connect.providers[0].name, "eggstackmain");
+
+        app.open_connection_rotation_dialog("conn-missing".to_string(), 1);
+        let connect = app
+            .dialog_state
+            .connect_dialog
+            .as_ref()
+            .expect("rotation opens a dialog even with no matching summary");
         assert_eq!(
-            app.rotation_provider_label("conn-missing"),
-            "provider",
+            connect.providers[0].name, "provider",
             "an unknown target must not be labelled Eggpool"
         );
     }
@@ -17923,16 +17811,6 @@ mod row_precise_disclosure_tests {
         )
     }
 
-    /// The toast the last gesture left behind.
-    fn last_toast(app: &App) -> String {
-        app.messages_state
-            .toasts
-            .iter()
-            .last()
-            .map(|toast| toast.message.clone())
-            .unwrap_or_default()
-    }
-
     /// Clicking a tool call's header expands **that tool call**, in a message
     /// that also carries a reasoning block.
     ///
@@ -17995,19 +17873,21 @@ mod row_precise_disclosure_tests {
     }
 
     /// The expand-all gesture opens every tool call and every reasoning
-    /// block, and the next press closes every one of them again.
+    /// block, and the next press closes every one of them again. Neither press
+    /// announces itself: the transcript is the feedback.
     #[test]
     fn the_expand_all_gesture_opens_everything_and_the_next_press_closes_it() {
         let mut app = app_with_mixed_message();
+        let before = app.messages_state.toasts.iter().count();
 
         app.expand_all_disclosures();
         let (tool_expanded, reasoning_collapsed) = disclosure_state(&app);
         assert!(tool_expanded, "the tool call must be open");
         assert!(!reasoning_collapsed, "the reasoning block must be open");
-        assert!(
-            last_toast(&app).contains("expanded"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            before,
+            "expanding must emit no toast; the buffer shows the state"
         );
 
         app.expand_all_disclosures();
@@ -18017,10 +17897,10 @@ mod row_precise_disclosure_tests {
             reasoning_collapsed,
             "the reasoning block must be closed again"
         );
-        assert!(
-            last_toast(&app).contains("collapsed"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            before,
+            "collapsing must emit no toast; the buffer shows the state"
         );
     }
 
@@ -18028,6 +17908,7 @@ mod row_precise_disclosure_tests {
     #[test]
     fn the_palette_command_expands_everything_too() {
         let mut app = app_with_mixed_message();
+        let toast_count_before = app.messages_state.toasts.iter().count();
 
         app.dispatch_builtin_command(
             crate::command::BuiltinSlashAction::ExpandAllDisclosures,
@@ -18037,10 +17918,10 @@ mod row_precise_disclosure_tests {
         let (tool_expanded, reasoning_collapsed) = disclosure_state(&app);
         assert!(tool_expanded, "the tool call must be open");
         assert!(!reasoning_collapsed, "the reasoning block must be open");
-        assert!(
-            last_toast(&app).contains("expanded"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            toast_count_before,
+            "the transcript shows the disclosure state; the palette gesture must not toast"
         );
     }
 

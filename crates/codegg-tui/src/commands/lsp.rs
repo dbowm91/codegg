@@ -2,17 +2,32 @@
 
 use crate::app::App;
 use crate::app::TuiCommand;
+use crate::components::dialogs::info::InfoType;
 use egglsp::render_workflow_display;
 use egglsp::LspWorkflowInvocation;
 use egglsp::LspWorkflowRecipe;
+
+/// Preserve the shared unavailable message at each existing LSP decision point.
+pub(crate) fn show_lsp_unavailable(app: &mut App) {
+    app.messages_state.toasts.info("LSP not available");
+}
+
+fn show_lsp_result(app: &mut App, text: &str) {
+    let info_type = if text.starts_with("Usage:") {
+        InfoType::Usage
+    } else {
+        InfoType::Context
+    };
+    app.show_short_or_info(info_type, text.split('\n').map(str::to_string).collect());
+}
 
 pub(crate) fn dispatch_lsp_previews(app: &mut App) {
     app.ui_state.command_mode = false;
     if let Some(ref lsp_tool) = app.lsp_tool {
         let output = lsp_tool.preview_list_text();
-        app.messages_state.toasts.info(&output);
+        show_lsp_result(app, &output);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -20,21 +35,19 @@ pub(crate) fn dispatch_lsp_preview(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let id = argument;
     if id.is_empty() {
-        app.messages_state.toasts.info("Usage: /lsp-preview <id>");
+        show_lsp_result(app, "Usage: /lsp-preview <id>");
     } else if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP preview details are not available through this daemon yet");
+        show_lsp_result(
+            app,
+            "LSP preview details are not available through this daemon yet",
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         match lsp_tool.preview_detail_text(id) {
-            Some(detail) => app.messages_state.toasts.info(&detail),
-            None => app
-                .messages_state
-                .toasts
-                .info(&format!("Preview not found: {id}")),
+            Some(detail) => show_lsp_result(app, &detail),
+            None => show_lsp_result(app, &format!("Preview not found: {id}")),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -43,56 +56,41 @@ pub(crate) fn dispatch_lsp_preview_clear(app: &mut App, argument: &str) {
     let arg = argument;
     if let Some(ref lsp_tool) = app.lsp_tool {
         if arg == "--all" || arg.is_empty() {
-            let count = lsp_tool.clear_preview(None);
-            app.messages_state
-                .toasts
-                .info(&format!("Cleared {count} preview(s)"));
+            let _ = lsp_tool.clear_preview(None);
         } else {
             let count = lsp_tool.clear_preview(Some(arg));
-            if count > 0 {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Cleared preview: {arg}"));
-            } else {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Preview not found: {arg}"));
+            if count == 0 {
+                show_lsp_result(app, &format!("Preview not found: {arg}"));
             }
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
-
 pub(crate) fn dispatch_lsp_preview_refresh(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let id = argument;
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-preview-refresh <id>");
+        show_lsp_result(app, "Usage: /lsp-preview-refresh <id>");
     } else if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP preview refresh is not available through this daemon yet");
+        show_lsp_result(
+            app,
+            "LSP preview refresh is not available through this daemon yet",
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         match lsp_tool.refresh_preview_staleness(id) {
             Some((true, detail)) => {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Preview is STALE\n{detail}"));
+                show_lsp_result(app, &format!("Preview is STALE\n{detail}"));
             }
             Some((false, _)) => {
-                app.messages_state.toasts.info("Preview is FRESH");
+                show_lsp_result(app, "Preview is FRESH");
             }
             None => {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Preview not found: {id}"));
+                show_lsp_result(app, &format!("Preview not found: {id}"));
             }
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -105,9 +103,10 @@ pub(crate) fn dispatch_lsp_capabilities(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let key = argument;
     if key.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-capabilities <server-key>\nUse /lsp-servers to see available keys.");
+        show_lsp_result(
+            app,
+            "Usage: /lsp-capabilities <server-key>\nUse /lsp-servers to see available keys.",
+        );
     } else {
         app.enqueue_tui_command(TuiCommand::LspCapabilitiesRequested {
             server_id: key.to_string(),
@@ -119,9 +118,10 @@ pub(crate) fn dispatch_lsp_errors(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let key = argument;
     if key.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-errors <server-key>\nUse /lsp-servers to see available keys.");
+        show_lsp_result(
+            app,
+            "Usage: /lsp-errors <server-key>\nUse /lsp-servers to see available keys.",
+        );
     } else {
         app.enqueue_tui_command(TuiCommand::LspErrorsRequested {
             server_id: key.to_string(),
@@ -133,9 +133,7 @@ pub(crate) fn dispatch_lsp_root(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let path_arg = argument;
     if path_arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-root <file-path>");
+        show_lsp_result(app, "Usage: /lsp-root <file-path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_root",
@@ -143,9 +141,9 @@ pub(crate) fn dispatch_lsp_root(app: &mut App, argument: &str) {
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let text = lsp_tool.lsp_root_diagnose(path_arg);
-        app.messages_state.toasts.info(&text);
+        show_lsp_result(app, &text);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -153,20 +151,16 @@ pub(crate) fn dispatch_lsp_doctor(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let path_arg = argument;
     if path_arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-doctor <file-path>");
+        show_lsp_result(app, "Usage: /lsp-doctor <file-path>");
     } else if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP doctor is not available through this daemon yet");
+        show_lsp_result(app, "LSP doctor is not available through this daemon yet");
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let text = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(lsp_tool.lsp_doctor(path_arg))
         });
-        app.messages_state.toasts.info(&text);
+        show_lsp_result(app, &text);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -174,9 +168,7 @@ pub(crate) fn dispatch_lsp_context_diagnostics(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let path_arg = argument;
     if path_arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-context-diagnostics <file-path>");
+        show_lsp_result(app, "Usage: /lsp-context-diagnostics <file-path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_context_diagnostics",
@@ -186,9 +178,9 @@ pub(crate) fn dispatch_lsp_context_diagnostics(app: &mut App, argument: &str) {
         let text = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(lsp_tool.lsp_context_diagnostics(path_arg))
         });
-        app.messages_state.toasts.info(&text);
+        show_lsp_result(app, &text);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -196,9 +188,7 @@ pub(crate) fn dispatch_lsp_repair_local(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-repair-local <path[:line]>");
+        show_lsp_result(app, "Usage: /lsp-repair-local <path[:line]>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_repair_local",
@@ -218,12 +208,12 @@ pub(crate) fn dispatch_lsp_repair_local(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -231,13 +221,12 @@ pub(crate) fn dispatch_lsp_repair_hunk(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-repair-hunk <path> [hunk-id|range]");
+        show_lsp_result(app, "Usage: /lsp-repair-hunk <path> [hunk-id|range]");
     } else if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP hunk repair is not available through this daemon yet");
+        show_lsp_result(
+            app,
+            "LSP hunk repair is not available through this daemon yet",
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let parts: Vec<&str> = arg.splitn(2, ' ').collect();
         let path = parts[0].to_string();
@@ -251,12 +240,12 @@ pub(crate) fn dispatch_lsp_repair_hunk(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -264,9 +253,7 @@ pub(crate) fn dispatch_lsp_review_file(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-review-file <path>");
+        show_lsp_result(app, "Usage: /lsp-review-file <path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_review_file",
@@ -283,21 +270,22 @@ pub(crate) fn dispatch_lsp_review_file(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
 pub(crate) fn dispatch_lsp_review_diff(app: &mut App) {
     app.ui_state.command_mode = false;
     if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP diff review is not available through this daemon yet");
+        show_lsp_result(
+            app,
+            "LSP diff review is not available through this daemon yet",
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let invocation = LspWorkflowInvocation {
             recipe: LspWorkflowRecipe::ReviewDiff,
@@ -308,12 +296,12 @@ pub(crate) fn dispatch_lsp_review_diff(app: &mut App) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -321,9 +309,10 @@ pub(crate) fn dispatch_lsp_security_review(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if app.core_client.is_some() {
-        app.messages_state
-            .toasts
-            .info("LSP security review is not available through this daemon yet");
+        show_lsp_result(
+            app,
+            "LSP security review is not available through this daemon yet",
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let review_mode = if arg.is_empty() {
             Some("diff".to_string())
@@ -340,12 +329,12 @@ pub(crate) fn dispatch_lsp_security_review(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -353,9 +342,7 @@ pub(crate) fn dispatch_lsp_impact(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-impact <path:line:col>");
+        show_lsp_result(app, "Usage: /lsp-impact <path:line:col>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_impact",
@@ -375,12 +362,12 @@ pub(crate) fn dispatch_lsp_impact(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -388,9 +375,7 @@ pub(crate) fn dispatch_lsp_test_repair(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-test-repair <test-file> [failure-text]");
+        show_lsp_result(app, "Usage: /lsp-test-repair <test-file> [failure-text]");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_test_repair",
@@ -411,12 +396,12 @@ pub(crate) fn dispatch_lsp_test_repair(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -424,9 +409,7 @@ pub(crate) fn dispatch_lsp_interface(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-interface <path[:symbol]>");
+        show_lsp_result(app, "Usage: /lsp-interface <path[:symbol]>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_interface",
@@ -447,12 +430,12 @@ pub(crate) fn dispatch_lsp_interface(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -460,9 +443,7 @@ pub(crate) fn dispatch_lsp_cross_repair(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-cross-repair <primary> [related...]");
+        show_lsp_result(app, "Usage: /lsp-cross-repair <primary> [related...]");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_cross_repair",
@@ -483,12 +464,12 @@ pub(crate) fn dispatch_lsp_cross_repair(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -496,9 +477,10 @@ pub(crate) fn dispatch_lsp_call_neighbors(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let arg = argument;
     if arg.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-call-neighbors <path:line:col> [incoming|outgoing|both]");
+        show_lsp_result(
+            app,
+            "Usage: /lsp-call-neighbors <path:line:col> [incoming|outgoing|both]",
+        );
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
             command_id: "lsp_call_neighbors",
@@ -526,12 +508,12 @@ pub(crate) fn dispatch_lsp_call_neighbors(app: &mut App, argument: &str) {
         }) {
             Ok(display) => {
                 let text = render_workflow_display(&display);
-                app.messages_state.toasts.info(&text);
+                show_lsp_result(app, &text);
             }
-            Err(e) => app.messages_state.toasts.info(&e),
+            Err(e) => show_lsp_result(app, &e),
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -539,9 +521,10 @@ pub(crate) fn dispatch_lsp_restart(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let key = argument;
     if key.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-restart <server-key>\nUse /lsp-servers to see available keys.");
+        show_lsp_result(
+            app,
+            "Usage: /lsp-restart <server-key>\nUse /lsp-servers to see available keys.",
+        );
     } else {
         app.enqueue_tui_command(TuiCommand::LspRestartRequested {
             server_id: key.to_string(),
@@ -554,9 +537,10 @@ pub(crate) fn dispatch_lsp_stop(app: &mut App, argument: &str) {
     let arg = argument;
     if app.core_client.is_some() {
         if arg.trim().is_empty() || arg.trim() == "--all" {
-            app.messages_state
-                .toasts
-                .info("Usage: /lsp-stop <server-key> (select one server from /lsp-servers)");
+            show_lsp_result(
+                app,
+                "Usage: /lsp-stop <server-key> (select one server from /lsp-servers)",
+            );
         } else {
             app.enqueue_tui_command(TuiCommand::LspControlRequested {
                 command_id: "lsp_stop",
@@ -572,9 +556,9 @@ pub(crate) fn dispatch_lsp_stop(app: &mut App, argument: &str) {
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(lsp_tool.lsp_stop_server(key_opt))
         });
-        app.messages_state.toasts.info(&result);
+        show_lsp_result(app, &result);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -587,9 +571,9 @@ pub(crate) fn dispatch_lsp_cache_status(app: &mut App) {
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let text = lsp_tool.lsp_cache_status();
-        app.messages_state.toasts.info(&text);
+        show_lsp_result(app, &text);
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 
@@ -598,7 +582,8 @@ pub(crate) fn dispatch_lsp_cache_clear(app: &mut App, argument: &str) {
     let arg = argument;
     if app.core_client.is_some() {
         if !arg.trim().is_empty() && arg.trim() != "--all" {
-            app.messages_state.toasts.info(
+            show_lsp_result(
+                app,
                 "Cache clear is scoped to the active session workspace; no root argument is accepted",
             );
         } else {
@@ -610,19 +595,20 @@ pub(crate) fn dispatch_lsp_cache_clear(app: &mut App, argument: &str) {
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         if arg.is_empty() || arg == "--all" {
             let count = lsp_tool.clear_semantic_cache();
-            app.messages_state
-                .toasts
-                .info(&format!("Cleared {count} cached entries"));
+            show_lsp_result(app, &format!("Cleared {count} cached entries"));
         } else {
             let root = std::path::PathBuf::from(arg);
             let count = lsp_tool.clear_semantic_cache_for_root(&root);
-            app.messages_state.toasts.info(&format!(
-                "Cleared {count} cached entries for root: {}",
-                root.display()
-            ));
+            show_lsp_result(
+                app,
+                &format!(
+                    "Cleared {count} cached entries for root: {}",
+                    root.display()
+                ),
+            );
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        show_lsp_unavailable(app);
     }
 }
 

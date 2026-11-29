@@ -141,7 +141,7 @@ pub(crate) fn request_lsp_server_status(
         return;
     }
     let Some(lsp_tool) = app.lsp_tool.clone() else {
-        app.messages_state.toasts.info("LSP not available");
+        crate::commands::lsp::show_lsp_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -254,7 +254,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
         return;
     }
     let Some(lsp_tool) = app.lsp_tool.clone() else {
-        app.messages_state.toasts.info("LSP not available");
+        crate::commands::lsp::show_lsp_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -500,9 +500,10 @@ pub(crate) async fn handle_run_doctor(app: &mut App) {
     let config = match codegg::config::schema::Config::load() {
         Ok(c) => c,
         Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("doctor: failed to load config: {e}"));
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::DoctorReport,
+                vec![format!("doctor: failed to load config: {e}")],
+            );
             return;
         }
     };
@@ -545,7 +546,10 @@ pub(crate) async fn handle_run_doctor(app: &mut App) {
     }
 
     let summary = lines.join("\n");
-    app.messages_state.toasts.info(&summary);
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::DoctorReport,
+        summary.split('\n').map(str::to_string).collect(),
+    );
 }
 
 pub(crate) fn start_run_doctor(app: &mut App) {
@@ -622,21 +626,19 @@ pub(crate) fn start_run_doctor(app: &mut App) {
 }
 
 pub(crate) fn apply_doctor_result(app: &mut App, summary: String, is_error: bool) {
+    let lines: Vec<String> = summary.split('\n').map(str::to_string).collect();
     if is_error {
-        app.messages_state.toasts.error(&summary);
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::DoctorReport,
+            lines,
+        );
     } else {
-        let lines: Vec<String> = summary.lines().map(|s| s.to_string()).collect();
-        if lines.len() > 2 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::DoctorReport,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&summary);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::DoctorReport,
+            lines,
+        );
     }
 }
-
 /// Render the tool contracts the daemon publishes for this session.
 ///
 /// The published caller policy is the string this list has always shown
@@ -691,7 +693,7 @@ pub(crate) fn dispatch_doctor(app: &mut App) {
 
 pub(crate) fn dispatch_logs(app: &mut App) {
     app.ui_state.command_mode = false;
-    app.open_logs_window();
+    app.open_logs_window(crate::app::LogsView::All);
 }
 
 pub(crate) fn dispatch_tool_contracts(app: &mut App) {
@@ -757,10 +759,12 @@ pub(crate) fn apply_advisor_status(app: &mut App, message: String, is_error: boo
     if is_error {
         app.messages_state.toasts.error(&message);
     } else {
-        app.messages_state.toasts.info(&message);
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Context,
+            message.split('\n').map(str::to_string).collect(),
+        );
     }
 }
-
 pub(crate) fn dispatch_nodes(app: &mut App) {
     // Eggwork M002: a read-only operator read of the remote
     // nodes' host telemetry. It never touches the queue and
@@ -788,7 +792,10 @@ pub(crate) fn dispatch_tool_backends(app: &mut App) {
         )),
     );
     let rendered = report.render();
-    app.messages_state.toasts.info(&rendered);
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::DoctorReport,
+        rendered.split('\n').map(str::to_string).collect(),
+    );
 }
 
 #[cfg(test)]

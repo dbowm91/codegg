@@ -27,6 +27,13 @@ const LOG_TAIL_MAX_LINES: usize = 400;
 /// line cannot dominate the window.
 const LOG_LINE_MAX_BYTES: usize = 512;
 
+/// Select the content shown by the existing Logs surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogsView {
+    All,
+    Notifications,
+}
+
 /// Read at most [`LOG_TAIL_MAX_BYTES`] from the end of `path` and return
 /// the lines it contains, oldest first.
 ///
@@ -102,17 +109,12 @@ impl App {
         }
     }
 
-    /// Open the `/logs` window: a bounded tail of the user-scoped daemon
-    /// log plus every toast notification this session has shown.
-    ///
-    /// The TUI process has no in-memory tracing capture and writes no log
-    /// of its own by default, so the daemon log file is the only durable
-    /// source. When it is missing or unreadable the window still opens
-    /// with the notification history and says plainly what is missing —
-    /// it never substitutes a fabricated source.
-    pub(crate) fn open_logs_window(&mut self) {
+    /// Open the Logs surface with the requested body view. A one-shot view
+    /// queued by `/toast` takes precedence and is cleared as it is consumed.
+    pub(crate) fn open_logs_window(&mut self, view: LogsView) {
         use crate::components::dialogs::info::InfoDialog;
-        let lines = self.logs_window_lines();
+        let view = self.pending_logs_view.take().unwrap_or(view);
+        let lines = self.logs_window_lines(view);
         self.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
         // The window is append-only; land on its newest entry so the
         // most recent log line is visible without scrolling.
@@ -120,33 +122,35 @@ impl App {
             .with_component_mut::<InfoDialog, _>(|dialog| dialog.scroll_to_end());
     }
 
-    /// Build the `/logs` body: log source header, bounded daemon log
-    /// tail, then the retained notification history oldest-first.
-    fn logs_window_lines(&self) -> Vec<String> {
+    /// Build the Logs body, optionally omitting the bounded daemon log tail.
+    fn logs_window_lines(&self, view: LogsView) -> Vec<String> {
         use crate::components::toast::MAX_TOAST_HISTORY;
 
-        let log_path = codegg_client::LocalDaemonPaths::resolve().log_path;
         let mut lines: Vec<String> = Vec::new();
-        lines.push(format!("== Daemon log: {} ==", log_path.display()));
-        match read_log_tail(&log_path) {
-            Ok(tail) if tail.is_empty() => {
-                lines.push("(log file is empty)".to_string());
+        if view == LogsView::All {
+            let log_path = codegg_client::LocalDaemonPaths::resolve().log_path;
+            lines.push(format!("== Daemon log: {} ==", log_path.display()));
+            match read_log_tail(&log_path) {
+                Ok(tail) if tail.is_empty() => {
+                    lines.push("(log file is empty)".to_string());
+                }
+                Ok(tail) => {
+                    lines.push(format!(
+                        "(last {} line{} of at most {} KiB)",
+                        tail.len(),
+                        if tail.len() == 1 { "" } else { "s" },
+                        LOG_TAIL_MAX_BYTES / 1024
+                    ));
+                    lines.extend(tail);
+                }
+                Err(err) => {
+                    lines.push(format!("(daemon log unavailable: {err})"));
+                }
             }
-            Ok(tail) => {
-                lines.push(format!(
-                    "(last {} line{} of at most {} KiB)",
-                    tail.len(),
-                    if tail.len() == 1 { "" } else { "s" },
-                    LOG_TAIL_MAX_BYTES / 1024
-                ));
-                lines.extend(tail);
-            }
-            Err(err) => {
-                lines.push(format!("(daemon log unavailable: {err})"));
-            }
+
+            lines.push(String::new());
         }
 
-        lines.push(String::new());
         lines.push(format!(
             "== Notifications (newest last, at most {MAX_TOAST_HISTORY} retained) =="
         ));

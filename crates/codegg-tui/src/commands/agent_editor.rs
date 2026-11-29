@@ -402,7 +402,10 @@ pub fn create_agent_draft(app: &mut App, name: &str, default_scope: DocumentScop
     };
     match resolve_new_agent(argument, default_scope, &rows) {
         NewAgentOutcome::Refused(message) => {
-            app.messages_state.toasts.warning(&message);
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![message],
+            );
         }
         NewAgentOutcome::Existing(target) => {
             super::editor::open_editor_in(app, &target.path, target.scope);
@@ -510,9 +513,6 @@ pub fn apply_agent_selection(
         }
         AgentSelection::Restore => {
             if !can_restore(row) {
-                app.messages_state
-                    .toasts
-                    .info(&format!("`{}` has no override to restore", row.name));
                 return;
             }
             let Some((scope, path)) = row.target() else {

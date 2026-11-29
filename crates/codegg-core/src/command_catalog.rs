@@ -1678,6 +1678,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "toast",
+            name: "/toast",
+            aliases: &[],
+            description: "Show the notification history without daemon log lines",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "lsp_status",
             name: "/lsp-status",
             aliases: &[],

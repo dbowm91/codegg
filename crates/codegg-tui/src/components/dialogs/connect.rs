@@ -1037,6 +1037,16 @@ impl Widget for &ConnectDialog {
                 }
 
                 if self.step == ConnectStep::Review {
+                    if self.rotation_target.is_some() && self.operation_id.is_some() {
+                        // The probe is a daemon round trip and the form stays
+                        // on Review while it runs. This line is its only
+                        // visible state: the toast that used to announce it
+                        // was an echo of the operator's own submit.
+                        lines.push(Line::from(Span::styled(
+                            format!("Rotating {} credential (probe in progress)…", provider.name),
+                            Style::default().fg(self.theme.muted),
+                        )));
+                    }
                     lines.push(Line::from(""));
                     lines.push(Line::from(Span::styled(
                         format!("Provider: {}", provider.name),
@@ -1565,6 +1575,14 @@ impl Component for ConnectDialog {
                 }
 
                 if self.step == ConnectStep::Review {
+                    if self.rotation_target.is_some() && self.operation_id.is_some() {
+                        // Same state as the buffer renderer above: the wait
+                        // for the daemon is carried by the dialog, not a toast.
+                        lines.push(Line::from(Span::styled(
+                            format!("Rotating {} credential (probe in progress)…", provider.name),
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
                     lines.push(Line::from(""));
                     lines.push(Line::from(Span::styled(
                         format!("Provider: {}", provider.name),
