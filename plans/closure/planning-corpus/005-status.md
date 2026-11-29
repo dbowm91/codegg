@@ -58,7 +58,8 @@ No third `Command::new("git")` spawn site: creation runs through the existing
 
 ## 4. Verification executed
 
-All results below are **local**, on the reviewed tree. No hosted CI run covers these commits.
+All results below are **local**, on the reviewed tree, except the hosted qualification lane
+table at the end of this section. Routine hosted `CI` does not run on this branch.
 
 | Command | Result |
 |---|---|
@@ -67,6 +68,7 @@ All results below are **local**, on the reviewed tree. No hosted CI run covers t
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | **exit 0** — the gate this line had been red on |
 | `scripts/verify.sh quick` | `Quick verification passed` |
 | `scripts/verify.sh full` | exit 100 — **not green**; three runs and a `--no-fail-fast` companion sweep, detailed below |
+| `cargo nextest run --workspace --locked --profile ci --no-fail-fast` (post-merge, `418215000`) | exit 100 — 18,093 run, 18,057 passed (1 leaky), 36 failed, 11 skipped; decomposed in §10 |
 | `python3 scripts/check_git_forbidden_patterns.py` | PASS, 0 findings |
 | `python3 scripts/check_git_forbidden_patterns.py --self-test` | 50 injected defects each rejected; unmodified route clean |
 | `python3 scripts/check_adr_integrity.py` | passed; active ADR IDs unique, local paths resolve |
@@ -103,8 +105,46 @@ enumerate the whole set: **18,021 tests run, 18,006 passed, 15 failed, 11 skippe
 the 15 is in this milestone's surface — no `plan_corpus`, `plan_corpus_repository_binding`,
 `tool::todo` or `egggit` test fails — and all are recorded in §10.
 
-No hosted CI run covers these commits. §4 claims no more than the rows above: the milestone's own
-tests are green, and the workspace sweep this line would land on is not.
+After `352b378de` merged the `feat/auto-20261126-cae46b00` lane into this line, the reconciled tree
+was measured once more with the same companion shape. A fourth `verify.sh full` was not run: the
+merge changes no code of this milestone, and the sweep is the part of that gate that carries the
+evidence. **18,093 tests run, 18,057 passed (1 leaky), 36 failed, 11 skipped** in 479.6 s, exit 100.
+The delta against the pre-merge measurement is the load-bearing part:
+
+- **Resolved (5).** The four `command_catalog_m007d` failures are gone — `55b9a9545` restored the
+  reviewed 161-command / 42-frontend-effect classification, and the restored command makes the
+  frontend-effect refusal test executable again. `workstream_claim_m003`'s lifecycle-CAS test
+  **passed** in this round: recorded as a pass, not as a fix, and §10 keeps the ordering hazard.
+- **Persisting (10).** The same eight `tui_render` invariants, `storage_migrations::v81_to_latest…`
+  and the `delegated_transcript` stack overflow.
+- **New (26).** Ten name `build` explicitly and are refused by the roster lane's non-selectable
+  `build` axis; sixteen are `tui_render` expectations that the notification lane's "630 toasts
+  removed" change left behind.
+
+None of the 26 is this milestone's surface; §10 decomposes each group and names its owner.
+
+Hosted evidence is partial, and the earlier statement that no hosted run covers these commits needs
+that qualification. `.github/workflows/ci.yml` triggers on `push` only for `main`, so the routine CI
+job has **not** run on this branch. The five qualification workflows do trigger on a push to this
+ref, and they ran on `418215000`:
+
+| Workflow (hosted, `418215000`) | Result |
+|---|---|
+| Linux Git object snapshot CoW qualification | success |
+| Linux sandbox grant qualification | success |
+| Linux C006 protected mount qualification | success |
+| Windows native probe contract | **failure** — `46321657262` |
+| Linux M004 process and IPC qualification | in progress at the time of writing — `46321657268` |
+
+The Windows failure is a compile error in the root `codegg` library, not a probe assertion:
+`error[E0432]` at `src/security/sandbox.rs:18` reports `SANDBOX_ACK_FD` and `SANDBOX_STATUS_FD` as
+unresolved, and two `error[E0425]` report that `libc` has no `SIGKILL` on Windows. Both constants are
+`#[cfg(unix)]` in `crates/codegg-sandbox/src/lib.rs` and that re-export is unconditional, so the
+crate cannot build for a Windows target. `3b3c75cd9` is in the merge base, so the break predates
+both lanes; §10 records it rather than repairing it here.
+
+§4 claims no more than these rows: this milestone's own tests are green, and the workspace sweep
+this line would land on is not.
 
 ## 5. Invariant review
 
@@ -160,7 +200,9 @@ its exact text was updated with it rather than loosened.
 
 - `architecture/git.md` gains "Managed repository creation", and the pin's single exception is named
   where the pin is described.
-- `plans/adrs/README.md` records the acceptance and advances the next-free note to ADR-0072.
+- `plans/adrs/README.md` records the acceptance and advances the next-free note to ADR-0072. That
+  was the state at closure; after the identity migration the next free number is ADR-0077, and this
+  record's ADR references follow the mapping in `plans/adrs/planning-corpus-adr-id-migration.md`.
 - The source plan, the roadmap (§7, §12) and `plans/registry.md` all agree on `closed`.
 - Operators are no longer told to run `git init` out of band, which the previous reason text said.
 
@@ -174,32 +216,68 @@ four consecutive, and the post-commit run) are all clean. Every test in the crat
 were reproduced and diagnosed are fixed. Recorded as an observation, not a defect: the claim made
 here is that the crate is green on every run that was captured, not that it is proven flake-free.
 
-**Low — no hosted CI.** `scripts/verify.sh full` ran locally and is not green (§4); no hosted CI run
-covers these commits.
+**Low — the local workspace sweep is not green.** `scripts/verify.sh full` ran locally and is not
+green (§4); routine hosted `CI` does not run on this branch. The qualification workflows do, and
+they are reported in §4 and in the Windows finding below.
 
 **Out of scope — R002.** The remote-workspace line's live-host criteria remain unproven by design and
 are untouched here.
 
-**Medium — the line's full sweep is red outside this milestone.** The `--no-fail-fast` sweep at
-`df7bf1be3` reports 15 failures in five areas, none of them this milestone's surface:
+**Medium — the line's full sweep is red outside this milestone.** `verify.sh full` ran three times
+before the merge, and the full-shape sweep ran once on each side of it. The merged-tree measurement
+is the load-bearing one, and the delta is the finding:
 
-- `command_catalog_m007d` (4 tests): the served catalog carries 159 commands and 40 frontend-effect
-  forms against the reviewed 161 and 42. This line removed `/projects` and `/workspaces` (one
-  frontend-effect form each) after the reviewed classification was recorded, so the recorded numbers
-  and the catalog now disagree. Which side is authoritative is a decision this record does not make.
-- `storage_migrations::v81_to_latest_preserves_queue_and_adds_network_intent` (1).
-- `workstream_claim_m003::p002_lifecycle_cas_records_actor_versions_and_lease_generations` (1): the
-  store returns the events as `claimed, unblocked, blocked, completed` where the test records
-  `claimed, blocked, unblocked, completed`. `list_events` orders by `created_at, event_id`, so two
-  transitions written inside one millisecond are ordered by their opaque event id, not by version.
-- `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` (1):
-  stack overflow on the default test stack; green under `RUST_MIN_STACK=16777216`.
-- `codegg-tui` render invariants (8): the recorded baseline, hint vocabulary, panel docking, panel
-  host chrome and side-panel expectations disagree with the current rendering.
+- `df7bf1be3` (pre-merge): **18,021 run, 18,006 passed, 15 failed, 11 skipped**.
+- `418215000` (merged): **18,093 run, 18,057 passed (1 leaky), 36 failed, 11 skipped**.
 
-These failures predate P005 — none of its commits touches their subjects, and the same tree's
-`planning-corpus` tests are green. Clearing them is the work of a corrective line, not of this
-closure; they are recorded so the closure is not read as a green workspace.
+That is 5 resolved, 10 persisting and 26 new.
+
+- **Resolved (5).** Four `command_catalog_m007d` tests — `55b9a9545` restored the reviewed
+  161-command / 42-frontend-effect classification, so the served catalog and the recorded numbers
+  agree again. And one `workstream_claim_m003` ordering test, which **passed** in this round and is
+  not claimed fixed: `list_events` orders by `created_at, event_id`, so two transitions written
+  inside one millisecond are still ordered by their opaque event id, not by version.
+- **Persisting (10).** `invariants::baseline`, `invariants::vocabulary`, the four
+  `tui_panel_docking` tests, `tui_panel_host_chrome::task_view_…`,
+  `tui_side_panels::walking_the_panel_list_…`,
+  `storage_migrations::v81_to_latest_preserves_queue_and_adds_network_intent`, and
+  `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked`,
+  which stacks over on the default test stack and is green under `RUST_MIN_STACK=16777216`.
+- **New from the roster lane (10).** Nine `codegg host::tests::*` and `codegg-cli`'s
+  `exec_workspace_path_policy` case all fail with `Agent 'build' is not selectable as the active
+  agent`.
+  `assets/agents/build.toml` declares `selectable = false` from `dbc8e2512`, and
+  `plans/closure/agent-roster/001-status.md` records that axis as intended — "build remains the
+  default but is not selectable". The ten call sites still name `build` explicitly. This record does
+  not retarget them: whether `--agent build` should be admissible or those call sites should name a
+  selectable agent is that lane's decision, not this closure's.
+- **New from the notification lane (16).** Fourteen observe an empty report list — "the toasts were
+  []", "the copy did not report …: []", "/lsp-doctor must report the doctor report, got: []" —
+  across `tui_composer_selection` (5), `tui_composer_undo` (3), `user_prompt_queue_box` (5) and
+  `nested_runtime_command_dispatch` (1). `af1632350` is titled "notification surface M001-M006 …
+  630 toasts removed, /toast view", and this line's own diff touches no toast line. The remaining
+  two are `tui_composer_undo::replacing_the_whole_buffer_resets_the_history` and
+  `tui_panel_placement::the_swap_says_what_the_vacated_edge_became`. They are recorded, not
+  diagnosed further: they are the TUI surface's own expectations.
+
+No `plan_corpus`, `plan_corpus_repository_binding`, `tool::todo` or `egggit` test fails in any of the
+four measurements, and none of the 36 touches this milestone's subject. Clearing them is the work of
+a corrective line, not of this closure; they are recorded so the closure is not read as a green
+workspace.
+
+**Medium — the Windows target does not compile, and the break predates both lanes.** The hosted
+`Windows native probe contract` workflow fails on `418215000` at compile time, not at a probe
+assertion: `error[E0432]` at `src/security/sandbox.rs:18` reports
+`codegg_sandbox::SANDBOX_ACK_FD` and `codegg_sandbox::SANDBOX_STATUS_FD` as unresolved, and two
+`error[E0425]` report that `libc` has no `SIGKILL` on Windows. Both constants are `#[cfg(unix)]` in
+`crates/codegg-sandbox/src/lib.rs` and that re-export is unconditional, so the root library cannot
+build for a Windows target. `3b3c75cd9` arranged that surface and is in the merge base, so the
+defect is older than both lanes and is not a product of the merge. It is out of this closure's
+scope; it is recorded because the branch is now published and the failure is hosted.
+
+**Low — routine CI still does not cover this branch.** As corrected in §4: the `CI` workflow
+triggers on `push` only for `main` and on pull requests, so it has not run here; the five
+qualification workflows do run on a push to this ref, and four of the five have reported (§4).
 
 P005's own surface has no open critical, high, or medium finding.
 
