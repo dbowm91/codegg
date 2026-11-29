@@ -608,9 +608,13 @@ async fn migrate_v97(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     // column without a default, and the writer enforces non-null. The ALTERs use
     // the idempotent helper because this repository's migration tests replay the
     // chain from a rewound marker; a bare ALTER would fail on "duplicate column".
-    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN id TEXT".to_string()).await?;
-    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN blocker TEXT".to_string())
+    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN id TEXT".to_string())
         .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN blocker TEXT".to_string(),
+    )
+    .await?;
     sqlx::query("UPDATE todo SET id = 'legacy-' || position WHERE id IS NULL")
         .execute(&mut **tx)
         .await
