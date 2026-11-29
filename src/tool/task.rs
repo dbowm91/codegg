@@ -422,6 +422,7 @@ fn retain_mine_only_workstream_claims(
 pub struct TaskTool {
     store: Arc<Mutex<TaskStore>>,
     spawner: Option<SubAgentSpawner>,
+    spawnable_agents: Vec<String>,
     parent_session_id: Option<String>,
     denied_tools: Vec<String>,
     depth: usize,
@@ -1304,6 +1305,7 @@ impl TaskTool {
         Self {
             store,
             spawner,
+            spawnable_agents: Vec::new(),
             parent_session_id,
             denied_tools,
             depth: 0,
@@ -1343,6 +1345,7 @@ impl TaskTool {
         Self {
             store: pool.task_store(),
             spawner: Some(pool.spawner()),
+            spawnable_agents: pool.spawnable_agent_names(),
             parent_session_id,
             denied_tools,
             depth: 0,
@@ -1372,6 +1375,13 @@ impl TaskTool {
             job_notifications: None,
             transcript_store: None,
         }
+    }
+
+    pub fn with_spawnable_agents(mut self, mut agents: Vec<String>) -> Self {
+        agents.sort();
+        agents.dedup();
+        self.spawnable_agents = agents;
+        self
     }
 
     pub fn with_parent_model(mut self, model: Option<String>) -> Self {
@@ -2076,10 +2086,26 @@ impl Tool for TaskTool {
     }
 
     fn parameters(&self) -> serde_json::Value {
+        let spawnable_agents = self.spawnable_agents.clone();
         let advisor_enabled = !(std::env::var_os("CODEGG_HARNESS_DISABLE_PLACEMENT_ADVISOR")
             .is_some()
             && std::env::var_os("CODEGG_HARNESS_MAX_PROVIDER_ALLOWANCE_USD").is_some());
         let placement_description = placement_schema_description(advisor_enabled);
+        // An unconfigured roster has nothing to advertise. Emitting `"enum": []`
+        // would describe a property no value can satisfy, so the constraint is
+        // omitted rather than empty.
+        let agent_property = if spawnable_agents.is_empty() {
+            json!({
+                "type": "string",
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        } else {
+            json!({
+                "type": "string",
+                "enum": spawnable_agents,
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        };
         json!({
             "type": "object",
             "properties": {
@@ -2123,10 +2149,7 @@ impl Tool for TaskTool {
                     "type": "string",
                     "description": "Detailed prompt for the subagent (action=spawn)"
                 },
-                "agent": {
-                    "type": "string",
-                    "description": "Agent to use (default: general, action=spawn)"
-                },
+                "agent": agent_property,
                 "model": {
                     "type": "string",
                     "description": "Optional model override for the child"
@@ -3275,7 +3298,21 @@ impl TaskTool {
                 .ok_or_else(|| ToolError::Execution("missing 'prompt' parameter".to_string()))?
                 .to_string();
 
-            let agent = input["agent"].as_str().unwrap_or("general").to_string();
+            let agent = input["agent"]
+                .as_str()
+                .unwrap_or(crate::agent::names::GENERAL)
+                .to_string();
+            // An unconfigured roster cannot answer "who is spawnable". Both
+            // production constructors supply the pool's set, so this arm is
+            // reached only by a tool that was never given one, and refusing
+            // there would refuse every spawn instead of the excluded ones.
+            if !self.spawnable_agents.is_empty()
+                && !self.spawnable_agents.iter().any(|name| name == &agent)
+            {
+                return Err(ToolError::Permission(format!(
+                    "agent '{agent}' is not declared as spawnable"
+                )));
+            }
             let child_model = input["model"]
                 .as_str()
                 .map(ToOwned::to_owned)
@@ -3623,7 +3660,10 @@ impl TaskTool {
                         task_id,
                         description,
                         input["prompt"].as_str().unwrap_or_default().to_string(),
-                        input["agent"].as_str().unwrap_or("general").to_string(),
+                        input["agent"]
+                            .as_str()
+                            .unwrap_or(crate::agent::names::GENERAL)
+                            .to_string(),
                         self.parent_session_id.clone(),
                         input["allowed_paths"]
                             .as_array()
@@ -4445,6 +4485,83 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("status (get alias)"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn non_spawnable_agent_is_refused_before_task_or_run_creation() {
+        use codegg_core::agent_run::InMemoryAgentRunStore;
+
+        let runs: Arc<dyn AgentRunStore> = Arc::new(InMemoryAgentRunStore::new());
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-refusal".into()),
+            Vec::new(),
+        )
+        .with_agent_run_store(runs.clone())
+        .with_spawnable_agents(vec!["general".into(), "research".into()]);
+
+        let schema = tool.parameters();
+        assert_eq!(
+            schema["properties"]["agent"]["enum"],
+            serde_json::json!(["general", "research"]),
+            "the model schema exposes exactly the configured spawnable set"
+        );
+
+        let error = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "plan",
+                "description": "must be refused",
+                "prompt": "do not create a run"
+            }))
+            .await
+            .expect_err("a selectable-only agent is not spawnable");
+        assert!(
+            matches!(error, ToolError::Permission(_)),
+            "roster refusal is typed as a permission error, got {error:?}"
+        );
+        assert!(
+            tool.store.lock().await.tasks.lock().await.is_empty(),
+            "the refusal precedes task-row creation"
+        );
+        assert!(
+            runs.list_by_session("roster-refusal")
+                .await
+                .expect("query durable runs")
+                .is_empty(),
+            "the refusal precedes durable AgentRun creation"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unconfigured_roster_advertises_nothing_and_refuses_nothing() {
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-unconfigured".into()),
+            Vec::new(),
+        );
+
+        let schema = tool.parameters();
+        assert!(
+            schema["properties"]["agent"].get("enum").is_none(),
+            "an unconfigured roster must not emit an empty enum: {}",
+            schema["properties"]["agent"]
+        );
+
+        let result = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "general",
+                "description": "no spawner is attached",
+                "prompt": "do not execute"
+            }))
+            .await;
+        assert!(
+            result.is_ok(),
+            "an unconfigured roster must not refuse the spawn: {result:?}"
+        );
     }
 
     #[test]

@@ -130,25 +130,11 @@ pub(crate) fn sync_manager_placement(app: &mut App) {
 pub(crate) fn move_manager_panel(app: &mut App, panel: SidePanelId, placement: PanelPlacement) {
     let from = app.panel_host.placement();
     if from == placement && app.panel_host.panel_at(placement) == panel {
-        // Still confirm. A keypress that appears to do nothing is read as a
-        // dead key, and the honest "already there" is the useful answer.
-        app.messages_state.toasts.info(&format!(
-            "{} is already on the {}",
-            panel.label(),
-            placement.label()
-        ));
         return;
     }
     app.panel_host.dock(panel, placement);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, placement);
-    app.messages_state.toasts.info(&format!(
-        "{} moved to the {}; the {} is now {}",
-        panel.label(),
-        placement.label(),
-        from.label(),
-        describe_vacated(app, from)
-    ));
     sync_manager_placement(app);
 }
 
@@ -174,9 +160,12 @@ pub(crate) fn toggle_panel_selector(app: &mut App) {
 /// must not fall through into the composer.
 pub(crate) fn recall_panel_hotkey(app: &mut App, digit: char) -> bool {
     let Some(panel) = app.panel_hotkeys.get(digit) else {
-        app.messages_state.toasts.info(&format!(
-            "No panel bound to ^-{digit} — bind it in the panel manager (⇧S)"
-        ));
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![format!(
+                "No panel bound to ^-{digit} — bind it in the panel manager (⇧S)"
+            )],
+        );
         return true;
     };
     let placement = app.panel_host.placement();
@@ -198,21 +187,8 @@ pub(crate) fn recall_panel_hotkey(app: &mut App, digit: char) -> bool {
 
 /// Persist a new digit binding and confirm it in place.
 pub(crate) fn save_panel_hotkey(app: &mut App, digit: char, panel: SidePanelId) {
-    let replaced = app.panel_hotkeys.get(digit);
     app.panel_hotkeys.set(digit, panel);
-    let notice = match replaced {
-        Some(previous) if previous != panel => {
-            format!(
-                "^-{digit} rebound: was {}, now {}",
-                previous.label(),
-                panel.label()
-            )
-        }
-        Some(_) => format!("^-{digit} already {} — unchanged", panel.label()),
-        None => format!("^-{digit} → {} (Ctrl+{digit})", panel.label()),
-    };
     persist_panel_hotkeys(app);
-    app.messages_state.toasts.info(&notice);
 }
 
 /// Write the hotkey map back to the **global** config.
@@ -226,21 +202,23 @@ pub(crate) fn save_panel_hotkey(app: &mut App, digit: char, panel: SidePanelId) 
 /// Failures are reported but never roll back the in-memory binding: the key
 /// works for this session either way, and a user who cannot write their
 /// config should still be able to use the panel they just bound.
+fn report_hotkey_save_failure(app: &mut App, error: &str) {
+    app.messages_state
+        .toasts
+        .error(&format!("Hotkey not saved: {error}"));
+}
+
 fn persist_panel_hotkeys(app: &mut App) {
     let mut config = match codegg::config::schema::Config::load() {
         Ok(config) => config,
         Err(error) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Hotkey not saved: {error}"));
+            report_hotkey_save_failure(app, &error.to_string());
             return;
         }
     };
     config.panel_hotkeys = Some(app.panel_hotkeys.to_map().into_iter().collect());
     if let Err(error) = config.save_global() {
-        app.messages_state
-            .toasts
-            .error(&format!("Hotkey not saved: {error}"));
+        report_hotkey_save_failure(app, &error.to_string());
     }
 }
 
@@ -430,7 +408,8 @@ fn materialize_hosted_panel(app: &mut App, id: SidePanelId) -> bool {
 /// start a load behind it (research runs, the Task view), so the box is live
 /// but incomplete and must not be adopted. Panels that cannot act at all (a
 /// plan panel with no pending confirmation, a security panel with no receipt,
-/// a memory panel with no query) toast why and say so in the panel.
+/// a memory panel with no query) say so in the panel; compact instructions are
+/// retained only when the operator needs a next step.
 ///
 /// **Every arm returns its own outcome.** That is the contract: a caller must
 /// never have to re-read `dock_target()` and guess. Two arms deliberately
@@ -467,42 +446,27 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 app.open_dialog(Dialog::Plan);
                 PanelFill::Filled
             } else {
-                app.messages_state
-                    .toasts
-                    .info("No pending plan confirmation — /plan shows the current task plan");
                 PanelFill::Cannot("no pending plan confirmation")
             }
         }
         P::Goal => match app.session_state.session.clone() {
             Some(session) => {
                 crate::commands::goals::start_goal_show(app, session.id);
-                app.messages_state.toasts.info("Loading goal…");
                 PanelFill::Loading
             }
-            None => {
-                app.messages_state.toasts.warning("No active session");
-                PanelFill::Cannot("no active session")
-            }
+            None => PanelFill::Cannot("no active session"),
         },
         // Mirrors `show_collaborators`: it opens its box synchronously from
         // already-resolved presence state, but refuses without a project.
         P::Collaborators => {
             if app.active_project_id().is_none() {
-                app.messages_state
-                    .toasts
-                    .info("No active project — open a project tab first");
                 PanelFill::Cannot("no active project")
             } else {
                 crate::commands::presence::show_collaborators(app);
                 PanelFill::Filled
             }
         }
-        P::Memory => {
-            app.messages_state
-                .toasts
-                .info("Memory needs a query — run /memory-search <query>");
-            PanelFill::Cannot("memory search needs a query")
-        }
+        P::Memory => PanelFill::Cannot("memory search needs a query"),
         // The browser mounts with `loading = true` and fills from the reply,
         // so the box is real and incomplete: adopting it here would pin the
         // panel to its spinner.
@@ -511,7 +475,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             PanelFill::StillLoading
         }
         P::Logs => {
-            app.open_logs_window();
+            app.open_logs_window(crate::app::LogsView::All);
             PanelFill::Filled
         }
         P::Context => {
@@ -533,25 +497,19 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
         P::Doctor => {
             if let Some(ref tx) = app.tui_cmd_tx {
                 let _ = crate::app::send_tui(tx, crate::app::TuiCommand::RunDoctor);
-                app.messages_state.toasts.info("Running doctor…");
                 PanelFill::Loading
             } else {
-                app.messages_state
-                    .toasts
-                    .info("doctor: not connected to a core client");
                 PanelFill::Cannot("not connected to a core client")
             }
         }
         P::ShellShow => {
             if app.shell_store.list_recent(10).is_empty() {
-                app.messages_state
-                    .toasts
-                    .info("No shell commands in history");
                 PanelFill::Cannot("no shell commands in history")
             } else {
-                app.messages_state
-                    .toasts
-                    .info("Run /shell-show <id|last> to open one, then L to dock it");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Run /shell-show <id|last> to open one, then L to dock it".to_string()],
+                );
                 PanelFill::Cannot("no shell selected")
             }
         }
@@ -560,8 +518,12 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 app.open_dialog(Dialog::SecurityReview);
                 PanelFill::Filled
             } else {
-                app.messages_state.toasts.warning(
-                    "No security review result available yet. Run /security-review first.",
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![
+                        "No security review result available yet. Run /security-review first."
+                            .to_string(),
+                    ],
                 );
                 PanelFill::Cannot("no security review result yet")
             }
@@ -599,9 +561,10 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 select_panel(app, SidePanelId::Agents);
                 focus_panel(app);
                 if !app.panel_host.is_focused() {
-                    app.messages_state
-                        .toasts
-                        .warning("Agents panel could not take focus — press L to select it");
+                    app.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Agents panel could not take focus — press L to select it".to_string()],
+                    );
                 }
                 PanelFill::Bespoke
             }
@@ -617,7 +580,6 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             let has_manager = app.plugin_manager.is_some();
             crate::commands::plugin_management::show_plugins(app);
             if has_manager {
-                app.messages_state.toasts.info("Loading plugins…");
                 PanelFill::Loading
             } else {
                 PanelFill::Cannot("plugin manager unavailable")
@@ -628,9 +590,6 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
         // read whose box arrives from the reply. Mirrors `start_show_team`.
         P::Team => {
             if app.active_project_id().is_none() {
-                app.messages_state
-                    .toasts
-                    .info("No active project — open a project tab first");
                 PanelFill::Cannot("no active project")
             } else {
                 // Read the branch before dispatching, because the helper takes
@@ -648,9 +607,6 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
         // otherwise starts an async read.
         P::Control => {
             if app.active_session_id().is_none() {
-                app.messages_state
-                    .toasts
-                    .info("No active session — open a session tab first");
                 PanelFill::Cannot("no active session")
             } else {
                 crate::commands::control::dispatch_control_command(app, "");
@@ -929,9 +885,10 @@ pub(crate) fn step_panel(app: &mut App, delta: i8) {
 /// made the refusal worth replacing rather than keeping.
 pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
     let Some(id) = app.dock_target() else {
-        app.messages_state
-            .toasts
-            .warning("No panel for this box — open a panel-capable box first");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["No panel for this box — open a panel-capable box first".to_string()],
+        );
         return;
     };
     // Refuse **before** unmounting. `SidePanelHost::adopt` consumes the widget
@@ -944,10 +901,13 @@ pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
     // build or share the very content their box was showing. Only `Agents`
     // pairs a box with a panel that shows something else.
     if id.discards_a_docked_box() {
-        app.messages_state.toasts.warning(&format!(
-            "{} is the management list, not the editor box — there is nothing to dock into",
-            id.label()
-        ));
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![format!(
+                "{} is the management list, not the editor box — there is nothing to dock into",
+                id.label()
+            )],
+        );
         return;
     }
     // Close first: `select_panel` reads sidebar visibility and focus, and a
@@ -969,19 +929,6 @@ pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
     }
     select_panel(app, id);
     focus_panel(app);
-    // Only say something when the panel actually crossed an edge. Docking
-    // where it already was is the common case and needs no narration, but a
-    // swap is exactly the moment the user cannot see the other edge change
-    // on its own — it happened off to the side of the gesture they pressed.
-    if from != placement {
-        app.messages_state.toasts.info(&format!(
-            "{} moved to the {}; the {} is now {}",
-            id.label(),
-            placement.label(),
-            from.label(),
-            describe_vacated(app, from)
-        ));
-    }
 }
 
 /// The edge a directional gesture names.
@@ -1009,28 +956,21 @@ fn edge_named_by(dir: PanelDirection, current: PanelPlacement) -> PanelPlacement
 /// left placement it is `Shift+H` and under a bottom row `Shift+J` — the
 /// meaning is the same, only the spelling moved with the panel.
 ///
-/// Shows the panel when it is hidden rather than refusing: the gesture is the
-/// direct way to reach it, and a toast telling the user to press `Ctrl+B` and
-/// then the same key again is a worse answer than just doing it.
+/// Shows the panel when it is hidden rather than refusing: this gesture is
+/// the direct way to reach the edge.
 ///
 /// An empty hosted panel is materialized first, so this is the same one
 /// step as picking it from the manager. A live-loading box stays open
 /// instead and keeps the keyboard.
 pub(crate) fn focus_side_panel(app: &mut App) {
     let placement = app.panel_host.placement();
-    // Reveal it: the gesture is the direct way to reach this edge, and a toast
-    // telling the user to press `Ctrl+B` and then the same key again is a
-    // worse answer than just doing it.
+    // Reveal it: the gesture is the direct way to reach this edge.
     app.panel_host.set_visible_at(placement, true);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     if select_panel(app, app.panel_host.active()) == SelectOutcome::BoxOpen {
         return;
     }
-    if !focus_panel(app) {
-        app.messages_state
-            .toasts
-            .info("Side panel has nothing to show yet");
-    }
+    focus_panel(app);
 }
 
 /// Move keyboard focus back to the main buffer.
@@ -1047,9 +987,7 @@ pub(crate) fn focus_main_buffer(app: &mut App) {
 
 /// Dock the panel on `placement`, show it, and remember the choice.
 ///
-/// Applies immediately and confirms in one line, because "which side is this
-/// on" is a question the frame answers badly: the user has to see the panel
-/// move to believe it moved.
+/// Applies immediately; the rendered frame shows the panel's new placement.
 ///
 /// The *panel* is left alone — switching sides is not a request to re-select
 /// what this edge holds. What does change is the other edge: the panel this
@@ -1058,39 +996,11 @@ pub(crate) fn focus_main_buffer(app: &mut App) {
 /// whatever was in the way.
 pub(crate) fn set_panel_placement(app: &mut App, placement: PanelPlacement) {
     if app.panel_host.placement() == placement {
-        // Still confirm. A keypress that appears to do nothing is read as a
-        // dead key, and the honest "already there" is only useful if it is
-        // visible.
-        app.messages_state
-            .toasts
-            .info(&format!("Panel is already {}", placement.label()));
         return;
     }
-    let from = app.panel_host.placement();
-    // Swap first so the toast can describe what the vacated edge became,
-    // rather than what it used to be.
     app.panel_host.dock(app.panel_host.active(), placement);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, placement);
-    app.messages_state.toasts.info(&format!(
-        "Panel moved to the {}; the {} is now {}",
-        placement.label(),
-        from.label(),
-        describe_vacated(app, from)
-    ));
-}
-
-/// Name what an edge shows after a panel left it, for the swap confirmation.
-///
-/// Says "collapsed" rather than "empty" when the edge had nothing before,
-/// because that is the word `Ctrl+B` uses for the same state — the user
-/// recognises one, and would have to guess the other.
-fn describe_vacated(app: &App, placement: PanelPlacement) -> String {
-    if app.panel_host.is_visible_at(placement) {
-        app.panel_host.panel_at(placement).label().to_string()
-    } else {
-        "collapsed".to_string()
-    }
 }
 
 /// Step to the next placement. The manager's single layout key.
@@ -1100,18 +1010,11 @@ fn describe_vacated(app: &App, placement: PanelPlacement) -> String {
 /// through layouts is trying the panel on another edge, not parking it on
 /// one and leaving an empty column behind.
 pub(crate) fn cycle_panel_placement(app: &mut App) {
-    let from = app.panel_host.placement();
     let panel = app.panel_host.active();
     let next = app.panel_host.cycle_placement();
     app.panel_host.dock(panel, next);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, next);
-    app.messages_state.toasts.info(&format!(
-        "Panel moved to the {}; the {} is now {}",
-        next.label(),
-        from.label(),
-        describe_vacated(app, from)
-    ));
 }
 
 /// Write the panel placement back to the **global** config.
@@ -1120,22 +1023,24 @@ pub(crate) fn cycle_panel_placement(app: &mut App) {
 /// per-user preference, and `Config::save()` would confine it to one checkout
 /// and could write it into a tracked file. A failure is reported but never
 /// rolled back — the frame the user is looking at is already correct.
+fn report_layout_save_failure(app: &mut App, error: &str) {
+    app.messages_state
+        .toasts
+        .error(&format!("Layout not saved: {error}"));
+}
+
 fn persist_panel_placement(app: &mut App, placement: PanelPlacement) {
     let mut config = match codegg::config::schema::Config::load() {
         Ok(config) => config,
         Err(error) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Layout not saved: {error}"));
+            report_layout_save_failure(app, &error.to_string());
             return;
         }
     };
     config.panel_placement = Some(placement.as_str().to_string());
     config.panel_layout = Some(app.panel_host.layout_map().into_iter().collect());
     if let Err(error) = config.save_global() {
-        app.messages_state
-            .toasts
-            .error(&format!("Layout not saved: {error}"));
+        report_layout_save_failure(app, &error.to_string());
     }
 }
 
@@ -1171,11 +1076,7 @@ pub(crate) fn toggle_selected_pane(app: &mut App) {
     if select_panel(app, app.panel_host.active()) == SelectOutcome::BoxOpen {
         return;
     }
-    if !focus_panel(app) {
-        app.messages_state
-            .toasts
-            .info("Side panel has nothing to show yet");
-    }
+    focus_panel(app);
     if app.panel_host.active() == SidePanelId::Session {
         app.sidebar.focus_sidebar();
     }
@@ -1264,11 +1165,15 @@ fn announce_resize(app: &mut App, armed: bool) {
         let message = format!(
             "Resize {subject}: h/j/k/l drag its own borders outward · Esc or Enter to stop"
         );
-        app.messages_state.toasts.info(&message);
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![message],
+        );
     } else {
-        app.messages_state
-            .toasts
-            .info("Resize off: h/j/k/l move the cursor again");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Resize off: h/j/k/l move the cursor again".to_string()],
+        );
     }
 }
 

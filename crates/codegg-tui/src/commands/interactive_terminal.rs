@@ -182,9 +182,6 @@ pub(crate) fn terminal_core_client(
 /// could never recover.
 pub(crate) fn start_terminal_create(app: &mut App, argv: Vec<String>) -> bool {
     if argv.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal-create <command> [args...]");
         return false;
     }
     let workspace_id = match resolve_terminal_workspace(app) {
@@ -491,18 +488,15 @@ pub(crate) fn apply_terminal_list_finished(
     }
     app.interactive_terminals.apply_list(&processes);
     let lines = app.interactive_terminals.list_lines();
-    if lines.is_empty() {
-        app.messages_state
-            .toasts
-            .info("No interactive terminals in this workspace");
-    } else if lines.len() > 5 {
-        app.open_info_dialog(
-            crate::components::dialogs::info::InfoType::TerminalShow,
-            lines,
-        );
+    let lines = if lines.is_empty() {
+        vec!["No interactive terminals in this workspace".to_string()]
     } else {
-        app.messages_state.toasts.info(&lines.join("\n"));
-    }
+        lines
+    };
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::TerminalShow,
+        lines,
+    );
 }
 
 // ── Attach / resume ─────────────────────────────────────────────────
@@ -1563,22 +1557,10 @@ pub(crate) fn apply_terminal_op_finished(
     match op.as_str() {
         "detach" => {
             app.interactive_terminals.apply_detached(&handle);
-            app.messages_state.toasts.info(&format!(
-                "Detached from {handle}; the process keeps running"
-            ));
         }
         "terminate" => {
             app.interactive_terminals
                 .apply_terminated(&handle, exit_code, exit_signal);
-            app.messages_state.toasts.info(&format!(
-                "Terminal {handle} terminated (code={} signal={})",
-                exit_code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                exit_signal
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "-".to_string())
-            ));
         }
         "remove" => {
             app.interactive_terminals.apply_removed(&handle);
@@ -1588,9 +1570,6 @@ pub(crate) fn apply_terminal_op_finished(
                     app.close_dialog();
                 }
             }
-            app.messages_state
-                .toasts
-                .info(&format!("Terminal {handle} removed"));
             return;
         }
         "resize" => {
@@ -1599,13 +1578,6 @@ pub(crate) fn apply_terminal_op_finished(
             if let (Some(cols), Some(rows)) = (cols, rows) {
                 app.interactive_terminals
                     .applied_resize(&handle, cols, rows);
-                app.messages_state
-                    .toasts
-                    .info(&format!("Terminal {handle} resized to {cols}x{rows}"));
-            } else {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Terminal {handle} resized"));
             }
         }
         _ => {}
@@ -1641,14 +1613,9 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     // what made the box feel broken: keys typed in that gap went nowhere at
     // all, neither draft nor process. Focus is best-effort — a terminal that
     // cannot take keystrokes yet (still attaching) still opens for reading.
-    let focusing = app.interactive_terminals.focus(&shown);
+    let _ = app.interactive_terminals.focus(&shown);
     refresh_terminal_dialog(app, &shown);
     app.ui_state.dialog = crate::Dialog::Terminal;
-    if !focusing {
-        app.messages_state
-            .toasts
-            .info("Terminal is not attached yet — keys go to the view. `i` types when it is live.");
-    }
 }
 
 /// Re-render the open terminal dialog for `handle` when it is the
@@ -1779,9 +1746,6 @@ pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
         return;
     };
     if app.interactive_terminals.focus(&handle) {
-        app.messages_state.toasts.info(&format!(
-            "Terminal {handle}: INS — typing goes to the process. Esc reads, Ctrl+] sends a literal esc"
-        ));
         refresh_terminal_dialog(app, &handle);
     } else {
         app.messages_state.toasts.warning(&format!(
@@ -1808,9 +1772,6 @@ pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
         return;
     }
     if app.interactive_terminals.focus(handle) {
-        app.messages_state.toasts.info(&format!(
-            "Terminal {handle}: INS — typing goes to the process. Esc reads, Ctrl+] sends a literal esc"
-        ));
         return;
     }
     // Focus was refused, so this view cannot take keystrokes — and that
@@ -1872,9 +1833,6 @@ pub(crate) fn ready_terminal_panel(app: &mut App) {
 /// Return the keyboard to the host, leaving the PTY running.
 pub(crate) fn blur_terminal_panel(app: &mut App, handle: &str) {
     app.interactive_terminals.escape(handle);
-    app.messages_state
-        .toasts
-        .info("Terminal NOR: keys move the cursor here. i types; Shift+← leaves the panel");
 }
 
 /// The bytes a clear sends to the process so it repaints its own prompt.
@@ -2306,9 +2264,10 @@ fn terminal_error_hint(code: &str, message: &str) -> String {
 pub(crate) fn dispatch_terminal_create(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal-create <command> [args...]");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /terminal-create <command> [args...]".to_string()],
+        );
     } else {
         // Simple whitespace split: interactive terminals run
         // through the daemon PTY engine, not a shell, so no
@@ -2321,9 +2280,10 @@ pub(crate) fn dispatch_terminal_create(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_terminal_attach(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal-attach <handle>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /terminal-attach <handle>".to_string()],
+        );
     } else {
         crate::commands::interactive_terminal::start_terminal_attach(app, args.to_string());
     }
@@ -2332,9 +2292,10 @@ pub(crate) fn dispatch_terminal_attach(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_terminal_show(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal-show <handle>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /terminal-show <handle>".to_string()],
+        );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(
             tx,
@@ -2427,9 +2388,10 @@ pub(crate) fn dispatch_terminal_send(app: &mut App, argument: &str) {
             );
         }
         _ => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /terminal-send <handle> <text>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /terminal-send <handle> <text>".to_string()],
+            );
         }
     }
 }
@@ -2448,15 +2410,17 @@ pub(crate) fn dispatch_terminal_resize(app: &mut App, argument: &str) {
                 );
             }
             _ => {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /terminal-resize <handle> <cols> <rows> (numbers)");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /terminal-resize <handle> <cols> <rows> (numbers)".to_string()],
+                );
             }
         },
         _ => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /terminal-resize <handle> <cols> <rows>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /terminal-resize <handle> <cols> <rows>".to_string()],
+            );
         }
     }
 }

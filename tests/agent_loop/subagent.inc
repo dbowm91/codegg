@@ -143,6 +143,7 @@ mod tests {
     fn create_test_agent(name: &str, model: &str, system_prompt: Option<&str>) -> Agent {
         Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: name.to_string(),
             role: None,
             description: format!("Test agent {}", name),
@@ -157,6 +158,9 @@ mod tests {
             system_prompt: system_prompt.map(|s| s.to_string()),
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,

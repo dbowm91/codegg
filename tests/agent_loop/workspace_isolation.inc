@@ -216,6 +216,7 @@ async fn core_daemon_workspace_binding_rejects_unbound_turn_submit() {
 
     let agent = codegg::protocol_conversions::agent_to_dto(codegg::agent::Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "test".into(),
         description: "test".into(),
         ..Default::default()

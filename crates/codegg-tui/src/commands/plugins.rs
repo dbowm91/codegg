@@ -203,7 +203,7 @@ fn build_invocation(
 ///    diagnostic effects but show an error/warning toast.
 /// 4. If no structured response exists but `stdout` exists, render stdout
 ///    as chat/plain text or info dialog depending on length.
-/// 5. If only `stderr` exists, render as warning/error diagnostics.
+/// 5. If only `stderr` exists, render it as diagnostics.
 /// 6. If nothing exists, show a concise "plugin command produced no output"
 ///    warning.
 pub(crate) fn apply_plugin_command_finished(
@@ -284,9 +284,6 @@ pub(crate) fn apply_plugin_command_finished(
         if !err_out.is_empty() {
             let mut lines: Vec<String> = err_out.lines().map(|s| s.to_string()).collect();
             lines.insert(0, format!("Plugin '{command}' stderr:"));
-            app.messages_state
-                .toasts
-                .warning(&format!("Plugin '{command}' produced stderr output"));
             app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
             return;
         }
@@ -610,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn stderr_fallback_shows_warning() {
+    fn stderr_fallback_surfaces_output() {
         let mut app = make_test_app();
         apply_plugin_command_finished(
             &mut app,
@@ -628,8 +625,11 @@ mod tests {
             .map(|t| t.message.clone())
             .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("err-cmd")),
-            "stderr should show warning, got: {toasts:?}"
+            toasts.iter().any(|t| t.contains("some stderr"))
+                || app
+                    .focus_manager
+                    .has_component::<crate::components::dialogs::info::InfoDialog>(),
+            "stderr output should be surfaced, got: {toasts:?}"
         );
     }
 

@@ -183,6 +183,11 @@ impl ProjectAssetSnapshotBuilder {
                         kind: crate::agent::registry::AgentSourceKind::PluginFile,
                         path: Some(PathBuf::from(file_agent.source)),
                         name: name.clone(),
+                        axes: vec![
+                            crate::agent::registry::AgentAxis::Selectable,
+                            crate::agent::registry::AgentAxis::Subagent,
+                            crate::agent::registry::AgentAxis::Default,
+                        ],
                     }],
                     diagnostics: agent_diagnostics.clone(),
                 };

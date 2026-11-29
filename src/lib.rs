@@ -24,6 +24,7 @@ pub use codegg_core::{
 };
 
 pub mod acp;
+pub(crate) mod advisor;
 pub mod agent;
 pub mod auth;
 pub mod background_task_migration;

@@ -329,6 +329,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "advisor",
+            name: "/advisor",
+            aliases: &[],
+            description: "Show bounded advisor configuration and forwarding disclosure",
+            category: CommandCategory::System,
+            domain: CommandDomain::Provider,
+            kind: CommandKind::DaemonEffect,
+            capability: Some(CommandCapability::CommandExecute),
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "policy",
             name: "/policy",
             aliases: &[],
@@ -1648,6 +1666,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             // M007-H (D6): the log tail is permanently frontend-local. The
             // daemon discloses no log contents to a frontend, so the form is a
             // frontend effect and the declared action names it.
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
+            command_id: "toast",
+            name: "/toast",
+            aliases: &[],
+            description: "Show the notification history without daemon log lines",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
             capability: None,
             forms: &[

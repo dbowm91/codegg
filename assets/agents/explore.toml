@@ -1,8 +1,12 @@
 [agent]
 name = "explore"
 role = "explorer"
+capability = "read"
 description = "Read-only exploration agent"
 mode = "All"
+selectable = false
+subagent = true
+default = false
 
 # Read-only git inspection. `[agent.permissions]` is per tool, so `git =
 # "allow"` would also authorize `git push` and `git = "deny"` would cost this

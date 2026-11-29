@@ -145,12 +145,7 @@ pub fn open_carried(app: &mut App, candidate: LspPreviewCandidateDto) {
         .map(|patch| (patch.path.clone(), patch.patch.clone()))
         .collect();
     let parsed = parse_review(&patches);
-    let title = candidate.title.clone();
-    let file_count = patches.len();
     app.change_review_state.open_carried(candidate, parsed);
-    app.messages_state.toasts.info(&format!(
-        "Reviewing \"{title}\" — {file_count} file(s). [a]pply or Esc to reject."
-    ));
 }
 
 /// Read a pending candidate from the daemon and open its review.
@@ -162,9 +157,13 @@ pub fn open_carried(app: &mut App, candidate: LspPreviewCandidateDto) {
 pub fn open_via_daemon(app: &mut App, preview_id: &str) {
     let id = preview_id.trim().to_string();
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /review-change <preview-id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /review-change <preview-id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        );
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -317,9 +316,6 @@ pub fn reject(app: &mut App) {
         return;
     }
     app.change_review_state.reject();
-    app.messages_state
-        .toasts
-        .info("Change rejected — nothing was applied");
 }
 
 /// Apply an accept completion, if it belongs to this review.
@@ -348,11 +344,7 @@ pub fn apply_completion(
         app.change_review_state.request.cancel();
         return;
     }
-    if refused {
-        app.messages_state
-            .toasts
-            .warning("The daemon refused this change — see the review for details");
-    } else {
+    if !refused {
         reload_editor_after_apply(app);
     }
 }
@@ -430,9 +422,13 @@ pub(crate) fn dispatch_lsp_preview_apply(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
     let id = argument;
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /lsp-preview-apply <id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /lsp-preview-apply <id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        );
     } else if let Some(ref lsp_tool) = app.lsp_tool {
         let (is_stale, refresh_detail) = lsp_tool
             .refresh_preview_staleness(id)
@@ -467,9 +463,6 @@ pub(crate) fn dispatch_lsp_preview_apply(app: &mut App, argument: &str) {
             // session; capture it for the completion so the
             // existing handler keeps its session id.
             let session_id = app.active_session_id().unwrap_or_default().to_string();
-            app.messages_state
-                .toasts
-                .info("Applying LSP preview through the checked edit service…");
             crate::async_cmd::spawn_registered_tui_task(
                 app.tui_cmd_tx.clone(),
                 &mut app.task_registry,
@@ -501,7 +494,7 @@ pub(crate) fn dispatch_lsp_preview_apply(app: &mut App, argument: &str) {
             );
         }
     } else {
-        app.messages_state.toasts.info("LSP not available");
+        crate::commands::lsp::show_lsp_unavailable(app);
     }
 }
 

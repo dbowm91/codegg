@@ -146,6 +146,14 @@ impl ToastManager {
         }
     }
 
+    /// Push a toast onto the visible column and its record onto the retained
+    /// history. Every level constructor funnels through here, and a call site
+    /// that builds the Toast itself owes the same two obligations.
+    ///
+    /// The site must be one the operator may have missed (rule 1), and the same
+    /// information must reach a surface that outlives the toast (rule 2): the
+    /// retained history behind /toast at minimum, and the transcript, panel or
+    /// dialog that owns the outcome whenever one exists.
     pub fn add(&mut self, toast: Toast) {
         if self.history.len() >= MAX_TOAST_HISTORY {
             self.history.pop_front();
@@ -161,18 +169,45 @@ impl ToastManager {
         self.toasts.push_back(toast);
     }
 
+    /// A missable outcome that is neither a failure nor a success: the refusal
+    /// that explains why a key did nothing, a neutral completion, or the next
+    /// step a verb produced. Never an echo of the press that caused it (rule 4)
+    /// and never a second copy of text the surface the operator is looking at
+    /// already renders (rule 3).
+    ///
+    /// Rule 2: the message also reaches a surface that outlives the box -- the
+    /// /toast history, or the panel or dialog that owns the outcome.
     pub fn info(&mut self, message: &str) {
         self.add(Toast::info(message));
     }
 
+    /// An asynchronous completion the operator may have navigated away from: a
+    /// connection, publication, plugin or credential rotation that finished
+    /// while they were reading something else. Not the acknowledgement of a
+    /// press whose effect is already on screen.
+    ///
+    /// Rule 2: completions are recorded where the outcome lives as well (the
+    /// transcript, the panel that changed), so the box is not the only notice.
     pub fn success(&mut self, message: &str) {
         self.add(Toast::success(message));
     }
 
+    /// The alert class for a condition the operator may have to act on: a
+    /// request that was refused, a state that blocks the verb, an event that
+    /// changed the ground under the turn.
+    ///
+    /// Rule 2 is not optional here: a warning that is only a toast is a fault
+    /// the operator cannot report once the box expires.
     pub fn warning(&mut self, message: &str) {
         self.add(Toast::warning(message));
     }
 
+    /// The alert class for a failure the operator must see and may have to
+    /// report: a request that did not take effect, a daemon error, a
+    /// permission or authority refusal.
+    ///
+    /// Rule 2 is not optional here: the same message must also be in the
+    /// transcript, the panel that failed, or the dialog that owns the request.
     pub fn error(&mut self, message: &str) {
         self.add(Toast::error(message));
     }

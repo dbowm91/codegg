@@ -485,6 +485,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                 if app.check_turn_stall() {
                     needs_render = true;
                 }
+                app.messages_state.messages.refresh_running_tool_elapsed();
                 if app.service_editor_completion_debounce(std::time::Instant::now()) {
                     needs_render = true;
                 }

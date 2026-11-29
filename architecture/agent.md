@@ -159,6 +159,43 @@ foreground scheduler-backed test calls request cancellation for their exact
 job and wait for its terminal state. Explicit background jobs keep their
 durable lifetime beyond the submitting turn.
 
+### Bounded advisor consultation (advisor M001)
+
+`advisor` is the loop's third one-shot helper call, alongside the bounded
+provider reviewer (`src/permission/reviewer.rs`) and title runtime
+(`src/agent/title.rs`). `advisor_tool_available` in
+`src/agent/request_preparation.rs` advertises it only after `[advisor].model`
+resolves through the configured `ProviderRegistry`; `advisor_batch_context`
+projects the provider-visible messages and pins `original_user_prompt`. The
+refusing `AdvisorTool` stub is registered only by the owning session's
+`src/tool/factory.rs`; child registries do not register it.
+
+`execute_tool_calls_impl` in `src/agent/tool_batch.rs` intercepts the call
+before generic registry dispatch. The turn-scoped `AdvisorBatchContext`
+enforces one in-flight consultation and no per-turn count (ADR-0070): a run is bounded by the
+turn's `ExecutionLimits`, the per-call deadline and that one-in-flight guard, and a consultation
+whose advice changed is progress rather than a repeat.
+`crate::advisor::build_request` uses the resolved second model and its own
+reasoning selections, with `tools: None`; the advisor has no tool, permission,
+scheduler, writer, or configuration authority. `run_advisor_consultation`
+races the provider future against turn cancellation, a new operator message,
+and the deadline; timeout, cancellation, provider failure, empty output, and
+malformed output return explicit tool results without retrying or failing the
+main turn. Streaming output is bounded and a truncation note is appended when
+the cap is reached.
+
+`AdvisorConfig` in `crates/codegg-config/src/schema.rs` defaults the deadline
+to 300,000 ms (clamped to 30,000..=300,000), and output to 6,000 characters
+(clamped to 1,000..=16,384); it holds no consultation count. `account_advisor_usage` adds reported usage to in-memory turn totals
+and goal-accounting deltas. It writes no request-ledger row:
+`ProviderTurnAdapter::ledger_open_attempt` in
+`src/agent/provider_turn.rs` records a `TurnRequestAttempt` only for a
+turn-owned provider request, and the advisor call does not enter that seam;
+adding a non-turn ledger row would require a schema change. Logs contain only
+bounded metadata (provider/model ids, elapsed time, outcome class, and output
+character count). M001 does not supply the forwarding-disclosure surface;
+ADR-0067 assigns that point-of-selection disclosure to M002.
+
 ### Provider-turn attempt safety (execution-reliability M001)
 
 Each logical turn runs at most 3 attempts under one UUID-scoped attempt
@@ -216,6 +253,58 @@ full replacement; `disable = true` removes an agent. TOML files support
 `extends = "<base>"` for inheritance. Config layers merge on top of existing
 agents. The safety envelope (`apply_safety_envelope`) bounds permissions by
 the most restrictive across agent, session, config, and hard-deny.
+
+### Agent roster axes
+
+Each resolved agent has three independent boolean axes: `selectable` controls
+user choice as a session agent, `subagent` controls whether the model may spawn
+it through `task`, and `default` selects the initial session agent.
+`Agent::resolved_axes()` is the common projection: legacy `mode` values supply
+`selectable`/`subagent` only when those fields are absent, while explicitly
+declared axes win, including in an `extends` overlay. `default` is independent
+of `mode`; a non-selectable agent may be the startup default. If no default is
+declared, startup falls back to the first selectable agent (or first resolved
+agent if none is selectable). Multiple declared defaults produce a diagnostic
+and the alphabetically first name wins deterministically.
+
+Enforcement follows the axis owner: the TUI cycle and agent picker, mention
+picker, `headless --agent`, and `exec --agent` use `selectable`;
+`AgentRegistry::list_spawnable()` supplies the one spawnable set to the task
+schema, prompt roster, and pre-creation refusal. `/agents` browsing continues to
+use `!hidden`; `hidden` changes presentation only and grants or removes no
+authority. Roster axes do not change tool permissions.
+
+The spawn refusal is a `TaskTool` boundary, not a daemon-wide one. A job the
+scheduler dispatches directly (`src/scheduler/executors.rs`) and a collaboration
+route's agent reference (`src/core/daemon.rs`, shape validation in
+`crates/codegg-core/src/collaboration/validation.rs`) are built from an
+already-resolved agent name and never pass through `TaskTool::execute`, so
+`subagent` is not re-checked there. Those paths are host- or operator-initiated
+rather than model-initiated, and the axis bounds what a *model* may spawn.
+Validating a scheduled job's agent at schedule-creation time is a named
+follow-up; it is a record of the boundary, not an exemption from it.
+
+### Delegated specialized runtimes
+
+A `research` or `security-review` child runs host preparation before the model
+is called: `prepare_delegated` builds the plan or bundle, `coordinate_research`
+submits the evidence children through the pool the worker already holds, and
+`finalize` maps the terminal outcome into the child's result. The ledger is
+host-supplied and reaches the child's prompt as evidence, not as instructions,
+so a model does not re-derive what the host already validated. The finalized
+validation evidence and artifacts travel on `SubAgentResult` and are recorded by
+the durable subagent executor (`src/scheduler/executors.rs`), so a parent reads a
+validated result rather than model prose.
+
+Preparation runs only on the **scheduler-admitted** route. An unscheduled worker
+holds a `SubAgentPool` semaphore permit for the whole of its run, and the
+coordinator's evidence children need permits from that same pool, so
+coordination there can deadlock under saturation. The specialized path therefore
+refuses an unscheduled run with a `SpecializedRuntimeStageError` naming the
+runtime and the stage, before provider entry; it never falls back to an ordinary
+loop. Machine-capacity ownership for the unscheduled route — `send_and_wait`
+against `send_and_wait_scheduled` — stays an open decision of its own, and this
+refusal records the boundary rather than exempting anything from it.
 
 ### Canonical Prompt Compilation
 
@@ -280,6 +369,33 @@ read-only tools and distinguish source-established behavior from inference or
 unverified claims. This is an evidence-quality rule, not additional tool
 authority.
 
+Prompt compilation names its **subject**. `PromptSubject::Primary` is the
+principal that reads results — the session turn (`src/agent/turn_runtime.rs`)
+and the CLI's single-shot run (`crates/codegg-cli/src/main.rs`).
+`PromptSubject::Delegated` is the child run that returns one
+(`src/agent/worker.rs`). The subject is a required field on `PromptCompilerInput`
+and `PromptContext` with no `Default` and no `Option` form, so a new construction
+site fails to compile rather than inheriting a subject: a delegated contract
+reaching the session agent, and a contract vanishing from a child, are both
+silent failures otherwise.
+
+Exactly one block is gated on it: `agent:output:{role}`
+(`subagent_output_contract`), which is written for a run that *returns* a result
+and is now emitted only for `Delegated`. A declared `role` therefore buys an
+output contract only on the delegated path — the session agent is not told to
+return a summary to a parent it does not have. The adjacent follow-up contract
+(`agent:follow-up-output-precedence`) keeps its `role.is_some()` gate: "treat a
+follow-up as the current task direction" is true for any agent, and gating it on
+the subject would drop guidance from every primary turn.
+
+A literal that is really a property is not a name. Plan mode is
+`Agent::is_planner()` (`role == "planner"`), the session default is
+`file_agents::find_default_agent` (the declared `default` axis), and the few
+places that hold a name and nothing else — raw tool arguments, where no roster is
+in scope to resolve one against — read it from `src/agent/names.rs`.
+`scripts/check_agent_identity_literals.py` enforces both halves: no production
+comparison against a builtin name outside that module, and no prompt asset that
+nothing reads.
 ### Per-Turn Reasoning Capability
 
 The resolved model profile carries a per-model **reasoning capability
@@ -572,6 +688,9 @@ pub struct Agent {
     pub permissions: HashMap<String, String>,
     pub git_read_only: bool,
     pub hidden: bool,
+    pub selectable: bool,
+    pub subagent: bool,
+    pub default: bool,
     pub thinking_budget: Option<usize>,
     pub reasoning_effort: Option<String>,
     pub runtime_kind: Option<AgentRuntimeKind>,
@@ -1054,8 +1173,11 @@ monotonic and supports intersection for parent ceiling enforcement.
 
 Central registry separating declarative sources from resolved runtime
 agents. API: `load_for_context()`, `get()`, `list()`, `list_visible()`,
-`list_primary()`, `list_spawnable()`, `diagnostics()`, `source_stack()`.
-Uses `BTreeMap` for deterministic iteration order.
+`list_primary()` (the selectable session-agent set), `list_spawnable()` (the
+model-spawnable set), `diagnostics()`, and `source_stack()`. The default
+startup agent is resolved by `find_default_agent()`. `list_visible()` remains
+a browse-only `!hidden` filter. Uses `BTreeMap` for deterministic iteration
+order.
 
 ## Configuration Surface
 
@@ -1066,6 +1188,7 @@ Uses `BTreeMap` for deterministic iteration order.
 | `medium_model` | ModelRouter medium-tier model |
 | `auto_route_models` | Enable ModelRouter (default: false) |
 | `agent.<name>` | Per-agent overrides (model, prompt, permissions, etc.) |
+| `[advisor]` | Optional bounded second-model consultation; distinct from local `[tool_advisor]` ranking |
 | `mode.<name>` | Mode definitions applied to matching agents |
 | `compaction.*` | Compaction settings (mode, policy, thresholds) |
 | `server.max_parallel_tools` | Override max parallel tool executions |

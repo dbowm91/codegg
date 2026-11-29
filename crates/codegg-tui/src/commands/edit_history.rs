@@ -13,9 +13,6 @@ pub(crate) fn dispatch_edit_undo(app: &mut App, argument: &str) {
     ) {
         (Some(sid), Some(wid)) => (sid, wid),
         _ => {
-            app.messages_state
-                .toasts
-                .warning("No active session/workspace for undo");
             return;
         }
     };
@@ -28,9 +25,6 @@ pub(crate) fn dispatch_edit_undo(app: &mut App, argument: &str) {
                     workspace_id,
                 },
             );
-            app.messages_state
-                .toasts
-                .info("Undoing latest checkpoint...");
         } else {
             let _ = send_tui(
                 tx,
@@ -40,9 +34,6 @@ pub(crate) fn dispatch_edit_undo(app: &mut App, argument: &str) {
                     workspace_id,
                 },
             );
-            app.messages_state
-                .toasts
-                .info(&format!("Undoing checkpoint {arg}..."));
         }
     } else {
         app.messages_state
@@ -60,9 +51,6 @@ pub(crate) fn dispatch_edit_reapply(app: &mut App, argument: &str) {
     ) {
         (Some(sid), Some(wid)) => (sid, wid),
         _ => {
-            app.messages_state
-                .toasts
-                .warning("No active session/workspace for reapply");
             return;
         }
     };
@@ -75,9 +63,6 @@ pub(crate) fn dispatch_edit_reapply(app: &mut App, argument: &str) {
                     workspace_id,
                 },
             );
-            app.messages_state
-                .toasts
-                .info("Reapplying latest undone checkpoint...");
         } else {
             let _ = send_tui(
                 tx,
@@ -87,9 +72,6 @@ pub(crate) fn dispatch_edit_reapply(app: &mut App, argument: &str) {
                     workspace_id,
                 },
             );
-            app.messages_state
-                .toasts
-                .info(&format!("Reapplying checkpoint {arg}..."));
         }
     } else {
         app.messages_state
@@ -107,9 +89,6 @@ pub(crate) fn dispatch_edit_checkpoints(app: &mut App, argument: &str) {
     ) {
         (Some(sid), Some(wid)) => (sid, wid),
         _ => {
-            app.messages_state
-                .toasts
-                .warning("No active session/workspace for checkpoints");
             return;
         }
     };
@@ -121,7 +100,6 @@ pub(crate) fn dispatch_edit_checkpoints(app: &mut App, argument: &str) {
                 workspace_id,
             },
         );
-        app.messages_state.toasts.info("Loading checkpoints...");
     } else {
         app.messages_state
             .toasts

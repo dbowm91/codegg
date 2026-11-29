@@ -91,6 +91,14 @@ pub(super) async fn resolve_pending_question_answers(
     resolved
 }
 
+fn advisor_failure(error: crate::advisor::AdvisorError) -> crate::advisor::AdvisorCollection {
+    crate::advisor::AdvisorCollection {
+        result: Err(error),
+        usage: crate::provider::TokenUsage::default(),
+        reported: false,
+    }
+}
+
 struct CheckpointContext {
     paths: Vec<String>,
     pre_states: std::collections::HashMap<String, crate::snapshot::checkpoint::FileState>,
@@ -429,16 +437,21 @@ fn preflight_policy_denies_execution(
 
 pub(super) struct ToolBatchExecutor<'a> {
     loop_: &'a mut AgentLoop,
+    advisor: Option<crate::advisor::AdvisorBatchContext>,
 }
 impl<'a> ToolBatchExecutor<'a> {
-    pub(super) fn new(loop_: &'a mut AgentLoop) -> Self {
-        Self { loop_ }
+    pub(super) fn new(
+        loop_: &'a mut AgentLoop,
+        advisor: Option<crate::advisor::AdvisorBatchContext>,
+    ) -> Self {
+        Self { loop_, advisor }
     }
     pub(super) async fn execute(
         self,
         tool_calls: &[ToolCall],
     ) -> Result<Vec<(String, ToolExecutionOutcome)>, AppError> {
-        self.loop_.execute_tool_calls_impl(tool_calls).await
+        let Self { loop_, advisor } = self;
+        loop_.execute_tool_calls_impl(tool_calls, advisor).await
     }
 }
 
@@ -1614,13 +1627,202 @@ impl AgentLoop {
         }
     }
 
+    async fn run_advisor_consultation(
+        &mut self,
+        context: &crate::advisor::AdvisorBatchContext,
+    ) -> crate::advisor::AdvisorCollection {
+        let advisor = context.advisor.clone();
+        let messages = context.projected_messages.clone();
+        let consultation = crate::advisor::consult_accounted(&advisor, &messages);
+        tokio::pin!(consultation);
+        let deadline = tokio::time::sleep(Duration::from_millis(advisor.deadline_ms));
+        tokio::pin!(deadline);
+        let cancellation = self.tool_cancellation.clone();
+        let steering = Arc::clone(&self.steering);
+        let steer_rx = &mut self.steer_rx;
+        let pending_steer = &mut self.pending_steer;
+        let mut listen_for_message = steer_rx.is_some();
+        loop {
+            let poll = tokio::time::sleep(Duration::from_millis(25));
+            tokio::pin!(poll);
+            tokio::select! {
+                result = &mut consultation => return result,
+                _ = &mut deadline => return advisor_failure(crate::advisor::AdvisorError::DeadlineExceeded),
+                _ = cancellation.cancelled() => return advisor_failure(crate::advisor::AdvisorError::TurnCancelled),
+                _ = &mut poll => {
+                    if steering.load(std::sync::atomic::Ordering::SeqCst) {
+                        return advisor_failure(crate::advisor::AdvisorError::TurnCancelled);
+                    }
+                }
+                message = async {
+                    if listen_for_message {
+                        if let Some(receiver) = steer_rx.as_mut() {
+                            receiver.recv().await
+                        } else {
+                            std::future::pending::<Option<String>>().await
+                        }
+                    } else {
+                        std::future::pending::<Option<String>>().await
+                    }
+                } => {
+                    if let Some(message) = message {
+                        *pending_steer = Some(message);
+                        return advisor_failure(crate::advisor::AdvisorError::NewOperatorMessage);
+                    }
+                    listen_for_message = false;
+                }
+            }
+        }
+    }
+
+    fn account_advisor_usage(&mut self, usage: &crate::provider::TokenUsage, reported: bool) {
+        if !reported {
+            return;
+        }
+        self.state.unaccounted_input_tokens = self
+            .state
+            .unaccounted_input_tokens
+            .saturating_add(usage.input_tokens as i64);
+        self.state.unaccounted_output_tokens = self
+            .state
+            .unaccounted_output_tokens
+            .saturating_add(usage.output_tokens as i64);
+        self.state.run_provider_responses = self.state.run_provider_responses.saturating_add(1);
+        self.state.run_input_tokens = self
+            .state
+            .run_input_tokens
+            .saturating_add(usage.input_tokens);
+        self.state.run_output_tokens = self
+            .state
+            .run_output_tokens
+            .saturating_add(usage.output_tokens);
+        self.state.total_tokens = self
+            .state
+            .run_input_tokens
+            .saturating_add(self.state.run_output_tokens);
+        if let Some(cached) = usage.cached_tokens {
+            self.state.run_cached_tokens = Some(
+                self.state
+                    .run_cached_tokens
+                    .unwrap_or(0)
+                    .saturating_add(cached),
+            );
+        }
+        self.state.run_reasoning_tokens = Some(
+            self.state
+                .run_reasoning_tokens
+                .unwrap_or(0)
+                .saturating_add(usage.reasoning_tokens),
+        );
+        if let Some(allowance) = usage.provider_allowance_micros {
+            self.state.run_provider_allowance_micros = Some(
+                self.state
+                    .run_provider_allowance_micros
+                    .unwrap_or(0)
+                    .saturating_add(allowance),
+            );
+        }
+    }
+
     #[allow(clippy::incompatible_msrv)]
     pub(super) async fn execute_tool_calls_impl(
         &mut self,
         tool_calls: &[ToolCall],
+        advisor_context: Option<crate::advisor::AdvisorBatchContext>,
     ) -> Result<Vec<(String, ToolExecutionOutcome)>, AppError> {
         let mut tool_results = Vec::with_capacity(16);
         let mut has_pending_question = false;
+
+        let mut admitted_advisor_calls = Vec::new();
+        for (index, call) in tool_calls.iter().enumerate() {
+            if call.name.as_str() != crate::advisor::ADVISOR_TOOL_NAME {
+                continue;
+            }
+            let Some(context) = advisor_context.as_ref() else {
+                let message = self
+                    .advisor_resolution
+                    .as_ref()
+                    .and_then(|resolution| resolution.as_ref().err())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        "advisor is unavailable without a resolvable configured model".to_owned()
+                    });
+                tool_results.push((
+                    index,
+                    call.id.to_string(),
+                    ToolExecutionOutcome {
+                        status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                        model_text: message,
+                    },
+                ));
+                continue;
+            };
+            match context.reserve() {
+                Ok(reservation) => admitted_advisor_calls.push((
+                    index,
+                    call.id.to_string(),
+                    reservation,
+                    context.clone(),
+                )),
+                Err(crate::advisor::AdvisorAdmissionError::AlreadyInFlight) => {
+                    tool_results.push((
+                        index,
+                        call.id.to_string(),
+                        ToolExecutionOutcome {
+                            status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                            model_text: "advisor refused: one consultation is already in flight for this turn".to_owned(),
+                        },
+                    ));
+                }
+            }
+        }
+
+        for (index, id, reservation, context) in admitted_advisor_calls {
+            let started = Instant::now();
+            let collection = self.run_advisor_consultation(&context).await;
+            self.account_advisor_usage(&collection.usage, collection.reported);
+            let output_chars = collection
+                .result
+                .as_ref()
+                .map(|reply| reply.text.chars().count())
+                .unwrap_or(0);
+            let (status, model_text, outcome_class) = match collection.result {
+                Ok(reply) => (
+                    crate::agent::progress_recovery::ToolExecutionStatus::Success,
+                    reply.text,
+                    "success",
+                ),
+                Err(error) => {
+                    let status = match error {
+                        crate::advisor::AdvisorError::DeadlineExceeded => {
+                            crate::agent::progress_recovery::ToolExecutionStatus::Timeout
+                        }
+                        crate::advisor::AdvisorError::TurnCancelled
+                        | crate::advisor::AdvisorError::NewOperatorMessage => {
+                            crate::agent::progress_recovery::ToolExecutionStatus::Cancelled
+                        }
+                        _ => crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                    };
+                    let class = match error {
+                        crate::advisor::AdvisorError::DeadlineExceeded => "deadline",
+                        crate::advisor::AdvisorError::TurnCancelled => "cancelled",
+                        crate::advisor::AdvisorError::NewOperatorMessage => "new_operator_message",
+                        _ => "failed",
+                    };
+                    (status, error.to_string(), class)
+                }
+            };
+            tracing::debug!(
+                provider = %context.advisor.provider_id,
+                model = %context.advisor.model,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                outcome = outcome_class,
+                output_chars,
+                "bounded advisor consultation completed"
+            );
+            drop(reservation);
+            tool_results.push((index, id, ToolExecutionOutcome { status, model_text }));
+        }
 
         // M003: fixed snapshot for the accepted tool batch. Mode changes
         // from another frontend apply on the next boundary and cannot
@@ -1633,6 +1835,9 @@ impl AgentLoop {
         let batch_plan_mode = self.is_plan_mode();
         let mut allowed_tools = Vec::with_capacity(tool_calls.len());
         for (idx, tc) in tool_calls.iter().enumerate() {
+            if tc.name.as_str() == crate::advisor::ADVISOR_TOOL_NAME {
+                continue;
+            }
             // P2: plan-mode execution gate — one of two (broker is the other).
             if batch_plan_mode && !crate::tool::disclosure::plan_allowed(tc.name.as_str()) {
                 tool_results.push((
@@ -3792,5 +3997,580 @@ mod completion_reliability_tests {
             "cleanup must not remove another session's question"
         );
         QuestionRegistry::unregister_scoped(&other_session, &foreign);
+    }
+}
+
+#[cfg(test)]
+mod advisor_interception_tests {
+    use super::*;
+    use crate::advisor::{AdvisorBatchContext, AdvisorTurnState, ResolvedAdvisor};
+    use crate::provider::{
+        ChatEvent, ChatRequest, ContentPart, Message, ModelInfo, Provider, ProviderError,
+        TokenUsage,
+    };
+    use crate::tool::{Tool, ToolCategory, ToolRegistry};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Copy)]
+    enum InterceptResponse {
+        Success,
+        RequestFailure,
+        Empty,
+        Malformed,
+        Truncated,
+        Pending,
+    }
+
+    struct PendingCallDrop(Arc<AtomicUsize>);
+
+    impl Drop for PendingCallDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone)]
+    struct InterceptProvider {
+        calls: Arc<AtomicUsize>,
+        tools_seen: Arc<Mutex<Vec<bool>>>,
+        requests: Arc<Mutex<Vec<Vec<u8>>>>,
+        response: InterceptResponse,
+        started: Arc<tokio::sync::Notify>,
+        pending_drops: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for InterceptProvider {
+        fn id(&self) -> &str {
+            "fixture"
+        }
+        fn name(&self) -> &str {
+            "fixture"
+        }
+        fn clone_box(&self) -> Box<dyn Provider> {
+            Box::new(self.clone())
+        }
+        async fn stream(
+            &self,
+            request: &ChatRequest,
+        ) -> Result<crate::provider::EventStream, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.tools_seen
+                .lock()
+                .expect("tools_seen mutex")
+                .push(request.tools.is_none());
+            self.requests
+                .lock()
+                .expect("requests mutex")
+                .push(format!("{request:?}").into_bytes());
+            if matches!(self.response, InterceptResponse::Pending) {
+                let _drop = PendingCallDrop(Arc::clone(&self.pending_drops));
+                return std::future::pending().await;
+            }
+            let events: Vec<Result<ChatEvent, ProviderError>> = match self.response {
+                InterceptResponse::RequestFailure => {
+                    return Err(ProviderError::api(
+                        "scripted_failure",
+                        "scripted provider failure",
+                    ));
+                }
+                InterceptResponse::Empty => {
+                    return Ok(Box::pin(futures_util::stream::empty()));
+                }
+                InterceptResponse::Malformed => vec![Ok(ChatEvent::ReasoningDelta(Arc::new(
+                    "no advice text".to_owned(),
+                )))],
+                InterceptResponse::Truncated => vec![
+                    Ok(ChatEvent::TextDelta(Arc::new("x".repeat(7_000)))),
+                    Ok(ChatEvent::Finish {
+                        stop_reason: Arc::new("stop".to_owned()),
+                        usage: TokenUsage::default(),
+                    }),
+                ],
+                InterceptResponse::Success => vec![
+                    Ok(ChatEvent::TextDelta(Arc::new("review result".to_owned()))),
+                    Ok(ChatEvent::Finish {
+                        stop_reason: Arc::new("stop".to_owned()),
+                        usage: TokenUsage {
+                            input_tokens: 13,
+                            output_tokens: 7,
+                            ..Default::default()
+                        },
+                    }),
+                ],
+                InterceptResponse::Pending => unreachable!(),
+            };
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+        async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+            Ok(vec![ModelInfo {
+                id: "reviewer".to_owned(),
+                name: "reviewer".to_owned(),
+                provider: "fixture".to_owned(),
+                context_window: 8_192,
+                max_output_tokens: Some(2_048),
+                supports_tools: true,
+                supports_vision: false,
+                variants: Vec::new(),
+            }])
+        }
+    }
+
+    struct RegistrySpy(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Tool for RegistrySpy {
+        fn name(&self) -> &str {
+            crate::advisor::ADVISOR_TOOL_NAME
+        }
+        fn description(&self) -> &str {
+            "registry dispatch spy"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        async fn execute(&self, _input: serde_json::Value) -> Result<String, ToolError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("registry dispatch occurred".to_owned())
+        }
+        fn category(&self) -> ToolCategory {
+            ToolCategory::ReadOnly
+        }
+        fn expose_in_definitions(&self) -> bool {
+            false
+        }
+    }
+
+    fn provider(response: InterceptResponse) -> InterceptProvider {
+        InterceptProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            tools_seen: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            response,
+            started: Arc::new(tokio::sync::Notify::new()),
+            pending_drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn context(provider: &InterceptProvider, deadline_ms: u64) -> AdvisorBatchContext {
+        AdvisorBatchContext::new(
+            ResolvedAdvisor {
+                provider: Box::new(provider.clone()),
+                provider_id: "fixture".to_owned(),
+                model: "reviewer".to_owned(),
+                session_id: None,
+                deadline_ms,
+                max_output_chars: 6_000,
+                context_window: 8_192,
+                reasoning_effort: None,
+                thinking_budget: None,
+            },
+            vec![Message::User {
+                content: vec![ContentPart::Text {
+                    text: Arc::new("operator requirement".to_owned()),
+                }],
+            }],
+            Arc::new(Mutex::new(AdvisorTurnState::default())),
+        )
+    }
+
+    fn tool_call(id: &str) -> crate::provider::ToolCall {
+        tool_call_with_arguments(id, serde_json::json!({}))
+    }
+
+    fn tool_call_with_arguments(
+        id: &str,
+        arguments: serde_json::Value,
+    ) -> crate::provider::ToolCall {
+        crate::provider::ToolCall {
+            id: id.to_owned().into(),
+            name: crate::advisor::ADVISOR_TOOL_NAME.to_owned().into(),
+            arguments,
+        }
+    }
+
+    fn agent_loop(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+    ) -> (AgentLoop, tempfile::TempDir) {
+        agent_loop_with_config(provider, registry, crate::config::schema::Config::default())
+    }
+
+    fn agent_loop_with_config(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+        config: crate::config::schema::Config,
+    ) -> (AgentLoop, tempfile::TempDir) {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let loop_ = agent_loop_at(
+            provider,
+            registry,
+            config,
+            workspace.path(),
+            &format!("advisor-test-{}", uuid::Uuid::new_v4()),
+        );
+        (loop_, workspace)
+    }
+
+    fn agent_loop_at(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+        config: crate::config::schema::Config,
+        workspace_root: &std::path::Path,
+        session_id: &str,
+    ) -> AgentLoop {
+        AgentLoop::new(
+            Vec::new(),
+            Box::new(provider.clone()),
+            crate::permission::PermissionChecker::new(None, None),
+            registry,
+            config,
+            None,
+            None,
+            Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace_root.to_path_buf(),
+            session_id.to_owned(),
+            None,
+            None,
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn intercepted_advisor_call_uses_provider_and_never_dispatches_registry_tool() {
+        let provider = provider(InterceptResponse::Success);
+        let dispatches = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(RegistrySpy(Arc::clone(&dispatches)));
+        let (mut loop_, _workspace) = agent_loop(&provider, registry);
+        let outcomes = loop_
+            .execute_tool_calls_impl(&[tool_call("advisor-1")], Some(context(&provider, 30_000)))
+            .await
+            .expect("the intercepted batch completes");
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert_eq!(outcomes[0].1.model_text, "review result");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            provider
+                .tools_seen
+                .lock()
+                .expect("tools_seen mutex")
+                .as_slice(),
+            &[true]
+        );
+        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(loop_.state.unaccounted_input_tokens, 13);
+        assert_eq!(loop_.state.unaccounted_output_tokens, 7);
+        assert_eq!(loop_.state.total_tokens, 20);
+        assert_eq!(loop_.state.run_provider_responses, 1);
+        let requests = provider.requests.lock().expect("requests mutex");
+        let advisor_request = String::from_utf8_lossy(&requests[0]);
+        assert!(advisor_request.contains("operator requirement"));
+        assert!(!advisor_request.contains("Requested review focus"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stray_legacy_focus_argument_is_ignored_and_advice_is_served() {
+        let provider = provider(InterceptResponse::Success);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call_with_arguments(
+                    "advisor-legacy-focus",
+                    serde_json::json!({"focus":"check the old claim"}),
+                )],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("legacy-shaped call is still served");
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert_eq!(outcomes[0].1.model_text, "review result");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let requests = provider.requests.lock().expect("requests mutex");
+        assert!(!String::from_utf8_lossy(&requests[0]).contains("check the old claim"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn duplicate_calls_in_one_batch_refuse_the_second_as_in_flight() {
+        let provider = provider(InterceptResponse::Success);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call("advisor-1"), tool_call("advisor-2")],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("batch completes with a refusal result");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(outcomes[1]
+            .1
+            .model_text
+            .contains("one consultation is already in flight"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_consultation_does_not_refuse_the_next_admission() {
+        let provider = provider(InterceptResponse::RequestFailure);
+        let batch_context = context(&provider, 30_000);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        for id in ["advisor-failure-first", "advisor-failure-second"] {
+            let outcomes = loop_
+                .execute_tool_calls_impl(&[tool_call(id)], Some(batch_context.clone()))
+                .await
+                .expect("consultation failure is a tool result");
+            assert!(outcomes[0]
+                .1
+                .model_text
+                .contains("advisor provider request failed"));
+        }
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scripted_backend_failures_return_explicit_tool_results() {
+        use crate::agent::progress_recovery::ToolExecutionStatus;
+        for (response, expected) in [
+            (
+                InterceptResponse::RequestFailure,
+                "advisor provider request failed",
+            ),
+            (
+                InterceptResponse::Empty,
+                "advisor returned an empty response",
+            ),
+            (
+                InterceptResponse::Malformed,
+                "advisor returned no usable text advice",
+            ),
+        ] {
+            let provider = provider(response);
+            let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+            let outcomes = loop_
+                .execute_tool_calls_impl(
+                    &[tool_call("advisor-failure")],
+                    Some(context(&provider, 30_000)),
+                )
+                .await
+                .expect("advisor failures are delivered as tool results");
+            assert_eq!(outcomes[0].1.status, ToolExecutionStatus::ToolError);
+            assert!(outcomes[0].1.model_text.contains(expected));
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scripted_backend_truncation_returns_bounded_text_with_cutoff_note() {
+        let provider = provider(InterceptResponse::Truncated);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call("advisor-truncated")],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("truncated advice remains a successful bounded result");
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert!(outcomes[0]
+            .1
+            .model_text
+            .contains("advisor output truncated at the configured character cap"));
+        assert!(outcomes[0].1.model_text.chars().count() <= 6_000);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn advisor_definition_requires_resolution_and_is_absent_in_child_registry() {
+        let provider = provider(InterceptResponse::Success);
+        let mut session_registry = ToolRegistry::new();
+        session_registry.register(crate::advisor::AdvisorTool);
+        let configured = crate::config::schema::Config {
+            advisor: Some(crate::config::schema::AdvisorConfig {
+                model: Some("reviewer".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (mut session_loop, _workspace) =
+            agent_loop_with_config(&provider, session_registry, configured.clone());
+        let definitions = session_loop.test_build_tool_definitions().await;
+        let advisor = definitions
+            .iter()
+            .find(|definition| definition.name == crate::advisor::ADVISOR_TOOL_NAME)
+            .expect("resolved session advisor is advertised");
+        assert!(advisor.parameters.get("required").is_none());
+        assert_eq!(advisor.parameters["properties"], serde_json::json!({}));
+        assert_eq!(advisor.parameters["additionalProperties"], false);
+        for condition in [
+            "Call it BEFORE substantive work",
+            "when you believe the task is complete",
+            "when you are stuck",
+            "considering a change of approach",
+            "short reactive task",
+            "do not silently switch: state the conflict in your reply and call once more",
+        ] {
+            assert!(
+                advisor.description.contains(condition),
+                "missing {condition:?}"
+            );
+        }
+
+        // Child registries are separately built and do not register the session-only stub.
+        let (mut child_loop, _workspace) =
+            agent_loop_with_config(&provider, ToolRegistry::new(), configured);
+        let child_definitions = child_loop.test_build_tool_definitions().await;
+        assert!(child_definitions
+            .iter()
+            .all(|definition| definition.name != crate::advisor::ADVISOR_TOOL_NAME));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn absent_advisor_config_preserves_complete_provider_request_snapshot() {
+        let provider = provider(InterceptResponse::Success);
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let config = crate::config::schema::Config::default();
+        let session_id = "advisor-test-byte-identical";
+        let mut baseline_loop = agent_loop_at(
+            &provider,
+            ToolRegistry::new(),
+            config.clone(),
+            workspace.path(),
+            session_id,
+        );
+        let mut dormant_registry = ToolRegistry::new();
+        dormant_registry.register(crate::advisor::AdvisorTool);
+        let mut dormant_loop = agent_loop_at(
+            &provider,
+            dormant_registry,
+            config,
+            workspace.path(),
+            session_id,
+        );
+        let request = || ChatRequest {
+            messages: vec![Message::User {
+                content: vec![ContentPart::Text {
+                    text: Arc::new("compatibility prompt".to_owned()),
+                }],
+            }],
+            model: "reviewer".to_owned(),
+            tools: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: Default::default(),
+        };
+
+        let baseline_start = provider.requests.lock().expect("requests mutex").len();
+        baseline_loop
+            .run(request())
+            .await
+            .expect("baseline turn completes");
+        let baseline_end = provider.requests.lock().expect("requests mutex").len();
+        dormant_loop
+            .run(request())
+            .await
+            .expect("turn with dormant advisor completes");
+        let snapshots = provider.requests.lock().expect("requests mutex");
+        let baseline = &snapshots[baseline_start..baseline_end];
+        let dormant = &snapshots[baseline_end..];
+
+        assert_eq!(baseline.len(), 1, "baseline sends one provider request");
+        assert_eq!(
+            dormant.len(),
+            1,
+            "dormant advisor sends one provider request"
+        );
+        // ChatRequest has no common wire serializer: provider adapters own that boundary.
+        // Its Debug form includes every field, so compare all provider-visible state.
+        assert_eq!(dormant[0], baseline[0]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deadline_cancels_a_pending_provider_call() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let batch_context = context(&provider, 10);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let result = loop_.run_advisor_consultation(&batch_context).await;
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::DeadlineExceeded
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn turn_cancellation_drops_pending_provider_call() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let cancellation = loop_.tool_cancellation.clone();
+        let batch_context = context(&provider, 30_000);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let call = loop_.run_advisor_consultation(&batch_context);
+        let cancel = async move {
+            tokio::task::yield_now().await;
+            cancellation.cancel();
+        };
+        let (result, ()) = tokio::join!(call, cancel);
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::TurnCancelled
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn new_operator_message_interrupts_consultation_and_is_retained() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        loop_.set_steer_receiver(rx);
+        let started = Arc::clone(&provider.started);
+        let batch_context = context(&provider, 30_000);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let result = {
+            let consultation = loop_.run_advisor_consultation(&batch_context);
+            tokio::pin!(consultation);
+            tokio::select! {
+                _ = started.notified() => {},
+                result = &mut consultation => panic!("provider call completed before operator message: {result:?}"),
+            }
+            tx.send("please focus on the new requirement".to_owned())
+                .await
+                .expect("queue operator message");
+            consultation.await
+        };
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::NewOperatorMessage
+        );
+        assert_eq!(
+            loop_.pending_steer.as_deref(),
+            Some("please focus on the new requirement")
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
     }
 }

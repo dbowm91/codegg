@@ -324,7 +324,10 @@ pub(crate) fn apply_test_run_finished(
     if let Some(output) = summary {
         let lines: Vec<String> = output.lines().map(|s| s.to_string()).collect();
         if lines.len() <= 3 {
-            app.messages_state.toasts.info(&output);
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::DoctorReport,
+                lines,
+            );
         } else {
             app.open_info_dialog(
                 crate::components::dialogs::info::InfoType::DoctorReport,
@@ -335,7 +338,10 @@ pub(crate) fn apply_test_run_finished(
         let output = codegg::test_runner::format_test_report(&report);
         let lines: Vec<String> = output.lines().map(|s| s.to_string()).collect();
         if lines.len() <= 3 {
-            app.messages_state.toasts.info(&output);
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::DoctorReport,
+                lines,
+            );
         } else {
             app.open_info_dialog(
                 crate::components::dialogs::info::InfoType::DoctorReport,
@@ -358,9 +364,6 @@ pub(crate) fn dispatch_test(app: &mut App, argument: &str) {
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::TestRun { scope, args });
     }
-    app.messages_state
-        .toasts
-        .info("Starting supervised test run...");
 }
 
 #[cfg(test)]

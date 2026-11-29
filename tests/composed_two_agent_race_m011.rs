@@ -561,6 +561,7 @@ impl Race {
 fn named_agent(name: &str) -> Agent {
     Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         role: None,
         description: format!("the {name} agent"),
@@ -575,6 +576,9 @@ fn named_agent(name: &str) -> Agent {
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,

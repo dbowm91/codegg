@@ -633,6 +633,7 @@ async fn build_loop(
 ) -> AgentLoop {
     let agents = vec![Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "build".to_string(),
         role: None,
         description: "Replay agent".to_string(),
@@ -647,6 +648,9 @@ async fn build_loop(
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: false,
+        subagent: false,
+        default: true,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,

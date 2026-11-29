@@ -374,10 +374,15 @@
   // ActionKey enum (send, newline, cancel, clear_session, new_session,
   // toggle_sidebar, switch_agent, select_model, navigate_up, ...).
   // An unparseable key or an unknown action is silently ignored.
+  // Session-agent selection uses the declared `selectable` axis. Agent entries may
+  // independently declare `selectable`, `subagent`, and `default`; legacy `mode`
+  // values project onto the first two when explicit axes are absent.
+  // Example agent override: `"agent": {"custom": {
+  //   "selectable": true, "subagent": false, "default": false}}`.
   "keybinds": {
     "ctrl+enter": "send",
     "ctrl+l": "clear_session",
-    "ctrl+p": "switch_agent"
+    "ctrl+a": "switch_agent"
   },
 
   // Saved side-panel hotkeys: digit -> panel type. Assign these in the TUI

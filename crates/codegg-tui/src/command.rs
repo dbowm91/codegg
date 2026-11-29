@@ -134,6 +134,8 @@ pub enum BuiltinSlashAction {
     Connect,
     Connections,
     Status,
+    /// Read the daemon-owned bounded advisor configuration status.
+    Advisor,
     Policy,
     Approval,
     Sandbox,
@@ -215,6 +217,8 @@ pub enum BuiltinSlashAction {
     /// Read-only window over recent daemon log lines and the retained
     /// toast history.
     Logs,
+    /// Open the retained notification history without daemon log lines.
+    Toast,
     ToolContracts,
     LspStatus,
     /// Eggwork M002: read-only view of the configured remote nodes' host
@@ -584,6 +588,8 @@ impl CommandRegistry {
                 .with_aliases(&["quit", "q"])
                 .with_description("Exit the app"),
             Command::new("/status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Status)).with_description("View status"),
+            Command::new("/advisor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Advisor))
+                .with_description("Show bounded advisor configuration and forwarding disclosure"),
             Command::new("/policy", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Policy))
                 .with_description("Show effective approval mode and sandbox profile (/policy)"),
             Command::new("/approval", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Approval))
@@ -782,6 +788,8 @@ impl CommandRegistry {
                 .with_description("Run diagnostics (search backend, MCP, providers)"),
             Command::new("/logs", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Logs))
                 .with_description("Show recent daemon log lines and past notifications"),
+            Command::new("/toast", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Toast))
+                .with_description("Show the notification history without daemon log lines"),
             Command::new("/lsp-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStatus))
                 .with_description("Show LSP server status and diagnostics"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
@@ -1312,7 +1320,12 @@ mod tests {
         // /projects (alias /project) and /workspaces rows are gone; /workspace
         // is the survivor. The same pin lives in architecture/command.md via
         // command_docs_count_matches_registry.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 167);
+        //
+        // 167 -> 168 for M002 of the advisor-consultation line: `/advisor` is
+        // the daemon-owned bounded advisor status surface. The same pin lives in
+        // architecture/command.md via command_docs_count_matches_registry.
+        // 168 -> 169 for `/toast`, the notification-history-only view.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 169);
     }
 
     #[test]
@@ -1468,7 +1481,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 160.
+        // source-backed variant assertion; the current total is 161.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1519,6 +1532,10 @@ mod tests {
             B::Connect,
             B::Connections,
             B::Status,
+            // M002: `/advisor`. Same omission the three comments above record:
+            // the variant reached the enum and the registry, so the "no surplus"
+            // arm had 160 registry variants against 159 listed ones.
+            B::Advisor,
             B::Policy,
             B::Approval,
             B::Sandbox,
@@ -1590,6 +1607,7 @@ mod tests {
             B::Search,
             B::Doctor,
             B::Logs,
+            B::Toast,
             B::ToolContracts,
             B::LspStatus,
             B::LspPreviews,

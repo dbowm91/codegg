@@ -637,20 +637,26 @@ impl AgentLoop {
                     self.fence_tool_batch_on_peer_update(&tool_calls);
                 let tool_results = match fenced_results {
                     Some(results) => results,
-                    None => match crate::agent::tool_batch::ToolBatchExecutor::new(self)
+                    None => {
+                        let advisor_context = self.advisor_batch_context(&request.messages);
+                        match crate::agent::tool_batch::ToolBatchExecutor::new(
+                            self,
+                            advisor_context,
+                        )
                         .execute(&tool_calls)
                         .await
-                    {
-                        Ok(results) => results,
-                        Err(e) => {
-                            // The main loop propagates this with `?` into
-                            // `TurnFailed`. Returning `Ok(())` here reported a
-                            // failed tool dispatch as a finished turn.
-                            tracing::error!("Tool execution error: {}", e);
-                            processor.reset();
-                            return Err(e);
+                        {
+                            Ok(results) => results,
+                            Err(e) => {
+                                // The main loop propagates this with `?` into
+                                // `TurnFailed`. Returning `Ok(())` here reported a
+                                // failed tool dispatch as a finished turn.
+                                tracing::error!("Tool execution error: {}", e);
+                                processor.reset();
+                                return Err(e);
+                            }
                         }
-                    },
+                    }
                 };
                 self.lifecycle.set_phase(TurnPhase::Recovery);
                 just_executed_tools = !tool_results.is_empty();

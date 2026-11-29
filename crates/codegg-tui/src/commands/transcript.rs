@@ -7,39 +7,23 @@ pub(crate) fn dispatch_timeline(app: &mut App) {
 }
 
 pub(crate) fn dispatch_undo(app: &mut App) {
-    if app.messages_state.messages.undo() {
-        app.messages_state.toasts.info("Undid last message");
-    } else {
+    if !app.messages_state.messages.undo() {
         app.messages_state.toasts.info("Nothing to undo");
     }
 }
 
 pub(crate) fn dispatch_redo(app: &mut App) {
-    if app.messages_state.messages.redo() {
-        app.messages_state.toasts.info("Redid message");
-    } else {
+    if !app.messages_state.messages.redo() {
         app.messages_state.toasts.info("Nothing to redo");
     }
 }
 
 pub(crate) fn dispatch_timestamps(app: &mut App) {
     app.ui_state.show_timestamps = !app.ui_state.show_timestamps;
-    let msg = if app.ui_state.show_timestamps {
-        "timestamps shown"
-    } else {
-        "timestamps hidden"
-    };
-    app.messages_state.toasts.info(msg);
 }
 
 pub(crate) fn dispatch_thinking(app: &mut App) {
     app.ui_state.show_thinking = !app.ui_state.show_thinking;
-    let msg = if app.ui_state.show_thinking {
-        "thinking shown"
-    } else {
-        "thinking hidden"
-    };
-    app.messages_state.toasts.info(msg);
 }
 
 pub(crate) fn dispatch_expand_all_disclosures(app: &mut App) {
@@ -51,21 +35,28 @@ pub(crate) fn dispatch_expand_all_disclosures(app: &mut App) {
 pub(crate) fn dispatch_search(app: &mut App, argument: &str) {
     let query = argument.to_string();
     if query.is_empty() {
-        app.messages_state.toasts.warning("Usage: /search <query>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /search <query>".to_string()],
+        );
     } else {
         app.messages_state.messages.search(&query);
         let count = app.messages_state.messages.search_matches.len();
         if count == 0 {
-            app.messages_state
-                .toasts
-                .info(&format!("No matches for \"{}\"", query));
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![format!("No matches for \"{}\"", query)],
+            );
         } else {
-            app.messages_state.toasts.info(&format!(
-                "{} match{} for \"{}\"",
-                count,
-                if count == 1 { "" } else { "es" },
-                query
-            ));
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![format!(
+                    "{} match{} for \"{}\"",
+                    count,
+                    if count == 1 { "" } else { "es" },
+                    query
+                )],
+            );
         }
     }
 }

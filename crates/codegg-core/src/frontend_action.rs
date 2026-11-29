@@ -69,6 +69,9 @@ pub enum FrontendAction {
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
+    /// `/toast`: the retained notification history, without the daemon log
+    /// tail. Frontend-local for the same reason as `ShowLogs`.
+    ShowNotifications,
 }
 
 impl FrontendAction {
@@ -113,6 +116,7 @@ impl FrontendAction {
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
+            Self::ShowNotifications => "show_notifications",
         }
     }
 
@@ -156,6 +160,7 @@ impl FrontendAction {
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
+        FrontendAction::ShowNotifications,
     ];
 }
 
@@ -372,6 +377,15 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowLogs,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("logs", "")],
+    },
+    // M005 (notification surface): /toast reads the retained history, which
+    // lives in the TUI process. It sends no CoreRequest, so the action is a
+    // non-mutating frontend effect and the form is declared here rather than
+    // left to the catalogue alone.
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowNotifications,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("toast", "")],
     },
 ];
 

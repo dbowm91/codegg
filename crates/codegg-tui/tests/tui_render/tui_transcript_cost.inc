@@ -135,6 +135,7 @@ fn tool_part(name: &str, output: &str, expanded: bool) -> MsgPart {
         output: output.to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: None,
         expanded,

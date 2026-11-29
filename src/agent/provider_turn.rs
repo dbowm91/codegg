@@ -1370,6 +1370,7 @@ mod tests {
         let profile =
             crate::model_profile::ModelProfileResolver::new(&config).resolve("test-model");
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,

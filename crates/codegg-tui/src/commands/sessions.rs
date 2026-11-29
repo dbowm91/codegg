@@ -511,26 +511,16 @@ pub(crate) fn start_empty_cleanup(app: &mut App) {
         let ids = app.dialog_state.session_dialog.empty_session_ids();
         app.dialog_state.session_dialog.clear_cleanup_arm();
         if ids.is_empty() {
-            app.messages_state
-                .toasts
-                .info("No empty sessions to delete");
             return;
         }
-        let count = ids.len();
         start_bulk_delete(app, ids);
-        app.messages_state
-            .toasts
-            .info(&format!("Deleting {count} empty session(s)"));
         return;
     }
     match app.dialog_state.session_dialog.arm_empty_cleanup() {
         Some(count) => app.messages_state.toasts.warning(&format!(
             "Press C again to delete {count} empty session(s); the active session is kept"
         )),
-        None => app
-            .messages_state
-            .toasts
-            .info("No empty sessions to delete"),
+        None => {}
     }
     app.refresh_sessions_dialog_pending_rows();
 }
@@ -544,7 +534,7 @@ pub(crate) fn apply_session_mutation_finished(
     request_id: u64,
     op: SessionMutationOp,
     _affected_ids: Vec<String>,
-    message: String,
+    _message: String,
     reload_after: bool,
     error: Option<String>,
 ) {
@@ -562,9 +552,6 @@ pub(crate) fn apply_session_mutation_finished(
 
     if !app.dialog_state.session_mutation_request.finish(request_id) {
         return;
-    }
-    if !message.is_empty() {
-        app.messages_state.toasts.info(&message);
     }
     if op == SessionMutationOp::UndoDelete {
         app.undo_session_id = None;
@@ -1482,10 +1469,7 @@ pub(crate) fn apply_unshare_session_finished(
         return;
     }
     if let Some(dto) = session {
-        if !assign_session_from_dto(app, dto) {
-            return;
-        }
-        app.messages_state.toasts.info("Session unshared");
+        assign_session_from_dto(app, dto);
     }
 }
 
@@ -1945,6 +1929,7 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
             output: output.clone().unwrap_or_default(),
             status: status.clone(),
             duration_ms: None,
+            started_at: None,
             exit_code: None,
             output_lines: None,
             expanded: false,
@@ -2071,7 +2056,6 @@ pub(crate) async fn handle_load_session_messages(app: &mut App, session_id: Stri
 }
 
 pub(crate) fn start_load_session_messages(app: &mut App, session_id: String) {
-    app.messages_state.toasts.info("Loading messages...");
     let request_id = app.dialog_state.session_messages_request.begin();
 
     let core_client = app.core_client.clone();
@@ -2205,9 +2189,10 @@ pub(crate) fn apply_session_messages_loaded(
 /// "Untitled" row on every launch and every keypress.
 pub(crate) fn start_new_session(app: &mut App) {
     app.begin_draft_session();
-    app.messages_state
-        .toasts
-        .info("New session — the first prompt creates it");
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec!["New session — the first prompt creates it".to_string()],
+    );
 }
 
 /// Apply a `NewSessionCreated` completion. Stale completions (mismatched
@@ -2251,7 +2236,6 @@ pub(crate) fn start_create_from_template(
     let core_client = app.core_client.clone();
     let project_dir = app.active_workspace_root().unwrap_or_default();
     let project_id = app.active_project_key().unwrap_or_default();
-    let template_name = template.name.clone();
     let agent = template.agent.clone();
     let model = template.model.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -2268,7 +2252,6 @@ pub(crate) fn start_create_from_template(
                     session: None,
                     agent,
                     model,
-                    template_name,
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
@@ -2288,7 +2271,6 @@ pub(crate) fn start_create_from_template(
                     session: Some(session),
                     agent,
                     model,
-                    template_name,
                     error: None,
                 }),
                 Ok(CoreResponse::Error { message, .. }) => {
@@ -2297,7 +2279,6 @@ pub(crate) fn start_create_from_template(
                         session: None,
                         agent,
                         model,
-                        template_name,
                         error: Some(message),
                     })
                 }
@@ -2306,7 +2287,6 @@ pub(crate) fn start_create_from_template(
                     session: None,
                     agent,
                     model,
-                    template_name,
                     error: Some("Unexpected core response".to_string()),
                 }),
                 Err(e) => Some(TuiCommand::TemplateSessionCreated {
@@ -2314,7 +2294,6 @@ pub(crate) fn start_create_from_template(
                     session: None,
                     agent,
                     model,
-                    template_name,
                     error: Some(e.to_string()),
                 }),
             }
@@ -2328,7 +2307,6 @@ pub(crate) fn apply_template_session_created(
     session: Option<codegg::protocol::dto::Session>,
     agent: Option<String>,
     model: Option<String>,
-    template_name: String,
     error: Option<String>,
 ) {
     if let Some(err) = error {
@@ -2377,10 +2355,6 @@ pub(crate) fn apply_template_session_created(
             tracing::debug!(%session_id, ?error, "failed to queue session message load");
         }
     }
-    app.messages_state.toasts.info(&format!(
-        "Session '{}' created from template",
-        template_name
-    ));
 }
 
 #[allow(dead_code)]
@@ -2392,7 +2366,6 @@ pub(crate) async fn handle_create_from_template(
 ) {
     let project_dir = app.active_workspace_root().unwrap_or_default();
     let project_id = app.active_project_key().unwrap_or_default();
-    let template_name = template.name.clone();
     let agent = template.agent.clone();
     let model = template.model.clone();
     let created = if let Some(core_client) = app.core_client.clone() {
@@ -2450,11 +2423,6 @@ pub(crate) async fn handle_create_from_template(
                     tracing::debug!(%session_id, ?error, "failed to queue session message load");
                 }
             }
-
-            app.messages_state.toasts.info(&format!(
-                "Session '{}' created from template",
-                template_name
-            ));
         }
         Err(e) => {
             app.messages_state
@@ -2583,7 +2551,7 @@ pub(crate) async fn handle_delete_session(app: &mut App, session_id: String) {
     } else {
         tracing::warn!("core client unavailable for delete session");
     }
-    app.messages_state.toasts.info("Session deleted");
+
     reload_sessions(app).await;
 }
 
@@ -2613,12 +2581,7 @@ pub(crate) async fn handle_archive_session(app: &mut App, session_id: String, un
     } else {
         tracing::warn!("core client unavailable for archive session");
     }
-    let msg = if unarchive {
-        "Session unarchived"
-    } else {
-        "Session archived"
-    };
-    app.messages_state.toasts.info(msg);
+
     reload_sessions(app).await;
 }
 
@@ -2647,14 +2610,13 @@ pub(crate) async fn handle_fork_session(app: &mut App, session_id: String) {
     } else {
         tracing::warn!("core client unavailable for fork session");
     }
-    app.messages_state.toasts.info("Session forked");
+
     reload_sessions(app).await;
 }
 
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) async fn handle_bulk_delete(app: &mut App, session_ids: Vec<String>) {
-    let count = session_ids.len();
     if let Some(core_client) = app.core_client.clone() {
         for id in &session_ids {
             let request = codegg::core::new_request(
@@ -2693,16 +2655,13 @@ pub(crate) async fn handle_bulk_delete(app: &mut App, session_ids: Vec<String>) 
     } else {
         tracing::warn!("core client unavailable for bulk delete");
     }
-    app.messages_state
-        .toasts
-        .info(&format!("{} sessions deleted", count));
+
     reload_sessions(app).await;
 }
 
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) async fn handle_bulk_archive(app: &mut App, session_ids: Vec<String>, unarchive: bool) {
-    let count = session_ids.len();
     if let Some(core_client) = app.core_client.clone() {
         for id in &session_ids {
             let request = codegg::core::new_request(
@@ -2737,12 +2696,7 @@ pub(crate) async fn handle_bulk_archive(app: &mut App, session_ids: Vec<String>,
     } else {
         tracing::warn!("core client unavailable for bulk archive");
     }
-    let msg = if unarchive {
-        format!("{} sessions unarchived", count)
-    } else {
-        format!("{} sessions archived", count)
-    };
-    app.messages_state.toasts.info(&msg);
+
     reload_sessions(app).await;
 }
 
@@ -2779,9 +2733,10 @@ pub(crate) async fn handle_bulk_export(app: &mut App, session_ids: Vec<String>) 
     } else {
         tracing::warn!("core client unavailable for bulk export");
     }
-    app.messages_state
-        .toasts
-        .info(&format!("{} sessions exported", count));
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![format!("{} sessions exported", count)],
+    );
 }
 
 #[cfg(test)]
@@ -2837,10 +2792,7 @@ pub(crate) async fn handle_unshare_session(app: &mut App, session_id: String) {
         );
         match core_client.request(request).await {
             Ok(CoreResponse::Session { session }) => {
-                if !assign_session_from_dto(app, session) {
-                    return;
-                }
-                app.messages_state.toasts.info("Session unshared");
+                assign_session_from_dto(app, session);
             }
             Ok(CoreResponse::Error { message, .. }) => {
                 app.messages_state
@@ -2878,14 +2830,10 @@ pub(crate) async fn handle_export_session(app: &mut App, session_id: String) {
                 let json = serde_json::to_string_pretty(&export).unwrap_or_default();
                 match codegg::util::clipboard::copy_to_clipboard(&json) {
                     Ok(_) => {
-                        app.messages_state
-                            .toasts
-                            .info("Session exported to clipboard");
+                        // The live completion path owns this notice.
                     }
                     Err(e) => {
-                        app.messages_state
-                            .toasts
-                            .error(&format!("Clipboard error: {}", e));
+                        tracing::warn!(error = %e, "clipboard error while exporting session");
                     }
                 }
             }
@@ -2925,10 +2873,9 @@ pub(crate) async fn handle_rename_session(app: &mut App, session_id: String, new
         );
         match core_client.request(request).await {
             Ok(CoreResponse::Session { session }) => {
-                if !assign_session_from_dto(app, session) {
-                    return;
-                }
-                app.messages_state.toasts.info("Session renamed");
+                // The session list already shows the updated name, so the
+                // assignment is the whole outcome.
+                assign_session_from_dto(app, session);
             }
             Ok(CoreResponse::Error { message, .. }) => {
                 app.messages_state
@@ -2963,9 +2910,7 @@ pub(crate) async fn handle_undo_delete(app: &mut App, session_id: String) {
         );
         match core_client.request(request).await {
             Ok(CoreResponse::Session { .. }) | Ok(CoreResponse::Ack) => {
-                app.messages_state
-                    .toasts
-                    .success("Session restored successfully");
+                // Reloaded session list shows the restored session.
                 reload_sessions(app).await;
             }
             Ok(CoreResponse::Error { message, .. }) => {
@@ -3710,9 +3655,10 @@ pub(crate) fn dispatch_unshare(app: &mut App) {
 }
 
 pub(crate) fn dispatch_rename(app: &mut App) {
-    app.messages_state
-        .toasts
-        .info("Use /sessions to rename - select and press Enter");
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec!["Use /sessions to rename - select and press Enter".to_string()],
+    );
 }
 
 pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
@@ -3732,13 +3678,17 @@ pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
 
 pub(crate) fn dispatch_fork(app: &mut App) {
     if let Some(idx) = app.messages_state.messages.sel_msg {
-        app.messages_state.toasts.info(&format!(
-            "Fork from message {} - use CLI --fork flag for now",
-            idx
-        ));
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![format!(
+                "Fork from message {} - use CLI --fork flag for now",
+                idx
+            )],
+        );
     } else {
-        app.messages_state
-            .toasts
-            .info("Select a message with arrow keys first, then use /fork");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Select a message with arrow keys first, then use /fork".to_string()],
+        );
     }
 }

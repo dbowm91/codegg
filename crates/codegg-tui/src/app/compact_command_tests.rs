@@ -290,16 +290,24 @@ async fn an_answer_about_another_session_is_not_reported_as_this_sessions_compac
     );
 }
 
-/// With no session attached there is nothing to compact, and the command says
-/// so instead of asking.
+/// With no session attached there is nothing to compact. The refusal used to be
+/// a toast repeating the empty session state the TUI already renders; the command
+/// now asks for nothing and announces nothing, so this asserts both halves.
 #[test]
-fn the_compact_command_says_so_when_no_session_is_attached() {
+fn the_compact_command_asks_nothing_when_no_session_is_attached() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch(&mut app, "/compact");
-    let toast = last_toast(&app);
     assert!(
-        toast.contains("No session is attached"),
-        "the command must say why it did nothing: {toast:?}"
+        app.session_state.session.is_none(),
+        "the fixture must have no session, or this case proves nothing"
+    );
+    assert_eq!(
+        app.session_state.compaction_count, 0,
+        "no session means no compaction can have happened"
+    );
+    assert!(
+        app.messages_state.toasts.is_empty(),
+        "the empty session state is the explanation; a toast would duplicate it"
     );
 }
 

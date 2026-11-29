@@ -137,6 +137,7 @@ pub enum MsgPart {
         output: String,
         status: ToolStatus,
         duration_ms: Option<u64>,
+        started_at: Option<std::time::Instant>,
         exit_code: Option<i32>,
         output_lines: Option<usize>,
         expanded: bool,
@@ -467,6 +468,9 @@ use crate::wrap::wrap_to_strings;
 /// target to the width the row actually has.
 fn extract_tool_target(name: &str, input: &str) -> String {
     if input.is_empty() {
+        return String::new();
+    }
+    if name == "advisor" {
         return String::new();
     }
     let parsed: Result<serde_json::Value, _> = serde_json::from_str(input);
@@ -1088,6 +1092,7 @@ impl MessagesWidget {
                 output: String::new(),
                 status: ToolStatus::Pending,
                 duration_ms: None,
+                started_at: None,
                 exit_code: None,
                 output_lines: None,
                 expanded: false,
@@ -1108,11 +1113,15 @@ impl MessagesWidget {
                 if let MsgPart::ToolCall {
                     id: part_id,
                     status,
+                    started_at,
                     ..
                 } = part
                 {
                     if part_id == id {
                         *status = ToolStatus::Running;
+                        if started_at.is_none() {
+                            *started_at = Some(std::time::Instant::now());
+                        }
                         updated = Some(msg_idx);
                         break;
                     }
@@ -1123,6 +1132,45 @@ impl MessagesWidget {
             }
         }
         if let Some(msg_idx) = updated {
+            self.invalidate_rows_from(msg_idx);
+        }
+    }
+
+    /// Refresh in-flight tool durations on the existing render cadence.
+    ///
+    /// The start instant is local to the TUI and is captured when the
+    /// ToolStarted event is observed. No duration is added to the protocol.
+    pub fn refresh_running_tool_elapsed(&mut self) {
+        self.refresh_running_tool_elapsed_at(std::time::Instant::now());
+    }
+
+    fn refresh_running_tool_elapsed_at(&mut self, now: std::time::Instant) {
+        let mut first_updated = None;
+        for (msg_idx, msg) in self.messages.iter_mut().enumerate() {
+            for part in &mut msg.parts {
+                let MsgPart::ToolCall {
+                    status,
+                    duration_ms,
+                    started_at,
+                    ..
+                } = part
+                else {
+                    continue;
+                };
+                if *status != ToolStatus::Running {
+                    continue;
+                }
+                let Some(started_at) = started_at else {
+                    continue;
+                };
+                let elapsed_ms = now.saturating_duration_since(*started_at).as_millis() as u64;
+                if *duration_ms != Some(elapsed_ms) {
+                    *duration_ms = Some(elapsed_ms);
+                    first_updated.get_or_insert(msg_idx);
+                }
+            }
+        }
+        if let Some(msg_idx) = first_updated {
             self.invalidate_rows_from(msg_idx);
         }
     }
@@ -1144,6 +1192,7 @@ impl MessagesWidget {
                     output: part_output,
                     status: part_status,
                     duration_ms: part_duration,
+                    started_at,
                     exit_code: part_exit_code,
                     output_lines: part_output_lines,
                     ..
@@ -1152,7 +1201,11 @@ impl MessagesWidget {
                     if part_id == id {
                         *part_output = output.clone();
                         *part_status = status.clone();
-                        *part_duration = duration_ms;
+                        let local_duration_ms = started_at
+                            .as_ref()
+                            .map(|started_at| started_at.elapsed().as_millis() as u64);
+                        *part_duration = duration_ms.or(local_duration_ms);
+                        *started_at = None;
                         *part_exit_code = exit_code;
                         *part_output_lines = output_lines;
                         updated = Some(msg_idx);
@@ -2541,12 +2594,15 @@ impl MessagesWidget {
                         // backup way back into it.
                         let awaiting_approval =
                             self.pending_permission_tools.contains(name.as_str());
-                        let detail = match (status, awaiting_approval) {
-                            (ToolStatus::Pending, true) => {
+                        let detail = match (status, awaiting_approval, name.as_str()) {
+                            (ToolStatus::Pending, true, _) => {
                                 "queued — waiting on your approval · Enter to review"
                             }
-                            (ToolStatus::Pending, false) => {
+                            (ToolStatus::Pending, false, _) => {
                                 "queued — not started yet (waiting on admission or approval)"
+                            }
+                            (ToolStatus::Running, _, "advisor") => {
+                                "running — waiting for advice · /stop stops this turn"
                             }
                             _ => "running — waiting for command/tool output...",
                         };
@@ -4553,6 +4609,69 @@ pub fn highlight_code(code: &str, lang: &str, code_theme: &str) -> Vec<Line<'sta
 }
 
 #[cfg(test)]
+mod advisor_elapsed_tests {
+    use super::*;
+
+    #[test]
+    fn running_advisor_elapsed_advances_and_freezes_on_completion() {
+        let started_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(2))
+            .expect("the clock has run for at least two seconds");
+        let mut widget = MessagesWidget::default();
+        widget.set_width(60);
+        widget.messages.push(UIMessage {
+            role: MessageRole::Assistant,
+            parts: vec![MsgPart::ToolCall {
+                id: "advisor-call".to_string(),
+                name: "advisor".to_string(),
+                input: "{}".to_string(),
+                output: String::new(),
+                status: ToolStatus::Running,
+                duration_ms: None,
+                started_at: Some(started_at),
+                exit_code: None,
+                output_lines: None,
+                expanded: false,
+            }],
+            timestamp: None,
+            is_plan_mode: None,
+        });
+
+        let row_target = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { name, input, .. } => extract_tool_target(name, input),
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert!(row_target.is_empty());
+
+        widget.refresh_running_tool_elapsed_at(started_at + std::time::Duration::from_millis(1500));
+        let measured = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert_eq!(measured, Some(1500));
+
+        widget.update_tool_call(
+            "advisor-call",
+            "advice".to_string(),
+            ToolStatus::Completed,
+            None,
+            None,
+            None,
+        );
+        let completed_duration = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        widget.refresh_running_tool_elapsed_at(started_at + std::time::Duration::from_secs(30));
+        let after_future_refresh = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert_eq!(after_future_refresh, completed_duration);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::wrap::wrap_count;
@@ -5134,6 +5253,7 @@ mod tests {
                 output: output.to_string(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(1),
+                started_at: None,
                 exit_code: Some(0),
                 output_lines: None,
                 expanded,
@@ -6100,6 +6220,7 @@ mod tests {
                 output: long.clone(),
                 status: ToolStatus::Completed,
                 duration_ms: None,
+                started_at: None,
                 exit_code: None,
                 output_lines: None,
                 expanded: true,
@@ -6556,6 +6677,7 @@ mod tests {
             output: "running 3 tests\ntest result: ok".to_string(),
             status: ToolStatus::Completed,
             duration_ms: Some(7),
+            started_at: None,
             exit_code: Some(0),
             output_lines: Some(2),
             expanded: false,
@@ -6662,6 +6784,7 @@ mod tests {
             output: String::new(),
             status: ToolStatus::Pending,
             duration_ms: None,
+            started_at: None,
             exit_code: None,
             output_lines: None,
             expanded: false,

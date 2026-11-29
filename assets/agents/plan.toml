@@ -1,8 +1,12 @@
 [agent]
 name = "plan"
 role = "planner"
+capability = "read"
 description = "Read-only agent for planning"
 mode = "Primary"
+selectable = true
+subagent = false
+default = false
 
 # Read-only git inspection. `[agent.permissions]` is per tool, so `git =
 # "allow"` would also authorize `git push` and `git = "deny"` would cost this

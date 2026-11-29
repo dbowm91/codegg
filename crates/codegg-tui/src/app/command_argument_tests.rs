@@ -228,9 +228,21 @@ fn review_change_alias_receives_the_same_id() {
 fn theme_alias_receives_the_subcommand() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch_typed(&mut app, "/theme list");
-    let messages = toast_messages(&app);
+    // The list is a report, not an echo of the press: it opens the usage
+    // dialog, which stays readable, instead of a three-second box.
+    assert_eq!(
+        app.ui_state.dialog,
+        crate::app::Dialog::Usage,
+        "/theme list output belongs in the persistent usage dialog"
+    );
+    let listed = app
+        .focus_manager
+        .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+            dialog.content_lines().join("\n")
+        })
+        .expect("the theme list should be mounted in an InfoDialog");
     assert!(
-        messages.iter().any(|m| m.contains("Themes:")),
-        "the alias must resolve to the same command and lose its own token: {messages:?}"
+        listed.contains("Themes:"),
+        "the alias must resolve to the same command and lose its own token, got: {listed:?}"
     );
 }

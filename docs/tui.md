@@ -4,7 +4,7 @@ The TUI connects to or starts CodeGG's local daemon and opens a session for the 
 
 ## Contents
 
-[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Transcript](#transcript) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
+[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Transcript](#transcript) · [Notifications](#notifications) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
 
 ## Launching
 
@@ -43,6 +43,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
+| `/toast` | Show this session's notifications without the daemon log tail |
+| `/logs` | Show the daemon log tail followed by the notifications |
 
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
@@ -178,6 +180,24 @@ and the active session is never included.
 ## Transcript
 
 Tool calls and reasoning details are collapsed by default. Select a row to expand it. Use `Ctrl+Alt+O` to expand or collapse all details.
+
+Run `/advisor` with no argument to see whether consultation is off, resolved, or configured but unresolvable. When configured, the status shows the resolved provider/model, the deadline, and that the entire conversation—including tool results—is forwarded. There is no per-turn limit on consultations. `/advisor` is status-only; change the model in `[advisor]` configuration. A running advisor row shows frontend-observed elapsed time; the call takes no arguments, so the row shows no target. `/stop` stops the turn. The row does not show the advisor model because `ToolStarted` and `ToolCompleted` do not publish it. Completed advice remains behind the ordinary collapsed tool-output disclosure.
+
+## Notifications
+
+A toast announces something you might have missed: a subagent that finished while you were reading
+elsewhere, a job that failed, a message that arrived. It is not a receipt for a key you pressed, and
+not a second copy of a panel you are already looking at — when you can see the change, the change is
+the feedback.
+
+An error is never only a toast. The same message is also in the transcript, in the panel that
+failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
+is a fault you cannot report.
+
+`/toast` shows what this session has notified you about: the level, how long ago it fired, and the
+message, newest last. `/logs` shows the same records after the daemon log tail. The history is kept
+in the running TUI — 50 records, most recent kept — so it starts empty when the TUI starts and is
+never written to disk.
 
 ## Prompt queue
 

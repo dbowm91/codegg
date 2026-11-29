@@ -378,20 +378,12 @@ pub fn open_queue_box(app: &mut App) {
         .focus_manager
         .has_dialog(crate::components::component::DialogType::Queue)
     {
-        // `FocusManager::push` refuses a duplicate dialog type, so a second
-        // `/queue` would otherwise silently do nothing while the command
-        // looked like it had been swallowed.
-        app.messages_state
-            .toasts
-            .info("The prompt queue box is already open.");
+        // The existing box is already the visible result of `/queue`.
         return;
     }
 
     let session_id = app.active_session_id().map(str::to_owned);
     let Some(session_id) = session_id else {
-        app.messages_state
-            .toasts
-            .info("No session is bound yet, so there is no prompt queue to show.");
         return;
     };
 
@@ -430,6 +422,12 @@ pub fn adopt_queue_projection(
     app.apply_user_prompt_queue_loaded(session_id, entries, None);
 }
 
+fn report_queue_unavailable(app: &mut App) {
+    app.messages_state
+        .toasts
+        .error("Prompt queue unavailable: no core connection");
+}
+
 /// Start `UserPromptQueueDelete` for one entry.
 ///
 /// The `entry_id` is carried from the box rather than re-read from the current
@@ -437,15 +435,10 @@ pub fn adopt_queue_projection(
 /// cannot make the delete name a different prompt.
 pub fn start_queue_delete(app: &mut App, entry_id: String) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to delete from.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -556,9 +549,6 @@ pub fn apply_queue_delete_finished(
 /// queue the same sentence twice.
 pub fn start_queue_add(app: &mut App, text: String, run_at_ms: Option<i64>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to add to.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -567,9 +557,7 @@ pub fn start_queue_add(app: &mut App, text: String, run_at_ms: Option<i64>) {
             crate::components::component::DialogType::Queue,
             |dialog| dialog.restore_compose(None, text),
         );
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -664,9 +652,6 @@ pub fn apply_queue_add_finished(
 /// Send `UserPromptQueueEdit` for one entry.
 pub fn start_queue_edit(app: &mut App, entry_id: String, text: String, run_at_ms: Option<i64>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to edit.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -675,9 +660,7 @@ pub fn start_queue_edit(app: &mut App, entry_id: String, text: String, run_at_ms
             crate::components::component::DialogType::Queue,
             |dialog| dialog.restore_compose(Some(entry_id), text),
         );
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -766,15 +749,10 @@ pub fn apply_queue_edit_finished(
 /// Send `UserPromptQueueReorder` with the permutation the box built.
 pub fn start_queue_reorder(app: &mut App, entry_ids: Vec<String>) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to reorder.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -848,15 +826,10 @@ pub fn apply_queue_reorder_finished(
 /// a turn that ended a moment ago.
 pub fn start_queue_send_now(app: &mut App, entry_id: String) {
     let Some(session_id) = app.active_session_id().map(str::to_owned) else {
-        app.messages_state
-            .toasts
-            .info("No session is bound, so there is nothing to send.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Prompt queue unavailable: no core connection");
+        report_queue_unavailable(app);
         return;
     };
 
@@ -1047,6 +1020,45 @@ fn queue_mutation_answer(
 mod tests {
     use super::*;
     use codegg_core::session::user_prompt_queue::UserPromptQueueError;
+
+    /// With no session attached there is no queue to show.
+    ///
+    /// The refusal used to be a toast repeating the empty session state the TUI
+    /// already renders. The notification-surface workstream removed it, so the
+    /// box neither opens nor announces its absence — and the session-bound half
+    /// is the control that makes the silence a decision rather than a command
+    /// that never ran.
+    #[test]
+    fn opening_the_queue_box_is_silent_when_no_session_is_attached() {
+        let mut unattached = App::new_for_testing("/tmp".into());
+        assert!(
+            unattached.active_session_id().is_none(),
+            "the fixture must have no session, or this case proves nothing"
+        );
+        open_queue_box(&mut unattached);
+        assert!(
+            !unattached.ui_state.dialog.is_open(),
+            "no session means no queue to show, got {:?}",
+            unattached.ui_state.dialog
+        );
+        assert!(
+            unattached.messages_state.toasts.is_empty(),
+            "the empty session state is the explanation; a toast would duplicate it"
+        );
+
+        let mut attached = App::new_for_testing("/tmp".into());
+        let tab = attached
+            .project_tabs
+            .active_mut()
+            .expect("a testing app has one project tab");
+        tab.session_id = Some("queue-test-session".into());
+        open_queue_box(&mut attached);
+        assert!(
+            matches!(attached.ui_state.dialog, Dialog::Queue),
+            "the control must open the box, got {:?}",
+            attached.ui_state.dialog
+        );
+    }
 
     /// Every code this module maps is pinned against the daemon's real
     /// `code()`. These are literals on purpose — the TUI must not import the

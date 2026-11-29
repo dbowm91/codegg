@@ -9,7 +9,25 @@ fn is_url(value: &str) -> bool {
     value.starts_with("http://") || value.starts_with("https://")
 }
 
+/// Which subject a compile is producing instructions for.
+///
+/// A primary subject is the principal that reads results — the session agent, or
+/// the CLI's single-shot run. A delegated subject is the run that returns one.
+/// The output contract in [`subagent_output_contract`] is written for the second:
+/// it tells the model to *return* a summary, which a primary subject has no
+/// parent to return it to.
+///
+/// There is deliberately no `Default` and no `Option` form (plan I3), so a new
+/// construction site must name its subject rather than inherit one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSubject {
+    Primary,
+    Delegated,
+}
+
 pub struct PromptContext<'a> {
+    /// Which subject these instructions are for. See [`PromptSubject`].
+    pub subject: PromptSubject,
     pub agent: &'a Agent,
     pub config: &'a Config,
     pub model_profile: &'a ResolvedModelProfile,
@@ -63,12 +81,24 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
             role_contract(ctx.agent)
         ),
     ));
-    if let Some(role) = ctx.agent.role.as_deref() {
+    // F5: the output contract is written for a run that *returns* a result, so a
+    // primary subject must not receive it — the session agent has no parent to
+    // return one to. The follow-up contract keeps the role gate (plan §6.2):
+    // "treat a follow-up as the current task direction" is true for any agent, and
+    // gating it on the subject would drop guidance from every primary turn.
+    let output_contract_role = ctx
+        .agent
+        .role
+        .as_deref()
+        .filter(|_| ctx.subject == PromptSubject::Delegated);
+    if let Some(role) = output_contract_role {
         blocks.push(PromptBlock::required(
             PromptBlockKind::RoleContract,
             &format!("agent:output:{role}"),
             subagent_output_contract(role),
         ));
+    }
+    if ctx.agent.role.is_some() {
         blocks.push(PromptBlock::required(
             PromptBlockKind::RoleContract,
             "agent:follow-up-output-precedence",
@@ -139,16 +169,23 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
         ));
     }
 
-    // Inject the research-subagent addendum whenever the model can
-    // spawn a `research` subagent via the `task` tool. The `task` tool
-    // is always present for non-minimal agents, so the only gating
-    // condition is "is `research` a known subagent kind".
-    let research_spawnable = !ctx.is_plan_mode && ctx.agents.iter().any(|a| a.name == "research");
-    if research_spawnable && ctx.tools.iter().any(|t| t == "task") {
+    // The disclosed roster is the same axis-filtered set used by TaskTool.
+    let spawnable_agents: Vec<&Agent> = ctx
+        .agents
+        .iter()
+        .filter(|agent| agent.resolved_axes().1)
+        .collect();
+    let current_agent_is_spawnable = spawnable_agents
+        .iter()
+        .any(|agent| agent.name == ctx.agent.name);
+    if !current_agent_is_spawnable
+        && !spawnable_agents.is_empty()
+        && ctx.tools.iter().any(|tool| tool == "task")
+    {
         blocks.push(PromptBlock::optional(
             PromptBlockKind::CapabilityContract,
-            "capability:research-subagent",
-            research_subagent_contract(),
+            "capability:spawnable-agent-roster",
+            &spawnable_agent_roster_contract(&spawnable_agents),
         ));
     }
 
@@ -374,6 +411,8 @@ pub struct CompiledPrompt {
 }
 
 pub struct PromptCompilerInput<'a> {
+    /// Which subject these instructions are for. See [`PromptSubject`].
+    pub subject: PromptSubject,
     pub agent: &'a Agent,
     pub model_profile: &'a ResolvedModelProfile,
     pub config: &'a Config,
@@ -429,6 +468,7 @@ impl PromptCompiler {
         }
 
         let mut blocks = build_base_prompt_blocks(PromptContext {
+            subject: input.subject,
             agent: input.agent,
             config: input.config,
             model_profile: input.model_profile,
@@ -603,12 +643,16 @@ fn planning_surfaces_contract(tools: &[String]) -> String {
     }
 }
 
-/// Optional addendum injected when the `research` subagent is available.
-/// The main `build` / `plan` agent can spawn a `research` subagent via
-/// `task({action: 'spawn', agent: 'research', prompt: '…'})` for in-depth,
-/// multi-source research with synthesis and citations.
-pub fn research_subagent_contract() -> &'static str {
-    "**Long-horizon research**: You can spawn a `research` subagent via `task({action: 'spawn', agent: 'research', prompt: '<question>'})` for in-depth, multi-source research. Durable spawn ~11-19s (worktree+scheduling); retrieve via wait/get, notice is next-turn backstop; don't poll. The subagent runs the full research pipeline (source collection, evidence extraction, claim construction, synthesis) and returns a structured answer with citations. Use it when the question is open-ended, comparative, or requires more than a quick web lookup. For a single quick lookup, use the `websearch` tool directly."
+/// Describe the exact spawnable set and its declared purpose to a parent agent.
+fn spawnable_agent_roster_contract(agents: &[&Agent]) -> String {
+    let mut agents = agents.to_vec();
+    agents.sort_by(|left, right| left.name.cmp(&right.name));
+    let entries = agents
+        .iter()
+        .map(|agent| format!("- `{}`: {}", agent.name, agent.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("**Spawnable agent roster** (the `task` tool accepts only these names):\n{entries}")
 }
 
 fn role_contract(agent: &Agent) -> &'static str {
@@ -620,7 +664,9 @@ fn role_contract(agent: &Agent) -> &'static str {
         "reviewer" => "Role contract: You are a review agent. Look for correctness, safety, regression risk, missing tests, and excessive scope.",
         "security_reviewer" => "Role contract: You are a defensive code security reviewer. Use the `security` tool for deterministic scanning and the `lsp` tool (securityContext operation) for risk-marker evidence around changed code. Risk markers are review prompts, not findings. Emit findings only when evidence supports a concrete issue. Prefer minimal mitigations and tests. Do not provide exploit steps or offensive automation. Never mutate files during review.",
         "title" => "Role contract: You are a title generation agent. Produce a concise session title.",
+        "semantic_verifier" => "Role contract: You are an independent verification agent. Inspect the producer result and the repository read-only, and run the checks you rely on: `test`, and a `bash` surface bounded to read-only command families. Non-mutating means not source-mutating; `cargo test` still writes `target/`. You cannot write, edit, stage, commit, push or spawn. A check you did not run is not evidence: prefer `inconclusive` over `pass` when evidence is missing.",
         "researcher" => "Role contract: You are a research agent. Produce long-horizon, multi-source answers with citations. Use the `research` tool for in-depth synthesis; use `websearch` for quick lookups. Avoid `curl`/`wget` for web search.",
+        "executor" => "Role contract: You are an implementation agent. Inspect relevant files, make targeted changes, and verify them when possible.",
         _ => "Role contract: You are an implementation agent. Inspect relevant files, make targeted changes, and verify them when possible.",
     }
 }
@@ -635,6 +681,9 @@ pub fn subagent_output_contract(role: &str) -> &'static str {
         "planner" => "Output contract: Return: implementation plan with ordered steps, estimated complexity per step, dependencies between steps, files to create/modify, and verification criteria.",
         "researcher" => "Output contract: Return a synthesized answer with: question, evidence, conclusion, and citations. Distinguish confirmed claims from speculative ones. Prefer concrete, citable sources.",
         "title" => "Output contract: Return ONLY the title as plain text: 3-8 words, max 60 characters, no quotes, no markdown, no trailing period, no prefix like \"Title:\".",
+        "semantic_verifier" => "Output contract: Return the typed convergence verdict inside `<convergence_verdict>...</convergence_verdict>` as JSON whose `kind` is `pass`, `revise` or `inconclusive`. `pass` needs `summary` and `evidence_refs`, and cites only checks you ran yourself: a check the host did not record as executed makes the verdict `inconclusive`. `revise` needs `findings` and `repair_requests`. `inconclusive` needs `reason` and `missing_evidence`.",
+        "compactor" => "Output contract: Return the compacted context: task state, decisions, file paths, tool results, and unresolved issues, naming anything dropped explicitly.",
+        "summarizer" => "Output contract: Return the summary: decisions, state, changed files, remaining risks, and next actions.",
         "executor" => "Output contract: Return a compact summary with: work performed, key findings, files touched, and suggested next steps.",
         _ => "Output contract: Return a compact summary with: work performed, key findings, files touched, and suggested next steps.",
     }
@@ -675,6 +724,32 @@ fn profile_contract(profile: &ResolvedModelProfile) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::definition::AgentCapability;
+
+    #[test]
+    fn the_verifier_role_contract_describes_verification_not_implementation() {
+        let agent = test_agent_with_role("verifier", Some("semantic_verifier"));
+        let contract = role_contract(&agent);
+        assert!(contract.contains("verification agent"), "got: {contract}");
+        assert!(
+            !contract.contains("implementation agent"),
+            "got: {contract}"
+        );
+        assert!(
+            contract.contains("target/"),
+            "the contract must say that non-mutating still writes target/: {contract}"
+        );
+    }
+
+    #[test]
+    fn the_verifier_output_contract_names_the_typed_verdict_marker() {
+        let contract = subagent_output_contract("semantic_verifier");
+        assert!(
+            contract.contains("<convergence_verdict>"),
+            "the output contract must name the marker the host parses: {contract}"
+        );
+        assert!(contract.contains("inconclusive"), "got: {contract}");
+    }
     use crate::model_profile::resolve::infer_builtin_profile;
 
     fn test_agent(name: &str) -> Agent {
@@ -684,10 +759,14 @@ mod tests {
     fn test_agent_with_role(name: &str, role: Option<&str>) -> Agent {
         Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: name.to_string(),
             role: role.map(|r| r.to_string()),
             description: format!("Test {name} agent"),
             mode: crate::agent::AgentMode::All,
+            selectable: true,
+            subagent: true,
+            default: false,
             mode_name: None,
             model: Some("test-model".to_string()),
             variant: None,
@@ -736,6 +815,7 @@ mod tests {
         let skills = vec!["git".to_string()];
 
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -762,6 +842,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let first = PromptCompiler::compile(PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,
@@ -776,6 +857,7 @@ mod tests {
             runtime_blocks: &[],
         });
         let second = PromptCompiler::compile(PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,
@@ -806,6 +888,7 @@ mod tests {
             "prepared security evidence",
         );
         let first = PromptCompiler::compile(PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,
@@ -833,6 +916,7 @@ mod tests {
         let second = PromptCompiler::compile(PromptCompilerInput {
             runtime_blocks: std::slice::from_ref(&second_block),
             ..PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Primary,
                 agent: &agent,
                 model_profile: &profile,
                 config: &config,
@@ -864,6 +948,7 @@ mod tests {
         let duplicate = PromptCompiler::compile(PromptCompilerInput {
             runtime_blocks: &[block.clone(), block],
             ..PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Primary,
                 agent: &agent,
                 model_profile: &profile,
                 config: &config,
@@ -895,6 +980,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("anthropic/claude-sonnet");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -966,6 +1052,7 @@ mod tests {
         let profile = infer_builtin_profile("minimax/minimax-2.7");
 
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -982,12 +1069,64 @@ mod tests {
         assert!(!prompt.contains("Available skills:"));
     }
 
+    /// F5. The session agent is the principal that reads results; the delegated
+    /// output contract tells the model to *return* a summary, which a primary
+    /// subject has no parent to return it to.
+    #[test]
+    fn primary_subject_has_no_delegated_output_contract() {
+        let agent = test_agent_with_role("build", Some("executor"));
+        let prompt = prompt_for_subject(&agent, PromptSubject::Primary);
+        assert!(prompt.contains("You are an implementation agent"));
+        assert!(!prompt.contains("Output contract: Return a compact summary"));
+    }
+
+    /// I2. F5 must not be repaired by deleting the contract for every subject:
+    /// a delegated run returns a result and needs to be told its shape.
+    #[test]
+    fn delegated_subject_keeps_its_role_output_contract() {
+        let agent = test_agent_with_role("build", Some("executor"));
+        let prompt = prompt_for_subject(&agent, PromptSubject::Delegated);
+        assert!(prompt.contains("Output contract: Return a compact summary"));
+    }
+
+    /// Plan §6.2's split, pinned so a later refactor cannot collapse the two
+    /// gates into one and drop guidance from every primary turn.
+    #[test]
+    fn follow_up_contract_is_present_for_both_subjects() {
+        let agent = test_agent_with_role("build", Some("executor"));
+        for subject in [PromptSubject::Primary, PromptSubject::Delegated] {
+            let prompt = prompt_for_subject(&agent, subject);
+            assert!(
+                prompt.contains(
+                    "Follow-up contract: Treat a follow-up as the current task direction"
+                ),
+                "follow-up contract missing for {subject:?}"
+            );
+        }
+    }
+
+    fn prompt_for_subject(agent: &Agent, subject: PromptSubject) -> String {
+        let config = test_config();
+        let profile = infer_builtin_profile("openai/gpt-5");
+        assemble_system_prompt_with_profile(PromptContext {
+            subject,
+            agent,
+            config: &config,
+            model_profile: &profile,
+            tools: &[],
+            skills: &[],
+            custom_instructions: None,
+            is_plan_mode: false,
+            agents: &[],
+        })
+    }
     #[test]
     fn delegated_prompt_preserves_output_contract_and_requires_source_evidence() {
         let agent = test_agent_with_role("explore", Some("explorer"));
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Delegated,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1070,6 +1209,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("anthropic/claude-sonnet");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1094,6 +1234,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("anthropic/claude-sonnet");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1113,6 +1254,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1132,6 +1274,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             config: &config,
             model_profile: &profile,
@@ -1145,15 +1288,16 @@ mod tests {
     }
 
     #[test]
-    fn test_research_subagent_contract_included_when_research_kind_known() {
-        let mut research_agent = test_agent("research");
-        research_agent.mode = crate::agent::AgentMode::All;
-        let build_agent = test_agent("build");
+    fn test_spawnable_agent_roster_is_disclosed_to_parent_agent() {
+        let mut build_agent = test_agent("build");
+        build_agent.subagent = false;
+        let research_agent = test_agent("research");
         let agents = vec![build_agent, research_agent];
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
-            agent: &agents[1],
+            subject: crate::agent::prompt::PromptSubject::Primary,
+            agent: &agents[0],
             config: &config,
             model_profile: &profile,
             tools: &["task".to_string(), "websearch".to_string()],
@@ -1162,20 +1306,21 @@ mod tests {
             is_plan_mode: false,
             agents: &agents,
         });
-        assert!(prompt.contains("Long-horizon research"));
-        assert!(prompt.contains("research pipeline"));
+        assert!(prompt.contains("Spawnable agent roster"));
+        assert!(prompt.contains("`research`: Test research agent"));
     }
 
     #[test]
-    fn test_research_subagent_contract_omitted_in_plan_mode() {
-        let mut research_agent = test_agent("research");
-        research_agent.mode = crate::agent::AgentMode::All;
-        let build_agent = test_agent("build");
+    fn test_spawnable_agent_roster_is_disclosed_in_plan_mode_with_task() {
+        let mut build_agent = test_agent("build");
+        build_agent.subagent = false;
+        let research_agent = test_agent("research");
         let agents = vec![build_agent, research_agent];
         let config = test_config();
         let profile = infer_builtin_profile("openai/gpt-5");
         let prompt = assemble_system_prompt_with_profile(PromptContext {
-            agent: &agents[1],
+            subject: crate::agent::prompt::PromptSubject::Primary,
+            agent: &agents[0],
             config: &config,
             model_profile: &profile,
             tools: &["task".to_string()],
@@ -1184,8 +1329,8 @@ mod tests {
             is_plan_mode: true,
             agents: &agents,
         });
-        // Plan mode → research subagent hint is suppressed.
-        assert!(!prompt.contains("Long-horizon research"));
+        assert!(prompt.contains("Spawnable agent roster"));
+        assert!(prompt.contains("`research`: Test research agent"));
     }
 
     #[test]
@@ -1201,6 +1346,7 @@ mod tests {
         let config = test_config();
         let profile = infer_builtin_profile("minimax/minimax-2.7");
         let compiled = PromptCompiler::compile(PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,
@@ -1223,6 +1369,7 @@ mod tests {
         let changed_prompt = PromptCompiler::compile(PromptCompilerInput {
             model_profile: &changed,
             ..PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Primary,
                 agent: &agent,
                 model_profile: &profile,
                 config: &config,

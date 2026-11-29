@@ -115,6 +115,13 @@ pub fn refusal_message(code: &str, message: &str) -> String {
     }
 }
 
+fn report_preference_unavailable(app: &mut App) {
+    app.messages_state.toasts.error(
+        "Extended thinking unavailable: this frontend has no daemon connection, so the \
+         selection cannot be stored",
+    );
+}
+
 /// Write one selection through the daemon.
 ///
 /// The completion lands as `TuiCommand::ReasoningPreferenceUpdated`; the
@@ -126,10 +133,7 @@ pub(crate) fn start_preference_update(
     previous: ReasoningMode,
 ) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.error(
-            "Extended thinking unavailable: this frontend has no daemon connection, so the \
-             selection cannot be stored",
-        );
+        report_preference_unavailable(app);
         return;
     };
     let request_id = app.ui_state.reasoning_request.begin();
@@ -353,10 +357,7 @@ pub(crate) fn dispatch_reasoning(app: &mut App) {
     //
     // The daemon owns the selection, so it needs somewhere to store it.
     if app.core_client.is_none() {
-        app.messages_state.toasts.error(
-            "Extended thinking unavailable: this frontend has no daemon connection, so \
-             the selection cannot be stored",
-        );
+        report_preference_unavailable(app);
         return;
     }
     let options = crate::commands::reasoning::option_set(app);
@@ -387,8 +388,6 @@ pub(crate) fn dispatch_reasoning(app: &mut App) {
                 .unwrap_or("this provider")
         ));
         app.messages_state.toasts.warning(&message);
-    } else {
-        app.messages_state.toasts.info(&message);
     }
     crate::commands::reasoning::start_preference_update(
         app,

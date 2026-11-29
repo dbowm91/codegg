@@ -151,9 +151,13 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
         dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
     }
     if announce {
-        app.messages_state
-            .toasts
-            .info("Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![
+                "Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"
+                    .to_string(),
+            ],
+        );
     }
 }
 
@@ -339,9 +343,6 @@ pub(crate) fn apply_dashboard_loaded(
         {
             dashboard.loading = false;
             dashboard.error = Some(error.clone());
-            if is_workspace_view_active(app) {
-                app.messages_state.toasts.warning(&error);
-            }
         }
         return;
     }
@@ -403,7 +404,6 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
             row.summary.display_name.clone(),
         ),
         None => {
-            app.messages_state.toasts.info("No project selected");
             return;
         }
     };
@@ -552,7 +552,6 @@ pub(crate) fn open_selected_dashboard_project(app: &mut App) {
         .as_ref()
         .and_then(|dashboard| dashboard.selected())
     else {
-        app.messages_state.toasts.info("No project selected");
         return;
     };
     let project_id = row.summary.project_id.clone();
@@ -711,6 +710,12 @@ pub(crate) fn clear_workspace_revoked(app: &mut App, project_id: &str) {
     sync_workspace_chat_panel(app);
 }
 
+fn alert_no_workspace_project_selected(app: &mut App) {
+    app.messages_state
+        .toasts
+        .info("No project selected — select a project before chatting");
+}
+
 /// Focus the chat side panel for the selected project.
 ///
 /// Selecting the panel and focusing the host are two deliberate steps: this
@@ -724,9 +729,7 @@ pub(crate) fn focus_workspace_chat(app: &mut App) {
         return;
     }
     if workspace_selected_project_id(app).is_none() {
-        app.messages_state
-            .toasts
-            .info("No project selected — select a project before chatting");
+        alert_no_workspace_project_selected(app);
         return;
     }
     crate::commands::panels::select_panel(app, crate::panels::SidePanelId::Chat);
@@ -751,9 +754,7 @@ pub(crate) fn focus_workspace_composer(app: &mut App) {
         return;
     }
     if workspace_selected_project_id(app).is_none() {
-        app.messages_state
-            .toasts
-            .info("No project selected — select a project before chatting");
+        alert_no_workspace_project_selected(app);
         return;
     }
     crate::commands::panels::blur_panel(app);

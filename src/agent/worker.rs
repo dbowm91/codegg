@@ -777,6 +777,7 @@ impl SubAgentPool {
                                 scheduler_cancel,
                                 db_pool,
                                 subagent_pool,
+                                scheduled,
                             ).await;
 
                             if response_tx.send(result).is_err() {
@@ -797,6 +798,18 @@ impl SubAgentPool {
         tokio::spawn(async move {
             workers.lock().await.push(handle);
         });
+    }
+
+    pub fn spawnable_agent_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.resolved_axes().1)
+            .map(|agent| agent.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn spawner(&self) -> SubAgentSpawner {
@@ -847,6 +860,13 @@ impl SubAgentPool {
             // would reintroduce the very bug that made `explore` demand a
             // worktree — the same failure mode `git = "deny"` was added to fix.
             if tool == "git" && agent.git_read_only {
+                return false;
+            }
+            // A `verify` agent's `bash` is bounded by the read-only command
+            // classifier and it holds no writer, so it cannot change the checkout --
+            // the same reasoning as the `git_read_only` exemption above, one level up.
+            // `terminal` stays in scope: no classifier bounds it.
+            if tool == "bash" && agent.capability == crate::agent::AgentCapability::Verify {
                 return false;
             }
             !denied_tools.iter().any(|denied| denied == tool)
@@ -1174,6 +1194,46 @@ impl SubAgentSpawner {
             .await
     }
 
+    /// Enqueue an ordinary pool child and cancel its worker when the owning
+    /// specialized coordinator is cancelled. These evidence children remain
+    /// subject to the pool semaphore and descendant limits.
+    pub async fn send_and_wait_cancellable(
+        &self,
+        request: SubAgentRequest,
+        cancellation: CancellationToken,
+    ) -> Result<SubAgentResult, String> {
+        let task_id = request.task_id;
+        let response_rx = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err("Task cancelled".into()),
+            response = self.enqueue_request_with_mode(request, cancellation.clone(), false) => response?,
+        };
+        let mut response_rx = response_rx;
+        let response = tokio::select! {
+            biased;
+            response = &mut response_rx => response,
+            _ = cancellation.cancelled() => {
+                match tokio::time::timeout(
+                    SUBAGENT_TIMEOUT_CANCELLATION_GRACE,
+                    &mut response_rx,
+                )
+                .await
+                {
+                    Ok(response) => response,
+                    Err(_) => return Err("cancelled while waiting for subagent".into()),
+                }
+            }
+        };
+        let result = response.map_err(|error| format!("worker response error: {error}"))?;
+        Self::handle_response(
+            task_id,
+            Ok(result.clone()),
+            Arc::clone(&self.pool.task_store),
+        )
+        .await;
+        Ok(result)
+    }
+
     async fn send_and_wait_with_mode(
         &self,
         request: SubAgentRequest,
@@ -1401,6 +1461,7 @@ async fn run_subagent_task_with_cancel(
     scheduler_cancel: CancellationToken,
     pool: Option<SqlitePool>,
     subagent_pool: Arc<SubAgentPool>,
+    scheduled: bool,
 ) -> SubAgentResult {
     let task_id = request.task_id;
     let child_instance_id = request.child_instance_id.clone();
@@ -1459,10 +1520,12 @@ async fn run_subagent_task_with_cancel(
     // The notes below land on the run's own transcript, not on a session.
     let transcript_store = delegated_transcript_store(pool.as_ref(), request.run_id.as_ref());
     let transcript_run_id = request.run_id.clone();
+    let specialized_cancellation = CancellationToken::new();
 
     let result = tokio::select! {
         biased;
         _ = scheduler_cancel.cancelled() => {
+            specialized_cancellation.cancel();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(), task_id, agent: request.agent.clone(),
                 child_instance_id: child_instance_id.clone(),
@@ -1478,6 +1541,7 @@ async fn run_subagent_task_with_cancel(
             SubAgentResult::failure(task_id, "Task cancelled".to_string())
         }
         _ = cancel_token.cancelled() => {
+            specialized_cancellation.cancel();
             let msg = "Task cancelled during shutdown".to_string();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(),
@@ -1497,6 +1561,7 @@ async fn run_subagent_task_with_cancel(
             SubAgentResult::failure(task_id, "Task cancelled".to_string())
         }
         _ = lineage_token.cancelled() => {
+            specialized_cancellation.cancel();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(), task_id, agent: request.agent.clone(),
                 child_instance_id: child_instance_id.clone(),
@@ -1524,6 +1589,8 @@ async fn run_subagent_task_with_cancel(
                 subagent_pool,
                 child_cancel_tx.clone(),
                 child_cancel_rx,
+                scheduled,
+                specialized_cancellation.clone(),
             );
             let configured_timeout = config
                 .subagent
@@ -1612,6 +1679,8 @@ async fn execute_agent_task(
     subagent_pool: Arc<SubAgentPool>,
     child_cancel_tx: tokio::sync::watch::Sender<bool>,
     child_cancel_rx: tokio::sync::watch::Receiver<bool>,
+    scheduler_admitted: bool,
+    specialized_cancellation: CancellationToken,
 ) -> Result<
     (
         String,
@@ -1660,6 +1729,45 @@ async fn execute_agent_task(
         profile.runtime_kind,
         profile.resolved_model,
     );
+
+    let specialized_prepared = if matches!(
+        profile.runtime_kind,
+        crate::agent::AgentRuntimeKind::Research | crate::agent::AgentRuntimeKind::SecurityReview
+    ) {
+        let mut cancellation_rx = child_cancel_rx.clone();
+        let preparation = crate::agent::specialized_runtime::prepare_delegated(
+            profile.runtime_kind.clone(),
+            scheduler_admitted,
+            &request.prompt,
+            usage_session_id,
+            request.workspace_root.as_deref(),
+            Some(&subagent_pool),
+            &profile.resolved_model,
+            specialized_cancellation.clone(),
+        );
+        tokio::pin!(preparation);
+        let prepared = tokio::select! {
+            biased;
+            _ = async {
+                loop {
+                    if *cancellation_rx.borrow() {
+                        return;
+                    }
+                    if cancellation_rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+            } => {
+                specialized_cancellation.cancel();
+                return Err("specialized preparation cancelled before provider entry".into());
+            }
+            result = &mut preparation => result
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?,
+        };
+        prepared
+    } else {
+        None
+    };
 
     // Provider identity is resolved exactly as the parent turn resolves it
     // (`turn_runtime.rs`): one helper owns the runtime `<provider>/<model>`
@@ -1770,6 +1878,46 @@ async fn execute_agent_task(
         .map_err(|e| format!("read-only child sandbox narrowing failed: {e}"))?;
     }
 
+    let security_bundle = specialized_prepared
+        .as_ref()
+        .and_then(|prepared| match prepared {
+            crate::agent::specialized_runtime::PreparedSpecializedRuntime::Security { bundle } => {
+                Some(bundle)
+            }
+            crate::agent::specialized_runtime::PreparedSpecializedRuntime::Research { .. } => None,
+        });
+    let lsp_context_input = security_bundle.map(|bundle| {
+        crate::agent::turn_runtime::security_review_lsp_context_input(
+            crate::agent::turn_runtime::LspAgentContextInput::default(),
+            bundle,
+        )
+    });
+    let m004_lsp_scope =
+        if security_bundle.is_some() && effective_child.requires_filesystem_containment() {
+            request.workspace_root.clone().and_then(|root| {
+                crate::agent::turn_runtime::create_m004_lsp_service_scope(
+                    effective_child,
+                    codegg_core::approval::NetworkIntent::default(),
+                    root,
+                    config.lsp.clone().unwrap_or_default(),
+                    None,
+                )
+            })
+        } else {
+            None
+        };
+    let lsp_service = if security_bundle.is_some() {
+        if effective_child.requires_filesystem_containment() {
+            m004_lsp_scope.as_ref().map(|scope| scope.service())
+        } else {
+            Some(crate::lsp::service::LspService::new_arc(
+                crate::lsp::config_lsp_to_egglsp(config.lsp.clone().unwrap_or_default()),
+            ))
+        }
+    } else {
+        None
+    };
+
     let mut tool_registry = ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
         workspace_root: request.workspace_root.clone(),
         working_directory: request.workspace_root.as_ref().and_then(|root| {
@@ -1793,6 +1941,7 @@ async fn execute_agent_task(
         lsp_cache_config: crate::tool::convert_lsp_cache_config(&config.lsp_semantic_cache),
         search_runtime: Some(search_runtime.clone()),
         sandbox_profile: Some(effective_child),
+        lsp_service: lsp_service.clone(),
         // M005 corrective C005: a nested subagent inherits the parent's
         // process admission policy. The child can never be handed a wider
         // profile than the execution that delegated to it.
@@ -1880,6 +2029,7 @@ async fn execute_agent_task(
             Some(request.parent_id.clone().unwrap_or_default()),
             inherited_denied,
         )
+        .with_spawnable_agents(subagent_pool.spawnable_agent_names())
         .with_depth(request.depth)
         .with_parent_model(Some(profile.resolved_model.clone()))
         .with_workspace_root(request.workspace_root.clone())
@@ -1940,31 +2090,43 @@ async fn execute_agent_task(
         tool_registry.register(task_tool);
     }
 
-    let mut agent_rules = crate::permission::PermissionRuleset::default();
+    let mut agent_authority = profile.agent.resolved_authority();
     if !request.allowed_paths.is_empty() {
         for path in &request.allowed_paths {
             // Allow the path itself and everything under it
-            agent_rules.path_rules.push(crate::permission::PathRule {
-                pattern: path.clone(),
-                level: crate::permission::PermissionLevel::Allow,
-            });
+            agent_authority
+                .permission_ruleset
+                .path_rules
+                .push(crate::permission::PathRule {
+                    pattern: path.clone(),
+                    level: crate::permission::PermissionLevel::Allow,
+                });
             if !path.ends_with('/') {
-                agent_rules.path_rules.push(crate::permission::PathRule {
-                    pattern: format!("{}/{}", path, "**"),
-                    level: crate::permission::PermissionLevel::Allow,
-                });
+                agent_authority
+                    .permission_ruleset
+                    .path_rules
+                    .push(crate::permission::PathRule {
+                        pattern: format!("{}/{}", path, "**"),
+                        level: crate::permission::PermissionLevel::Allow,
+                    });
             } else {
-                agent_rules.path_rules.push(crate::permission::PathRule {
-                    pattern: format!("{}{}", path, "**"),
-                    level: crate::permission::PermissionLevel::Allow,
-                });
+                agent_authority
+                    .permission_ruleset
+                    .path_rules
+                    .push(crate::permission::PathRule {
+                        pattern: format!("{}{}", path, "**"),
+                        level: crate::permission::PermissionLevel::Allow,
+                    });
             }
         }
         // Deny everything else if specific paths are allowed
-        agent_rules.path_rules.push(crate::permission::PathRule {
-            pattern: "**".to_string(),
-            level: crate::permission::PermissionLevel::Deny,
-        });
+        agent_authority
+            .permission_ruleset
+            .path_rules
+            .push(crate::permission::PathRule {
+                pattern: "**".to_string(),
+                level: crate::permission::PermissionLevel::Deny,
+            });
     }
 
     let denied: std::collections::BTreeSet<String> = request.denied_tools.iter().cloned().collect();
@@ -1982,7 +2144,7 @@ async fn execute_agent_task(
         &tool_registry,
         &denied,
         &disabled,
-        agent_name == "plan",
+        profile.agent.is_planner(),
         None,
         &wire_to_canonical,
     )
@@ -2000,7 +2162,7 @@ async fn execute_agent_task(
     // Subagent loops also default to `Interactive` so they never exceed a
     // parent Yolo/Automatic ceiling without explicit narrowing.
     let permission_checker =
-        PermissionChecker::new(Some(&config), None).with_agent_rules(agent_rules);
+        PermissionChecker::new(Some(&config), None).with_agent_authority(agent_authority);
 
     // The subagent loop receives the MCP handle from the explicit
     // runtime context bootstrapped above (no second bootstrap, no
@@ -2163,7 +2325,7 @@ async fn execute_agent_task(
         agent_loop.set_workspace_id(workspace_id);
     }
     agent_loop.set_workspace_path_policy(
-        codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root),
+        codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
     );
     // M005: child loop carries the narrowed sandbox ceiling; approval
     // stays Interactive (never broader than the parent without explicit
@@ -2227,7 +2389,7 @@ async fn execute_agent_task(
         None
     };
 
-    if agent_name == "plan" {
+    if profile.agent.is_planner() {
         agent_loop.enter_plan_mode(Some(request.description.clone()));
     }
 
@@ -2257,7 +2419,7 @@ async fn execute_agent_task(
     let model_profile = crate::model_profile::ModelProfileResolver::new(&config)
         .resolve_for_provider(Some(&provider_name), &model_name);
     let available_agents = agents.as_ref().clone();
-    let runtime_blocks = agent_loop
+    let mut runtime_blocks = agent_loop
         .scratch_scope
         .as_ref()
         .map(|scope| {
@@ -2268,15 +2430,35 @@ async fn execute_agent_task(
             )]
         })
         .unwrap_or_default();
+    if let Some(prepared) = specialized_prepared.as_ref() {
+        runtime_blocks.extend(crate::agent::specialized_runtime::prompt_blocks(prepared));
+    }
+    if let (Some(service), Some(input)) = (lsp_service.as_ref(), lsp_context_input) {
+        if let Some(context) = crate::agent::turn_runtime::assemble_lsp_context_for_turn(
+            service,
+            Some(input),
+            &model_profile.family,
+            workspace_root.clone(),
+        )
+        .await
+        {
+            runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
+                crate::agent::prompt::PromptBlockKind::LspContext,
+                "lsp:security-review-context",
+                &context,
+            ));
+        }
+    }
     let compiled_prompt =
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Delegated,
             agent: &safe_agent,
             model_profile: &model_profile,
             config: &config,
             tools: &available_tools,
             skills: &[],
             agents: &available_agents,
-            is_plan_mode: agent_name == "plan",
+            is_plan_mode: profile.agent.is_planner(),
             snapshot: None,
             pin: None,
             execution: None,
@@ -2436,8 +2618,20 @@ async fn execute_agent_task(
     // batch reconstruction after the fact could only ever describe a child
     // that had already finished.
 
-    let report = serde_json::from_str::<SubAgentReport>(&output).ok();
-    let (validation, artifacts) = extract_validation_evidence(agent_loop.executed_tool_outcomes());
+    let mut report = serde_json::from_str::<SubAgentReport>(&output).ok();
+    let (mut validation, mut artifacts) =
+        extract_validation_evidence(agent_loop.executed_tool_outcomes());
+    if specialized_cancellation.is_cancelled() || *child_cancel_rx.borrow() {
+        return Err("delegated run cancelled before specialized finalization".into());
+    }
+    if let Some(prepared) = specialized_prepared.as_ref() {
+        let terminal = crate::agent::r#loop::AgentLoop::terminal_output(&events);
+        let finalized = crate::agent::specialized_runtime::finalize(prepared, &terminal)?;
+        output = finalized.result;
+        report = finalized.report.or(report);
+        validation.extend(finalized.validation);
+        artifacts.extend(finalized.artifacts);
+    }
 
     Ok((output, report, validation, artifacts))
 }
@@ -2891,6 +3085,7 @@ mod admission_tests {
     fn git_allow_without_read_only_still_counts_as_write() {
         let mut agent = Agent {
             git_read_only: false,
+            capability: crate::agent::AgentCapability::Full,
             name: "build".into(),
             description: "writer".into(),
             mode: crate::agent::definition::AgentMode::Primary,
@@ -3015,6 +3210,7 @@ mod admission_tests {
     async fn a_git_write_agent_still_requires_isolation() {
         let mut build = Agent {
             git_read_only: false,
+            capability: crate::agent::AgentCapability::Full,
             name: "build".into(),
             description: "writer".into(),
             mode: crate::agent::definition::AgentMode::Primary,
@@ -3262,6 +3458,7 @@ mod prompt_ledger_tests {
             crate::model_profile::ModelProfileResolver::new(&config).resolve("delegated-model");
         let adapter = crate::model_profile::resolve_adapter(None, "delegated-model");
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Delegated,
             agent: &agent,
             model_profile: &model_profile,
             config: &config,
@@ -3352,5 +3549,77 @@ mod prompt_ledger_tests {
             crate::context::tool_hash::system_prompt_digest(&request),
             "the section map belongs to the system prompt the child actually dispatched"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn host_prepared_research_ledger_is_recorded_in_the_child_system_transcript() {
+        let agents = crate::agent::builtins::generated_builtin_agents();
+        let agent = agents
+            .iter()
+            .find(|agent| agent.name == "research")
+            .expect("research agent is built in");
+        let config = Config::default();
+        let model_profile =
+            crate::model_profile::ModelProfileResolver::new(&config).resolve("delegated-model");
+        let adapter = crate::model_profile::resolve_adapter(None, "delegated-model");
+        let prepared = crate::agent::specialized_runtime::PreparedSpecializedRuntime::Research {
+            plan: crate::research::runtime::build_plan(
+                crate::research::runtime::RuntimeResearchRequest {
+                    question: "question".into(),
+                    scope: None,
+                },
+            ),
+            ledger: crate::agent::specialized_runtime::ResearchEvidenceLedger {
+                limitations: vec!["source backend unavailable".into()],
+                ..Default::default()
+            },
+        };
+        let runtime_blocks = crate::agent::specialized_runtime::prompt_blocks(&prepared);
+        let compiled = crate::agent::prompt::PromptCompiler::compile(
+            crate::agent::prompt::PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Delegated,
+                agent,
+                model_profile: &model_profile,
+                config: &config,
+                tools: &[],
+                skills: &[],
+                agents: &agents,
+                is_plan_mode: false,
+                snapshot: None,
+                pin: None,
+                execution: None,
+                adapter_fingerprint: Some(&adapter.fingerprint),
+                runtime_blocks: &runtime_blocks,
+            },
+        );
+        let store: Arc<dyn AgentRunTranscriptStore> =
+            Arc::new(codegg_core::agent_run_transcript::InMemoryAgentRunTranscriptStore::new());
+        let run_id = codegg_core::identity::AgentRunId::new();
+        capture_transcript(
+            Some(&store),
+            Some(&run_id),
+            TranscriptRole::Internal,
+            TranscriptKind::ModelMessage,
+            &compiled.text,
+        )
+        .await;
+        let page = store
+            .read(
+                &run_id,
+                0,
+                codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT,
+            )
+            .await
+            .expect("read the captured system message");
+        let codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page) = page else {
+            panic!("captured prompt transcript exists");
+        };
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.entries[0]
+            .redacted_body
+            .contains("The host supplies this ledger"));
+        assert!(page.entries[0]
+            .redacted_body
+            .contains("source backend unavailable"));
     }
 }

@@ -333,9 +333,10 @@ pub(crate) fn apply_snapshot_loaded(
             }
         }
         PolicySnapshotReason::SelectorRefresh => {
-            for line in format_policy_detail(&view) {
-                app.messages_state.toasts.info(&line);
-            }
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Control,
+                format_policy_detail(&view),
+            );
         }
         PolicySnapshotReason::AfterUpdate => {}
     }
@@ -402,13 +403,7 @@ pub(crate) fn request_policy_change(
     sandbox_profile: Option<SandboxProfile>,
 ) {
     if approval_mode.is_none() && sandbox_profile.is_none() {
-        // Bare command: show the cached state, then refresh. Never opens
-        // a confirmation dialog for the already-active selection.
-        if let Some(line) = app.policy_ui.status_line() {
-            app.messages_state
-                .toasts
-                .info(&format!("Runtime policy: {}", line));
-        }
+        // The cached state is already visible in the status bar; refresh it.
         start_snapshot_refresh(app, PolicySnapshotReason::SelectorRefresh);
         return;
     }
@@ -478,7 +473,6 @@ pub(crate) fn apply_policy_confirm_result(app: &mut App, confirmed: bool) -> boo
     };
     if !confirmed {
         // Cancelling a mode-change dialog changes nothing.
-        app.messages_state.toasts.info("Runtime policy unchanged.");
         return true;
     }
     let done = pending.confirmations_done + 1;
@@ -749,14 +743,11 @@ pub(crate) fn apply_policy_updated(
             "Runtime policy updated: {}. Effective state differs from the request — see /policy.",
             line
         ));
-    } else {
-        app.messages_state
-            .toasts
-            .info(&format!("Runtime policy updated: {}", line));
     }
-    for detail in format_policy_detail(&view) {
-        app.messages_state.toasts.info(&detail);
-    }
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Control,
+        format_policy_detail(&view),
+    );
 }
 
 fn policy_update_error_hint(code: &str, message: &str) -> String {

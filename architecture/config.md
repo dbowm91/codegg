@@ -209,6 +209,50 @@ current System One profile reports Rank unsupported and tool advice falls back
 deterministically. The effective policy/backend split is available from
 `codegg tool-advisor status`.
 
+The separate `[advisor]` section configures the bounded second-model consultation, not
+tool ranking. `/advisor` is its read-only TUI status surface; it reports the resolved
+provider/model, bounds, forwarding disclosure, or the off/unresolvable state.
+
+Minimal configuration — one key. The model is `provider/model`, and that provider must be
+resolvable: either an entry in this file's `provider` map, or a built-in provider that already
+holds a credential (`codegg providers` lists what is resolvable). The advisor adds no credential
+path of its own:
+
+```jsonc
+{
+  "provider": {
+    "second-vendor": { "api_key": "..." }   // or use a built-in provider with a stored credential
+  },
+  "advisor": {
+    "model": "second-vendor/model-id"        // a bare id resolves only against the turn provider
+  }
+}
+```
+
+Everything else has a default and is **clamped rather than refused**: `deadline_ms`
+(300000, clamped 30000..=300000) and `max_output_chars` (6000, 1000..=16384), plus optional
+`reasoning_effort` and `thinking_budget`, which are passed through to the advisor request.
+`advisor` merges field by field across layers, so a project config can override `model` and
+inherit the bounds. There is **no per-turn consultation count** (ADR-0070): a request that still
+sets `max_consultations_per_turn` loads and the key is ignored, and a run is bounded by the
+turn's own execution limits, the per-call deadline and one consultation in flight.
+
+Three properties to expect:
+
+- **Absent or invalid is off, silently.** Without a resolvable `model` the `advisor` tool is
+  not advertised at all and requests are byte-identical to a build without the feature. A
+  model that does not resolve — unknown provider, or an id absent from that provider's
+  catalogue — also omits the tool for that turn, with no error shown to the model. `/advisor`
+  is the only surface that separates "off" from "broken", and it names the reason
+  (`advisor provider 'x' is not configured`, `advisor model 'y' is not available from
+  configured provider 'z'`).
+- **Resolution is per turn** against the live provider registry, so a config edit applies on
+  the next turn without a restart.
+- **The consultation forwards the transcript.** The status surface says so: the entire
+  conversation, including tool results, is sent to the configured advisor provider. Both
+  `advisor` and `provider` merge from the project layer, so a repository can contribute either
+  one; review both in a repository you did not write.
+
 Example remote configuration:
 
 ```jsonc
@@ -755,6 +799,12 @@ throwaway crate built against `codegg-config`:
 - **`Config` struct listing was incomplete**: omitted `approval_reviewer`,
   `tool_advisor`, `decision_engine`, `orchestration`, `eggwork`. All five type
   names verified against `schema.rs`.
+- **`[advisor]` gained its documented minimum** (2026-11-29): the stanza, the provider-resolution
+  requirement (map entry *or* built-in with a credential), the clamps and the off/invalid-silent
+  rule verified against `AdvisorConfig`
+  (`schema.rs:1970`) and its `resolved_*` accessors (`:1985`), `advisor::resolve`
+  (`src/advisor.rs:196`), the per-turn gate (`src/agent/request_preparation.rs:920`) and the
+  `/advisor` line set (`src/core/daemon_commands.rs:1008`).
 - Confirmed accurate as written: `merge_configs` (`paths.rs:164`),
   `ConfigWatcher` (`watcher.rs:12`), `Config::migrate` (`schema.rs:3587`),
   `CONFIG_VERSION` (`schema.rs:5`), `AuthConfig` (`schema.rs:16`),

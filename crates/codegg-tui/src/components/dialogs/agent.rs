@@ -58,7 +58,11 @@ impl AgentDialog {
     }
 
     pub fn set_agents(&mut self, agents: Vec<&Agent>) {
-        self.agents = agents.into_iter().cloned().collect();
+        self.agents = agents
+            .into_iter()
+            .filter(|agent| agent.resolved_axes().0)
+            .cloned()
+            .collect();
     }
 
     pub fn set_visible_height(&mut self, height: usize) {
@@ -487,6 +491,7 @@ mod cursor_policy_tests {
             .iter()
             .map(|name| Agent {
                 name: (*name).to_string(),
+                selectable: true,
                 ..Default::default()
             })
             .collect();

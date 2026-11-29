@@ -7,6 +7,98 @@
 
 use super::*;
 
+#[cfg(test)]
+mod agent_axis_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use codegg::agent::asset_context::{AssetContextBuilder, ProjectId};
+    use codegg::agent::registry::AgentRegistry;
+    use codegg::config::schema::Config;
+
+    #[test]
+    fn project_selectable_agent_is_available_in_cycle_and_picker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agents_dir = tmp.path().join(".codegg/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("project-selectable.toml"),
+            r#"name = "project-selectable"
+selectable = true
+subagent = false
+default = false
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            agents_dir.join("project-spawn-only.toml"),
+            r#"name = "project-spawn-only"
+mode = "subagent"
+selectable = false
+subagent = true
+default = false
+"#,
+        )
+        .unwrap();
+        let context = AssetContextBuilder::new()
+            .with_synthetic_project_id(ProjectId::new())
+            .with_workspace_root(tmp.path())
+            .build()
+            .unwrap();
+        let agents = AgentRegistry::load_for_context(&Config::default(), &context)
+            .unwrap()
+            .into_agents();
+
+        let selectable_index = agents
+            .iter()
+            .position(|agent| agent.name == "project-selectable")
+            .expect("project selectable agent is loaded");
+        let spawn_only_index = agents
+            .iter()
+            .position(|agent| agent.name == "project-spawn-only")
+            .expect("project spawn-only agent is loaded");
+        assert!(agents[selectable_index].resolved_axes().0);
+        assert!(agents[spawn_only_index].resolved_axes().1);
+
+        let mut picker = crate::components::dialogs::agent::AgentDialog::new(Arc::new(
+            crate::theme::Theme::default(),
+        ));
+        picker.set_agents(agents.iter().collect());
+        assert!(picker
+            .agents
+            .iter()
+            .any(|agent| agent.name == "project-selectable"));
+        assert!(!picker
+            .agents
+            .iter()
+            .any(|agent| agent.name == "project-spawn-only"));
+
+        let selectable_indices: Vec<usize> = agents
+            .iter()
+            .enumerate()
+            .filter(|(_, agent)| agent.resolved_axes().0)
+            .map(|(index, _)| index)
+            .collect();
+        let position = selectable_indices
+            .iter()
+            .position(|index| *index == selectable_index)
+            .expect("project selectable agent participates in the cycle");
+        let previous = selectable_indices
+            [(position + selectable_indices.len() - 1) % selectable_indices.len()];
+        assert!(!selectable_indices.contains(&spawn_only_index));
+
+        let mut app = App::new_for_testing(tmp.path().to_string_lossy().into_owned());
+        app.set_agents(agents);
+        app.agent_state.current_agent = previous;
+        app.process_msg(TuiMsg::CycleAgent);
+        assert_eq!(app.agent_state.current_agent, selectable_index);
+        assert_eq!(
+            app.agent_state.agents[app.agent_state.current_agent].name,
+            "project-selectable"
+        );
+    }
+}
+
 impl App {
     pub fn process_msg(&mut self, msg: TuiMsg) {
         tracing::debug!(target: "codegg::tui::app", "process_msg: {:?}", msg);
@@ -106,11 +198,7 @@ impl App {
                 self.handle_connect_send();
             }
             TuiMsg::CloseDialog => {
-                if self.dialog_state.project_init_draft.take().is_some() {
-                    self.messages_state
-                        .toasts
-                        .info("Initialization preview cancelled; no file was written");
-                }
+                let _ = self.dialog_state.project_init_draft.take();
                 self.close_dialog();
             }
             // ── Project chat window intents ──────────────────────────
@@ -185,10 +273,11 @@ impl App {
                                 draft_token: token,
                             });
                         } else {
-                            self.messages_state
-                                .toasts
-                                .info("AGENTS.md already matches the generated proposal");
                             self.close_dialog();
+                            self.show_short_or_info(
+                                crate::components::dialogs::info::InfoType::ProjectInit,
+                                vec!["AGENTS.md already matches the generated proposal".to_string()],
+                            );
                         }
                     } else {
                         self.messages_state
@@ -277,9 +366,7 @@ impl App {
                     self.dialog_state.pending_shell_command = None;
                     self.dialog_state.pending_connection_lifecycle = None;
                     // M007: cancelling a mode-change dialog changes nothing.
-                    if self.dialog_state.pending_policy_confirm.take().is_some() {
-                        self.messages_state.toasts.info("Runtime policy unchanged.");
-                    }
+                    let _ = self.dialog_state.pending_policy_confirm.take();
                 }
             }
             TuiMsg::McpAction {
@@ -288,10 +375,14 @@ impl App {
             } => {
                 match action.as_str() {
                     "Configure OAuth" => {
-                        self.messages_state.toasts.info(&format!(
-                            "OAuth for {} - configure in .codegg/mcp.json",
-                            server_name
-                        ));
+                        self.close_dialog();
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![format!(
+                                "OAuth for {} - configure in .codegg/mcp.json",
+                                server_name
+                            )],
+                        );
                     }
                     "Browse Resources" => {
                         if let Some(ref mut mcp) = self.dialog_state.mcp_dialog {
@@ -299,42 +390,29 @@ impl App {
                             mcp.action_mode = false;
                         }
                         self.close_dialog();
-                        return;
-                    }
-                    "Disconnect" => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Disconnecting {}...", server_name));
-                    }
-                    "Reconnect" => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Reconnecting {}...", server_name));
-                    }
-                    "Connect" => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Connecting {}...", server_name));
-                    }
-                    "Remove" => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Removing {}...", server_name));
                     }
                     "Wait" => {
-                        self.messages_state
-                            .toasts
-                            .info("Server is connecting, please wait...");
+                        self.close_dialog();
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Server is connecting, please wait...".to_string()],
+                        );
                     }
                     "Configure" => {
-                        self.messages_state.toasts.info(&format!(
-                            "Configure {} - edit .codegg/mcp.json",
-                            server_name
-                        ));
+                        self.close_dialog();
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![format!("Configure {} - edit .codegg/mcp.json", server_name)],
+                        );
                     }
-                    _ => {}
+                    "Disconnect" | "Reconnect" | "Connect" | "Remove" => {
+                        // The action's state is reflected by the server list; do not toast its click.
+                        self.close_dialog();
+                    }
+                    _ => {
+                        self.close_dialog();
+                    }
                 }
-                self.close_dialog();
             }
             TuiMsg::KeybindChanged {
                 action: _,
@@ -410,13 +488,11 @@ impl App {
                 if let Some(theme) = self.theme_registry.get_tui(&theme_name) {
                     self.ui_state.theme = Arc::new(theme);
                     self.persist_theme_selection(&theme_name);
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Theme: {}", theme_name));
                 } else {
-                    self.messages_state
-                        .toasts
-                        .error(&format!("Unknown theme: {}", theme_name));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!("Unknown theme: {}", theme_name)],
+                    );
                 }
                 self.dialog_state.theme_picker = None;
                 self.close_dialog();
@@ -433,13 +509,11 @@ impl App {
                 if let Some(theme) = self.theme_registry.get_tui(&theme_id) {
                     self.ui_state.theme = Arc::new(theme);
                     self.persist_theme_selection(&theme_id);
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Theme: {}", theme_id));
                 } else {
-                    self.messages_state
-                        .toasts
-                        .error(&format!("Unknown theme: {}", theme_id));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!("Unknown theme: {}", theme_id)],
+                    );
                 }
                 self.dialog_state.theme_picker = None;
                 self.close_dialog();
@@ -485,9 +559,11 @@ impl App {
                     .map(str::to_string)
                     .or_else(|| self.active_project_key())
                 else {
-                    self.messages_state
-                        .toasts
-                        .warning("No project is active — pick one before launching a session");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["No project is active — pick one before launching a session"
+                            .to_string()],
+                    );
                     return;
                 };
                 let intent = if parent_session_id.is_some() {
@@ -520,8 +596,9 @@ impl App {
                 }
             }
             TuiMsg::LaunchNeedsCheckout => {
-                self.messages_state.toasts.info(
-                    "This session runs in the project's own root — it has no managed checkout to reuse",
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["This session runs in the project's own root — it has no managed checkout to reuse".to_string()],
                 );
             }
             TuiMsg::SubmitImportPreview => {
@@ -690,36 +767,23 @@ impl App {
                 crate::commands::queue::start_queue_edit(self, entry_id, text, run_at_ms);
             }
             // M007: refused in the box, so the user is still sitting in the
-            // duration step with their input intact. The message names the
-            // grammar rather than the offending entry, and quotes what they
-            // typed — which is a duration token, never prompt text.
+            // duration step with their input intact. Keep the usage result in
+            // the retained history rather than making it a transient alert.
             TuiMsg::QueueScheduleRejected { input } => {
-                self.messages_state.toasts.error(&format!(
-                    "\"{input}\" is not a delay this queue understands. \
-                     Use a number with a unit: 30s, 5min, 2h, or 1d."
-                ));
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![format!(
+                        "\"{input}\" is not a delay this queue understands. \
+                         Use a number with a unit: 30s, 5min, 2h, or 1d."
+                    )],
+                );
             }
             TuiMsg::QueueReorderSelected { entry_ids } => {
                 crate::commands::queue::start_queue_reorder(self, entry_ids);
             }
-            // A refusal the box could not express as a mutation. Surfaced here
-            // rather than inside the widget because a widget cannot show a
-            // toast, and a keypress that does nothing is the one outcome this
-            // milestone must never produce.
-            TuiMsg::QueueReorderUnavailable { reason } => {
-                let message = match reason {
-                    crate::components::dialogs::queue::QueueReorderRefusal::Delivering => {
-                        "That prompt is being delivered right now — move it once its turn finishes."
-                    }
-                    crate::components::dialogs::queue::QueueReorderRefusal::AlreadyEarliest => {
-                        "That prompt is already first in the queue."
-                    }
-                    crate::components::dialogs::queue::QueueReorderRefusal::AlreadyLatest => {
-                        "That prompt is already last in the queue."
-                    }
-                };
-                self.messages_state.toasts.info(message);
-            }
+            // The selected row already says it is being delivered; repeating
+            // that state in a toast would only echo the queue surface.
+            TuiMsg::QueueReorderUnavailable { .. } => {}
             // M006. The one refusal this layer makes for itself is "nothing is
             // running": `active_turn_id` is a snapshot of the session's turn
             // state, and pressing `s` into a definite no would be a round trip to
@@ -727,19 +791,15 @@ impl App {
             // direction — it sends a request the daemon can refuse truthfully —
             // so the check is a fast path, never an authority.
             TuiMsg::QueueSendNowSelected { entry_id } => {
-                if self.session_state.active_turn_id.is_none() {
-                    let message = crate::commands::queue::send_now_refusal_message(
-                        crate::components::dialogs::queue::QueueSendRefusal::NoActiveTurn,
-                    );
-                    self.messages_state.toasts.info(message);
-                } else {
+                // The queue already shows whether a turn is available; do not
+                // toast a direct-action echo of that state.
+                if self.session_state.active_turn_id.is_some() {
                     crate::commands::queue::start_queue_send_now(self, entry_id);
                 }
             }
-            TuiMsg::QueueSendNowUnavailable { reason } => {
-                let message = crate::commands::queue::send_now_refusal_message(reason);
-                self.messages_state.toasts.info(message);
-            }
+            // A delivering row is visibly marked in the queue; no second
+            // notification is needed for this local refusal.
+            TuiMsg::QueueSendNowUnavailable { .. } => {}
             TuiMsg::SubmitQuestionAnswers { answers_json } => {
                 if let Some(session_id) = self.dialog_state.question_session_id.take() {
                     let answers = answers_json.clone();
@@ -774,9 +834,7 @@ impl App {
             }
             TuiMsg::CopyShareUrl => {
                 if let Some(ref mut share) = self.dialog_state.share_dialog {
-                    if share.copy_url() {
-                        self.messages_state.toasts.info("URL copied to clipboard!");
-                    } else {
+                    if !share.copy_url() {
                         self.messages_state.toasts.error("Failed to copy URL");
                     }
                 }
@@ -1271,21 +1329,15 @@ impl App {
                 });
             }
             TuiMsg::SecurityReviewJump { path, line } => {
-                // Read-only: copy the file path to the clipboard and
-                // surface a toast. The file is never opened or mutated.
+                // Read-only: copy the file path to the clipboard. The file is never opened or mutated.
                 let mut text = path.clone();
                 if let Some(l) = line {
                     text.push_str(&format!(":{l}"));
                 }
-                match codegg::util::clipboard::copy_to_clipboard(&text) {
-                    Ok(()) => self
-                        .messages_state
+                if codegg::util::clipboard::copy_to_clipboard(&text).is_err() {
+                    self.messages_state
                         .toasts
-                        .info(&format!("Copied {text} to clipboard (file not opened)")),
-                    Err(_) => self
-                        .messages_state
-                        .toasts
-                        .info(&format!("Jump: {text} (clipboard unavailable)")),
+                        .error(&format!("Jump: {text} (clipboard unavailable)"));
                 }
             }
             TuiMsg::ShellInclude { id, mode } => {
@@ -1321,29 +1373,34 @@ impl App {
                 crate::commands::run_rerun::start_run_rerun(self, run_id);
             }
             TuiMsg::RunPromote { run_id } => {
-                self.messages_state
-                    .toasts
-                    .info(&format!("Run {} promoted to context", run_id));
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![format!("Run {} promoted to context", run_id)],
+                );
             }
             TuiMsg::RunCopyId { run_id } => {
                 #[cfg(feature = "arboard")]
                 {
                     if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                        let _ = clipboard.set_text(run_id.clone());
-                        self.messages_state
-                            .toasts
-                            .info("Run ID copied to clipboard");
+                        if clipboard.set_text(run_id.clone()).is_err() {
+                            self.show_short_or_info(
+                                crate::components::dialogs::info::InfoType::Usage,
+                                vec![format!("Run ID: {}", run_id)],
+                            );
+                        }
                     } else {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Run ID: {}", run_id));
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![format!("Run ID: {}", run_id)],
+                        );
                     }
                 }
                 #[cfg(not(feature = "arboard"))]
                 {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Run ID: {}", run_id));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!("Run ID: {}", run_id)],
+                    );
                 }
             }
             _ => {}

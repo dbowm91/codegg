@@ -4268,6 +4268,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
     }
     let compiled_prompt = codegg::agent::prompt::PromptCompiler::compile(
         codegg::agent::prompt::PromptCompilerInput {
+            subject: codegg::agent::prompt::PromptSubject::Primary,
             agent: &safe_agent,
             model_profile: &resolved_profile,
             config: &config,
@@ -5725,6 +5726,7 @@ mod single_shot_ledger_tests {
             codegg::model_profile::ModelProfileResolver::new(&config).resolve("single-shot-model");
         let adapter = codegg::model_profile::resolve_adapter(None, "single-shot-model");
         PromptCompiler::compile(PromptCompilerInput {
+            subject: codegg::agent::prompt::PromptSubject::Primary,
             agent,
             model_profile: &model_profile,
             config: &config,

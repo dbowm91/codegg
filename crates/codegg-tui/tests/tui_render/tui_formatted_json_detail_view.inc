@@ -60,6 +60,7 @@ fn framed_websearch_part() -> MsgPart {
         output: framed_websearch_output(WEBSEARCH_RESULTS),
         status: ToolStatus::Completed,
         duration_ms: Some(120),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: true,

@@ -11,17 +11,23 @@ use crate::tool::task::TaskStore;
 pub struct TaskToolRuntime {
     store: Arc<Mutex<TaskStore>>,
     spawner: Option<SubAgentSpawner>,
+    spawnable_agents: Vec<String>,
 }
 
 impl TaskToolRuntime {
     pub fn new(store: Arc<Mutex<TaskStore>>, spawner: Option<SubAgentSpawner>) -> Self {
-        Self { store, spawner }
+        Self {
+            store,
+            spawner,
+            spawnable_agents: Vec::new(),
+        }
     }
 
     pub fn from_subagent_pool(pool: &Arc<crate::agent::worker::SubAgentPool>) -> Self {
         Self {
             store: pool.task_store(),
             spawner: Some(pool.spawner()),
+            spawnable_agents: pool.spawnable_agent_names(),
         }
     }
 
@@ -31,5 +37,9 @@ impl TaskToolRuntime {
 
     pub fn spawner(&self) -> Option<SubAgentSpawner> {
         self.spawner.clone()
+    }
+
+    pub fn spawnable_agent_names(&self) -> Vec<String> {
+        self.spawnable_agents.clone()
     }
 }

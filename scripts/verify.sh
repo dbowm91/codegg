@@ -95,6 +95,15 @@ run_guards() {
     echo "==> python3 scripts/check_frontend_action_set.py"
     (cd "$REPO_ROOT" && python3 scripts/check_frontend_action_set.py)
 
+    # The notification surface: every toast-emitting call site in
+    # crates/codegg-tui/src carries a recorded disposition, and an entry whose
+    # calls are gone fails too. Adding a toast without deciding what it is for
+    # is how the surface grew to 1142 calls, one line at a time.
+    echo "==> python3 scripts/check_toast_disposition.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py --self-test)
+    echo "==> python3 scripts/check_toast_disposition.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py)
+
     # The desktop tree is a separate Cargo workspace that the root check
     # never compiles, so the hosted desktop qualification is the only
     # automated gate it has. A guard which is not run automatically cannot
@@ -172,6 +181,28 @@ run_guards() {
 
     echo "==> python3 scripts/check_tool_broker_boundary.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tool_broker_boundary.py)
+
+    echo "==> python3 scripts/check_advisor_consultation.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_advisor_consultation.py --self-test)
+    echo "==> python3 scripts/check_advisor_consultation.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_advisor_consultation.py)
+
+    # Builtin roster axes are the target table for selection, spawn, and the
+    # default agent. The self-test proves the guard rejects an axis mismatch.
+    echo "==> python3 scripts/check_agent_roster_consistency.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_roster_consistency.py --self-test)
+    echo "==> python3 scripts/check_agent_roster_consistency.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_roster_consistency.py)
+
+    # A name is not a role. A production site may not compare a builtin agent
+    # name where a property exists, and every prompt asset must be reachable.
+    # The self-test injects one literal and one orphaned asset and proves the
+    # guard rejects both.
+    echo "==> python3 scripts/check_agent_identity_literals.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_identity_literals.py --self-test)
+    echo "==> python3 scripts/check_agent_identity_literals.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_identity_literals.py)
+
     # The daemon's turn code resolves its workspace root from the execution
     # context, never from the process working directory: a user-scoped
     # daemon's working directory is wherever it was launched. The guard

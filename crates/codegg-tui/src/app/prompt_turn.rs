@@ -53,13 +53,6 @@ impl App {
             return;
         }
         if self.prompt_state.pending_send {
-            self.messages_state.toasts.warning(
-                if self.prompt_state.pending_session_submit.is_some() {
-                    "Still creating a session for the previous prompt"
-                } else {
-                    "Still waiting for previous prompt to finish"
-                },
-            );
             tracing::debug!(target: "codegg::tui::app", "send_prompt: returning - pending_send already true");
             return;
         }

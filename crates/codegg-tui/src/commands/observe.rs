@@ -14,6 +14,12 @@ use crate::commands::close_command_mode;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 
+fn report_observation_denied(app: &mut App) {
+    app.messages_state
+        .toasts
+        .warning("Session not found or not authorized for observation");
+}
+
 /// Kick off an observation of `session_id` in `project_id`.
 ///
 /// Replaces any existing observation: the previous observer-owned
@@ -21,9 +27,10 @@ use codegg::protocol::core::{CoreRequest, CoreResponse};
 /// begins, so at most one observed session is active.
 pub(crate) fn start_observe(app: &mut App, project_id: String, session_id: String) {
     if project_id.is_empty() || session_id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /observe <session-id> — open a project tab first");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /observe <session-id> — open a project tab first".to_string()],
+        );
         return;
     }
     // Tear down any previous observation first (observer-owned only).
@@ -31,9 +38,10 @@ pub(crate) fn start_observe(app: &mut App, project_id: String, session_id: Strin
         stop_subscription_best_effort(app, old_sub);
     }
     let Some(request_id) = app.observer.begin_observe(&project_id, &session_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid session locator — observation not started");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Invalid session locator — observation not started".to_string()],
+        );
         return;
     };
     if app.core_client.is_none() {
@@ -212,9 +220,6 @@ pub(crate) fn apply_observe_subscribed(
             true,
             reconnect_epoch,
         );
-        app.messages_state
-            .toasts
-            .info("Observation unavailable — daemon does not support session projections");
         return;
     }
     if unauthorized {
@@ -223,9 +228,7 @@ pub(crate) fn apply_observe_subscribed(
             .apply_denied(request_id, &session_id, reconnect_epoch);
         // Privacy-preserving: identical message for denied vs absent so
         // observers learn nothing about existence.
-        app.messages_state
-            .toasts
-            .warning("Session not found or not authorized for observation");
+        report_observation_denied(app);
         return;
     }
     if let (Some(sub), Some(cur)) = (subscription_id, cursor) {
@@ -239,11 +242,6 @@ pub(crate) fn apply_observe_subscribed(
         ) {
             if let Some((descriptor, snapshot)) = projection {
                 install_observed_snapshot(app, &session_id, sub, descriptor, snapshot);
-            }
-            if let Some(banner) = app.observer.banner_line() {
-                app.messages_state
-                    .toasts
-                    .info(&format!("{banner} — input is read-only"));
             }
         }
         return;
@@ -515,23 +513,17 @@ pub(crate) fn apply_observe_resumed(
         let _ = app
             .observer
             .apply_denied(request_id, &session_id, reconnect_epoch);
-        app.messages_state
-            .toasts
-            .warning("Session not found or not authorized for observation");
+        report_observation_denied(app);
         return;
     }
     if let Some(cursor) = cursor {
-        if app.observer.apply_resumed(
+        app.observer.apply_resumed(
             request_id,
             &session_id,
             cursor,
             last_delivered_seq,
             reconnect_epoch,
-        ) {
-            app.messages_state
-                .toasts
-                .info("Observation resynced — live");
-        }
+        );
         return;
     }
     if let Some(err) = error {
@@ -553,13 +545,9 @@ pub(crate) fn stop_observing(app: &mut App) {
             // Denied/unsupported shell with no subscription id.
             app.observer.clear();
         }
-        app.messages_state.toasts.info("Not observing");
         return;
     };
     stop_subscription_best_effort(app, owned);
-    app.messages_state
-        .toasts
-        .info("Stopped observing — control restored");
 }
 
 fn stop_subscription_best_effort(
@@ -635,9 +623,10 @@ pub(crate) fn dispatch_observe(app: &mut App, argument: &str) {
     close_command_mode(app);
     let session_arg = argument;
     if session_arg.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /observe <session-id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /observe <session-id>".to_string()],
+        );
         return;
     }
     // Session locator is the first token; anything after is
@@ -648,9 +637,10 @@ pub(crate) fn dispatch_observe(app: &mut App, argument: &str) {
         .unwrap_or("")
         .to_string();
     let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .warning("No active project — open a project tab first");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["No active project — open a project tab first".to_string()],
+        );
         return;
     };
     crate::commands::observe::start_observe(app, project_id, session_id);

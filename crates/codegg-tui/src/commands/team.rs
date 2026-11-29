@@ -27,6 +27,33 @@ use codegg::protocol::core::{
     TeamMembershipDto, TeamPrincipalDto, TeamTokenDto,
 };
 
+fn show_team_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
+
+/// Parse a membership revision, or say why it could not be parsed.
+///
+/// The revision is the membership's optimistic-concurrency token, so a
+/// non-numeric one is an input error rather than a request the daemon can
+/// refuse. It used to be swallowed by an empty `Err` arm: `/team role a b c`
+/// did nothing whatsoever, which reads as success. The usage dialog is the
+/// surface for it — the same one every neighbouring validation arm uses.
+fn parse_revision(app: &mut App, text: &str, usage: &str) -> Option<u64> {
+    match text.parse::<u64>() {
+        Ok(revision) => Some(revision),
+        Err(_) => {
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![format!("{usage} - the revision must be a number")],
+            );
+            None
+        }
+    }
+}
+
 fn unauthorized_of(code: &str) -> bool {
     // Single-project denials use the privacy-safe not-found shape;
     // LocalOwner-only denials carry the typed scope denial. Both render
@@ -45,9 +72,6 @@ fn epoch_of(app: &App) -> u64 {
 /// after `/team` (possibly empty for the bare administration view).
 pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
     let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .info("No active project — open a project tab first");
         return;
     };
     let mut tokens = args.split_whitespace();
@@ -60,7 +84,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
             let principal = tokens.next().unwrap_or("").to_string();
             let role = tokens.next().unwrap_or("").to_string();
             if principal.is_empty() || role.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team add <principal-id> <viewer|contributor|maintainer|owner>",
                 );
                 return;
@@ -72,89 +97,92 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
             let role = tokens.next().unwrap_or("").to_string();
             let revision = tokens.next().unwrap_or("");
             if principal.is_empty() || role.is_empty() || revision.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team role <principal-id> <role> <revision> (see /team for revisions)",
                 );
                 return;
             }
-            match revision.parse::<u64>() {
-                Ok(revision) => {
-                    start_membership_update(app, project_id, principal, Some(role), None, revision);
-                }
-                Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
-                }
-            }
+            let Some(revision) = parse_revision(
+                app,
+                revision,
+                "Usage: /team role <principal-id> <role> <revision> (see /team for revisions)",
+            ) else {
+                return;
+            };
+            start_membership_update(app, project_id, principal, Some(role), None, revision);
         }
         "suspend" => {
             let principal = tokens.next().unwrap_or("").to_string();
             let revision = tokens.next().unwrap_or("");
             if principal.is_empty() || revision.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team suspend <principal-id> <revision> (see /team for revisions)",
                 );
                 return;
             }
-            match revision.parse::<u64>() {
-                Ok(revision) => start_membership_update(
-                    app,
-                    project_id,
-                    principal,
-                    None,
-                    Some("suspended".to_string()),
-                    revision,
-                ),
-                Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
-                }
-            }
+            let Some(revision) = parse_revision(
+                app,
+                revision,
+                "Usage: /team suspend <principal-id> <revision> (see /team for revisions)",
+            ) else {
+                return;
+            };
+            start_membership_update(
+                app,
+                project_id,
+                principal,
+                None,
+                Some("suspended".to_string()),
+                revision,
+            );
         }
         "reactivate" => {
             let principal = tokens.next().unwrap_or("").to_string();
             let revision = tokens.next().unwrap_or("");
             if principal.is_empty() || revision.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team reactivate <principal-id> <revision> (see /team for revisions)",
                 );
                 return;
             }
-            match revision.parse::<u64>() {
-                Ok(revision) => start_membership_update(
-                    app,
-                    project_id,
-                    principal,
-                    None,
-                    Some("active".to_string()),
-                    revision,
-                ),
-                Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
-                }
-            }
+            let Some(revision) = parse_revision(
+                app,
+                revision,
+                "Usage: /team reactivate <principal-id> <revision> (see /team for revisions)",
+            ) else {
+                return;
+            };
+            start_membership_update(
+                app,
+                project_id,
+                principal,
+                None,
+                Some("active".to_string()),
+                revision,
+            );
         }
         "revoke" => {
             let principal = tokens.next().unwrap_or("").to_string();
             let revision = tokens.next().unwrap_or("");
             if principal.is_empty() || revision.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team revoke <principal-id> <revision> (see /team for revisions; revocation is monotonic)",
                 );
                 return;
             }
-            match revision.parse::<u64>() {
-                Ok(revision) => start_membership_revoke(app, project_id, principal, revision),
-                Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
-                }
-            }
+            let Some(revision) = parse_revision(
+                app,
+                revision,
+                "Usage: /team revoke <principal-id> <revision> (see /team for revisions; \
+                 revocation is monotonic)",
+            ) else {
+                return;
+            };
+            start_membership_revoke(app, project_id, principal, revision);
         }
         "principals" => {
             start_principals_list(app);
@@ -162,7 +190,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
         "principal-create" => {
             let rest: Vec<&str> = tokens.collect();
             if rest.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team principal-create <display-name> [--service] (LocalOwner only)",
                 );
                 return;
@@ -175,7 +204,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
                 .collect::<Vec<_>>()
                 .join(" ");
             if name.trim().is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team principal-create <display-name> [--service] (LocalOwner only)",
                 );
                 return;
@@ -186,31 +216,32 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
             let principal = tokens.next().unwrap_or("").to_string();
             let revision = tokens.next().unwrap_or("");
             if principal.is_empty() || revision.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team principal-disable|principal-enable <principal-id> <revision> (LocalOwner only)",
                 );
                 return;
             }
-            match revision.parse::<u64>() {
-                Ok(revision) => {
-                    let status = if sub == "principal-disable" {
-                        "disabled"
-                    } else {
-                        "active"
-                    };
-                    start_principal_status(app, principal, status.to_string(), revision);
-                }
-                Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
-                }
-            }
+            let Some(revision) = parse_revision(
+                app,
+                revision,
+                "Usage: /team principal-disable|principal-enable <principal-id> <revision> \
+                 (LocalOwner only)",
+            ) else {
+                return;
+            };
+            let status = if sub == "principal-disable" {
+                "disabled"
+            } else {
+                "active"
+            };
+            start_principal_status(app, principal, status.to_string(), revision);
         }
         "tokens" => {
             let principal = tokens.next().unwrap_or("").to_string();
             if principal.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team tokens <principal-id> (LocalOwner only; metadata only, never secrets)",
                 );
                 return;
@@ -221,7 +252,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
             let principal = tokens.next().unwrap_or("").to_string();
             let label = tokens.next().unwrap_or("").to_string();
             if principal.is_empty() || label.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team token-create <principal-id> <label> (LocalOwner only; credential shown once)",
                 );
                 return;
@@ -231,7 +263,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
         "token-revoke" => {
             let token_id = tokens.next().unwrap_or("").to_string();
             if token_id.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team token-revoke <token-id> (LocalOwner only; revocation is monotonic)",
                 );
                 return;
@@ -244,7 +277,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
         "chat-allow" | "chat-deny" | "chat-clear" => {
             let principal = tokens.next().unwrap_or("").to_string();
             if principal.is_empty() {
-                app.messages_state.toasts.warning(
+                show_team_usage(
+                    app,
                     "Usage: /team chat-allow|chat-deny|chat-clear <principal-id> [--channel <channel-id>]",
                 );
                 return;
@@ -261,9 +295,7 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
         "chat-restrict" | "chat-inherit" => {
             let channel = tokens.next().unwrap_or("").to_string();
             if channel.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /team chat-restrict|chat-inherit <channel-id>");
+                show_team_usage(app, "Usage: /team chat-restrict|chat-inherit <channel-id>");
                 return;
             }
             let mode = if sub == "chat-restrict" {
@@ -274,7 +306,8 @@ pub(crate) fn dispatch_team_command(app: &mut App, args: &str) {
             start_channel_mode(app, project_id, channel, mode);
         }
         _ => {
-            app.messages_state.toasts.warning(
+            show_team_usage(
+                app,
                 "Usage: /team [members|add|role|suspend|reactivate|revoke|principals|principal-create|tokens|token-create|token-revoke|chat|chat-allow|chat-deny|chat-clear|chat-restrict|chat-inherit]",
             );
         }
@@ -908,9 +941,8 @@ fn failed_mutation(
     }
 }
 
-/// Apply a `TeamMutationFinished` completion. Success toasts the
-/// structural summary and refreshes the `/team` view for the captured
-/// project; stale completions drop.
+/// Apply a `TeamMutationFinished` completion. Success refreshes the
+/// `/team` view for the captured project; stale completions drop.
 pub(crate) fn apply_team_mutation_finished(
     app: &mut App,
     request_id: u64,
@@ -969,9 +1001,6 @@ pub(crate) fn apply_team_mutation_finished(
             app.messages_state.toasts.warning(&error);
         }
         return;
-    }
-    if let Some(message) = message {
-        app.messages_state.toasts.info(&message);
     }
     if let Some(project_id) = project_id {
         if app.active_project_id() == Some(project_id.as_str()) {
@@ -1901,6 +1930,42 @@ mod tests {
         assert!(unauthorized_of("authorization_denied"));
         assert!(unauthorized_of("authorization_scope_required"));
         assert!(!unauthorized_of("team_revision_conflict"));
+    }
+
+    /// A non-numeric revision is an input error, and the surface for it is the
+    /// usage dialog.
+    ///
+    /// It used to land in an empty `Err` arm, so `/team revoke alice banana`
+    /// did nothing at all — indistinguishable from success. The usage dialog is
+    /// what every neighbouring validation arm uses, and it repeats the usage
+    /// line so the correction is in front of the reader.
+    #[test]
+    fn a_non_numeric_revision_opens_the_usage_dialog_instead_of_doing_nothing() {
+        let mut app = crate::app::App::new_for_testing("/tmp".to_string());
+        let mut tab = crate::app::state::ProjectTabState::empty(
+            crate::app::state::ProjectTabId::new(),
+            "Alpha".to_string(),
+        );
+        tab.project_id = Some("project-1".to_string());
+        app.project_tabs.add_and_activate(tab);
+
+        dispatch_team_command(&mut app, "revoke alice banana");
+
+        let joined = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().to_vec()
+            })
+            .unwrap_or_default()
+            .join("\n");
+        assert!(
+            joined.contains("the revision must be a number"),
+            "the refusal must name the bad argument, got {joined:?}"
+        );
+        assert!(
+            joined.contains("/team revoke"),
+            "the dialog must repeat the usage line, got {joined:?}"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

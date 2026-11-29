@@ -596,18 +596,17 @@ fifth reconciliations recorded. The full reconciliation is in
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 17 (+ root) | root `Cargo.toml` |
-| Integration test files | 300 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
+| Integration test files | 301 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 105 | `scripts/check_*` — every guard the repository ships |
 | CI guard scripts | 71 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
 
 ### Count reconciliation — TUI dependency inversion (2026-11-21)
 
 Milestone 002 moved the TUI integration families out of the root `tests/` tree.
-*Integration test files* is **300** after the ssh transport foundation (R002)
-added `tests/remote_workspace.rs`; it was **299** after the TUI editor
-IDE-presence line added
-`tests/core_daemon/document_open_deadline_m001.inc`, and **298** before that
-member. This is the root-module measure
+*Integration test files* is **301** in the merged tree: the base carried **299**, the ssh
+transport foundation (R002) added `tests/remote_workspace.rs`, and the advisor M003 line added
+`tests/agent_loop/advisor_consultation_m003.inc` — each line counted **300** because it saw only
+its own addition. This is the root-module measure
 `scripts/check_test_target_references.py` checks. The families were moved, not
 deleted: they live under `crates/codegg-tui/tests/` and `crates/codegg-cli/tests/`.
 Workspace member crates is **17** (+ root), from the root `Cargo.toml` members list.
