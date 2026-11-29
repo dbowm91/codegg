@@ -69,6 +69,16 @@ pub enum FrontendAction {
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
+    SelectAgent,
+    ShowHabits,
+    OpenImportDialog,
+    ShowPlan,
+    OpenResearchRun,
+    ShowResearchRuns,
+    ShowResearchSection,
+    SearchTranscript,
+    OpenTerminal,
+    ShowTestState,
 }
 
 impl FrontendAction {
@@ -113,6 +123,16 @@ impl FrontendAction {
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
+            Self::SelectAgent => "select_agent",
+            Self::ShowHabits => "show_habits",
+            Self::OpenImportDialog => "open_import_dialog",
+            Self::ShowPlan => "show_plan",
+            Self::OpenResearchRun => "open_research_run",
+            Self::ShowResearchRuns => "show_research_runs",
+            Self::ShowResearchSection => "show_research_section",
+            Self::SearchTranscript => "search_transcript",
+            Self::OpenTerminal => "open_terminal",
+            Self::ShowTestState => "show_test_state",
         }
     }
 
@@ -156,6 +176,16 @@ impl FrontendAction {
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
+        FrontendAction::SelectAgent,
+        FrontendAction::ShowHabits,
+        FrontendAction::OpenImportDialog,
+        FrontendAction::ShowPlan,
+        FrontendAction::OpenResearchRun,
+        FrontendAction::ShowResearchRuns,
+        FrontendAction::ShowResearchSection,
+        FrontendAction::SearchTranscript,
+        FrontendAction::OpenTerminal,
+        FrontendAction::ShowTestState,
     ];
 }
 
@@ -196,7 +226,14 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::OpenAgentsDialog,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("agents", "")],
+        forms: &[
+            ("agents", ""),
+            ("agents", "--all"),
+            ("agents", "diff"),
+            ("agents", "reload"),
+            ("agents", "show"),
+            ("agents", "validate"),
+        ],
     },
     FrontendActionDeclaration {
         action: FrontendAction::OpenConnectDialog,
@@ -372,6 +409,56 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowLogs,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("logs", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::SelectAgent,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("agent_select", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowHabits,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("habits", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenImportDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("import", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowPlan,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("plan", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenResearchRun,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research_open", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowResearchRuns,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research_runs", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowResearchSection,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research_show", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::SearchTranscript,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("search", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenTerminal,
+        disposition: FrontendActionDisposition::ProcessLaunching,
+        forms: &[("terminal", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowTestState,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("tests", "")],
     },
 ];
 

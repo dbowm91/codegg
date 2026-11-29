@@ -738,12 +738,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Import session",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -910,7 +910,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             category: CommandCategory::Agent,
             domain: CommandDomain::Agent,
             kind: CommandKind::FrontendEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
@@ -921,35 +921,35 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                 },
                 CommandForm {
                     form: "--all",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "show",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "<name>",
                     argument_required: true,
                     ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "diff",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "<name>",
                     argument_required: true,
                     ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "validate",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
                 },
                 CommandForm {
                     form: "reload",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -963,12 +963,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Select active agent (/agent <name>)",
             category: CommandCategory::Agent,
             domain: CommandDomain::Agent,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "<name>",
                     argument_required: true,
                     ..CommandForm::DEFAULT
@@ -1419,12 +1419,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Inspect workflow habit candidates (args: ready)",
             category: CommandCategory::Session,
             domain: CommandDomain::Memory,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "ready",
                     argument_required: true,
                     ..CommandForm::DEFAULT
@@ -1533,12 +1533,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Show the session's plan, as the daemon published it (/plan)",
             category: CommandCategory::Session,
             domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -1590,12 +1590,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Show test state (/tests, /tests last, /tests failed)",
             category: CommandCategory::Session,
             domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -1666,12 +1666,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "List recent research runs",
             category: CommandCategory::Session,
             domain: CommandDomain::Research,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -1685,12 +1685,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Show artifacts for a research run (/research-open <run_id>)",
             category: CommandCategory::Session,
             domain: CommandDomain::Research,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "<run_id>",
                     argument_required: true,
                     ..CommandForm::DEFAULT
@@ -1704,12 +1704,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Show research runs and details (/research-show report|handoff|claims <run_id>)",
             category: CommandCategory::Session,
             domain: CommandDomain::Research,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "report|handoff|claims <run_id>",
                     argument_required: true,
                     ..CommandForm::DEFAULT
@@ -1723,12 +1723,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Search session transcript",
             category: CommandCategory::Session,
             domain: CommandDomain::Research,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -2524,12 +2524,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Open an interactive terminal box, starting a shell if none is live (Shift+L docks it into the panel; args: [handle])",
             category: CommandCategory::System,
             domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT

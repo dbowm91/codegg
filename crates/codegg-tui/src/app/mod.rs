@@ -5760,6 +5760,39 @@ impl App {
     /// deliberately still a match, not a table: a new `BuiltinSlashAction`
     /// variant must fail to compile until it has an arm here, where a runtime
     /// lookup would silently do nothing.
+    /// Dispatch a reclassified frontend-effect form to the handler it names.
+    ///
+    /// ADR-0052 gives a frontend-effect form exactly one declared action, and
+    /// this is where that action names its handler: the arms below delegate
+    /// here for the forms M002 reclassified, so the declaration and the
+    /// execution cannot drift. The wildcard covers actions whose form still
+    /// dispatches from its own arm and so never reaches this match.
+    pub(crate) fn dispatch_frontend_action(
+        &mut self,
+        action: codegg_core::frontend_action::FrontendAction,
+        argument: &str,
+    ) {
+        use codegg_core::frontend_action::FrontendAction as A;
+        match action {
+            A::SelectAgent => crate::commands::agents::dispatch_agent_select(self, argument),
+            A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
+            A::OpenImportDialog => crate::commands::import::dispatch_import(self),
+            A::ShowHabits => crate::commands::memory::dispatch_habits(self, argument),
+            A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
+            A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
+            A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
+            A::ShowResearchRuns => crate::commands::research::dispatch_research_runs(self),
+            A::OpenResearchRun => crate::commands::research::dispatch_research_open(self, argument),
+            A::ShowResearchSection => {
+                crate::commands::research::dispatch_research_show(self, argument)
+            }
+            A::OpenTerminal => {
+                crate::commands::interactive_terminal::dispatch_terminal(self, argument)
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn dispatch_builtin_command(
         &mut self,
         action: crate::command::BuiltinSlashAction,
@@ -5786,8 +5819,14 @@ impl App {
             B::Exit => exit_control::dispatch_exit(self),
             B::Help => help::dispatch_help(self),
             B::Tree => file_tree::dispatch_tree(self),
-            B::AgentSelect => agents::dispatch_agent_select(self, argument),
-            B::Agents => agents::dispatch_agents(self, argument),
+            B::AgentSelect => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::SelectAgent,
+                argument,
+            ),
+            B::Agents => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenAgentsDialog,
+                argument,
+            ),
             B::New => sessions::dispatch_new(self),
             B::Compact => compaction::handle_compact_session(self),
             B::Connect => provider_connections::dispatch_connect(self),
@@ -5832,7 +5871,10 @@ impl App {
             B::Undo => transcript::dispatch_undo(self),
             B::Redo => transcript::dispatch_redo(self),
             B::Export => sessions::dispatch_export(self, argument),
-            B::Import => import::dispatch_import(self),
+            B::Import => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenImportDialog,
+                argument,
+            ),
             B::Timestamps => transcript::dispatch_timestamps(self),
             B::Thinking => transcript::dispatch_thinking(self),
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
@@ -5855,15 +5897,24 @@ impl App {
             B::MemoryRemember => memory::dispatch_memory_remember(self, argument),
             B::MemoryForget => memory::dispatch_memory_forget(self, argument),
             B::MemoryConsolidate => memory::dispatch_memory_consolidate(self),
-            B::Habits => memory::dispatch_habits(self, argument),
+            B::Habits => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowHabits,
+                argument,
+            ),
             B::HabitDismiss => memory::dispatch_habit_dismiss(self, argument),
             B::SkillPromote => promotion::dispatch_skill_promote(self, argument),
             B::SkillProposals => promotion::dispatch_skill_proposals(self),
             B::SkillProposal => promotion::dispatch_skill_proposal(self, argument),
             B::Goal => goals::dispatch_goal(self, argument),
-            B::Plan => session_report::dispatch_plan(self, argument),
+            B::Plan => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowPlan,
+                argument,
+            ),
             B::State => session_report::dispatch_state(self),
-            B::Search => transcript::dispatch_search(self, argument),
+            B::Search => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::SearchTranscript,
+                argument,
+            ),
             B::Doctor => diagnostics::dispatch_doctor(self),
             B::Logs => diagnostics::dispatch_logs(self),
             B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
@@ -5897,16 +5948,28 @@ impl App {
             B::LspCacheClear => lsp::dispatch_lsp_cache_clear(self, argument),
             B::ToolBackends => diagnostics::dispatch_tool_backends(self),
             B::Diff => diff::dispatch_diff(self, argument),
-            B::Tests => test::dispatch_tests(self, argument),
+            B::Tests => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowTestState,
+                argument,
+            ),
             B::Test => test::dispatch_test(self, argument),
             B::Revert => revert::dispatch_revert(self, argument),
             B::EditUndo => edit_history::dispatch_edit_undo(self, argument),
             B::EditReapply => edit_history::dispatch_edit_reapply(self, argument),
             B::EditCheckpoints => edit_history::dispatch_edit_checkpoints(self, argument),
             B::Research => research::dispatch_research(self, argument),
-            B::ResearchRuns => research::dispatch_research_runs(self),
-            B::ResearchOpen => research::dispatch_research_open(self, argument),
-            B::ResearchShow => research::dispatch_research_show(self, argument),
+            B::ResearchRuns => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowResearchRuns,
+                argument,
+            ),
+            B::ResearchOpen => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenResearchRun,
+                argument,
+            ),
+            B::ResearchShow => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowResearchSection,
+                argument,
+            ),
             B::SecurityReview => security::dispatch_security_review(self, argument),
             B::SecurityReviewShow => security::dispatch_security_review_show(self),
             B::SecurityReviewCancel => security::dispatch_security_review_cancel(self),
@@ -5921,7 +5984,10 @@ impl App {
             B::TerminalList => interactive_terminal::start_terminal_list(self),
             B::TerminalAttach => interactive_terminal::dispatch_terminal_attach(self, argument),
             B::TerminalShow => interactive_terminal::dispatch_terminal_show(self, argument),
-            B::Terminal => interactive_terminal::dispatch_terminal(self, argument),
+            B::Terminal => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenTerminal,
+                argument,
+            ),
             B::TerminalClear => interactive_terminal::dispatch_terminal_clear(self, argument),
             B::TerminalFocus => interactive_terminal::dispatch_terminal_focus(self, argument),
             B::TerminalSend => interactive_terminal::dispatch_terminal_send(self, argument),

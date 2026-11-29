@@ -501,6 +501,17 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   never execute a daemon-effect form directly — a daemon effect goes
   through `CoreRequest::CommandExecute`, and the daemon authorizes it under
   `command.execute` and audits it as a canonical `Run`.
+- **A kind is a claim; the route is the evidence.** A form's declared kind says
+  which side of ADR-0052 executes it, so a kind that disagrees with the
+  execution path is a catalog defect rather than a frontend choice. On the
+  daemon side the evidence is the effect table in
+  `src/core/daemon_commands.rs`: a `DaemonEffect` form with no row and no
+  refusal is an unserved claim, and `docs/command-surface-exemptions.toml`
+  records each one by owner. On the frontend side the evidence is the declared
+  action a form names in `crates/codegg-core/src/frontend_action.rs` **and the
+  handler that action dispatches** — a declared action nothing dispatches is
+  the same defect wearing the other hat, which is why a reclassified form is
+  wired to its handler rather than merely declared.
 - **Built-in count is 167**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
