@@ -220,11 +220,6 @@ pub enum BuiltinSlashAction {
     /// Eggwork M002: read-only view of the configured remote nodes' host
     /// telemetry.
     Nodes,
-    LspPreviews,
-    LspPreview,
-    LspPreviewClear,
-    LspPreviewRefresh,
-    LspPreviewApply,
     /// M006-E: open a review of a pending agent change. Applies nothing
     /// until the user accepts it.
     Review,
@@ -232,13 +227,9 @@ pub enum BuiltinSlashAction {
     LspCapabilities,
     LspErrors,
     LspRoot,
-    LspDoctor,
     LspContextDiagnostics,
     LspRepairLocal,
-    LspRepairHunk,
     LspReviewFile,
-    LspReviewDiff,
-    LspSecurityReview,
     LspImpact,
     LspTestRepair,
     LspInterface,
@@ -786,21 +777,6 @@ impl CommandRegistry {
                 .with_description("Show LSP server status and diagnostics"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
                 .with_description("Show remote Eggwork node host telemetry"),
-            Command::new("/lsp-previews", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviews))
-                .with_aliases(&["/preview-list"])
-                .with_description("List LSP preview artifacts"),
-            Command::new("/lsp-preview", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreview))
-                .with_aliases(&["/preview-show"])
-                .with_description("Show LSP preview detail (args: <id>)"),
-            Command::new("/lsp-preview-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewClear))
-                .with_aliases(&["/preview-clear"])
-                .with_description("Clear LSP preview(s) (args: <id> or --all)"),
-            Command::new("/lsp-preview-refresh", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewRefresh))
-                .with_aliases(&["/preview-refresh"])
-                .with_description("Refresh LSP preview staleness (args: <id>)"),
-            Command::new("/lsp-preview-apply", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewApply))
-                .with_aliases(&["/preview-apply"])
-                .with_description("Apply LSP preview patches to disk with hash revalidation (args: <id>)"),
             Command::new("/review-change", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Review))
                 .with_aliases(&["/preview-review"])
                 .with_description("Review a pending agent change before applying it (args: <preview-id>)"),
@@ -821,20 +797,12 @@ impl CommandRegistry {
                 .with_description("Show LSP semantic cache status and stats"),
             Command::new("/lsp-cache-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCacheClear))
                 .with_description("Clear the active session workspace's LSP semantic cache"),
-            Command::new("/lsp-doctor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspDoctor))
-                .with_description("Diagnose LSP status for a file path (args: <path>)"),
             Command::new("/lsp-context-diagnostics", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspContextDiagnostics))
                 .with_description("Show LSP context diagnostics for a file path"),
             Command::new("/lsp-repair-local", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRepairLocal))
                 .with_description("Repair localized issue (args: <path[:line]>)"),
-            Command::new("/lsp-repair-hunk", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRepairHunk))
-                .with_description("Repair code around diff hunks (args: <path> [hunk-id|range])"),
             Command::new("/lsp-review-file", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspReviewFile))
                 .with_description("Semantic review of a file (args: <path>)"),
-            Command::new("/lsp-review-diff", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspReviewDiff))
-                .with_description("Review changed files/hunks in current diff"),
-            Command::new("/lsp-security-review", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspSecurityReview))
-                .with_description("Enriched security review (args: [path|diff])"),
             Command::new("/lsp-impact", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspImpact))
                 .with_description("Impact analysis for a symbol (args: <path:line:col>)"),
             Command::new("/lsp-test-repair", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspTestRepair))
@@ -1308,11 +1276,9 @@ mod tests {
         // `architecture/command.md` via `command_docs_count_matches_registry`,
         // so both have to move together.
         //
-        // 169 -> 167 for M006 of the Workspace/panel corrective: the duplicate
-        // /projects (alias /project) and /workspaces rows are gone; /workspace
-        // is the survivor. The same pin lives in architecture/command.md via
-        // command_docs_count_matches_registry.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 167);
+        // 169 -> 167 for M006 (the duplicate /projects and /workspaces rows are
+        // gone); 167 -> 158 for CSC M003 WP1, whose nine /lsp rows could not run.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 158);
     }
 
     #[test]
@@ -1468,7 +1434,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 160.
+        // source-backed variant assertion; the current total is 150.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1592,23 +1558,14 @@ mod tests {
             B::Logs,
             B::ToolContracts,
             B::LspStatus,
-            B::LspPreviews,
-            B::LspPreview,
-            B::LspPreviewClear,
-            B::LspPreviewRefresh,
-            B::LspPreviewApply,
             B::Review,
             B::LspServers,
             B::LspCapabilities,
             B::LspErrors,
             B::LspRoot,
-            B::LspDoctor,
             B::LspContextDiagnostics,
             B::LspRepairLocal,
-            B::LspRepairHunk,
             B::LspReviewFile,
-            B::LspReviewDiff,
-            B::LspSecurityReview,
             B::LspImpact,
             B::LspTestRepair,
             B::LspInterface,

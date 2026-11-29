@@ -184,15 +184,15 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        159,
-        "the catalog holds 159 commands"
+        150,
+        "the catalog holds 150 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        165,
-        "the catalog holds 165 command forms"
+        156,
+        "the catalog holds 156 command forms"
     );
-    assert_eq!(daemon_effect, 109, "109 forms are daemon effects");
+    assert_eq!(daemon_effect, 100, "100 forms are daemon effects");
     assert_eq!(frontend_effect, 56, "56 forms are frontend effects");
 }
 

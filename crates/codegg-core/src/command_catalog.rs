@@ -1816,101 +1816,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "lsp_previews",
-            name: "/lsp-previews",
-            aliases: &["/preview-list"],
-            description: "List LSP preview artifacts",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_preview",
-            name: "/lsp-preview",
-            aliases: &["/preview-show"],
-            description: "Show LSP preview detail (args: <id>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<id>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_preview_clear",
-            name: "/lsp-preview-clear",
-            aliases: &["/preview-clear"],
-            description: "Clear LSP preview(s) (args: <id> or --all)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<id> or --all",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_preview_refresh",
-            name: "/lsp-preview-refresh",
-            aliases: &["/preview-refresh"],
-            description: "Refresh LSP preview staleness (args: <id>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<id>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_preview_apply",
-            name: "/lsp-preview-apply",
-            aliases: &["/preview-apply"],
-            description: "Apply LSP preview patches to disk with hash revalidation (args: <id>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<id>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "review",
             name: "/review-change",
             aliases: &["/preview-review"],
@@ -2082,25 +1987,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "lsp_doctor",
-            name: "/lsp-doctor",
-            aliases: &[],
-            description: "Diagnose LSP status for a file path (args: <path>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "lsp_context_diagnostics",
             name: "/lsp-context-diagnostics",
             aliases: &[],
@@ -2139,25 +2025,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "lsp_repair_hunk",
-            name: "/lsp-repair-hunk",
-            aliases: &[],
-            description: "Repair code around diff hunks (args: <path> [hunk-id|range])",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path> [hunk-id|range]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "lsp_review_file",
             name: "/lsp-review-file",
             aliases: &[],
@@ -2171,44 +2038,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     form: "",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<path>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_review_diff",
-            name: "/lsp-review-diff",
-            aliases: &[],
-            description: "Review changed files/hunks in current diff",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_security_review",
-            name: "/lsp-security-review",
-            aliases: &[],
-            description: "Enriched security review (args: [path|diff])",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "[path|diff]",
                     argument_required: true,
                     ..CommandForm::DEFAULT
                 },
