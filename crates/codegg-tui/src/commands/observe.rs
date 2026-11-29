@@ -622,7 +622,7 @@ pub(crate) fn check_observer_block(app: &mut App, raw_input: &str) -> bool {
     ) {
         return false;
     }
-    if app.observer.blocks_command(name) {
+    if app.observer.blocks_command(raw_input) {
         app.messages_state
             .toasts
             .warning(&observer_blocked_message(name));

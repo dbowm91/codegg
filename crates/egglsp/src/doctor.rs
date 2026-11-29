@@ -161,7 +161,7 @@ pub async fn build_doctor_report(
         .unwrap_or(false)
     {
         remediation
-            .push("Restart the server with /lsp-restart or check stderr for errors".to_string());
+            .push("Restart the server with /lsp restart or check stderr for errors".to_string());
     }
     if cache_mode == "disabled" {
         remediation

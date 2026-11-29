@@ -5921,25 +5921,9 @@ impl App {
             B::Doctor => diagnostics::dispatch_doctor(self),
             B::Logs => diagnostics::dispatch_logs(self),
             B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
-            B::LspStatus => diagnostics::dispatch_lsp_status(self),
+            B::Lsp => lsp::dispatch_lsp(self, argument),
             B::Nodes => diagnostics::dispatch_nodes(self),
             B::Review => change_review::dispatch_review(self, argument),
-            B::LspServers => lsp::dispatch_lsp_servers(self),
-            B::LspCapabilities => lsp::dispatch_lsp_capabilities(self, argument),
-            B::LspErrors => lsp::dispatch_lsp_errors(self, argument),
-            B::LspRoot => lsp::dispatch_lsp_root(self, argument),
-            B::LspContextDiagnostics => lsp::dispatch_lsp_context_diagnostics(self, argument),
-            B::LspRepairLocal => lsp::dispatch_lsp_repair_local(self, argument),
-            B::LspReviewFile => lsp::dispatch_lsp_review_file(self, argument),
-            B::LspImpact => lsp::dispatch_lsp_impact(self, argument),
-            B::LspTestRepair => lsp::dispatch_lsp_test_repair(self, argument),
-            B::LspInterface => lsp::dispatch_lsp_interface(self, argument),
-            B::LspCrossRepair => lsp::dispatch_lsp_cross_repair(self, argument),
-            B::LspCallNeighbors => lsp::dispatch_lsp_call_neighbors(self, argument),
-            B::LspRestart => lsp::dispatch_lsp_restart(self, argument),
-            B::LspStop => lsp::dispatch_lsp_stop(self, argument),
-            B::LspCacheStatus => lsp::dispatch_lsp_cache_status(self),
-            B::LspCacheClear => lsp::dispatch_lsp_cache_clear(self, argument),
             B::ToolBackends => diagnostics::dispatch_tool_backends(self),
             B::Diff => diff::dispatch_diff(self, argument),
             B::Tests => self.dispatch_frontend_action(
@@ -15110,7 +15094,7 @@ mod lsp_command_dispatch_tests {
         app.execute_command(&cmd, Some(query));
     }
 
-    // ── /lsp-servers ──
+    // ── /lsp servers ──
 
     #[test]
     fn lsp_servers_with_tool_produces_toast() {
@@ -15118,7 +15102,7 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-servers");
+        dispatch(&mut app, "/lsp servers");
         assert!(!app.messages_state.toasts.is_empty());
         assert!(!app.ui_state.command_mode);
     }
@@ -15126,17 +15110,17 @@ mod lsp_command_dispatch_tests {
     #[test]
     fn lsp_servers_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-servers");
+        dispatch(&mut app, "/lsp servers");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-capabilities ──
+    // ── /lsp capabilities ──
 
     #[test]
     fn lsp_capabilities_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities");
+        dispatch(&mut app, "/lsp capabilities");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15146,24 +15130,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities rust-analyzer");
+        dispatch(&mut app, "/lsp capabilities rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_capabilities_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-capabilities rust-analyzer");
+        dispatch(&mut app, "/lsp capabilities rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-errors ──
+    // ── /lsp errors ──
 
     #[test]
     fn lsp_errors_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors");
+        dispatch(&mut app, "/lsp errors");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15173,17 +15157,17 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors rust-analyzer");
+        dispatch(&mut app, "/lsp errors rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-root ──
+    // ── /lsp root ──
 
     #[test]
     fn lsp_root_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-root");
+        dispatch(&mut app, "/lsp root");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15191,17 +15175,17 @@ mod lsp_command_dispatch_tests {
     fn lsp_root_with_path_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-root /tmp/test.rs");
+        dispatch(&mut app, "/lsp root /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-restart ──
+    // ── /lsp restart ──
 
     #[test]
     fn lsp_restart_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart");
+        dispatch(&mut app, "/lsp restart");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15211,11 +15195,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart rust-analyzer");
+        dispatch(&mut app, "/lsp restart rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-stop ──
+    // ── /lsp stop ──
 
     #[test]
     fn lsp_stop_no_args_produces_toast() {
@@ -15223,7 +15207,7 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-stop");
+        dispatch(&mut app, "/lsp stop");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15233,41 +15217,41 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-stop --all");
+        dispatch(&mut app, "/lsp stop --all");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_stop_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-stop");
+        dispatch(&mut app, "/lsp stop");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cache-status ──
+    // ── /lsp cache-status ──
 
     #[test]
     fn lsp_cache_status_with_tool_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-status");
+        dispatch(&mut app, "/lsp cache-status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_cache_status_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cache-status");
+        dispatch(&mut app, "/lsp cache-status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cache-clear ──
+    // ── /lsp cache-clear ──
 
     #[test]
     fn lsp_cache_clear_no_args_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-clear");
+        dispatch(&mut app, "/lsp cache-clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15275,135 +15259,34 @@ mod lsp_command_dispatch_tests {
     fn lsp_cache_clear_with_root_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-clear /tmp/proj");
+        dispatch(&mut app, "/lsp cache-clear /tmp/proj");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_cache_clear_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cache-clear");
+        dispatch(&mut app, "/lsp cache-clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-preview-apply ──
-
-    #[test]
-    fn lsp_preview_apply_missing_id_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-apply");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_apply_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-apply some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview ──
-
-    #[test]
-    fn lsp_preview_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview-refresh ──
-
-    #[test]
-    fn lsp_preview_refresh_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-refresh");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_refresh_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-refresh some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_refresh_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-refresh some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview-clear ──
-
-    #[test]
-    fn lsp_preview_clear_no_args_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_clear_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_clear_all_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear --all");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_clear_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-clear some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-capabilities invalid key ──
-
+    // ── /lsp capabilities invalid key ──
     #[test]
     fn lsp_capabilities_with_invalid_key_shows_not_found() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities nonexistent-server");
+        dispatch(&mut app, "/lsp capabilities nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-errors without tool ──
+    // ── /lsp errors without tool ──
 
     #[test]
     fn lsp_errors_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-errors rust-analyzer");
+        dispatch(&mut app, "/lsp errors rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15413,11 +15296,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors nonexistent-server");
+        dispatch(&mut app, "/lsp errors nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-restart invalid key ──
+    // ── /lsp restart invalid key ──
 
     #[test]
     fn lsp_restart_with_invalid_key_shows_not_found() {
@@ -15425,11 +15308,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart nonexistent-server");
+        dispatch(&mut app, "/lsp restart nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-status ──
+    // ── /lsp status ──
 
     #[test]
     fn lsp_status_with_tool_produces_toast() {
@@ -15437,24 +15320,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-status");
+        dispatch(&mut app, "/lsp status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_status_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-status");
+        dispatch(&mut app, "/lsp status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-repair-local ──
+    // ── /lsp repair-local ──
 
     #[test]
     fn lsp_repair_local_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-local");
+        dispatch(&mut app, "/lsp repair-local");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15464,51 +15347,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-local /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp repair-local /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_repair_local_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-repair-local /tmp/test.rs");
+        dispatch(&mut app, "/lsp repair-local /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-repair-hunk ──
-
-    #[test]
-    fn lsp_repair_hunk_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-hunk");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_repair_hunk_with_path_produces_toast() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-hunk /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_repair_hunk_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-repair-hunk /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-review-file ──
-
+    // ── /lsp review-file ──
     #[test]
     fn lsp_review_file_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-file");
+        dispatch(&mut app, "/lsp review-file");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15518,62 +15373,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-file /tmp/test.rs");
+        dispatch(&mut app, "/lsp review-file /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_review_file_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-review-file /tmp/test.rs");
+        dispatch(&mut app, "/lsp review-file /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-review-diff ──
-
-    #[test]
-    fn lsp_review_diff_no_args_produces_toast() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-diff");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_review_diff_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-review-diff");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-security-review ──
-
-    #[test]
-    fn lsp_security_review_no_args_produces_toast() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-security-review");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_security_review_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-security-review");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-impact ──
-
+    // ── /lsp impact ──
     #[test]
     fn lsp_impact_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-impact");
+        dispatch(&mut app, "/lsp impact");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15583,24 +15399,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-impact /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp impact /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_impact_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-impact /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp impact /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-test-repair ──
+    // ── /lsp test-repair ──
 
     #[test]
     fn lsp_test_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-test-repair");
+        dispatch(&mut app, "/lsp test-repair");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15610,24 +15426,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-test-repair /tmp/test_test.rs");
+        dispatch(&mut app, "/lsp test-repair /tmp/test_test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_test_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-test-repair /tmp/test_test.rs");
+        dispatch(&mut app, "/lsp test-repair /tmp/test_test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-interface ──
+    // ── /lsp interface ──
 
     #[test]
     fn lsp_interface_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-interface");
+        dispatch(&mut app, "/lsp interface");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15637,24 +15453,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-interface /tmp/test.rs");
+        dispatch(&mut app, "/lsp interface /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_interface_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-interface /tmp/test.rs");
+        dispatch(&mut app, "/lsp interface /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cross-repair ──
+    // ── /lsp cross-repair ──
 
     #[test]
     fn lsp_cross_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cross-repair");
+        dispatch(&mut app, "/lsp cross-repair");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15664,24 +15480,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cross-repair /tmp/test.rs");
+        dispatch(&mut app, "/lsp cross-repair /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_cross_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cross-repair /tmp/test.rs");
+        dispatch(&mut app, "/lsp cross-repair /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-call-neighbors ──
+    // ── /lsp call-neighbors ──
 
     #[test]
     fn lsp_call_neighbors_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-call-neighbors");
+        dispatch(&mut app, "/lsp call-neighbors");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15691,81 +15507,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-call-neighbors /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp call-neighbors /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_call_neighbors_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-call-neighbors /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp call-neighbors /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-doctor ──
-
-    #[test]
-    fn lsp_doctor_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-doctor");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("Usage")),
-            "missing arg must show Usage toast, got: {texts:?}"
-        );
-    }
-
-    #[test]
-    fn lsp_doctor_with_path_produces_toast() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-doctor /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("LSP Doctor")),
-            "doctor toast must contain 'LSP Doctor', got: {texts:?}"
-        );
-    }
-
-    #[test]
-    fn lsp_doctor_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-doctor /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("LSP not available")),
-            "no-tool dispatch must surface LSP-not-available, got: {texts:?}"
-        );
-    }
-
-    // ── /lsp-context-diagnostics ──
-
+    // ── /lsp context-diagnostics ──
     #[test]
     fn lsp_context_diagnostics_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-context-diagnostics");
+        dispatch(&mut app, "/lsp context-diagnostics");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state
@@ -15785,14 +15543,14 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-context-diagnostics /tmp/test.rs");
+        dispatch(&mut app, "/lsp context-diagnostics /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_context_diagnostics_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-context-diagnostics /tmp/test.rs");
+        dispatch(&mut app, "/lsp context-diagnostics /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state

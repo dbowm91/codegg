@@ -132,6 +132,37 @@ pub enum CommandRoute {
     NotServed,
 }
 
+/// Split a typed tail into the command's longest declared form and its rest.
+///
+/// A form is a whitespace-separated selector path, so resolution is a longest
+/// declared prefix rather than a positional guess: `/lsp cache-clear` resolves
+/// `cache-clear` and leaves an empty rest, and a tail that matches no declared
+/// path keeps the command's empty form. Because the paths come from the
+/// catalog, a spelling the catalog does not declare can never be dispatched —
+/// which is what makes a folded family safe to introduce before the popup
+/// completes its forms.
+pub fn split_form<'a>(command_id: &str, tail: &'a str) -> (&'static str, &'a str) {
+    let Some(command) = find_by_command_id(command_id) else {
+        return ("", tail);
+    };
+    let tail = tail.trim();
+    let mut best: &'static str = "";
+    for form in command.forms {
+        let path = form.form;
+        if path.is_empty() || path.len() <= best.len() {
+            continue;
+        }
+        let matches = tail == path
+            || tail
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        if matches {
+            best = path;
+        }
+    }
+    (best, tail[best.len()..].trim_start())
+}
+
 /// The route for one catalog form.
 ///
 /// The decision is made from the catalog's own classification, so a frontend
@@ -286,10 +317,23 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_effect_the_daemon_does_not_serve_is_not_served() {
-        // The LSP workflow family has no daemon request: the recipe runs in
-        // the frontend's LSP tool.
-        assert_eq!(route_for("lsp_doctor", ""), CommandRoute::NotServed);
+    fn a_retired_spelling_resolves_to_nothing() {
+        // M003 folded the seventeen `/lsp-*` ids into `lsp` with forms, so
+        // these four all routed to the daemon before the fold. A retired name
+        // must resolve to nothing now — not to a row of its own, and not by
+        // prefix-matching the id that replaced it.
+        for retired in [
+            "lsp_doctor",
+            "lsp_preview",
+            "lsp_preview_apply",
+            "lsp_servers",
+        ] {
+            assert_eq!(
+                route_for(retired, ""),
+                CommandRoute::NotServed,
+                "{retired} must resolve to nothing"
+            );
+        }
     }
 
     #[test]

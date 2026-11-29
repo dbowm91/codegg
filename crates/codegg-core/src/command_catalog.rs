@@ -272,7 +272,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // so a version 3 client is refused.
     // M001 adds form paths and per-form metadata, so version 5 refuses version 4 clients.
     // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
-    version: 6,
+    // M003 folds the seventeen /lsp rows into one command with seventeen forms: version 7.
+    version: 7,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1778,21 +1779,150 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "lsp_status",
-            name: "/lsp-status",
+            command_id: "lsp",
+            name: "/lsp",
             aliases: &[],
-            description: "Show LSP server status and diagnostics",
+            description: "LSP control, diagnostics and semantic workflows (args: <form> [args])",
             category: CommandCategory::System,
             domain: CommandDomain::Diagnostics,
             kind: CommandKind::DaemonEffect,
             capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
-                    form: "",
+                    form: "status",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
-                    ..CommandForm::DEFAULT
+                    summary: "Show LSP server status and diagnostics",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "servers",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "List active LSP servers with status, root, generation",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "capabilities",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "server-key",
+                    argument_required: true,
+                    summary: "Show effective LSP capabilities",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "errors",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "server-key",
+                    argument_required: true,
+                    summary: "Show LSP server errors and health",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "root",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Diagnose LSP root for a file path",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "restart",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "server-key",
+                    argument_required: true,
+                    summary: "Restart an LSP server",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "stop",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "server-key",
+                    argument_required: true,
+                    summary: "Stop one LSP server in the active session workspace",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "cache-status",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Show LSP semantic cache status and stats",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "cache-clear",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Clear the active session workspace's LSP semantic cache",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "context-diagnostics",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Show LSP context diagnostics for a file path",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "repair-local",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path[:line]>",
+                    argument_required: true,
+                    summary: "Repair localized issue",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "review-file",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Semantic review of a file",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "impact",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path:line:col>",
+                    argument_required: true,
+                    summary: "Impact analysis for a symbol",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "test-repair",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<test-file> [failure-text]",
+                    argument_required: true,
+                    summary: "Test failure repair",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "interface",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path[:symbol]>",
+                    argument_required: true,
+                    summary: "API boundary review",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "cross-repair",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<primary> [related...]",
+                    argument_required: true,
+                    summary: "Cross-file repair context",
+                    capability: Some(CommandCapability::CommandExecute),
+                },
+                CommandForm {
+                    form: "call-neighbors",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<path:line:col> [incoming|outgoing|both]",
+                    argument_required: true,
+                    summary: "Call neighborhood",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -1829,310 +1959,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     form: "",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<preview-id>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_servers",
-            name: "/lsp-servers",
-            aliases: &["/lsp-detail"],
-            description: "List active LSP servers with status, root, generation",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_capabilities",
-            name: "/lsp-capabilities",
-            aliases: &[],
-            description: "Show effective LSP capabilities (args: server-key)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "server-key",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_errors",
-            name: "/lsp-errors",
-            aliases: &[],
-            description: "Show LSP server errors and health (args: server-key)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "server-key",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_root",
-            name: "/lsp-root",
-            aliases: &[],
-            description: "Diagnose LSP root for a file path (args: <path>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_restart",
-            name: "/lsp-restart",
-            aliases: &[],
-            description: "Restart an LSP server (args: server-key)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "server-key",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_stop",
-            name: "/lsp-stop",
-            aliases: &[],
-            description: "Stop one LSP server in the active session workspace",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "server-key",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_cache_status",
-            name: "/lsp-cache-status",
-            aliases: &[],
-            description: "Show LSP semantic cache status and stats",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_cache_clear",
-            name: "/lsp-cache-clear",
-            aliases: &[],
-            description: "Clear the active session workspace's LSP semantic cache",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_context_diagnostics",
-            name: "/lsp-context-diagnostics",
-            aliases: &[],
-            description: "Show LSP context diagnostics for a file path",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_repair_local",
-            name: "/lsp-repair-local",
-            aliases: &[],
-            description: "Repair localized issue (args: <path[:line]>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path[:line]>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_review_file",
-            name: "/lsp-review-file",
-            aliases: &[],
-            description: "Semantic review of a file (args: <path>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_impact",
-            name: "/lsp-impact",
-            aliases: &[],
-            description: "Impact analysis for a symbol (args: <path:line:col>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path:line:col>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_test_repair",
-            name: "/lsp-test-repair",
-            aliases: &[],
-            description: "Test failure repair (args: <test-file> [failure-text])",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<test-file> [failure-text]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_interface",
-            name: "/lsp-interface",
-            aliases: &[],
-            description: "API boundary review (args: <path[:symbol]>)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path[:symbol]>",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_cross_repair",
-            name: "/lsp-cross-repair",
-            aliases: &[],
-            description: "Cross-file repair context (args: <primary> [related...])",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<primary> [related...]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "lsp_call_neighbors",
-            name: "/lsp-call-neighbors",
-            aliases: &[],
-            description: "Call neighborhood (args: <path:line:col> [incoming|outgoing|both])",
-            category: CommandCategory::System,
-            domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "<path:line:col> [incoming|outgoing|both]",
                     argument_required: true,
                     ..CommandForm::DEFAULT
                 },
@@ -3327,6 +3153,43 @@ pub fn check_catalog_bounds(catalog: &CommandCatalog) -> Result<(), CatalogBound
 mod tests {
     use super::*;
 
+    /// M003: the seventeen `/lsp` operations are forms of one identity, and
+    /// each form speaks for itself — the composer lists forms by their own
+    /// summary, so a form without one advertises what it cannot describe.
+    #[test]
+    fn the_lsp_operations_are_seventeen_forms_of_one_identity() {
+        let command = find_by_command_id("lsp").expect("/lsp must stay catalogued");
+        assert_eq!(
+            command.forms.len(),
+            17,
+            "the fold names seventeen operations"
+        );
+        assert_eq!(
+            command.forms.len(),
+            command
+                .forms
+                .iter()
+                .map(|form| form.form)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "every form path must be distinct, or two operations share a spelling"
+        );
+        for form in command.forms {
+            assert!(!form.form.trim().is_empty(), "a form needs a path");
+            assert!(
+                !form.summary.trim().is_empty(),
+                "/lsp {} needs a summary for the form list",
+                form.form
+            );
+            assert_eq!(
+                form.kind,
+                CommandKind::DaemonEffect,
+                "/lsp {} must execute in the daemon",
+                form.form
+            );
+        }
+    }
+
     /// M007-G (ADR-0057): the seven plugin forms carry the accepted
     /// classification — three frontend effects, four daemon effects.
     #[test]
@@ -3478,9 +3341,9 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// The catalog version moved by one from version 5 for M002's reclassification.
+    /// The catalog version moved by one from version 6 for M003's /lsp fold.
     #[test]
-    fn the_catalog_version_moved_for_m002s_reclassification() {
-        assert_eq!(catalog_version(), 6);
+    fn the_catalog_version_moved_for_m003s_lsp_fold() {
+        assert_eq!(catalog_version(), 7);
     }
 }

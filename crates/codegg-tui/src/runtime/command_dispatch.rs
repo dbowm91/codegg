@@ -224,33 +224,27 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             crate::commands::diagnostics::request_lsp_status_detail(app);
         }
         TuiCommand::LspErrorsRequested { server_id } => {
-            crate::commands::diagnostics::request_lsp_server_status(
-                app,
-                "lsp_errors",
-                Some(server_id),
-            );
+            crate::commands::diagnostics::request_lsp_server_status(app, "errors", Some(server_id));
         }
         TuiCommand::LspServersRequested => {
-            crate::commands::diagnostics::request_lsp_server_status(app, "lsp_servers", None);
+            crate::commands::diagnostics::request_lsp_server_status(app, "servers", None);
         }
         TuiCommand::LspCapabilitiesRequested { server_id } => {
             crate::commands::diagnostics::request_lsp_server_status(
                 app,
-                "lsp_capabilities",
+                "capabilities",
                 Some(server_id),
             );
         }
         TuiCommand::LspRestartRequested { server_id } => {
             crate::commands::diagnostics::request_lsp_restart(app, server_id);
         }
-        TuiCommand::LspControlRequested {
-            command_id,
-            argument,
-        } => crate::commands::diagnostics::request_lsp_control(app, command_id, argument),
-        TuiCommand::LspWorkflowRequested {
-            command_id,
-            argument,
-        } => crate::commands::diagnostics::request_lsp_workflow(app, command_id, argument),
+        TuiCommand::LspControlRequested { form, argument } => {
+            crate::commands::diagnostics::request_lsp_control(app, form, argument)
+        }
+        TuiCommand::LspWorkflowRequested { form, argument } => {
+            crate::commands::diagnostics::request_lsp_workflow(app, form, argument)
+        }
         TuiCommand::LspStatusDetailLoaded { detail } => match detail {
             Some(text) => app.messages_state.toasts.info(&text),
             None => app.messages_state.toasts.info("No LSP server connected"),

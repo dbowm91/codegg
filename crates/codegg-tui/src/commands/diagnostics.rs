@@ -87,12 +87,12 @@ pub(crate) fn refresh_lsp_status(app: &mut App) {
 
 /// Start the off-render-path fetch of the multi-line `/lsp-status` toast.
 pub(crate) fn request_lsp_status_detail(app: &mut App) {
-    request_lsp_server_status(app, "lsp_status", None);
+    request_lsp_server_status(app, "status", None);
 }
 
 pub(crate) fn request_lsp_server_status(
     app: &mut App,
-    command_id: &'static str,
+    form: &'static str,
     server_id: Option<String>,
 ) {
     if let Some(client) = app.core_client.clone() {
@@ -108,8 +108,8 @@ pub(crate) fn request_lsp_server_status(
                     uuid::Uuid::new_v4().to_string(),
                     crate::command_route::command_execute(
                         scope,
-                        command_id,
-                        "",
+                        "lsp",
+                        form,
                         server_id.as_deref().unwrap_or_default(),
                     ),
                 );
@@ -122,7 +122,7 @@ pub(crate) fn request_lsp_server_status(
                         result,
                     }) => Some(format_lsp_server_status(
                         &result,
-                        command_id,
+                        form,
                         server_id.as_deref(),
                     )),
                     Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
@@ -151,12 +151,12 @@ pub(crate) fn request_lsp_server_status(
         TuiTaskKind::Command,
         "lsp_status_detail",
         async move {
-            let detail = match (command_id, server_id) {
-                ("lsp_servers", _) => lsp_tool.lsp_servers_detail().await,
-                ("lsp_capabilities", Some(server_id)) => {
+            let detail = match (form, server_id) {
+                ("servers", _) => lsp_tool.lsp_servers_detail().await,
+                ("capabilities", Some(server_id)) => {
                     lsp_tool.lsp_capabilities_for_key(&server_id).await
                 }
-                ("lsp_errors", Some(server_id)) => lsp_tool.lsp_errors_for_key(&server_id).await,
+                ("errors", Some(server_id)) => lsp_tool.lsp_errors_for_key(&server_id).await,
                 _ => lsp_tool.lsp_summary_detail().await,
             };
             Some(TuiCommand::LspStatusDetailLoaded { detail })
@@ -166,7 +166,7 @@ pub(crate) fn request_lsp_server_status(
 
 fn format_lsp_server_status(
     result: &codegg::protocol::lsp::LspServerStatusResultDto,
-    command_id: &str,
+    form: &str,
     server_id: Option<&str>,
 ) -> String {
     if result.server_not_found {
@@ -197,7 +197,7 @@ fn format_lsp_server_status(
             } else if server_id.is_some() {
                 line.push_str("\n  No recent server error");
             }
-            if command_id == "lsp_capabilities" {
+            if form == "capabilities" {
                 line.push_str("\n  capabilities: ");
                 let capabilities = server.capabilities.join(", ");
                 line.push_str(if capabilities.is_empty() {
@@ -224,7 +224,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
             async move {
                 let request = codegg::core::new_request(
                     uuid::Uuid::new_v4().to_string(),
-                    crate::command_route::command_execute(scope, "lsp_restart", "", &server_id),
+                    crate::command_route::command_execute(scope, "lsp", "restart", &server_id),
                 );
                 let detail = match client.request(request).await {
                     Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {
@@ -270,7 +270,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
     );
 }
 
-pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argument: String) {
+pub(crate) fn request_lsp_control(app: &mut App, form: &'static str, argument: String) {
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
@@ -283,24 +283,24 @@ pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argum
         tx,
         &mut app.task_registry,
         TuiTaskKind::Command,
-        command_id,
+        form,
         async move {
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
-                crate::command_route::command_execute(scope, command_id, "", &argument),
+                crate::command_route::command_execute(scope, "lsp", form, &argument),
             );
             let detail = match client.request(request).await {
                 Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {
                     Ok(codegg::protocol::core::CoreResponse::LspControlResult { result }) => {
-                        let text = match command_id {
-                            "lsp_stop" => {
+                        let text = match form {
+                            "stop" => {
                                 format!("Stopped {} ({})", result.server_id, result.state)
                             }
-                            "lsp_cache_status" => format!(
+                            "cache-status" => format!(
                                 "LSP semantic cache: {} entries, {} bytes ({})",
                                 result.cache_entries, result.cache_bytes, result.state
                             ),
-                            "lsp_cache_clear" => format!(
+                            "cache-clear" => format!(
                                 "Cleared {} LSP cache entries; {} remain",
                                 result.cleared_entries, result.cache_entries
                             ),
@@ -324,7 +324,7 @@ pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argum
     );
 }
 
-pub(crate) fn request_lsp_workflow(app: &mut App, command_id: &'static str, argument: String) {
+pub(crate) fn request_lsp_workflow(app: &mut App, form: &'static str, argument: String) {
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
@@ -341,7 +341,7 @@ pub(crate) fn request_lsp_workflow(app: &mut App, command_id: &'static str, argu
         async move {
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
-                crate::command_route::command_execute(scope, command_id, "", &argument),
+                crate::command_route::command_execute(scope, "lsp", form, &argument),
             );
             let detail = match client.request(request).await {
                 Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {

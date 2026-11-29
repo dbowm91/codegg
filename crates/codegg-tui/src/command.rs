@@ -216,29 +216,13 @@ pub enum BuiltinSlashAction {
     /// toast history.
     Logs,
     ToolContracts,
-    LspStatus,
+    Lsp,
     /// Eggwork M002: read-only view of the configured remote nodes' host
     /// telemetry.
     Nodes,
     /// M006-E: open a review of a pending agent change. Applies nothing
     /// until the user accepts it.
     Review,
-    LspServers,
-    LspCapabilities,
-    LspErrors,
-    LspRoot,
-    LspContextDiagnostics,
-    LspRepairLocal,
-    LspReviewFile,
-    LspImpact,
-    LspTestRepair,
-    LspInterface,
-    LspCrossRepair,
-    LspCallNeighbors,
-    LspRestart,
-    LspStop,
-    LspCacheStatus,
-    LspCacheClear,
     ToolBackends,
     Diff,
     Tests,
@@ -773,46 +757,13 @@ impl CommandRegistry {
                 .with_description("Run diagnostics (search backend, MCP, providers)"),
             Command::new("/logs", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Logs))
                 .with_description("Show recent daemon log lines and past notifications"),
-            Command::new("/lsp-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStatus))
-                .with_description("Show LSP server status and diagnostics"),
+            Command::new("/lsp", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Lsp))
+                .with_description("LSP control, diagnostics and semantic workflows (args: <form> [args])"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
                 .with_description("Show remote Eggwork node host telemetry"),
             Command::new("/review-change", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Review))
                 .with_aliases(&["/preview-review"])
                 .with_description("Review a pending agent change before applying it (args: <preview-id>)"),
-            Command::new("/lsp-servers", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspServers))
-                .with_aliases(&["/lsp-detail"])
-                .with_description("List active LSP servers with status, root, generation"),
-            Command::new("/lsp-capabilities", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCapabilities))
-                .with_description("Show effective LSP capabilities (args: server-key)"),
-            Command::new("/lsp-errors", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspErrors))
-                .with_description("Show LSP server errors and health (args: server-key)"),
-            Command::new("/lsp-root", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRoot))
-                .with_description("Diagnose LSP root for a file path (args: <path>)"),
-            Command::new("/lsp-restart", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRestart))
-                .with_description("Restart an LSP server (args: server-key)"),
-            Command::new("/lsp-stop", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStop))
-                .with_description("Stop one LSP server in the active session workspace"),
-            Command::new("/lsp-cache-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCacheStatus))
-                .with_description("Show LSP semantic cache status and stats"),
-            Command::new("/lsp-cache-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCacheClear))
-                .with_description("Clear the active session workspace's LSP semantic cache"),
-            Command::new("/lsp-context-diagnostics", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspContextDiagnostics))
-                .with_description("Show LSP context diagnostics for a file path"),
-            Command::new("/lsp-repair-local", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRepairLocal))
-                .with_description("Repair localized issue (args: <path[:line]>)"),
-            Command::new("/lsp-review-file", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspReviewFile))
-                .with_description("Semantic review of a file (args: <path>)"),
-            Command::new("/lsp-impact", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspImpact))
-                .with_description("Impact analysis for a symbol (args: <path:line:col>)"),
-            Command::new("/lsp-test-repair", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspTestRepair))
-                .with_description("Test failure repair (args: <test-file> [failure-text])"),
-            Command::new("/lsp-interface", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspInterface))
-                .with_description("API boundary review (args: <path[:symbol]>)"),
-            Command::new("/lsp-cross-repair", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCrossRepair))
-                .with_description("Cross-file repair context (args: <primary> [related...])"),
-            Command::new("/lsp-call-neighbors", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCallNeighbors))
-                .with_description("Call neighborhood (args: <path:line:col> [incoming|outgoing|both])"),
             Command::new("/tool-backends", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ToolBackends))
                 .with_aliases(&["/tools", "/backends"])
                 .with_description("Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)"),
@@ -1278,7 +1229,7 @@ mod tests {
         //
         // 169 -> 167 for M006 (the duplicate /projects and /workspaces rows are
         // gone); 167 -> 158 for CSC M003 WP1, whose nine /lsp rows could not run.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 158);
+        assert_eq!(CommandRegistry::built_in_commands().len(), 142);
     }
 
     #[test]
@@ -1434,7 +1385,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 150.
+        // source-backed variant assertion; the current total is 134.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1557,24 +1508,8 @@ mod tests {
             B::Doctor,
             B::Logs,
             B::ToolContracts,
-            B::LspStatus,
+            B::Lsp,
             B::Review,
-            B::LspServers,
-            B::LspCapabilities,
-            B::LspErrors,
-            B::LspRoot,
-            B::LspContextDiagnostics,
-            B::LspRepairLocal,
-            B::LspReviewFile,
-            B::LspImpact,
-            B::LspTestRepair,
-            B::LspInterface,
-            B::LspCrossRepair,
-            B::LspCallNeighbors,
-            B::LspRestart,
-            B::LspStop,
-            B::LspCacheStatus,
-            B::LspCacheClear,
             B::ToolBackends,
             B::Diff,
             B::Tests,
@@ -1976,10 +1911,10 @@ mod tests {
             commands: CommandRegistry::built_in_commands(),
         };
 
-        let results = registry.filter("preview-show");
+        let results = registry.filter("preview-review");
         assert_eq!(
             results.first().map(|(cmd, _)| cmd.name.as_str()),
-            Some("/lsp-preview")
+            Some("/review-change")
         );
     }
 

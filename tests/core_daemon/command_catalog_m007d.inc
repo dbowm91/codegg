@@ -184,8 +184,8 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        150,
-        "the catalog holds 150 commands"
+        134,
+        "the catalog holds 134 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,

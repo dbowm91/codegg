@@ -1059,7 +1059,7 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
         "/models",
         "/new",
         "/revert",
-        "/lsp-preview-apply",
+        "/lsp repair-local",
         "/shell-rerun",
         "/terminal-send",
         "/plugin-enable",

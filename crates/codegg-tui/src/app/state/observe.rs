@@ -474,13 +474,27 @@ fn truncate_session(session_id: &str) -> String {
 /// blocked (fail closed). Names are normalized (trimmed, leading `/`
 /// stripped, lowercased) before comparison.
 pub fn is_observer_allowed_command(command: &str) -> bool {
-    let normalized = command
-        .trim()
-        .trim_start_matches('/')
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
+    let mut tokens = command.trim().trim_start_matches('/').split_whitespace();
+    let normalized = tokens.next().unwrap_or("").to_lowercase();
+    let form = tokens.next().unwrap_or("").to_lowercase();
+    // M003 folded the seventeen `/lsp-*` ids into one `lsp` id whose forms
+    // mix reads and mutations, so a name list can no longer express "read-only
+    // LSP inspection". These seven are exactly the forms the pre-fold
+    // allowlist named; every other form — an undeclared spelling included —
+    // stays blocked, and a bare `/lsp` stays blocked because the id is both
+    // classes. The gate reads the form, so the fold cannot widen authority.
+    if normalized == "lsp" {
+        return matches!(
+            form.as_str(),
+            "status"
+                | "servers"
+                | "capabilities"
+                | "errors"
+                | "root"
+                | "cache-status"
+                | "context-diagnostics"
+        );
+    }
     matches!(
         normalized.as_str(),
         // Observer lifecycle itself.
@@ -506,12 +520,6 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "tts" | "voice" |
         "doctor" | "tree" | "diff" | "review" |
         "tests" |
-        // Read-only LSP inspection (no apply/clear/restart/stop/repair).
-        "lsp-status" | "lsp-previews" | "preview-list" |
-        "lsp-preview" | "preview-show" |
-        "lsp-servers" | "lsp-detail" | "lsp-capabilities" |
-        "lsp-errors" | "lsp-root" | "lsp-cache-status" |
-        "lsp-doctor" | "lsp-context-diagnostics" |
         // Read-only shell/terminal inspection.
         "shell-list" | "shell-show" | "shell-include" | "shell-expand" |
         "terminal-list" | "terminal-show" |
@@ -640,7 +648,8 @@ mod tests {
             "/context",
             "/search",
             "/diff",
-            "/lsp-status",
+            "/lsp status",
+            "/lsp context-diagnostics",
             "/shell-list",
             "/memory-search",
         ] {
@@ -698,8 +707,11 @@ mod tests {
             "/tool-contracts",
             "/shell-ask",
             "/model",
-            "/lsp-preview-apply",
-            "/preview-apply",
+            // The id is one class-mixed command now, so the gate is
+            // asserted on forms: a mutating form and the bare id both block.
+            "/lsp",
+            "/lsp repair-local",
+            "/lsp cache-clear",
             // Git-adjacent mutations via agent templates.
             "/pr",
             "/issue",

@@ -1569,12 +1569,19 @@ pub enum TuiCommand {
     LspRestartRequested {
         server_id: String,
     },
+    /// A `/lsp` control form (`stop`, `cache-status`, `cache-clear`).
+    ///
+    /// The catalog id is always `lsp` after the M003 fold; only the form
+    /// varies, and it is the same spelling the catalog declares.
     LspControlRequested {
-        command_id: &'static str,
+        form: &'static str,
         argument: String,
     },
+    /// A `/lsp` workflow form (`root`, `impact`, `review-file`, …).
+    ///
+    /// Same rule as [`Self::LspControlRequested`]: one id, a declared form.
     LspWorkflowRequested {
-        command_id: &'static str,
+        form: &'static str,
         argument: String,
     },
     /// Eggwork M002: request the host telemetry of the configured remote

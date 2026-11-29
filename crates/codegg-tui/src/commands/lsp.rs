@@ -1,10 +1,49 @@
-//! The LSP command surface: previews, repair/review workflows, server control and the semantic cache.
+//! The LSP command surface: server control, diagnostics, repair/review workflows and the semantic cache.
 
 use crate::app::App;
 use crate::app::TuiCommand;
 use egglsp::render_workflow_display;
 use egglsp::LspWorkflowInvocation;
 use egglsp::LspWorkflowRecipe;
+
+/// Serve `/lsp <form> [args]`.
+///
+/// The form is resolved against the catalog's declared paths, so this is a
+/// lookup and not a guess: a word the catalog does not publish falls through to
+/// the form list instead of reaching a handler. The handlers below keep the
+/// behaviour each retired `/lsp-*` row had.
+pub(crate) fn dispatch_lsp(app: &mut App, tail: &str) {
+    let (form, rest) = crate::command_route::split_form("lsp", tail);
+    match form {
+        "status" => crate::commands::diagnostics::dispatch_lsp_status(app),
+        "servers" => dispatch_lsp_servers(app),
+        "capabilities" => dispatch_lsp_capabilities(app, rest),
+        "errors" => dispatch_lsp_errors(app, rest),
+        "root" => dispatch_lsp_root(app, rest),
+        "restart" => dispatch_lsp_restart(app, rest),
+        "stop" => dispatch_lsp_stop(app, rest),
+        "cache-status" => dispatch_lsp_cache_status(app),
+        "cache-clear" => dispatch_lsp_cache_clear(app, rest),
+        "context-diagnostics" => dispatch_lsp_context_diagnostics(app, rest),
+        "repair-local" => dispatch_lsp_repair_local(app, rest),
+        "review-file" => dispatch_lsp_review_file(app, rest),
+        "impact" => dispatch_lsp_impact(app, rest),
+        "test-repair" => dispatch_lsp_test_repair(app, rest),
+        "interface" => dispatch_lsp_interface(app, rest),
+        "cross-repair" => dispatch_lsp_cross_repair(app, rest),
+        "call-neighbors" => dispatch_lsp_call_neighbors(app, rest),
+        _ => dispatch_lsp_forms(app),
+    }
+}
+
+fn dispatch_lsp_forms(app: &mut App) {
+    app.ui_state.command_mode = false;
+    app.messages_state.toasts.info(
+        "Usage: /lsp <form> [args]\nforms: status, servers, capabilities, errors, root, restart, stop, \
+         cache-status, cache-clear, context-diagnostics, repair-local, review-file, impact, test-repair, \
+         interface, cross-repair, call-neighbors",
+    );
+}
 
 pub(crate) fn dispatch_lsp_servers(app: &mut App) {
     app.ui_state.command_mode = false;
@@ -17,7 +56,7 @@ pub(crate) fn dispatch_lsp_capabilities(app: &mut App, argument: &str) {
     if key.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-capabilities <server-key>\nUse /lsp-servers to see available keys.");
+            .info("Usage: /lsp capabilities <server-key>\nUse /lsp servers to see available keys.");
     } else {
         app.enqueue_tui_command(TuiCommand::LspCapabilitiesRequested {
             server_id: key.to_string(),
@@ -31,7 +70,7 @@ pub(crate) fn dispatch_lsp_errors(app: &mut App, argument: &str) {
     if key.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-errors <server-key>\nUse /lsp-servers to see available keys.");
+            .info("Usage: /lsp errors <server-key>\nUse /lsp servers to see available keys.");
     } else {
         app.enqueue_tui_command(TuiCommand::LspErrorsRequested {
             server_id: key.to_string(),
@@ -45,10 +84,10 @@ pub(crate) fn dispatch_lsp_root(app: &mut App, argument: &str) {
     if path_arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-root <file-path>");
+            .info("Usage: /lsp root <file-path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_root",
+            form: "root",
             argument: path_arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -65,10 +104,10 @@ pub(crate) fn dispatch_lsp_context_diagnostics(app: &mut App, argument: &str) {
     if path_arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-context-diagnostics <file-path>");
+            .info("Usage: /lsp context-diagnostics <file-path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_context_diagnostics",
+            form: "context-diagnostics",
             argument: path_arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -87,10 +126,10 @@ pub(crate) fn dispatch_lsp_repair_local(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-repair-local <path[:line]>");
+            .info("Usage: /lsp repair-local <path[:line]>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_repair_local",
+            form: "repair-local",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -122,10 +161,10 @@ pub(crate) fn dispatch_lsp_review_file(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-review-file <path>");
+            .info("Usage: /lsp review-file <path>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_review_file",
+            form: "review-file",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -154,10 +193,10 @@ pub(crate) fn dispatch_lsp_impact(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-impact <path:line:col>");
+            .info("Usage: /lsp impact <path:line:col>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_impact",
+            form: "impact",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -189,10 +228,10 @@ pub(crate) fn dispatch_lsp_test_repair(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-test-repair <test-file> [failure-text]");
+            .info("Usage: /lsp test-repair <test-file> [failure-text]");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_test_repair",
+            form: "test-repair",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -225,10 +264,10 @@ pub(crate) fn dispatch_lsp_interface(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-interface <path[:symbol]>");
+            .info("Usage: /lsp interface <path[:symbol]>");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_interface",
+            form: "interface",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -261,10 +300,10 @@ pub(crate) fn dispatch_lsp_cross_repair(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-cross-repair <primary> [related...]");
+            .info("Usage: /lsp cross-repair <primary> [related...]");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_cross_repair",
+            form: "cross-repair",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -297,10 +336,10 @@ pub(crate) fn dispatch_lsp_call_neighbors(app: &mut App, argument: &str) {
     if arg.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-call-neighbors <path:line:col> [incoming|outgoing|both]");
+            .info("Usage: /lsp call-neighbors <path:line:col> [incoming|outgoing|both]");
     } else if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspWorkflowRequested {
-            command_id: "lsp_call_neighbors",
+            form: "call-neighbors",
             argument: arg.to_string(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -340,7 +379,7 @@ pub(crate) fn dispatch_lsp_restart(app: &mut App, argument: &str) {
     if key.is_empty() {
         app.messages_state
             .toasts
-            .info("Usage: /lsp-restart <server-key>\nUse /lsp-servers to see available keys.");
+            .info("Usage: /lsp restart <server-key>\nUse /lsp servers to see available keys.");
     } else {
         app.enqueue_tui_command(TuiCommand::LspRestartRequested {
             server_id: key.to_string(),
@@ -355,10 +394,10 @@ pub(crate) fn dispatch_lsp_stop(app: &mut App, argument: &str) {
         if arg.trim().is_empty() || arg.trim() == "--all" {
             app.messages_state
                 .toasts
-                .info("Usage: /lsp-stop <server-key> (select one server from /lsp-servers)");
+                .info("Usage: /lsp stop <server-key> (select one server from /lsp servers)");
         } else {
             app.enqueue_tui_command(TuiCommand::LspControlRequested {
-                command_id: "lsp_stop",
+                form: "stop",
                 argument: arg.trim().to_string(),
             });
         }
@@ -381,7 +420,7 @@ pub(crate) fn dispatch_lsp_cache_status(app: &mut App) {
     app.ui_state.command_mode = false;
     if app.core_client.is_some() {
         app.enqueue_tui_command(TuiCommand::LspControlRequested {
-            command_id: "lsp_cache_status",
+            form: "cache-status",
             argument: String::new(),
         });
     } else if let Some(ref lsp_tool) = app.lsp_tool {
@@ -402,7 +441,7 @@ pub(crate) fn dispatch_lsp_cache_clear(app: &mut App, argument: &str) {
             );
         } else {
             app.enqueue_tui_command(TuiCommand::LspControlRequested {
-                command_id: "lsp_cache_clear",
+                form: "cache-clear",
                 argument: String::new(),
             });
         }
