@@ -21,17 +21,27 @@ frontend-action set and creates **no** `Run`.
 
 ## Form paths and shared tree
 
-A catalog form's `form` is a space-delimited path; the empty path denotes the
-command itself. `codegg_core::command_tree` builds the shared hierarchy as an
-immutable projection of `the_catalog()`. The projection contains no independent
-command definitions and is not a second catalog.
+A catalog command owns its declared forms. A form's `form` is a space-delimited
+path; the empty path denotes the command itself. `codegg_core::command_tree` splits
+that path into ordered segments and builds the shared hierarchy as an immutable
+projection of `the_catalog()`. The projection contains no independent command
+definitions and is not a second catalog. An intermediate node with children but no
+declared form is a navigation group, not a form and not an executable command.
 
 At level zero, `top_level()` has exactly one candidate per catalog command: a bare
 `/` lists the **88 command names**, alphabetically, never a form or an intermediate
 group. A trailing space after a parent resolves to that parent's first form level.
 Measured with `top_level().len()` (88), cross-checked against the 88 names in
 `the_catalog().commands` and `catalog_ids: 88` from
-`scripts/command_surface_census.py --json`.
+`scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
+a form path may have multiple segments, and navigation groups are prefixes within
+that path rather than additional command identities.
+
+**Desktop parity obligation (2026-11-29).** Before the desktop exposes this command
+hierarchy, it must read the daemon-owned `command_tree`, hold no command list of its
+own, and preserve the command/form structure, including multi-segment form paths and
+navigation-only groups. This milestone records the obligation only; it does not change
+the desktop.
 
 ## Command-surface census and guard
 

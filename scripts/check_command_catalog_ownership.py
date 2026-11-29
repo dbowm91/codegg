@@ -7,7 +7,7 @@ definition of what commands exist: their identity, display name, aliases,
 description, domain, kind, required capability and argument forms. Every
 frontend reads that list; none of them compiles its own.
 
-This guard proves four things, statically:
+This guard enforces these statically checked invariants:
 
 1. **One set.** The daemon's catalog and the TUI's composer rows are the same
    set of commands. Every row's name is the catalog name or alias of exactly
@@ -28,6 +28,10 @@ This guard proves four things, statically:
    spellings only: a bare alias such as `resume` is indistinguishable from
    ordinary UI prose, so forbidding it would turn the rule into a
    false-positive machine rather than a boundary.
+
+4. **The command tree is unambiguous.** Every hyphenated top-level name is recorded
+   with its catalog identity and reason; command/form paths are unique; no non-empty
+   form path extends a required-argument form path; and recorded retired spellings do not resolve.
 
 Why the guard is shaped this way
 --------------------------------
@@ -68,6 +72,8 @@ PROTOCOL_PATH = "crates/codegg-protocol/src/core.rs"
 DAEMON_COMMANDS_PATH = "src/core/daemon_commands.rs"
 DISPATCH_PATH = "crates/codegg-tui/src/app/mod.rs"
 EXEMPTION_PATH = "docs/command-surface-exemptions.toml"
+HYPHEN_ALLOWLIST_PATH = "docs/command-hyphen-allowlist.toml"
+RETIREMENTS_PATH = "docs/command-retirements.toml"
 ROADMAP_PATH = "plans/subsystems/command-surface-consolidation-corrective-addendum.md"
 DESKTOP_RENDERER_DIR = "apps/desktop/src"
 
@@ -205,6 +211,7 @@ def quoted_literal_hits(text: str, name: str) -> list[int]:
 class CatalogForm:
     form: str
     kind: str
+    argument_required: bool = False
 
 
 @dataclass
@@ -277,11 +284,18 @@ def parse_catalog(text: str) -> list[CatalogCommand]:
                 form_kind_match = re.search(
                     r"kind:\s*CommandKind::(\w+)", form_text
                 )
+                required_match = re.search(
+                    r"argument_required:\s*(true|false)", form_text
+                )
                 if form_value is None or form_kind_match is None:
                     continue
                 forms.append(
                     CatalogForm(
-                        form=form_value, kind=form_kind_match.group(1)
+                        form=form_value,
+                        kind=form_kind_match.group(1),
+                        argument_required=bool(
+                            required_match and required_match.group(1) == "true"
+                        ),
                     )
                 )
         commands.append(
@@ -568,6 +582,9 @@ def _handler_body(root: Path, target: str) -> tuple[str, str]:
 
 
 STUB_MARKERS = ("use CLI --fork flag for now", "default (no suffix)")
+# Decision (2026-11-29): these literal markers are the stub contract; changing
+# stub wording requires a reviewed marker update. Arbitrary notice-text analysis
+# is not a reliable static detector without handler-specific semantics.
 UNAVAILABLE_NOTICE = "not available through this daemon yet"
 
 
@@ -1078,6 +1095,185 @@ def check_no_second_catalog(root: Path, commands: list[CatalogCommand]) -> list[
     return findings
 
 
+def _normalized_path_segments(path: str) -> tuple[str, ...]:
+    """Normalize a command path the way the tree compares its segments."""
+    return tuple(segment.lower() for segment in path.split())
+
+
+def parse_hyphen_allowlist(text: str) -> tuple[list[dict[str, str]], list[str]]:
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        return [], [f"{HYPHEN_ALLOWLIST_PATH}: invalid TOML: {error}"]
+    entries = raw.get("allowlisted_name", [])
+    if not isinstance(entries, list):
+        return [], [f"{HYPHEN_ALLOWLIST_PATH}: allowlisted_name must be an array of tables"]
+    required = {"name", "catalog_id", "reason"}
+    findings: list[str] = []
+    parsed: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not required.issubset(entry):
+            findings.append(
+                f"{HYPHEN_ALLOWLIST_PATH}: allowlisted_name {index + 1} must carry {sorted(required)}"
+            )
+            continue
+        if not all(isinstance(entry[field], str) for field in required):
+            findings.append(
+                f"{HYPHEN_ALLOWLIST_PATH}: allowlisted_name {index + 1} fields must be strings"
+            )
+            continue
+        name = entry["name"]
+        if name in seen:
+            findings.append(f"{HYPHEN_ALLOWLIST_PATH}: duplicate allowlisted name {name!r}")
+        seen.add(name)
+        if not entry["reason"].strip() or "\n" in entry["reason"]:
+            findings.append(f"{HYPHEN_ALLOWLIST_PATH}: {name!r} needs a one-line reason")
+        parsed.append(entry)
+    return parsed, findings
+
+
+def check_hyphenated_top_level_names(
+    commands: list[CatalogCommand], text: str
+) -> list[str]:
+    entries, findings = parse_hyphen_allowlist(text)
+    expected = {
+        command.name: command.command_id
+        for command in commands
+        if any("-" in segment for segment in command.name.lstrip("/").split())
+    }
+    actual = {entry["name"]: entry["catalog_id"] for entry in entries}
+    for name in sorted(expected.keys() - actual.keys()):
+        findings.append(
+            f"{HYPHEN_ALLOWLIST_PATH}: hyphenated top-level name {name!r} is not recorded"
+        )
+    for name in sorted(actual.keys() - expected.keys()):
+        findings.append(
+            f"{HYPHEN_ALLOWLIST_PATH}: stale hyphenated-name entry {name!r} is not a current top-level name"
+        )
+    for name in sorted(expected.keys() & actual.keys()):
+        if expected[name] != actual[name]:
+            findings.append(
+                f"{HYPHEN_ALLOWLIST_PATH}: {name!r} records catalog id {actual[name]!r}, "
+                f"but the catalog uses {expected[name]!r}"
+            )
+    return findings
+
+
+def parse_retirements(text: str) -> tuple[list[dict[str, str]], list[str]]:
+    try:
+        raw = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        return [], [f"{RETIREMENTS_PATH}: invalid TOML: {error}"]
+    entries = raw.get("retirement", [])
+    if not isinstance(entries, list):
+        return [], [f"{RETIREMENTS_PATH}: retirement must be an array of tables"]
+    if not entries:
+        return [], [f"{RETIREMENTS_PATH}: at least one evidenced retirement is required"]
+    required = {"name", "milestone"}
+    findings: list[str] = []
+    parsed: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not required.issubset(entry):
+            findings.append(
+                f"{RETIREMENTS_PATH}: retirement {index + 1} must carry {sorted(required)}"
+            )
+            continue
+        if not all(isinstance(entry[field], str) for field in required):
+            findings.append(f"{RETIREMENTS_PATH}: retirement {index + 1} fields must be strings")
+            continue
+        name = entry["name"]
+        milestone = entry["milestone"]
+        if not name.strip() or "\n" in name:
+            findings.append(f"{RETIREMENTS_PATH}: retirement {index + 1} needs a one-line name")
+            continue
+        if not milestone.strip() or "\n" in milestone:
+            findings.append(f"{RETIREMENTS_PATH}: {name!r} needs a one-line milestone")
+        if name in seen:
+            findings.append(f"{RETIREMENTS_PATH}: duplicate retired name {name!r}")
+        seen.add(name)
+        parsed.append(entry)
+    return parsed, findings
+
+
+def check_retired_spellings(
+    commands: list[CatalogCommand], text: str
+) -> list[str]:
+    entries, findings = parse_retirements(text)
+    active_names: dict[str, tuple[str, str]] = {}
+    active_paths: dict[tuple[str, ...], tuple[str, str, str]] = {}
+    for command in commands:
+        for spelling in (command.name, *command.aliases):
+            normalized_name = spelling.lower()
+            active_names.setdefault(normalized_name, (command.command_id, spelling))
+            root = _normalized_path_segments(spelling)
+            for form in command.forms:
+                path = root + _normalized_path_segments(form.form)
+                active_paths.setdefault(path, (command.command_id, spelling, form.form))
+
+    for entry in entries:
+        retired = entry["name"]
+        match = active_names.get(retired.lower())
+        if match is not None:
+            findings.append(
+                f"{RETIREMENTS_PATH}: retired command spelling {retired!r} resolves as "
+                f"the name or alias of {match[0]!r}"
+            )
+            continue
+        path_match = active_paths.get(_normalized_path_segments(retired))
+        if path_match is not None:
+            findings.append(
+                f"{RETIREMENTS_PATH}: retired command spelling {retired!r} remains a "
+                f"form path of {path_match[0]!r}/{path_match[2]!r}"
+            )
+    return findings
+
+
+def check_unreachable_forms(commands: list[CatalogCommand]) -> list[str]:
+    findings: list[str] = []
+    for command in commands:
+        forms_by_path = {
+            _normalized_path_segments(form.form): form
+            for form in command.forms
+            if form.form.split()
+        }
+        for form in command.forms:
+            segments = _normalized_path_segments(form.form)
+            for depth in range(1, len(segments)):
+                ancestor_path = segments[:depth]
+                ancestor = forms_by_path.get(ancestor_path)
+                if ancestor is not None and ancestor.argument_required:
+                    findings.append(
+                        f"{CATALOG_PATH}: unreachable form {command.command_id!r}/{form.form!r} "
+                        f"is nested beneath argument-required form {ancestor.form!r}"
+                    )
+                    break
+    return findings
+
+
+def check_duplicate_command_paths(commands: list[CatalogCommand]) -> list[str]:
+    findings: list[str] = []
+    seen: dict[tuple[str, ...], tuple[str, str, str]] = {}
+    for command in commands:
+        for name in (command.name, *command.aliases):
+            root = _normalized_path_segments(name)
+            for form in command.forms:
+                path = root + _normalized_path_segments(form.form)
+                previous = seen.get(path)
+                if previous is not None:
+                    previous_id, previous_name, previous_form = previous
+                    display = " ".join(path)
+                    findings.append(
+                        f"{CATALOG_PATH}: duplicate command path {display!r} is declared by "
+                        f"{previous_id!r}/{previous_name!r} form {previous_form!r} and "
+                        f"{command.command_id!r}/{name!r} form {form.form!r}"
+                    )
+                else:
+                    seen[path] = (command.command_id, name, form.form)
+    return findings
+
+
 def check_real_tree(root: Path) -> list[str]:
     findings: list[str] = []
     catalog_path = root / CATALOG_PATH
@@ -1086,6 +1282,8 @@ def check_real_tree(root: Path) -> list[str]:
     daemon_path = root / DAEMON_COMMANDS_PATH
     dispatch_path = root / DISPATCH_PATH
     manifest_path = root / EXEMPTION_PATH
+    hyphen_allowlist_path = root / HYPHEN_ALLOWLIST_PATH
+    retirements_path = root / RETIREMENTS_PATH
     roadmap_path = root / ROADMAP_PATH
     for path in (
         catalog_path,
@@ -1094,6 +1292,8 @@ def check_real_tree(root: Path) -> list[str]:
         daemon_path,
         dispatch_path,
         manifest_path,
+        hyphen_allowlist_path,
+        retirements_path,
         roadmap_path,
     ):
         if not path.is_file():
@@ -1111,6 +1311,10 @@ def check_real_tree(root: Path) -> list[str]:
     effect_keys = parse_effect_table(daemon_text)
     entries, manifest_findings = parse_exemptions(read(manifest_path))
     findings.extend(check_catalog_shape(commands))
+    findings.extend(check_hyphenated_top_level_names(commands, read(hyphen_allowlist_path)))
+    findings.extend(check_duplicate_command_paths(commands))
+    findings.extend(check_unreachable_forms(commands))
+    findings.extend(check_retired_spellings(commands, read(retirements_path)))
     findings.extend(check_same_set(commands, parse_tui_commands(tui_text)))
     findings.extend(check_effect_table(commands, effect_keys))
     findings.extend(check_protocol(read(protocol_path)))
@@ -1150,6 +1354,8 @@ def _synthetic_tree(source: Path, dest: Path) -> Path:
         DAEMON_COMMANDS_PATH,
         DISPATCH_PATH,
         EXEMPTION_PATH,
+        HYPHEN_ALLOWLIST_PATH,
+        RETIREMENTS_PATH,
         ROADMAP_PATH,
         "crates/codegg-tui/src/commands/lsp.rs",
         "crates/codegg-tui/src/commands/change_review.rs",
@@ -1180,6 +1386,8 @@ def _self_test(base: Path) -> int:
                     f"{name}: the injected defect was not reported "
                     f"(expected a finding containing {expect!r}; got {findings!r})"
                 )
+            else:
+                print(f"--self-test: {name}: injected defect rejected")
 
     def drop_catalog_command(tree: Path) -> None:
         path = tree / CATALOG_PATH
@@ -1349,6 +1557,79 @@ def _self_test(base: Path) -> int:
             raise AssertionError("could not locate M002 owner entry")
         path.write_text(changed, encoding="utf-8")
 
+    def append_catalog_form(text: str, command_id: str, form: str, required: bool) -> str:
+        marker = f'command_id: "{command_id}",'
+        descriptor = text.index(marker)
+        forms = text.index("forms: &[", descriptor)
+        closing = text.index("],", forms)
+        argument_required = str(required).lower()
+        injected = (
+            "\n                CommandForm {\n"
+            f'                    form: "{form}",\n'
+            "                    kind: CommandKind::FrontendEffect,\n"
+            '                    argument_hint: "",\n'
+            f"                    argument_required: {argument_required},\n"
+            '                    summary: "Injected guard form",\n'
+            "                    capability: None,\n"
+            "                },\n"
+        )
+        return text[:closing] + injected + text[closing:]
+
+    def inject_unlisted_hyphenated_name(tree: Path) -> None:
+        path = tree / CATALOG_PATH
+        text = path.read_text(encoding="utf-8")
+        old = 'name: "/help",'
+        if old not in text:
+            raise AssertionError("could not locate /help catalog name")
+        path.write_text(text.replace(old, 'name: "/help-extra",', 1), encoding="utf-8")
+
+    def inject_duplicate_command_path(tree: Path) -> None:
+        path = tree / CATALOG_PATH
+        text = path.read_text(encoding="utf-8")
+        text = append_catalog_form(text, "models", "refresh", False)
+        old = 'name: "/models-refresh",'
+        if old not in text:
+            raise AssertionError("could not locate /models-refresh catalog name")
+        path.write_text(text.replace(old, 'name: "/models refresh",', 1), encoding="utf-8")
+
+    def inject_unreachable_nested_form(tree: Path) -> None:
+        path = tree / CATALOG_PATH
+        text = path.read_text(encoding="utf-8")
+        text = append_catalog_form(text, "models", "guard-parent", True)
+        text = append_catalog_form(text, "models", "guard-parent child", False)
+        path.write_text(text, encoding="utf-8")
+
+    def inject_retired_alias(tree: Path) -> None:
+        path = tree / CATALOG_PATH
+        text = path.read_text(encoding="utf-8")
+        descriptor = text.index('command_id: "help",')
+        aliases = text.index("aliases: &[],", descriptor)
+        text = text[:aliases] + text[aliases:].replace(
+            "aliases: &[],", 'aliases: &["/plugins"],', 1
+        )
+        path.write_text(text, encoding="utf-8")
+
+    case(
+        "a hyphenated top-level name missing from the recorded allowlist",
+        inject_unlisted_hyphenated_name,
+        "hyphenated top-level name",
+    )
+    case(
+        "a command name colliding with another command's form path",
+        inject_duplicate_command_path,
+        "duplicate command path",
+    )
+    case(
+        "a form nested beneath an argument-required form",
+        inject_unreachable_nested_form,
+        "unreachable form",
+    )
+    case(
+        "a retired spelling restored as a catalog alias",
+        inject_retired_alias,
+        "retired command spelling",
+    )
+
     case(
         "a catalog command the TUI never dispatches",
         drop_catalog_command,
@@ -1437,7 +1718,7 @@ def _self_test(base: Path) -> int:
         for failure in failures:
             print(f"SELF-TEST FAILURE: {failure}", file=sys.stderr)
         return 2
-    print("self-test passed: 16 injected defect classes were all rejected")
+    print("self-test passed: 20 injected defect classes were all rejected")
     return 0
 
 

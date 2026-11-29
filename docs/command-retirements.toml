@@ -1,0 +1,232 @@
+# Explicitly retired command spellings evidenced by the closure records below.
+# The corrective M003 record reports nine deleted unexecutable /lsp rows but does not
+# enumerate their names; they are omitted rather than guessed.
+
+[[retirement]]
+name = "/memory-search"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/memory-remember"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/chat-read"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/chat-send"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/terminal-list"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/terminal-send"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/shell-rerun"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugins"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-disable"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-enable"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-install"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-remove"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-info"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/plugin-doctor"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/research-open"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/research-runs"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/research-show"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/skills"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/skill-promote"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/skill-proposal"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/skill-proposals"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/habits"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/habit-dismiss"
+milestone = "command-hierarchy-and-completion/M003"
+
+[[retirement]]
+name = "/lsp-status"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-servers"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-capabilities"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-errors"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-root"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-restart"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-stop"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-cache-status"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-cache-clear"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-context-diagnostics"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-repair-local"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-review-file"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-impact"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-test-repair"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-interface"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-cross-repair"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/lsp-call-neighbors"
+milestone = "command-surface-consolidation-corrective/M003"
+
+[[retirement]]
+name = "/chat-reply"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-edit"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-redact"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-composing"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-action-task"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-action-review"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-action-list"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-history"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/chat-sync"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/shell-list"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/shell-show"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/shell-expand"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/shell-include"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/terminal-show"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/memory-list"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/fork"
+milestone = "command-surface-consolidation-corrective/M004"
+
+[[retirement]]
+name = "/variants"
+milestone = "command-surface-consolidation-corrective/M004"
+
