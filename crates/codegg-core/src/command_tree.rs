@@ -415,21 +415,77 @@ mod tests {
     };
 
     #[test]
-    fn top_level_has_one_sorted_node_per_catalog_command() {
-        let nodes = top_level();
-        assert_eq!(nodes.len(), the_catalog().commands.len());
-        assert!(nodes
-            .windows(2)
-            .all(|pair| segment_order(pair[0].segment, pair[1].segment) != Ordering::Greater));
+    fn level_zero_candidates_equal_catalog_command_names() {
+        let Resolution::Prefix { candidates, level } = resolve("/") else {
+            panic!("a bare slash lists level-zero commands");
+        };
+        assert_eq!(level, 0);
+
+        let candidate_names = candidates
+            .iter()
+            .map(|node| node.segment)
+            .collect::<Vec<_>>();
+        let catalog_names = the_catalog()
+            .commands
+            .iter()
+            .map(|command| command.name)
+            .collect::<Vec<_>>();
+        assert_eq!(candidate_names, catalog_names);
+        assert_eq!(top_level().len(), 88);
+
         for command in the_catalog().commands {
             assert_eq!(
-                nodes
+                candidates
                     .iter()
                     .filter(|node| node.command_id == command.command_id)
                     .count(),
                 1
             );
         }
+    }
+
+    #[test]
+    fn parent_trailing_space_resolves_to_level_one_children() {
+        let Resolution::Prefix { candidates, level } = resolve("/lsp ") else {
+            panic!("a parent followed by a space lists its children");
+        };
+        assert_eq!(level, 1);
+        assert_eq!(candidates.as_slice(), children_of("lsp", ""));
+        assert!(!candidates.is_empty());
+    }
+
+    #[test]
+    fn default_forms_are_empty_and_unspaced() {
+        for command in the_catalog().commands {
+            for form in command
+                .forms
+                .iter()
+                .filter(|form| form.form.trim().is_empty())
+            {
+                assert_eq!(
+                    form.form, "",
+                    "default form for {} must be empty, not whitespace",
+                    command.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn level_zero_ordering_is_alphabetical_and_stable() {
+        let names = || {
+            top_level()
+                .iter()
+                .map(|node| node.segment)
+                .collect::<Vec<_>>()
+        };
+
+        let first = names();
+        let second = names();
+        assert_eq!(first, second);
+        assert!(first
+            .windows(2)
+            .all(|pair| segment_order(pair[0], pair[1]) != Ordering::Greater));
     }
 
     #[test]

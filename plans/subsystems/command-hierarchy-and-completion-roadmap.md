@@ -242,33 +242,31 @@ served by then.
 ### 7.5 M005 — Top-level budget
 
 Class: **capability + polish**. Objective: a bare `/` lists the top-level commands and
-nothing else. Measured: 160 rows contain 84 hyphenated rows over 17 first segments and 76
-hyphen-free rows, so collapsing the families moves the top level from 160 to roughly 84 —
-real progress, and the remaining 84 is accepted rather than curated away. (Some hyphenated
-pairs are not families and must not merge: `/stop` beside `/stop-observing`, `/models`
-beside `/models-refresh`.)
+nothing else. The measured set is **88 top-level command names**. Method:
+`codegg_core::command_tree::top_level().len()` returns 88; this is cross-checked against
+the 88 canonical names in `the_catalog().commands` and `catalog_ids: 88` from
+`python3 scripts/command_surface_census.py --json`. These are command identities, not
+composer-row or form counts; the census separately reports 82 built-in rows, 88 composer
+rows, and 147 forms (86 daemon, 61 frontend).
 
-**Measurement correction (2026-11-28).** The figures above are the plan's first pass and use
-one method: *builtin* rows (160) split by whether the name contains a hyphen (84/76), with
-first segments counted over the hyphenated subset (17). Re-measured against the derived
-census with a different method — **composer** rows (167: 160 Builtin, 5 Dialog, 2 Template)
-with a hyphen anywhere in the name (89) over first segments (19) — the shape is the same and
-the numbers are not: 89 hyphenated rows, of which **74 belong to the nine migration families**
-(`/lsp` `/terminal` `/chat` `/shell` `/memory` `/plugin` `/research` `/skill` `/habit`) and
-**15 do not** (`/edit-*`, `/expand-all`, `/models-refresh`, `/review-change`,
-`/security-review*`, `/stop-observing`, `/subagent-send`, `/task-del`, `/tool-*`, `/tui-stats`).
-The 15 are not all permanent: `/review-change` and the three `/security-review*` rows are part
-of the consolidation workstream's review merge. Quote the method with the number — 84/17 and
-89/19 are both true of their own measurement and neither is a correction of the other.
-Work: a bare `/` lists top-level commands only — never a sub-command and never a form. After
-M003 and M004 the top level is the command set, and a space reveals that command's children.
-The tier split an earlier revision proposed (`primary`/`extended`) is **withdrawn**: the
-owner's answer is that the top level is the command set, not a curated subset. Curation is
-recorded as deferred work, not built. **This milestone supersedes**
-`command-surface-consolidation-corrective-addendum.md` §7 M005's list-rule half and its M006
-entirely: ordering is alphabetical, not grouped by domain.
-Exit: a bare `/` lists exactly the top-level names, a test asserts no sub-command appears at
-that level, and the measured count is recorded.
+M003 reduced its pre-fold catalog of 108 identities by folding 20 leaf ids into existing
+family commands (`108 - 20 = 88`). M004 changed seven LSP form paths but no identities,
+so the measured top-level set remains 88. The twelve surviving hyphenated names and their
+verified reasons are recorded in `docs/command-hyphen-allowlist.toml`. Examples that must
+not merge: `/stop-observing` stops following another session, while `/stop` interrupts
+the active turn; `/models-refresh` refreshes discovery while `/models` opens model
+selection.
+
+Work: a bare `/` lists exactly the command names — alphabetically, never a sub-command,
+form or navigation group. After M003 and M004 the top level is the command set, and a space
+reveals that command's children. The tier split an earlier revision proposed
+(`primary`/`extended`) is **withdrawn**: the top level is the command set, not a curated subset.
+Curation is deferred, not built. **This milestone supersedes**
+`command-surface-consolidation-corrective-addendum.md` §7 M005's list-rule half and its
+M006 entirely: ordering is alphabetical, not grouped by domain.
+
+Exit: a bare `/` lists exactly the 88 top-level names, a test asserts no form or sub-command
+appears at that level, and the measured count is recorded.
 
 ### 7.6 M006 — Documentation, guard, parity note
 

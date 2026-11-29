@@ -26,6 +26,13 @@ command itself. `codegg_core::command_tree` builds the shared hierarchy as an
 immutable projection of `the_catalog()`. The projection contains no independent
 command definitions and is not a second catalog.
 
+At level zero, `top_level()` has exactly one candidate per catalog command: a bare
+`/` lists the **88 command names**, alphabetically, never a form or an intermediate
+group. A trailing space after a parent resolves to that parent's first form level.
+Measured with `top_level().len()` (88), cross-checked against the 88 names in
+`the_catalog().commands` and `catalog_ids: 88` from
+`scripts/command_surface_census.py --json`.
+
 ## Command-surface census and guard
 
 `scripts/command_surface_census.py` derives the composer-row census by joining
