@@ -67,6 +67,7 @@ async fn four_changed_advisor_results_do_not_inject_recovery_text() {
         Arc::new(codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
             canonical_root: workspace.path().to_path_buf(),
+            target: Default::default(),
             display_name: "advisor-consultation-test".to_owned(),
             created_at: chrono::Utc::now(),
             last_opened_at: chrono::Utc::now(),
