@@ -604,19 +604,18 @@ async fn migrate_v94(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// SQLite cannot add a NOT NULL column without a default; the migration backfills
 /// every existing row and all writers enforce non-null IDs.
 async fn migrate_v97(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
-    sqlx::query("ALTER TABLE todo ADD COLUMN id TEXT")
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
-    sqlx::query("ALTER TABLE todo ADD COLUMN blocker TEXT")
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    // Both columns are nullable at the schema level: SQLite cannot add a NOT NULL
+    // column without a default, and the writer enforces non-null. The ALTERs use
+    // the idempotent helper because this repository's migration tests replay the
+    // chain from a rewound marker; a bare ALTER would fail on "duplicate column".
+    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN id TEXT".to_string()).await?;
+    add_column_ignore_duplicate(&mut *tx, "ALTER TABLE todo ADD COLUMN blocker TEXT".to_string())
+        .await?;
     sqlx::query("UPDATE todo SET id = 'legacy-' || position WHERE id IS NULL")
         .execute(&mut **tx)
         .await
         .map_err(|error| StorageError::Migration(error.to_string()))?;
-    sqlx::query("CREATE UNIQUE INDEX idx_todo_session_id ON todo(session_id, id)")
+    sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS idx_todo_session_id ON todo(session_id, id)")
         .execute(&mut **tx)
         .await
         .map_err(|error| StorageError::Migration(error.to_string()))?;
