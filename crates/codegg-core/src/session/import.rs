@@ -63,6 +63,10 @@ pub struct TodoImport {
     pub priority: String,
     #[serde(default)]
     pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref_json: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
     #[serde(rename = "time_created", default)]
     pub time_created: Option<i64>,
     #[serde(rename = "time_updated", default)]

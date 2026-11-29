@@ -400,6 +400,11 @@ owner = "standalone_compat"
 reason = "The SDK client spawns the embedding host process (`codegg host --stdio`) a host program owns. It is outside the daemon singleton guarantee by construction: one host process, one session, no daemon, and the child is killed when the client drops."
 
 [[site]]
+path = "src/plan_corpus_repository_binding.rs"
+owner = "deferred_domain_executor"
+reason = "Daemon-owned corpus lifecycle invokes Git for repository initialization, dirty checks and an attributable parent-turn commit; it is a domain-specific local repository operation, not a model-selected shell or process-control surface."
+
+[[site]]
 path = "src/remote/launcher.rs"
 owner = "standalone_compat"
 reason = "Local administrative remote probe/trust commands launch the system OpenSSH client with fixed read-only probe input or an explicitly confirmed host-key trust operation; no job or remote CodeGG process is started"

@@ -182,6 +182,8 @@ pub fn project_to_todo_items(
                 } else {
                     None
                 },
+                plan_ref: None,
+                plan_digest: None,
             }
         })
         .collect()
@@ -351,6 +353,8 @@ mod tests {
             status: TodoStatus::InProgress,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let err = validate_todo_feedback(&stale_todo, &current, &WorkPlanEvidenceSnapshot::empty())
             .unwrap_err();
@@ -366,6 +370,8 @@ mod tests {
             status: TodoStatus::Completed,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let err = validate_todo_feedback(&todo, &current, &WorkPlanEvidenceSnapshot::empty())
             .unwrap_err();
@@ -381,6 +387,8 @@ mod tests {
             status: TodoStatus::InProgress,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let target =
             validate_todo_feedback(&todo, &current, &WorkPlanEvidenceSnapshot::empty()).unwrap();

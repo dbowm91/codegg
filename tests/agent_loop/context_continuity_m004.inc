@@ -131,6 +131,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::InProgress,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "2".to_string(),
@@ -138,6 +140,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Pending,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "3".to_string(),
@@ -145,6 +149,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Blocked,
             priority: codegg::task_state::TodoPriority::Medium,
             blocker: Some("waiting on review".to_string()),
+            plan_ref: None,
+            plan_digest: None,
         },
     ]
 }

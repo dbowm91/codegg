@@ -910,6 +910,8 @@ mod tests {
                     status: "pending".into(),
                     priority: "high".into(),
                     blocker: None,
+                    plan_ref_json: None,
+                    plan_digest: None,
                 }],
             )
             .await

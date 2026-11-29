@@ -1161,6 +1161,8 @@ mod tests {
             status: crate::task_state::TodoStatus::InProgress,
             priority: crate::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         }];
         let snapshot = assemble_continuation_snapshot(ContinuationAssemblyInput {
             session_id: "sess",

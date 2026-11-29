@@ -32,6 +32,7 @@ pub enum ContextBlockKind {
     SessionFrame,
     GoalContext,
     MemoryContext,
+    PlanSpine,
     ActiveWorkingSet,
     UserMessage,
     AssistantMessage,
@@ -47,7 +48,7 @@ impl ContextBlockKind {
             Self::SystemPrompt | Self::ModelProfile | Self::ProjectInstructions => {
                 CacheClass::StablePrefix
             }
-            Self::ToolDefinitions | Self::GoalContext | Self::MemoryContext => {
+            Self::ToolDefinitions | Self::GoalContext | Self::MemoryContext | Self::PlanSpine => {
                 CacheClass::SlowChanging
             }
             Self::SessionFrame

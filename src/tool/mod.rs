@@ -359,6 +359,9 @@ pub struct ToolRegistry {
     /// execution starts processes exactly as it did before C005.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     default_working_directory: Option<std::path::PathBuf>,
+    plan_corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
+    plan_corpus_pool: Option<sqlx::SqlitePool>,
 }
 
 impl Default for ToolRegistry {
@@ -580,6 +583,8 @@ impl ToolRegistry {
             advisor_mode: crate::tool_advisor::AdvisorMode::Off,
             process_admission: None,
             default_working_directory: None,
+            plan_corpus_binding: None,
+            plan_corpus_pool: None,
         }
     }
 
@@ -611,6 +616,8 @@ impl ToolRegistry {
                 }
             }
         });
+        registry.plan_corpus_binding = plan_corpus_binding.clone();
+        registry.plan_corpus_pool = options.pool.clone();
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
             options.tool_advisor.as_ref(),
@@ -753,12 +760,6 @@ impl ToolRegistry {
         let read_tool = match plan_corpus_binding.as_ref() {
             Some(binding) if workspace_root.is_some() => {
                 read_tool.with_additional_read_root(binding.root.clone())
-            }
-            _ => read_tool,
-        };
-        let read_tool = match (plan_corpus_binding.clone(), options.pool.clone()) {
-            (Some(binding), Some(pool)) if workspace_root.is_some() => {
-                read_tool.with_plan_corpus_binding(binding, pool)
             }
             _ => read_tool,
         };
@@ -920,11 +921,19 @@ impl ToolRegistry {
                     todo_policy.clone(),
                 ),
             };
+            let write_tool = match plan_corpus_binding.as_ref() {
+                Some(binding) => write_tool.with_corpus_binding(binding.clone()),
+                None => write_tool,
+            };
             registry.register(write_tool);
-            registry.register(crate::tool::todo::TodoReadTool::new(
-                Arc::clone(&todo_state),
-                todo_policy.clone(),
-            ));
+            let read_tool =
+                crate::tool::todo::TodoReadTool::new(Arc::clone(&todo_state), todo_policy.clone());
+            let read_tool = match (options.pool.clone(), plan_corpus_binding.as_ref()) {
+                (Some(pool), Some(binding)) => read_tool.with_corpus(pool, binding.clone()),
+                (None, Some(binding)) => read_tool.with_binding(binding.clone()),
+                _ => read_tool,
+            };
+            registry.register(read_tool);
         }
 
         // --- WorkPlan tools (M003, session persistence gated) ---
@@ -1572,6 +1581,22 @@ impl ToolRegistry {
     /// Return the one checklist state shared by registered todo tools and the agent loop.
     pub fn todo_state(&self) -> Arc<tokio::sync::Mutex<crate::task_state::TodoState>> {
         Arc::clone(&self.todo_state)
+    }
+
+    pub async fn commit_plan_corpus_on_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus>, String>
+    {
+        let (Some(binding), Some(pool)) = (&self.plan_corpus_binding, &self.plan_corpus_pool)
+        else {
+            return Ok(None);
+        };
+        binding
+            .commit_if_dirty(pool, session_id, turn_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
@@ -3097,6 +3122,8 @@ mod compatibility_surface_tests {
             status: crate::task_state::TodoStatus::Pending,
             priority: crate::task_state::TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
         let shared = Arc::new(tokio::sync::Mutex::new(state));
         let registry = ToolRegistry::with_options(ToolRegistryOptions {

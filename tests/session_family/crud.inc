@@ -814,6 +814,8 @@ async fn test_todo_set_and_list() {
             status: "pending".to_string(),
             priority: "high".to_string(),
             blocker: None,
+            plan_ref_json: None,
+            plan_digest: None,
         },
         TodoItemInput {
             id: None,
@@ -821,6 +823,8 @@ async fn test_todo_set_and_list() {
             status: "completed".to_string(),
             priority: "low".to_string(),
             blocker: None,
+            plan_ref_json: None,
+            plan_digest: None,
         },
     ];
 
@@ -860,6 +864,8 @@ async fn test_todo_add() {
         status: "pending".to_string(),
         priority: "medium".to_string(),
         blocker: None,
+        plan_ref_json: None,
+        plan_digest: None,
     };
 
     let todo = todo_store.add(&session.id, item).await.unwrap();
@@ -896,6 +902,8 @@ async fn test_todo_clear() {
         status: "pending".to_string(),
         priority: "medium".to_string(),
         blocker: None,
+        plan_ref_json: None,
+        plan_digest: None,
     }];
 
     todo_store.set(&session.id, items).await.unwrap();

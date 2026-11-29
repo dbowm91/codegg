@@ -112,6 +112,8 @@ pub async fn project_plan_to_session_todos(
             status: item.status_str().to_string(),
             priority: item.priority_str().to_string(),
             blocker: item.blocker.clone(),
+            plan_ref_json: None,
+            plan_digest: None,
         })
         .collect();
     let count = inputs.len();

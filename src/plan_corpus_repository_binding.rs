@@ -5,8 +5,10 @@
 //! corpus write capability.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use codegg_core::storage::DaemonPaths;
+use egggit::{process::GitExecutionPolicyOutcome, EgggitError};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use thiserror::Error;
@@ -33,6 +35,30 @@ pub enum PlanCorpusBindingError {
     #[error("planning corpus binding storage failed: {0}")]
     Storage(String),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CorpusLifecycleError {
+    #[error("staging unavailable; required Git capabilities: {capabilities:?}")]
+    StagingUnavailable {
+        capabilities: Vec<egggit::GitExecutionCapability>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorpusStatus {
+    Available,
+    Unavailable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorpusLifecycleStatus {
+    Committed { head_commit: String },
+    Dirty { reason: CorpusLifecycleError },
+    Unavailable(String),
+}
+
+pub const CORPUS_REPOSITORY_UNAVAILABLE_REASON: &str =
+    "The approved Git route pins `--work-tree`; `git init` rejects that combination, and CodeGG will not relax the pin, so the corpus repository must be created out of band.";
 
 impl PlanCorpusRepositoryBinding {
     /// Resolve the per-project corpus root. CODEGG_PLANNING_CORPUS_ROOT is
@@ -96,6 +122,277 @@ impl PlanCorpusRepositoryBinding {
         }
         Ok(())
     }
+
+    /// Bind this project and report whether its corpus root is a repository.
+    /// This only creates the directory layout; repository creation is out of band.
+    pub async fn ensure_available(
+        &self,
+        pool: &SqlitePool,
+    ) -> Result<CorpusStatus, PlanCorpusBindingError> {
+        self.ensure_bound(pool).await?;
+        self.repository_status().await
+    }
+
+    pub async fn repository_status(&self) -> Result<CorpusStatus, PlanCorpusBindingError> {
+        check_repository(&self.root).await
+    }
+
+    /// Read one bounded, validated corpus section.
+    pub fn read_section(
+        &self,
+        address: &codegg_core::plan_corpus::PlanAddress,
+    ) -> Result<CorpusSection, CorpusReadError> {
+        use std::io::Read as _;
+
+        address.validate().map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: error.to_string(),
+        })?;
+        let root = self.root.canonicalize().map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: format!("corpus root unavailable: {error}"),
+        })?;
+        let mut path = root.clone();
+        for component in Path::new(&address.doc).components() {
+            let Component::Normal(component) = component else {
+                return Err(CorpusReadError {
+                    doc: address.doc.clone(),
+                    reason: "document path is not normalized".into(),
+                });
+            };
+            path.push(component);
+            let metadata = std::fs::symlink_metadata(&path).map_err(|error| CorpusReadError {
+                doc: address.doc.clone(),
+                reason: format!("document unavailable: {error}"),
+            })?;
+            if metadata.file_type().is_symlink() {
+                return Err(CorpusReadError {
+                    doc: address.doc.clone(),
+                    reason: "symlinks are not allowed in corpus document paths".into(),
+                });
+            }
+        }
+        let canonical = path.canonicalize().map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: format!("document unavailable: {error}"),
+        })?;
+        if !canonical.starts_with(&root) {
+            return Err(CorpusReadError {
+                doc: address.doc.clone(),
+                reason: "resolved document escapes the corpus root".into(),
+            });
+        }
+        let metadata = std::fs::metadata(&canonical).map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: format!("document unavailable: {error}"),
+        })?;
+        if !metadata.is_file() {
+            return Err(CorpusReadError {
+                doc: address.doc.clone(),
+                reason: "document is not a regular file".into(),
+            });
+        }
+        let mut file = std::fs::File::open(&canonical).map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: format!("document unavailable: {error}"),
+        })?;
+        let mut bytes = Vec::with_capacity(
+            metadata
+                .len()
+                .min(codegg_core::plan_corpus::MAX_CORPUS_DOC_BYTES as u64) as usize,
+        );
+        file.by_ref()
+            .take((codegg_core::plan_corpus::MAX_CORPUS_DOC_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| CorpusReadError {
+                doc: address.doc.clone(),
+                reason: format!("document read failed: {error}"),
+            })?;
+        let document = String::from_utf8(bytes).map_err(|error| CorpusReadError {
+            doc: address.doc.clone(),
+            reason: format!("document is not UTF-8: {error}"),
+        })?;
+        let section =
+            codegg_core::plan_corpus::resolve_section(&document, address).map_err(|error| {
+                CorpusReadError {
+                    doc: address.doc.clone(),
+                    reason: error.to_string(),
+                }
+            })?;
+        Ok(CorpusSection {
+            address: address.clone(),
+            section,
+            absolute_path: canonical,
+        })
+    }
+
+    pub async fn is_dirty(&self) -> Result<bool, CorpusReadError> {
+        let argv = corpus_git_argv(&["status", "--porcelain", "--untracked-files=all"]);
+        let output = run_corpus_git(&self.root, &argv)
+            .await
+            .map_err(|error| CorpusReadError {
+                doc: String::new(),
+                reason: error.to_string(),
+            })?;
+        let output = ensure_git_success(&argv, output).map_err(|reason| CorpusReadError {
+            doc: String::new(),
+            reason,
+        })?;
+        Ok(!output.stdout.is_empty())
+    }
+
+    /// Commit corpus changes once for a completed turn.
+    pub async fn commit_if_dirty(
+        &self,
+        pool: &SqlitePool,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<CorpusLifecycleStatus>, PlanCorpusBindingError> {
+        if let CorpusStatus::Unavailable(reason) = self.ensure_available(pool).await? {
+            return Ok(Some(CorpusLifecycleStatus::Unavailable(reason)));
+        }
+        let status_argv = corpus_git_argv(&["status", "--porcelain", "--untracked-files=all"]);
+        let status = run_corpus_git(&self.root, &status_argv)
+            .await
+            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+        let status =
+            ensure_git_success(&status_argv, status).map_err(PlanCorpusBindingError::Storage)?;
+        if status.stdout.is_empty() {
+            return Ok(None);
+        }
+
+        let stage_argv = corpus_git_argv(&["add", "--all"]);
+        match run_corpus_git(&self.root, &stage_argv).await {
+            Err(EgggitError::Policy(GitExecutionPolicyOutcome::BackendUnavailable {
+                capabilities,
+            })) => {
+                return Ok(Some(CorpusLifecycleStatus::Dirty {
+                    reason: CorpusLifecycleError::StagingUnavailable { capabilities },
+                }));
+            }
+            Err(error) => return Err(PlanCorpusBindingError::Storage(error.to_string())),
+            Ok(output) => {
+                ensure_git_success(&stage_argv, output).map_err(PlanCorpusBindingError::Storage)?;
+            }
+        }
+
+        let message = format!(
+            "planning corpus session={} turn={}",
+            commit_label(session_id),
+            commit_label(turn_id)
+        );
+        let mut commit_argv = corpus_git_argv(&["commit", "--quiet", "-m"]);
+        commit_argv.push(message);
+        let commit = run_corpus_git(&self.root, &commit_argv)
+            .await
+            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+        ensure_git_success(&commit_argv, commit).map_err(PlanCorpusBindingError::Storage)?;
+
+        let head_argv = corpus_git_argv(&["rev-parse", "HEAD"]);
+        let head = run_corpus_git(&self.root, &head_argv)
+            .await
+            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+        let head = ensure_git_success(&head_argv, head).map_err(PlanCorpusBindingError::Storage)?;
+        let head_commit = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+        sqlx::query("UPDATE plan_corpus_binding SET head_commit = ?, updated_at = ? WHERE project_identity = ?")
+            .bind(&head_commit)
+            .bind(chrono::Utc::now().timestamp_millis())
+            .bind(&self.project_identity)
+            .execute(pool)
+            .await
+            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+        Ok(Some(CorpusLifecycleStatus::Committed { head_commit }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorpusSection {
+    pub address: codegg_core::plan_corpus::PlanAddress,
+    pub section: codegg_core::plan_corpus::ResolvedSection,
+    pub absolute_path: PathBuf,
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("planning corpus section unavailable for {doc}: {reason}")]
+pub struct CorpusReadError {
+    pub doc: String,
+    pub reason: String,
+}
+
+async fn check_repository(root: &Path) -> Result<CorpusStatus, PlanCorpusBindingError> {
+    std::fs::create_dir_all(root)
+        .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+    let canonical = root
+        .canonicalize()
+        .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+    if canonical != root {
+        return Err(PlanCorpusBindingError::Storage(
+            "managed corpus root resolves through a symlink".into(),
+        ));
+    }
+
+    let top_argv = corpus_git_argv(&["rev-parse", "--show-toplevel"]);
+    let output = run_corpus_git(root, &top_argv)
+        .await
+        .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+    if !output.status.success() {
+        return Ok(CorpusStatus::Unavailable(
+            CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+        ));
+    }
+
+    let top = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if top.canonicalize().ok().as_deref() == Some(canonical.as_path()) {
+        Ok(CorpusStatus::Available)
+    } else {
+        Ok(CorpusStatus::Unavailable(
+            CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+        ))
+    }
+}
+
+fn corpus_git_argv(args: &[&str]) -> Vec<String> {
+    std::iter::once("git")
+        .chain(args.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn run_corpus_git(
+    cwd: &Path,
+    argv: &[String],
+) -> Result<egggit::process::GitCommandOutput, EgggitError> {
+    if argv.first().map(String::as_str) != Some("git") {
+        return Err(EgggitError::Policy(
+            GitExecutionPolicyOutcome::InvalidRequest {
+                reason: "expected complete corpus Git argv beginning with git".into(),
+            },
+        ));
+    }
+    egggit::process::run_with_timeout(&argv[1..], cwd, Duration::from_secs(30)).await
+}
+
+fn ensure_git_success(
+    argv: &[String],
+    output: egggit::process::GitCommandOutput,
+) -> Result<egggit::process::GitCommandOutput, String> {
+    if output.status.success() {
+        return Ok(output);
+    }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "Git planning corpus operation {:?} failed: {}",
+        &argv[1..],
+        detail.trim()
+    ))
+}
+
+fn commit_label(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(100)
+        .collect()
 }
 
 fn project_key(identity: &str) -> String {
@@ -131,6 +428,9 @@ fn normalize_external_base(base: &Path) -> Result<PathBuf, PlanCorpusBindingErro
     }
     Ok(normalized)
 }
+
+#[cfg(test)]
+pub(crate) use crate::tool::bash::git_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -234,5 +534,187 @@ mod tests {
             moved.ensure_bound(&pool).await,
             Err(PlanCorpusBindingError::BindingConflict)
         ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dirty_corpus_reports_staging_unavailable_without_failing_turn_or_spawning_add() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory database");
+        sqlx::query(
+            "CREATE TABLE plan_corpus_binding (project_identity TEXT PRIMARY KEY, corpus_root TEXT NOT NULL UNIQUE, repository_identity TEXT NOT NULL, head_commit TEXT, last_observed_digest TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("binding table fixture");
+        let binding =
+            PlanCorpusRepositoryBinding::resolve_with_base("project-lifecycle", base.path(), None)
+                .expect("project binding");
+
+        std::fs::create_dir_all(&binding.root).expect("corpus root");
+        git_fixture::init_repo_with_marker(
+            &binding.root,
+            "fixture
+",
+        );
+        assert_eq!(
+            binding
+                .ensure_available(&pool)
+                .await
+                .expect("existing repository"),
+            CorpusStatus::Available
+        );
+        assert!(binding
+            .commit_if_dirty(&pool, "session-clean", "turn-clean")
+            .await
+            .expect("clean turn is not an error")
+            .is_none());
+
+        let plan = binding.root.join("plan.md");
+        let original = "# Plan\nchanged intent\n";
+        std::fs::write(&plan, original).expect("write corpus document");
+        let add_argv = corpus_git_argv(&["add", "--all"]);
+        assert_eq!(
+            egggit::process::classify_git_request(&add_argv),
+            GitExecutionPolicyOutcome::RequiresContainedExecution {
+                capabilities: vec![egggit::GitExecutionCapability::CleanSmudgeFilter],
+            }
+        );
+        assert!(matches!(
+            run_corpus_git(&binding.root, &add_argv).await,
+            Err(EgggitError::Policy(
+                GitExecutionPolicyOutcome::BackendUnavailable { capabilities }
+            )) if capabilities == vec![egggit::GitExecutionCapability::CleanSmudgeFilter]
+        ));
+
+        let outcome = binding
+            .commit_if_dirty(&pool, "session-17", "turn-42")
+            .await
+            .expect("staging refusal is a dirty degradation, not a turn failure");
+        assert_eq!(
+            outcome,
+            Some(CorpusLifecycleStatus::Dirty {
+                reason: CorpusLifecycleError::StagingUnavailable {
+                    capabilities: vec![egggit::GitExecutionCapability::CleanSmudgeFilter],
+                },
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(&plan).expect("corpus content remains"),
+            original
+        );
+        assert!(binding
+            .is_dirty()
+            .await
+            .expect("working tree remains dirty"));
+    }
+
+    #[test]
+    fn corpus_process_argvs_are_exact_and_have_no_config_or_repository_overrides() {
+        let mut commit_argv = corpus_git_argv(&["commit", "--quiet", "-m"]);
+        commit_argv.push("planning corpus session=s turn=t".into());
+        let argvs = vec![
+            corpus_git_argv(&["rev-parse", "--show-toplevel"]),
+            corpus_git_argv(&["status", "--porcelain", "--untracked-files=all"]),
+            corpus_git_argv(&["add", "--all"]),
+            commit_argv,
+            corpus_git_argv(&["rev-parse", "HEAD"]),
+        ];
+        let expected = vec![
+            vec!["git", "rev-parse", "--show-toplevel"],
+            vec!["git", "status", "--porcelain", "--untracked-files=all"],
+            vec!["git", "add", "--all"],
+            vec![
+                "git",
+                "commit",
+                "--quiet",
+                "-m",
+                "planning corpus session=s turn=t",
+            ],
+            vec!["git", "rev-parse", "HEAD"],
+        ];
+        assert_eq!(
+            argvs,
+            expected
+                .into_iter()
+                .map(|argv| argv.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        );
+        for argv in argvs {
+            assert_eq!(argv.first().map(String::as_str), Some("git"));
+            assert!(
+                argv.iter().all(|argument| {
+                    argument != "-c"
+                        && !argument.starts_with("-c")
+                        && argument != "-C"
+                        && !argument.starts_with("-C")
+                }),
+                "unexpected Git configuration or repository selector in {argv:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn absent_and_non_repository_roots_are_typed_unavailable() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let base_path = base.path().canonicalize().expect("canonical corpus base");
+        let absent = base_path.join("absent-root");
+        let existing = base_path.join("existing-non-repository");
+        std::fs::create_dir_all(&existing).expect("existing non-repository root");
+
+        for root in [absent, existing] {
+            let status = check_repository(&root).await.expect("check root");
+            assert_eq!(
+                status,
+                CorpusStatus::Unavailable(CORPUS_REPOSITORY_UNAVAILABLE_REASON.into())
+            );
+            assert!(root.is_dir(), "directory layout may be created");
+            assert!(!root.join(".git").exists(), "no repository is initialized");
+        }
+    }
+
+    #[test]
+    fn unavailable_reason_retains_the_approved_git_route_explanation() {
+        assert_eq!(
+            CORPUS_REPOSITORY_UNAVAILABLE_REASON,
+            "The approved Git route pins `--work-tree`; `git init` rejects that combination, and CodeGG will not relax the pin, so the corpus repository must be created out of band."
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn turn_end_without_a_repository_returns_typed_unavailable() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory database");
+        sqlx::query(
+            "CREATE TABLE plan_corpus_binding (project_identity TEXT PRIMARY KEY, corpus_root TEXT NOT NULL UNIQUE, repository_identity TEXT NOT NULL, head_commit TEXT, last_observed_digest TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("binding table fixture");
+        let binding = PlanCorpusRepositoryBinding::resolve_with_base(
+            "project-without-corpus-repo",
+            base.path(),
+            None,
+        )
+        .expect("project binding");
+
+        let outcome = binding
+            .commit_if_dirty(&pool, "session-1", "turn-1")
+            .await
+            .expect("repository unavailability does not fail turn-end processing");
+        assert_eq!(
+            outcome,
+            Some(CorpusLifecycleStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into()
+            ))
+        );
+        assert!(!binding.root.join(".git").exists());
     }
 }

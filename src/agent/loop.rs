@@ -1531,6 +1531,14 @@ impl AgentLoop {
         self.inject_installed_continuation_for_turn(&mut request.messages, &model_profile)
             .await;
 
+        let plan_spine = {
+            let todo = self.services.todo_state.lock().await;
+            todo.plan_spine_projection(&self.services.task_state_policy)
+        };
+        if let Some(spine) = plan_spine.as_deref() {
+            push_control_instruction(&mut request.messages, &model_profile, spine);
+        }
+
         loop {
             if let Some(reason) = self.check_limits() {
                 tracing::info!("Agent loop stopping: {}", reason);
@@ -1651,7 +1659,6 @@ impl AgentLoop {
                 });
             }
 
-            // Inject todo reminder if needed
             {
                 let mut todo = self.services.todo_state.lock().await;
                 let should_inject = (self.services.task_state_policy.inject_on_resume
@@ -1667,6 +1674,16 @@ impl AgentLoop {
                         &todo,
                         &self.services.task_state_policy,
                     ) {
+                        let reminder = if plan_spine.is_some() {
+                            format!(
+                                "{}{}{}",
+                                crate::context::TODO_REMINDER_OPEN,
+                                reminder,
+                                crate::context::TODO_REMINDER_CLOSE
+                            )
+                        } else {
+                            reminder
+                        };
                         push_control_instruction(&mut request.messages, &model_profile, &reminder);
                         todo.reminder_pending = false;
                         todo.tool_calls_since_injection = 0;
@@ -2663,6 +2680,30 @@ impl AgentLoop {
         // `maybe_start_goal_continuation_turn`.
         self.maybe_continue_goal(&mut request, &mut all_events, &mut processor)
             .await?;
+        if self.inherited_execution_audit.is_none() {
+            if let Some(turn_id) = self.turn_id.as_deref() {
+                match self
+                    .services
+                    .tool_registry
+                    .commit_plan_corpus_on_turn(&self.session_id, turn_id)
+                    .await
+                {
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Dirty { reason })) => {
+                        tracing::warn!(%reason, session_id = %self.session_id, turn_id, "planning corpus remains dirty; preserving working tree");
+                    }
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Committed { head_commit })) => {
+                        tracing::debug!(%head_commit, session_id = %self.session_id, turn_id, "planning corpus turn committed");
+                    }
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Unavailable(reason))) => {
+                        tracing::warn!(%reason, session_id = %self.session_id, turn_id, "planning corpus repository unavailable; preserving working tree");
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, session_id = %self.session_id, turn_id, "planning corpus turn commit unavailable; preserving working tree");
+                    }
+                }
+            }
+        }
         self.publish_agent_finished(&all_events);
         // After continuation, so the stored reply is the whole turn rather
         // than its first provider pass.

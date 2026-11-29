@@ -6,6 +6,7 @@ pub const MAX_TODO_ITEMS: usize = 512;
 pub const MAX_TODO_ITEM_CONTENT_CHARS: usize = 512;
 pub const MAX_TODO_LIST_BYTES: usize = 262_144;
 pub const MAX_TODO_PROJECTION_CHARS: usize = 2_048;
+pub const MAX_PLAN_SPINE_BYTES: usize = 2_048;
 pub const MAX_TODO_WINDOW_ITEMS: usize = 16;
 pub const MAX_TODO_ECHO_ITEMS: usize = 8;
 
@@ -20,6 +21,10 @@ pub struct TodoItem {
     pub status: TodoStatus,
     pub priority: TodoPriority,
     pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref: Option<crate::plan_corpus::PlanAddress>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +55,7 @@ pub enum TodoOperation {
         status: Option<TodoStatus>,
         priority: Option<TodoPriority>,
         blocker: Option<Option<String>>,
+        plan_ref: Option<Option<crate::plan_corpus::PlanAddress>>,
     },
     Remove {
         id: String,
@@ -90,6 +96,8 @@ pub enum TodoStateError {
     ListTooLarge { max: usize },
     #[error("Todo item id is empty or duplicated: {0}")]
     DuplicateId(String),
+    #[error("Invalid plan_ref: {0}")]
+    InvalidPlanAddress(String),
     #[error("No todo item exists with id {0}")]
     UnknownId(String),
 }
@@ -145,6 +153,11 @@ impl TodoItem {
             status,
             priority,
             blocker: self.blocker.clone(),
+            plan_ref_json: self
+                .plan_ref
+                .as_ref()
+                .and_then(|address| serde_json::to_string(address).ok()),
+            plan_digest: self.plan_digest.clone(),
         }
     }
 
@@ -172,6 +185,11 @@ impl TodoItem {
             status,
             priority,
             blocker: model.blocker.clone(),
+            plan_ref: model
+                .plan_ref_json
+                .as_deref()
+                .and_then(|value| serde_json::from_str(value).ok()),
+            plan_digest: model.plan_digest.clone(),
         }
     }
 }
@@ -244,6 +262,7 @@ impl TodoState {
                 status,
                 priority,
                 blocker,
+                plan_ref,
             } => {
                 let item = candidate
                     .iter_mut()
@@ -260,6 +279,10 @@ impl TodoState {
                 }
                 if let Some(blocker) = blocker {
                     item.blocker = blocker;
+                }
+                if let Some(plan_ref) = plan_ref {
+                    item.plan_ref = plan_ref;
+                    item.plan_digest = None;
                 }
             }
             TodoOperation::Remove { id } => {
@@ -284,6 +307,11 @@ impl TodoState {
         for (index, item) in items.iter().enumerate() {
             if item.id.is_empty() || !ids.insert(item.id.as_str()) {
                 return Err(TodoStateError::DuplicateId(item.id.clone()));
+            }
+            if let Some(address) = &item.plan_ref {
+                address
+                    .validate()
+                    .map_err(|error| TodoStateError::InvalidPlanAddress(error.to_string()))?;
             }
             let content_chars = item.content.chars().count();
             if content_chars > MAX_TODO_ITEM_CONTENT_CHARS {
@@ -492,6 +520,27 @@ impl TodoState {
         Some(bounded_projection(result))
     }
 
+    pub fn plan_spine_projection(&self, policy: &TaskStatePolicy) -> Option<String> {
+        if !self.items.iter().any(|item| item.plan_ref.is_some()) {
+            return None;
+        }
+        let task_window = self.compact_projection(policy)?;
+        let mut text = format!(
+            "Planning corpus spine\nStanding instructions: Use todoread detail to resolve each linked section; read its body only when needed. Addresses and digests are not section content.\n{task_window}\nDocument and section index:\n"
+        );
+        for item in self
+            .items
+            .iter()
+            .filter(|item| item.plan_ref.is_some())
+            .take(MAX_TODO_WINDOW_ITEMS)
+        {
+            if let Some(address) = &item.plan_ref {
+                text.push_str(&format!("- {}#{}\n", address.doc, address.anchor));
+            }
+        }
+        Some(bounded_spine_bytes(text))
+    }
+
     pub fn bounded_echo(&self) -> String {
         let counts = [
             ("pending", TodoStatus::Pending),
@@ -565,6 +614,52 @@ fn bounded_projection(value: String) -> String {
     bounded
 }
 
+fn bounded_spine_bytes(mut value: String) -> String {
+    if value.len() < MAX_PLAN_SPINE_BYTES {
+        return value;
+    }
+
+    const INDEX_HEADER: &str = "
+Document and section index:
+";
+    if let Some(index_start) = value
+        .find(INDEX_HEADER)
+        .map(|start| start + INDEX_HEADER.len())
+    {
+        while value.len() >= MAX_PLAN_SPINE_BYTES {
+            let Some(last_item) = value[index_start..].rfind(
+                "
+- ",
+            ) else {
+                break;
+            };
+            value.truncate(index_start + last_item);
+        }
+    }
+    if value.len() < MAX_PLAN_SPINE_BYTES {
+        return value;
+    }
+
+    let index_start = value.find(INDEX_HEADER).unwrap_or(value.len());
+    if let Some(last_item) = value[..index_start].rfind(
+        "
+- ",
+    ) {
+        value.truncate(last_item);
+    }
+    if value.len() < MAX_PLAN_SPINE_BYTES {
+        return value;
+    }
+
+    let mut end = MAX_PLAN_SPINE_BYTES - 1 - '…'.len_utf8();
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bounded = value[..end].to_owned();
+    bounded.push('…');
+    bounded
+}
+
 /// Build a compact reminder string for injection into the agent loop.
 pub fn build_todo_reminder(todo: &TodoState, policy: &TaskStatePolicy) -> Option<String> {
     if policy.mode == TodoMode::Disabled {
@@ -578,7 +673,8 @@ pub fn build_todo_reminder(todo: &TodoState, policy: &TaskStatePolicy) -> Option
     {
         return None;
     }
-    todo.compact_projection(policy)
+    todo.plan_spine_projection(policy)
+        .or_else(|| todo.compact_projection(policy))
 }
 
 #[cfg(test)]
@@ -593,6 +689,8 @@ mod tests {
             status: "pending".into(),
             priority: "medium".into(),
             blocker: None,
+            plan_ref_json: None,
+            plan_digest: None,
             position: 0,
             time_created: 0,
             time_updated: 0,
@@ -651,6 +749,8 @@ mod tests {
             status,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         }
     }
 
@@ -669,6 +769,19 @@ mod tests {
         assert_eq!(
             state, &before,
             "a rejected operation must leave the full state unchanged"
+        );
+    }
+
+    #[test]
+    fn no_corpus_todo_reminder_matches_the_existing_projection() {
+        let mut todo = TodoState::new();
+        todo.items = vec![make_item("one", "baseline item", TodoStatus::Pending)];
+        todo.reminder_pending = true;
+        let policy = make_policy();
+        assert_eq!(
+            build_todo_reminder(&todo, &policy),
+            todo.compact_projection(&policy),
+            "without corpus links, the baseline reminder remains byte-identical"
         );
     }
 
@@ -822,6 +935,8 @@ mod tests {
             status: TodoStatus::Blocked,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         }];
         let err = state.replace_from_model(items, &policy).unwrap_err();
         assert!(matches!(err, TodoStateError::MissingBlockerReason));
@@ -909,6 +1024,8 @@ mod tests {
             status: TodoStatus::Pending,
             priority: TodoPriority::High,
             blocker: Some("existing blocker".into()),
+            plan_ref: None,
+            plan_digest: None,
         };
         let second = make_item("second", "Second", TodoStatus::Pending);
         state
@@ -936,6 +1053,7 @@ mod tests {
                     status: Some(TodoStatus::Blocked),
                     priority: Some(TodoPriority::Low),
                     blocker: Some(Some("waiting on input".into())),
+                    plan_ref: None,
                 },
                 &policy,
             )
@@ -946,6 +1064,8 @@ mod tests {
             status: TodoStatus::Blocked,
             priority: TodoPriority::Low,
             blocker: Some("waiting on input".into()),
+            plan_ref: None,
+            plan_digest: None,
         };
         assert_eq!(state.items, vec![first.clone(), updated.clone(), added]);
 
@@ -984,6 +1104,7 @@ mod tests {
                 status: None,
                 priority: None,
                 blocker: None,
+                plan_ref: None,
             },
             |error| matches!(error, TodoStateError::UnknownId(_)),
         );
@@ -1002,6 +1123,7 @@ mod tests {
                 status: Some(TodoStatus::InProgress),
                 priority: None,
                 blocker: None,
+                plan_ref: None,
             },
             |error| matches!(error, TodoStateError::MultipleInProgress),
         );
@@ -1014,6 +1136,7 @@ mod tests {
                 status: Some(TodoStatus::Blocked),
                 priority: None,
                 blocker: None,
+                plan_ref: None,
             },
             |error| matches!(error, TodoStateError::MissingBlockerReason),
         );
@@ -1026,6 +1149,7 @@ mod tests {
                 status: None,
                 priority: None,
                 blocker: None,
+                plan_ref: None,
             },
             |error| matches!(error, TodoStateError::ContentTooLong { index: 1, .. }),
         );

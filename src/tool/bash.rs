@@ -34,7 +34,7 @@ pub mod process;
 // the execution-ownership guard forbids a direct process spawn anywhere in it.
 #[cfg(test)]
 #[path = "bash/tests/git_fixture.rs"]
-mod git_fixture;
+pub(crate) mod git_fixture;
 
 pub(crate) use policy::validate_child_workspace_command;
 pub use process::DispatchOutcome;

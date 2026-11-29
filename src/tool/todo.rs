@@ -17,6 +17,8 @@ pub struct TodoWriteTool {
     policy: TaskStatePolicy,
     pool: Option<sqlx::SqlitePool>,
     session_id: Option<String>,
+    corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
 }
 
 impl TodoWriteTool {
@@ -26,6 +28,7 @@ impl TodoWriteTool {
             policy,
             pool: None,
             session_id: None,
+            corpus_binding: None,
         }
     }
 
@@ -40,7 +43,16 @@ impl TodoWriteTool {
             policy,
             pool: Some(pool),
             session_id: Some(session_id),
+            corpus_binding: None,
         }
+    }
+
+    pub fn with_corpus_binding(
+        mut self,
+        binding: crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
+    ) -> Self {
+        self.corpus_binding = Some(binding);
+        self
     }
 
     fn parse_action(input: &Value) -> Result<TodoOperation, ToolError> {
@@ -91,7 +103,15 @@ impl TodoWriteTool {
                     Some(Value::Null) => Some(None),
                     Some(value) => Some(Some(Self::required_string(value, "blocker")?)),
                 };
-                if content.is_none() && status.is_none() && priority.is_none() && blocker.is_none()
+                let plan_ref = input
+                    .get("plan_ref")
+                    .map(Self::parse_plan_ref)
+                    .transpose()?;
+                if content.is_none()
+                    && status.is_none()
+                    && priority.is_none()
+                    && blocker.is_none()
+                    && plan_ref.is_none()
                 {
                     return Err(ToolError::Execution(
                         "update requires at least one field besides id".to_string(),
@@ -103,6 +123,7 @@ impl TodoWriteTool {
                     status,
                     priority,
                     blocker,
+                    plan_ref,
                 })
             }
             "remove" => Ok(TodoOperation::Remove {
@@ -142,13 +163,31 @@ impl TodoWriteTool {
             None | Some(Value::Null) => None,
             Some(value) => Some(Self::required_string(value, "blocker")?),
         };
+        let plan_ref = object
+            .get("plan_ref")
+            .map(Self::parse_plan_ref)
+            .transpose()?
+            .flatten();
         Ok(TodoItem {
             id,
             content,
             status,
             priority,
             blocker,
+            plan_ref,
+            plan_digest: None,
         })
+    }
+
+    fn parse_plan_ref(
+        value: &Value,
+    ) -> Result<Option<codegg_core::plan_corpus::PlanAddress>, ToolError> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| ToolError::Execution(format!("invalid 'plan_ref': {error}")))
     }
 
     fn required_id(input: &Value) -> Result<String, ToolError> {
@@ -230,7 +269,8 @@ impl Tool for TodoWriteTool {
                             "content": { "type": "string" },
                             "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "cancelled"] },
                             "priority": { "type": "string", "enum": ["low", "medium", "high"] },
-                            "blocker": { "type": "string", "description": "Blocker reason, required when policy requires one." }
+                            "blocker": { "type": "string", "description": "Blocker reason, required when policy requires one." },
+                            "plan_ref": { "type": ["object", "null"], "properties": { "doc": { "type": "string" }, "anchor": { "type": "string" } }, "required": ["doc", "anchor"], "additionalProperties": false, "description": "Optional address into the planning corpus; the harness proves it and computes its digest." }
                         },
                         "required": ["content", "status"]
                     },
@@ -240,7 +280,8 @@ impl Tool for TodoWriteTool {
                 "content": { "type": "string", "description": "Content for add or replacement content for update." },
                 "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "cancelled"] },
                 "priority": { "type": "string", "enum": ["low", "medium", "high"] },
-                "blocker": { "type": ["string", "null"], "description": "Blocker reason for add/update; null clears it." }
+                "blocker": { "type": ["string", "null"], "description": "Blocker reason for add/update; null clears it." },
+                "plan_ref": { "type": ["object", "null"], "properties": { "doc": { "type": "string" }, "anchor": { "type": "string" } }, "required": ["doc", "anchor"], "additionalProperties": false, "description": "Planning corpus address for add/update; null clears it." }
             },
             "required": []
         })
@@ -266,12 +307,54 @@ impl Tool for TodoWriteTool {
                 "Model profile does not allow todo writes.".to_string(),
             ));
         }
-        let operation = Self::parse_action(&input)?;
+        let mut operation = Self::parse_action(&input)?;
 
-        // Keep the lock through persistence. The durable operation commits
-        // before the shared in-memory state is changed, so a store failure
-        // cannot publish an optimistic list.
+        // Keep the state lock through resolution and persistence.
         let mut state = self.state.lock().await;
+        let mut candidate = state
+            .candidate_for_operation(operation.clone(), &self.policy)
+            .map_err(|error| ToolError::Execution(error.to_string()))?;
+        if candidate.iter().any(|item| item.plan_ref.is_some()) {
+            let binding = self.corpus_binding.as_ref().ok_or_else(|| {
+                let doc = candidate
+                    .iter()
+                    .find_map(|item| item.plan_ref.as_ref().map(|address| address.doc.as_str()))
+                    .unwrap_or("<unknown>");
+                ToolError::Execution(format!(
+                    "refused: planning corpus unavailable for {doc}: no project corpus binding"
+                ))
+            })?;
+            let pool = self.pool.as_ref().ok_or_else(|| {
+                ToolError::Execution(
+                    "refused: plan_ref requires durable session storage and a corpus binding"
+                        .into(),
+                )
+            })?;
+            match binding
+                .ensure_available(pool)
+                .await
+                .map_err(|error| ToolError::Execution(error.to_string()))?
+            {
+                crate::tool::plan_corpus_repository_binding::CorpusStatus::Available => {}
+                crate::tool::plan_corpus_repository_binding::CorpusStatus::Unavailable(reason) => {
+                    return Err(ToolError::Execution(format!(
+                        "refused: planning corpus unavailable: {reason}"
+                    )));
+                }
+            }
+            for item in &mut candidate {
+                if let Some(address) = &item.plan_ref {
+                    let section = binding
+                        .read_section(address)
+                        .map_err(|error| ToolError::Execution(error.to_string()))?;
+                    item.plan_digest = Some(section.section.digest);
+                } else {
+                    item.plan_digest = None;
+                }
+            }
+            operation = TodoOperation::Replace(candidate);
+        }
+
         if let (Some(pool), Some(session_id)) = (&self.pool, &self.session_id) {
             let store = crate::session::store::TodoStore::new(pool.clone());
             let stored = store
@@ -333,11 +416,108 @@ WorkPlan feedback: {translated} mapped item(s) updated."
 pub struct TodoReadTool {
     state: Arc<Mutex<TodoState>>,
     policy: TaskStatePolicy,
+    pool: Option<sqlx::SqlitePool>,
+    corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
 }
 
 impl TodoReadTool {
     pub fn new(state: Arc<Mutex<TodoState>>, policy: TaskStatePolicy) -> Self {
-        Self { state, policy }
+        Self {
+            state,
+            policy,
+            pool: None,
+            corpus_binding: None,
+        }
+    }
+
+    pub fn with_binding(
+        mut self,
+        binding: crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
+    ) -> Self {
+        self.corpus_binding = Some(binding);
+        self
+    }
+
+    pub fn with_corpus(
+        mut self,
+        pool: sqlx::SqlitePool,
+        binding: crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
+    ) -> Self {
+        self.pool = Some(pool);
+        self.corpus_binding = Some(binding);
+        self
+    }
+
+    async fn read_detail(&self, id: &str) -> Result<String, ToolError> {
+        let item = {
+            let state = self.state.lock().await;
+            state.items.iter().find(|item| item.id == id).cloned()
+        }
+        .ok_or_else(|| ToolError::Execution(format!("no todo item exists with id {id}")))?;
+        let Some(address) = item.plan_ref else {
+            return Err(ToolError::Execution(format!(
+                "todo item {id} has no planning-corpus address"
+            )));
+        };
+        let unavailable = |reason: String| {
+            json!({
+                "id": id,
+                "plan_ref": address,
+                "resolution": { "state": "unavailable", "reason": reason }
+            })
+            .to_string()
+        };
+        let Some(binding) = &self.corpus_binding else {
+            return Ok(unavailable("no project corpus binding".into()));
+        };
+        let availability = match &self.pool {
+            Some(pool) => binding.ensure_available(pool).await,
+            None => binding.repository_status().await,
+        };
+        match availability {
+            Ok(crate::tool::plan_corpus_repository_binding::CorpusStatus::Available) => {}
+            Ok(crate::tool::plan_corpus_repository_binding::CorpusStatus::Unavailable(reason)) => {
+                return Ok(unavailable(reason));
+            }
+            Err(error) => return Ok(unavailable(error.to_string())),
+        }
+        let section = match binding.read_section(&address) {
+            Ok(section) => section,
+            Err(error) => return Ok(unavailable(error.to_string())),
+        };
+        let dirty = match binding.is_dirty().await {
+            Ok(dirty) => dirty,
+            Err(error) => return Ok(unavailable(error.to_string())),
+        };
+        let state = if item.plan_digest.as_deref() != Some(section.section.digest.as_str()) {
+            "changed"
+        } else if dirty {
+            "dirty"
+        } else {
+            "unchanged"
+        };
+        let line_count = section.section.line_count();
+        let suggested_read = json!({
+            "path": section.absolute_path,
+            "offset": section.section.start_line,
+            "limit": line_count,
+        });
+        Ok(json!({
+            "id": id,
+            "plan_ref": address,
+            "resolution": {
+                "state": state,
+                "title": section.section.title,
+                "start_line": section.section.start_line,
+                "end_line": section.section.end_line,
+                "digest": section.section.digest,
+                "stored_digest": item.plan_digest,
+                "inline_allowed": section.section.inline_allowed,
+                "suggested_read": suggested_read,
+            }
+        })
+        .to_string())
     }
 
     fn parse_status(raw: &str) -> Option<TodoStatus> {
@@ -359,7 +539,7 @@ impl Tool for TodoReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read a bounded page of the current checklist, optionally filtered by status."
+        "Read a bounded page of the current checklist, or request one linked planning-corpus section detail without returning its body."
     }
 
     fn parameters(&self) -> Value {
@@ -367,6 +547,7 @@ impl Tool for TodoReadTool {
             "type": "object",
             "properties": {
                 "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "blocked", "cancelled"], "description": "Optional status filter." },
+                "detail": { "type": "string", "description": "Return resolution detail for this single todo item id; the section body is never returned." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
                 "offset": { "type": "integer", "minimum": 0, "default": 0 }
             },
@@ -383,6 +564,12 @@ impl Tool for TodoReadTool {
             return Err(ToolError::Execution(
                 "Model profile does not allow todo reads.".to_string(),
             ));
+        }
+        if let Some(detail_id) = input.get("detail") {
+            let id = detail_id.as_str().ok_or_else(|| {
+                ToolError::Execution("'detail' must be a todo item id string".into())
+            })?;
+            return self.read_detail(id).await;
         }
         let status =
             match input.get("status") {
@@ -441,6 +628,7 @@ impl Tool for TodoReadTool {
                     "status": item.status_str(),
                     "priority": item.priority_str(),
                     "blocker": item.blocker,
+                    "plan_ref": item.plan_ref,
                 })
             })
             .collect();
@@ -476,11 +664,318 @@ mod tests {
             status,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         }
+    }
+
+    async fn corpus_fixture() -> (
+        tempfile::TempDir,
+        sqlx::SqlitePool,
+        crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
+    ) {
+        let base = tempfile::tempdir().expect("corpus fixture");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory database");
+        sqlx::query(
+            "CREATE TABLE todo (session_id TEXT NOT NULL, id TEXT, content TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL, blocker TEXT, plan_ref_json TEXT, plan_digest TEXT, position INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, PRIMARY KEY (session_id, position))",
+        )
+        .execute(&pool)
+        .await
+        .expect("todo table fixture");
+        sqlx::query(
+            "CREATE TABLE plan_corpus_binding (project_identity TEXT PRIMARY KEY, corpus_root TEXT NOT NULL UNIQUE, repository_identity TEXT NOT NULL, head_commit TEXT, last_observed_digest TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("corpus binding table fixture");
+        let binding = crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding::resolve_with_base(
+            "todo-test-project",
+            base.path(),
+            None,
+        )
+        .expect("corpus binding");
+        (base, pool, binding)
+    }
+
+    fn write_tool(
+        state: Arc<Mutex<TodoState>>,
+        pool: sqlx::SqlitePool,
+        binding: crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
+    ) -> TodoWriteTool {
+        TodoWriteTool::with_persistence(
+            state,
+            TaskStatePolicy::explicit_todo(),
+            pool,
+            "session-1".into(),
+        )
+        .with_corpus_binding(binding)
     }
 
     fn items_from_output(output: &str) -> Value {
         serde_json::from_str(output).expect("todo read returns JSON")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn linked_plan_ref_is_proven_and_round_trips_with_harness_digest() {
+        let (_base, pool, binding) = corpus_fixture().await;
+        std::fs::create_dir_all(&binding.root).expect("corpus root");
+        std::fs::write(
+            binding.root.join("plan.md"),
+            "# Plan\n## Install {#install}\nsection body\n",
+        )
+        .expect("corpus document");
+        crate::tool::plan_corpus_repository_binding::git_fixture::init_repo_with_marker(
+            &binding.root,
+            "fixture\n",
+        );
+        let address = codegg_core::plan_corpus::PlanAddress::new("plan.md", "install")
+            .expect("valid address");
+        let expected_digest = binding
+            .read_section(&address)
+            .expect("resolve linked section")
+            .section
+            .digest;
+        let state = Arc::new(Mutex::new(TodoState::new()));
+        let tool = write_tool(state, pool.clone(), binding);
+        let output = tool
+            .execute(json!({
+                "action": "replace",
+                "todos": [{
+                    "id": "linked",
+                    "content": "Install the feature",
+                    "status": "pending",
+                    "plan_ref": {"doc": "plan.md", "anchor": "install"},
+                    "plan_digest": "forged-by-model"
+                }]
+            }))
+            .await
+            .expect("valid plan address writes");
+        assert!(!output.contains("section body"));
+        assert!(!output.contains("forged-by-model"));
+
+        let reloaded = crate::session::store::TodoStore::new(pool)
+            .list("session-1")
+            .await
+            .expect("reload todo");
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded[0].plan_ref_json.as_deref(),
+            Some(serde_json::to_string(&address).unwrap().as_str())
+        );
+        assert_eq!(
+            reloaded[0].plan_digest.as_deref(),
+            Some(expected_digest.as_str())
+        );
+        assert_ne!(reloaded[0].plan_digest.as_deref(), Some("forged-by-model"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_missing_and_ambiguous_plan_refs_preserve_the_previous_list() {
+        let (_base, pool, binding) = corpus_fixture().await;
+        std::fs::create_dir_all(&binding.root).expect("corpus root");
+        std::fs::write(
+            binding.root.join("plan.md"),
+            "# Plan\n## First {#repeat}\nfirst body\n## Second {#repeat}\nsecond body\n",
+        )
+        .expect("duplicate-anchor document");
+        crate::tool::plan_corpus_repository_binding::git_fixture::init_repo_with_marker(
+            &binding.root,
+            "fixture\n",
+        );
+
+        let previous = item(0, TodoStatus::Pending);
+        let store = crate::session::store::TodoStore::new(pool.clone());
+        store
+            .set("session-1", vec![previous.to_session_input(0)])
+            .await
+            .expect("seed previous list");
+        let before_rows = serde_json::to_value(store.list("session-1").await.unwrap()).unwrap();
+        let state = Arc::new(Mutex::new(TodoState {
+            items: vec![previous.clone()],
+            revision: 9,
+            reminder_pending: true,
+            ..Default::default()
+        }));
+        let tool = write_tool(state.clone(), pool.clone(), binding);
+
+        for address in [
+            json!({"doc": "../escape.md", "anchor": "escape"}),
+            json!({"doc": "missing.md", "anchor": "missing"}),
+            json!({"doc": "plan.md", "anchor": "repeat"}),
+        ] {
+            let result = tool
+                .execute(json!({
+                    "action": "replace",
+                    "todos": [{
+                        "id": "replacement",
+                        "content": "must not replace",
+                        "status": "pending",
+                        "plan_ref": address,
+                        "plan_digest": "untrusted"
+                    }]
+                }))
+                .await;
+            assert!(result.is_err(), "invalid plan address must be refused");
+            assert_eq!(state.lock().await.items, vec![previous.clone()]);
+            let after_rows = serde_json::to_value(store.list("session-1").await.unwrap()).unwrap();
+            assert_eq!(
+                after_rows, before_rows,
+                "rejected address changed durable todos"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn detail_reports_four_states_and_never_returns_section_bodies() {
+        let (_base, pool, binding) = corpus_fixture().await;
+        std::fs::create_dir_all(&binding.root).expect("corpus root");
+        let long_body = (0..300)
+            .map(|line| format!("long section body line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let original = format!(
+            "# Plan\n## Setup {{#setup}}\nsetup body\n## Other {{#other}}\nother body\n## Long {{#long}}\n{long_body}\n"
+        );
+        std::fs::write(binding.root.join("plan.md"), &original).expect("corpus document");
+        crate::tool::plan_corpus_repository_binding::git_fixture::init_repo_with_marker(
+            &binding.root,
+            "fixture\n",
+        );
+        assert!(binding
+            .commit_if_dirty(&pool, "session-seed", "turn-seed")
+            .await
+            .expect("clean baseline is not an error")
+            .is_none());
+
+        let setup =
+            codegg_core::plan_corpus::PlanAddress::new("plan.md", "setup").expect("setup address");
+        let long =
+            codegg_core::plan_corpus::PlanAddress::new("plan.md", "long").expect("long address");
+        let setup_digest = binding.read_section(&setup).unwrap().section.digest;
+        let long_section = binding.read_section(&long).unwrap().section;
+        assert_eq!(long_section.line_count(), 301);
+        assert!(!long_section.inline_allowed);
+        let missing = codegg_core::plan_corpus::PlanAddress::new("absent.md", "absent")
+            .expect("missing address");
+        let todo = TodoState {
+            items: vec![
+                TodoItem {
+                    id: "setup".into(),
+                    content: "configure setup".into(),
+                    status: TodoStatus::Pending,
+                    priority: TodoPriority::Medium,
+                    blocker: None,
+                    plan_ref: Some(setup.clone()),
+                    plan_digest: Some(setup_digest.clone()),
+                },
+                TodoItem {
+                    id: "missing".into(),
+                    content: "missing doc".into(),
+                    status: TodoStatus::Pending,
+                    priority: TodoPriority::Medium,
+                    blocker: None,
+                    plan_ref: Some(missing),
+                    plan_digest: Some("old-digest".into()),
+                },
+                TodoItem {
+                    id: "long".into(),
+                    content: "review long section".into(),
+                    status: TodoStatus::Pending,
+                    priority: TodoPriority::Medium,
+                    blocker: None,
+                    plan_ref: Some(long.clone()),
+                    plan_digest: Some(long_section.digest.clone()),
+                },
+            ],
+            ..Default::default()
+        };
+        let tool = TodoReadTool::new(Arc::new(Mutex::new(todo)), TaskStatePolicy::explicit_todo())
+            .with_corpus(pool, binding.clone());
+
+        let unchanged = tool.execute(json!({"detail": "setup"})).await.unwrap();
+        let unchanged_value = items_from_output(&unchanged);
+        assert_eq!(unchanged_value["resolution"]["state"], "unchanged");
+        assert!(unchanged_value["resolution"]["start_line"]
+            .as_u64()
+            .is_some());
+        assert!(unchanged_value["resolution"]["digest"].as_str().is_some());
+        assert!(!unchanged.contains("setup body"));
+
+        let unavailable = tool.execute(json!({"detail": "missing"})).await.unwrap();
+        let unavailable_value = items_from_output(&unavailable);
+        assert_eq!(unavailable_value["resolution"]["state"], "unavailable");
+        assert!(unavailable_value["resolution"]["reason"].as_str().is_some());
+
+        let long_detail = tool.execute(json!({"detail": "long"})).await.unwrap();
+        let long_value = items_from_output(&long_detail);
+        assert_eq!(long_value["resolution"]["inline_allowed"], false);
+        assert_eq!(
+            long_value["resolution"]["end_line"].as_u64().unwrap()
+                - long_value["resolution"]["start_line"].as_u64().unwrap()
+                + 1,
+            301
+        );
+        assert!(!long_detail.contains("long section body line 150"));
+
+        let changed_document = original.replace("setup body", "new setup body");
+        std::fs::write(binding.root.join("plan.md"), &changed_document)
+            .expect("edit linked section");
+        let changed = tool.execute(json!({"detail": "setup"})).await.unwrap();
+        let changed_value = items_from_output(&changed);
+        assert_eq!(changed_value["resolution"]["state"], "changed");
+        assert_ne!(
+            changed_value["resolution"]["digest"],
+            changed_value["resolution"]["stored_digest"]
+        );
+        assert!(!changed.contains("new setup body"));
+
+        let unrelated_edit = changed_document
+            .replace("new setup body", "setup body")
+            .replace("other body", "edited unrelated body");
+        std::fs::write(binding.root.join("plan.md"), &unrelated_edit)
+            .expect("edit unlinked section");
+        let dirty = tool.execute(json!({"detail": "setup"})).await.unwrap();
+        assert_eq!(items_from_output(&dirty)["resolution"]["state"], "dirty");
+        assert!(!dirty.contains("setup body"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unavailable_corpus_detail_keeps_the_linked_todo_readable() {
+        let (_base, pool, binding) = corpus_fixture().await;
+        let address = codegg_core::plan_corpus::PlanAddress::new("plan.md", "install")
+            .expect("valid address");
+        let todo = TodoItem {
+            id: "linked".into(),
+            content: "Install the feature".into(),
+            status: TodoStatus::Pending,
+            priority: TodoPriority::Medium,
+            blocker: None,
+            plan_ref: Some(address),
+            plan_digest: Some("stored-digest".into()),
+        };
+        let state = Arc::new(Mutex::new(TodoState {
+            items: vec![todo.clone()],
+            ..Default::default()
+        }));
+        let tool = TodoReadTool::new(Arc::clone(&state), TaskStatePolicy::explicit_todo())
+            .with_corpus(pool, binding);
+
+        let detail = tool
+            .execute(json!({"detail": "linked"}))
+            .await
+            .expect("unavailable corpus is a detail result, not a tool failure");
+        let detail = items_from_output(&detail);
+        assert_eq!(detail["id"], "linked");
+        assert_eq!(detail["resolution"]["state"], "unavailable");
+        assert_eq!(
+            detail["resolution"]["reason"],
+            crate::tool::plan_corpus_repository_binding::CORPUS_REPOSITORY_UNAVAILABLE_REASON
+        );
+        assert_eq!(state.lock().await.items, vec![todo]);
     }
 
     #[tokio::test(flavor = "current_thread")]

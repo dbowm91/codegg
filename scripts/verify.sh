@@ -685,6 +685,11 @@ run_guards() {
     echo "==> python3 scripts/check_plan_corpus_read_authority.py"
     (cd "$REPO_ROOT" && python3 scripts/check_plan_corpus_read_authority.py)
 
+    echo "==> python3 scripts/check_planning_corpus_authority.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_planning_corpus_authority.py --self-test)
+    echo "==> python3 scripts/check_planning_corpus_authority.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_planning_corpus_authority.py)
+
     # An escaped defect gets a dated postmortem naming the guard that now
     # prevents it. This guard fails when a record names a guard that does not
     # exist, when that guard never mentions the defect, when a required section

@@ -240,10 +240,6 @@ fn symlink_escape_message(requested: &Path, allowed_root: &Path) -> Option<Strin
 pub struct ReadTool {
     allowed_root: PathBuf,
     additional_read_roots: Vec<PathBuf>,
-    plan_corpus_binding: Option<(
-        crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
-        sqlx::SqlitePool,
-    )>,
     unrestricted: bool,
 }
 
@@ -252,7 +248,6 @@ impl ReadTool {
         Self {
             allowed_root: crate::tool::util::unresolved_workspace_root(),
             additional_read_roots: Vec::new(),
-            plan_corpus_binding: None,
             unrestricted: false,
         }
     }
@@ -274,15 +269,6 @@ impl ReadTool {
         if !self.additional_read_roots.contains(&root) {
             self.additional_read_roots.push(root);
         }
-        self
-    }
-
-    pub(crate) fn with_plan_corpus_binding(
-        mut self,
-        binding: crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding,
-        pool: sqlx::SqlitePool,
-    ) -> Self {
-        self.plan_corpus_binding = Some((binding, pool));
         self
     }
 }
@@ -363,24 +349,11 @@ impl Tool for ReadTool {
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'path' parameter".to_string()))?
             .to_string();
-        if let Some((binding, pool)) = &self.plan_corpus_binding {
-            let requested = Path::new(&path_str);
-            if requested.is_absolute() && requested.starts_with(&binding.root) {
-                binding
-                    .ensure_bound(pool)
-                    .await
-                    .map_err(|error| ToolError::Execution(error.to_string()))?;
-            }
-        }
-
         let offset = input["offset"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)
             .unwrap_or(1);
-        // A1: default limit fits the ~8 KiB transport budget (~48 B/line
-        // → ~160 lines). 2000 lines never survived transport, so the
-        // tool's own `truncated` was never set while the transport cut at
-        // 167 lines.
+        // A1: the default limit reflects the transport's ~167-line cutoff.
         let limit = input["limit"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)

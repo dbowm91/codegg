@@ -174,6 +174,10 @@ pub struct TodoItem {
     pub priority: String,
     #[serde(default)]
     pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref_json: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
     pub position: i64,
     pub time_created: i64,
     pub time_updated: i64,
@@ -188,6 +192,10 @@ pub struct TodoItemInput {
     pub priority: String,
     #[serde(default)]
     pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref_json: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

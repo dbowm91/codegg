@@ -626,7 +626,7 @@ impl SessionStore {
 
         let todos = sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, id, content, status, priority, blocker, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -844,6 +844,8 @@ impl SessionStore {
             String,
             String,
             Option<String>,
+            Option<String>,
+            Option<String>,
             i64,
             i64,
             i64,
@@ -859,6 +861,8 @@ impl SessionStore {
                     todo.status.clone(),
                     todo.priority.clone(),
                     todo.blocker.clone(),
+                    todo.plan_ref_json.clone(),
+                    todo.plan_digest.clone(),
                     i as i64,
                     todo.time_created.unwrap_or(now),
                     todo.time_updated.unwrap_or(now),
@@ -868,7 +872,7 @@ impl SessionStore {
 
         if !todo_values.is_empty() {
             let mut todo_query: QueryBuilder<_> = QueryBuilder::new(
-                "INSERT INTO todo (session_id, id, content, status, priority, blocker, position, time_created, time_updated) ",
+                "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
             );
             todo_query.push_values(&todo_values, |mut b, val| {
                 b.push_bind(&val.0)
@@ -877,9 +881,11 @@ impl SessionStore {
                     .push_bind(&val.3)
                     .push_bind(&val.4)
                     .push_bind(&val.5)
-                    .push_bind(val.6)
-                    .push_bind(val.7)
-                    .push_bind(val.8);
+                    .push_bind(&val.6)
+                    .push_bind(&val.7)
+                    .push_bind(val.8)
+                    .push_bind(val.9)
+                    .push_bind(val.10);
             });
             todo_query
                 .build()
@@ -1361,7 +1367,7 @@ impl SessionStore {
 
         let todos = sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, id, content, status, priority, blocker, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -1379,6 +1385,8 @@ impl SessionStore {
             String,
             String,
             Option<String>,
+            Option<String>,
+            Option<String>,
             i64,
             i64,
             i64,
@@ -1391,6 +1399,8 @@ impl SessionStore {
                 todo.status.clone(),
                 todo.priority.clone(),
                 todo.blocker.clone(),
+                todo.plan_ref_json.clone(),
+                todo.plan_digest.clone(),
                 todo.position,
                 todo.time_created,
                 todo.time_updated,
@@ -1399,7 +1409,7 @@ impl SessionStore {
 
         if !todo_values.is_empty() {
             let mut todo_query: QueryBuilder<_> = QueryBuilder::new(
-                "INSERT INTO todo (session_id, id, content, status, priority, blocker, position, time_created, time_updated) ",
+                "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
             );
             todo_query.push_values(&todo_values, |mut b, val| {
                 b.push_bind(&val.0)
@@ -1408,9 +1418,11 @@ impl SessionStore {
                     .push_bind(&val.3)
                     .push_bind(&val.4)
                     .push_bind(&val.5)
-                    .push_bind(val.6)
-                    .push_bind(val.7)
-                    .push_bind(val.8);
+                    .push_bind(&val.6)
+                    .push_bind(&val.7)
+                    .push_bind(val.8)
+                    .push_bind(val.9)
+                    .push_bind(val.10);
             });
             todo_query
                 .build()
@@ -2034,6 +2046,8 @@ async fn insert_todo_items(
         String,
         String,
         Option<String>,
+        Option<String>,
+        Option<String>,
         i64,
         i64,
         i64,
@@ -2054,6 +2068,8 @@ async fn insert_todo_items(
                     && previous.status == item.status
                     && previous.priority == item.priority
                     && previous.blocker == item.blocker
+                    && previous.plan_ref_json == item.plan_ref_json
+                    && previous.plan_digest == item.plan_digest
             });
             (
                 session_id.to_string(),
@@ -2062,6 +2078,8 @@ async fn insert_todo_items(
                 item.status.clone(),
                 item.priority.clone(),
                 item.blocker.clone(),
+                item.plan_ref_json.clone(),
+                item.plan_digest.clone(),
                 position as i64,
                 previous.map_or(now, |previous| previous.time_created),
                 if unchanged {
@@ -2074,7 +2092,7 @@ async fn insert_todo_items(
         .collect();
     if !rows.is_empty() {
         let mut query: QueryBuilder<_> = QueryBuilder::new(
-            "INSERT INTO todo (session_id, id, content, status, priority, blocker, position, time_created, time_updated) ",
+            "INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated) ",
         );
         query.push_values(&rows, |mut builder, row| {
             builder
@@ -2084,9 +2102,11 @@ async fn insert_todo_items(
                 .push_bind(&row.3)
                 .push_bind(&row.4)
                 .push_bind(&row.5)
-                .push_bind(row.6)
-                .push_bind(row.7)
-                .push_bind(row.8);
+                .push_bind(&row.6)
+                .push_bind(&row.7)
+                .push_bind(row.8)
+                .push_bind(row.9)
+                .push_bind(row.10);
         });
         query
             .build()
@@ -2103,9 +2123,11 @@ async fn insert_todo_items(
             status: row.3,
             priority: row.4,
             blocker: row.5,
-            position: row.6,
-            time_created: row.7,
-            time_updated: row.8,
+            plan_ref_json: row.6,
+            plan_digest: row.7,
+            position: row.8,
+            time_created: row.9,
+            time_updated: row.10,
         })
         .collect())
 }
@@ -2122,7 +2144,7 @@ impl TodoStore {
     pub async fn list(&self, session_id: &str) -> Result<Vec<TodoItem>, StorageError> {
         sqlx::query_as::<_, TodoRow>(
             r#"
-            SELECT session_id, id, content, status, priority, blocker, position,
+            SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position,
                    time_created, time_updated
             FROM todo WHERE session_id = ?
             ORDER BY position ASC
@@ -2161,7 +2183,7 @@ impl TodoStore {
     ) -> Result<Vec<TodoItem>, StorageError> {
         let mut tx = begin_immediate(&self.pool).await.map_err(db_error)?;
         let rows = sqlx::query_as::<_, TodoRow>(
-            "SELECT session_id, id, content, status, priority, blocker, position, time_created, time_updated FROM todo WHERE session_id = ? ORDER BY position ASC",
+            "SELECT session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated FROM todo WHERE session_id = ? ORDER BY position ASC",
         )
         .bind(session_id)
         .fetch_all(&mut **tx)
@@ -2217,8 +2239,8 @@ impl TodoStore {
 
         sqlx::query(
             r#"
-            INSERT INTO todo (session_id, id, content, status, priority, blocker, position, time_created, time_updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO todo (session_id, id, content, status, priority, blocker, plan_ref_json, plan_digest, position, time_created, time_updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(session_id)
@@ -2227,6 +2249,8 @@ impl TodoStore {
         .bind(&item.status)
         .bind(&item.priority)
         .bind(&item.blocker)
+        .bind(&item.plan_ref_json)
+        .bind(&item.plan_digest)
         .bind(position)
         .bind(now)
         .bind(now)
@@ -2243,6 +2267,8 @@ impl TodoStore {
             status: item.status,
             priority: item.priority,
             blocker: item.blocker,
+            plan_ref_json: item.plan_ref_json,
+            plan_digest: item.plan_digest,
             position,
             time_created: now,
             time_updated: now,
@@ -2259,7 +2285,7 @@ impl TodoStore {
 
         sqlx::query(
             r#"
-            UPDATE todo SET id = COALESCE(?, id), content = ?, status = ?, priority = ?, blocker = COALESCE(?, blocker), time_updated = ?
+            UPDATE todo SET id = COALESCE(?, id), content = ?, status = ?, priority = ?, blocker = COALESCE(?, blocker), plan_ref_json = ?, plan_digest = ?, time_updated = ?
             WHERE session_id = ? AND position = ?
             "#,
         )
@@ -2268,6 +2294,8 @@ impl TodoStore {
         .bind(&item.status)
         .bind(&item.priority)
         .bind(item.blocker.as_deref())
+        .bind(&item.plan_ref_json)
+        .bind(&item.plan_digest)
         .bind(now)
         .bind(session_id)
         .bind(position)
@@ -3639,7 +3667,7 @@ mod todo_store_tests {
         sqlx::query(
             "CREATE TABLE todo (\
                 session_id TEXT NOT NULL, id TEXT, content TEXT NOT NULL, status TEXT NOT NULL,\
-                priority TEXT NOT NULL, blocker TEXT, position INTEGER NOT NULL,\
+                priority TEXT NOT NULL, blocker TEXT, plan_ref_json TEXT, plan_digest TEXT, position INTEGER NOT NULL,\
                 time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL,\
                 PRIMARY KEY (session_id, position),\
                 FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE\
@@ -3666,6 +3694,8 @@ mod todo_store_tests {
             status,
             priority: TodoPriority::Medium,
             blocker: blocker.map(str::to_owned),
+            plan_ref: None,
+            plan_digest: None,
         }
     }
 
@@ -3727,6 +3757,7 @@ mod todo_store_tests {
                     status: None,
                     priority: Some(TodoPriority::High),
                     blocker: None,
+                    plan_ref: None,
                 },
                 &policy,
             )
@@ -3802,5 +3833,30 @@ mod todo_store_tests {
                 || final_rows == serde_json::to_value(right_result).unwrap(),
             "serialized replacement leaves one complete outcome, never a mixed list: {final_rows:?}"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn plan_address_and_digest_survive_store_reload() {
+        let (_directory, _pool, store) = fixture(1).await;
+        let address = crate::plan_corpus::PlanAddress::new("plans/roadmap.md", "phase-one")
+            .expect("valid plan address");
+        let mut item = todo("linked", "Implement phase one", TodoStatus::Pending, None);
+        item.plan_ref = Some(address.clone());
+        item.plan_digest = Some("3f5a9c21".into());
+        store
+            .set("session-1", vec![input(item)])
+            .await
+            .expect("persist linked todo");
+
+        let reloaded = store.list("session-1").await.expect("reload linked todo");
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded[0].plan_ref_json.as_deref(),
+            Some(serde_json::to_string(&address).unwrap().as_str())
+        );
+        assert_eq!(reloaded[0].plan_digest.as_deref(), Some("3f5a9c21"));
+        let domain = crate::task_state::TodoItem::from_session_model(&reloaded[0]);
+        assert_eq!(domain.plan_ref, Some(address));
+        assert_eq!(domain.plan_digest.as_deref(), Some("3f5a9c21"));
     }
 }
