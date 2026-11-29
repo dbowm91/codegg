@@ -190,8 +190,8 @@ are untouched here.
 - `storage_migrations::v81_to_latest_preserves_queue_and_adds_network_intent` (1).
 - `workstream_claim_m003::p002_lifecycle_cas_records_actor_versions_and_lease_generations` (1): the
   store returns the events as `claimed, unblocked, blocked, completed` where the test records
-  `claimed, blocked, unblocked, completed` — two transitions inside one millisecond are ordered by
-  something other than their sequence.
+  `claimed, blocked, unblocked, completed`. `list_events` orders by `created_at, event_id`, so two
+  transitions written inside one millisecond are ordered by their opaque event id, not by version.
 - `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` (1):
   stack overflow on the default test stack; green under `RUST_MIN_STACK=16777216`.
 - `codegg-tui` render invariants (8): the recorded baseline, hint vocabulary, panel docking, panel
