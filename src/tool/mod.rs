@@ -41,6 +41,8 @@ pub mod mcp_resource;
 pub mod memory;
 pub mod patch_util;
 pub mod plan;
+#[path = "../plan_corpus_repository_binding.rs"]
+pub mod plan_corpus_repository_binding;
 pub mod plugin;
 pub mod present;
 pub mod process_admission;
@@ -597,6 +599,18 @@ impl ToolRegistry {
             .unwrap_or_else(crate::model_profile::types::TaskStatePolicy::explicit_todo);
         registry.todo_state = Arc::clone(&todo_state);
         let workspace_root = options.workspace_root.clone();
+        let plan_corpus_binding = options.project_identity.as_deref().and_then(|identity| {
+            match crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding::resolve(
+                identity,
+                workspace_root.as_deref(),
+            ) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    tracing::warn!(%error, "planning corpus read root is unavailable");
+                    None
+                }
+            }
+        });
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
             options.tool_advisor.as_ref(),
@@ -732,12 +746,25 @@ impl ToolRegistry {
         registry.register(crate::tool::verify::VerifyTool::new(verify_bash));
         // W001: the `None` arms below refuse rather than defaulting. Every
         // `X::default()` here seeds `allowed_root` from `std::env::current_dir()`.
-        registry.register_boxed(match workspace_root.as_ref() {
-            Some(root) => {
-                Box::new(crate::tool::read::ReadTool::default().with_allowed_root(root.clone()))
-                    as Box<dyn Tool>
+        let read_tool = match workspace_root.as_ref() {
+            Some(root) => crate::tool::read::ReadTool::default().with_allowed_root(root.clone()),
+            None => crate::tool::read::ReadTool::default(),
+        };
+        let read_tool = match plan_corpus_binding.as_ref() {
+            Some(binding) if workspace_root.is_some() => {
+                read_tool.with_additional_read_root(binding.root.clone())
             }
-            None => unrooted(Box::new(crate::tool::read::ReadTool::default())),
+            _ => read_tool,
+        };
+        let read_tool = match (plan_corpus_binding.clone(), options.pool.clone()) {
+            (Some(binding), Some(pool)) if workspace_root.is_some() => {
+                read_tool.with_plan_corpus_binding(binding, pool)
+            }
+            _ => read_tool,
+        };
+        registry.register_boxed(match workspace_root.as_ref() {
+            Some(_) => Box::new(read_tool) as Box<dyn Tool>,
+            None => unrooted(Box::new(read_tool)),
         });
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => {

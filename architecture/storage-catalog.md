@@ -13,9 +13,9 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **97**
-- Migrations: **97**
-- Tables: **122**
+- Layout version: **98**
+- Migrations: **98**
+- Tables: **123**
 - Indexes: **225**
 
 ## Migrations
@@ -119,6 +119,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v95 | 1 table, 1 index |
 | v96 | 1 index |
 | v97 | 1 index |
+| v98 | 1 table |
 
 ## Tables
 
@@ -1679,6 +1680,24 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_personal_auth_token_principal` | v52 |
 | `idx_personal_auth_token_revoked` | v52 |
 
+### `plan_corpus_binding`
+
+- Owner: `src/plan_corpus_repository_binding.rs`
+- Introduced: v98
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `corpus_root` | TEXT | NOT NULL | 0 | - |
+| `created_at` | INTEGER | NOT NULL | 0 | - |
+| `head_commit` | TEXT | NULL | 0 | - |
+| `last_observed_digest` | TEXT | NULL | 0 | - |
+| `project_identity` | TEXT | NULL | 1 | - |
+| `repository_identity` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes: none
+
 ### `principal`
 
 - Owner: `crates/codegg-core/src/team.rs`
@@ -2625,6 +2644,8 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `blocker` | TEXT | NULL | 0 | - |
 | `content` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 0 | - |
+| `plan_digest` | TEXT | NULL | 0 | - |
+| `plan_ref_json` | TEXT | NULL | 0 | - |
 | `position` | INTEGER | NOT NULL | 2 | - |
 | `priority` | TEXT | NOT NULL | 0 | - |
 | `session_id` | TEXT | NOT NULL | 1 | - |

@@ -317,6 +317,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 97 {
         migrate_and_record(pool, 97).await?;
     }
+    if current_version < 98 {
+        migrate_and_record(pool, 98).await?;
+    }
 
     Ok(())
 }
@@ -429,6 +432,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             95 => migrate_v95(&mut tx).await?,
             96 => migrate_v96(&mut tx).await?,
             97 => migrate_v97(&mut tx).await?,
+            98 => migrate_v98(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -623,6 +627,37 @@ async fn migrate_v97(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
         .execute(&mut **tx)
         .await
         .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// Planning-corpus identity only; the corpus document content remains on disk.
+async fn migrate_v98(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS plan_corpus_binding (
+            project_identity TEXT PRIMARY KEY,
+            corpus_root TEXT NOT NULL UNIQUE,
+            repository_identity TEXT NOT NULL,
+            head_commit TEXT,
+            last_observed_digest TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN plan_ref_json TEXT".to_string(),
+    )
+    .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE todo ADD COLUMN plan_digest TEXT".to_string(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -4529,13 +4564,27 @@ mod migration_upgrade_tests {
         .await
         .expect("count post-v95 ledger index");
         assert_eq!(index, 1, "v95 creates the per-session read index");
+        let corpus_bindings: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'plan_corpus_binding'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count v98 corpus binding table");
+        assert_eq!(corpus_bindings, 1, "v98 creates the corpus binding table");
+        let todo_plan_columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('todo') WHERE name IN ('plan_ref_json', 'plan_digest')",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count v98 todo plan fields");
+        assert_eq!(todo_plan_columns, 2, "v98 adds both optional plan fields");
         let version: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
             .fetch_one(&pool)
             .await
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 97,
+            version, 98,
             "the layout marker tracks the highest migration"
         );
 
@@ -4618,7 +4667,7 @@ mod migration_upgrade_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(marker, 97);
+        assert_eq!(marker, 98);
         let probe: String = sqlx::query_scalar(
             "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
         )
