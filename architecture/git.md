@@ -79,7 +79,10 @@ with Git `-c` options: hooks, fsmonitor, external diff, credential helpers,
 SSH command overrides, signing programs and pagers are disabled; diff/show/log
 also receive `--no-ext-diff --no-textconv`. The environment additionally sets
 `GIT_NO_REPLACE_OBJECTS=1`, so a repository-declared `refs/replace/*` cannot
-substitute one object for another on a read. `classify_git_request` returns a
+substitute one object for another on a read, and `GIT_ATTR_NOSYSTEM=1`, so the
+system-wide attributes file cannot select a filter driver — it is a separate
+authority from the system config file, and `GIT_CONFIG_NOSYSTEM` does not
+disable it. `classify_git_request` returns a
 typed `GitExecutionPolicyOutcome` before command construction. It distinguishes
 trusted non-executable requests, requests requiring contained execution or
 additional authorization, explicit authority changes, and malformed requests.
@@ -117,15 +120,53 @@ surface declares something it cannot neutralise:
 | `diff.<name>.command` | refused — a repository-chosen diff driver |
 | an inspection that was truncated | refused — "we could not check" is not "we checked and found nothing" |
 | `core.attributesFile`, `core.alternateRefsCommand`, `core.gitProxy`, `core.pager`, `core.editor`, `sequence.editor` | neutralised by the pinned override table |
+| the system-wide attributes file (`$(prefix)/etc/gitattributes`) | pinned off with `GIT_ATTR_NOSYSTEM=1` — `core.attributesFile` does not name it, and `GIT_CONFIG_NOSYSTEM` does not disable it |
 | `url.*.insteadOf`, `credential.<url>.helper`, `core.sshCommand` | reachable only from a remote operation, which the trusted route refuses |
 | `merge.<name>.driver` | reachable only from a merge operation, which the trusted route refuses |
 
 The refusal reuses the existing typed vocabulary
 (`RequiresContainedExecution` with `CleanSmudgeFilter` or
 `ExternalDiffOrTextconv`, which the route's gate turns into
-`BackendUnavailable`). No new outcome shape was invented and **no Git
-authorization was widened**: the trusted read route can now do less, not
-more.
+`BackendUnavailable`). No new outcome shape was invented.
+
+**Staging is the one operation the certificate discharges, and only for a
+caller that opts in.** `git add` asks for `CleanSmudgeFilter` because staging
+can execute a repository-configured clean filter, and the route used to refuse
+it unconditionally. That refusal was a proxy for a question the detector can
+now answer: the only authority that can *name* a filter driver is the
+repository's own configuration, and every configuration file the child will
+read is either pinned off (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, the `GIT_CONFIG_*` variables stripped) or inspected
+by the detector. So when the report yields **no** capability-bearing surface
+at all, staging cannot execute a filter and the requirement is already met.
+
+The admission is narrow on purpose:
+
+* it is **opt-in**. `GitEnvPolicy::admit_certified_staging` is `false` by
+  default, and the default is the model-facing contract: there, `git add`
+  requires the contained-execution tier, the trusted route cannot provide it,
+  and the `Add` arm's preflight refuses before any publisher is consulted. A
+  daemon-owned caller whose root no model can reach — the planning corpus —
+  opts in explicitly with `GitEnvPolicy::with_certified_staging()`;
+* it applies to `add` alone — `checkout`, `restore`, `switch`, `merge`,
+  `stash` and the rest keep their containment requirement;
+* it requires the **whole** report to be free of capability-bearing surfaces,
+  so a truncated inspection proves nothing and refuses;
+* the classifier is unchanged and stays argv-only: `classify_git_request`
+  still reports `RequiresContainedExecution [CleanSmudgeFilter]` for `add`,
+  and a caller-supplied `-c`, `--git-dir`, `--work-tree` or `-C` is still
+  refused before anything is inspected;
+* the model-facing write path is untouched. C007 publishes a *private* index
+  for the `Add` arm of `GitMutationExecutor`, and that arm's preflight still
+  refuses under the default policy.
+
+Two residuals are recorded rather than papered over. The discharge carries the
+detector's pre-flight window: the repository's configuration can change between
+the inspection and the spawn, exactly as it can for the reads the route
+already admits. And `filter.<driver>.required = true` on a driver with no
+command is deliberately not a surface — it cannot execute anything — but it
+makes the repository permanently unstaging, so a corpus that declares one
+cannot be committed at all.
 
 Two limits of the inspection are recorded rather than papered over. It is a
 pre-flight, so it cannot close the window between the check and the spawn.

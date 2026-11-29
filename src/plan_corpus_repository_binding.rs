@@ -42,6 +42,8 @@ pub enum CorpusLifecycleError {
     StagingUnavailable {
         capabilities: Vec<egggit::GitExecutionCapability>,
     },
+    #[error("Git planning corpus operation {operation} failed: {reason}")]
+    GitOperationFailed { operation: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +60,7 @@ pub enum CorpusLifecycleStatus {
 }
 
 pub const CORPUS_REPOSITORY_UNAVAILABLE_REASON: &str =
-    "The approved Git route pins `--work-tree`; `git init` rejects that combination, and CodeGG will not relax the pin, so the corpus repository must be created out of band.";
+    "The corpus root must be the top level of its own Git repository. CodeGG does not create the repository or run `git init`, because the trusted route pins `--work-tree` and `git init` rejects that combination; create and initialize the repository out of band at the corpus root.";
 
 impl PlanCorpusRepositoryBinding {
     /// Resolve the per-project corpus root. CODEGG_PLANNING_CORPUS_ROOT is
@@ -252,11 +254,23 @@ impl PlanCorpusRepositoryBinding {
             return Ok(Some(CorpusLifecycleStatus::Unavailable(reason)));
         }
         let status_argv = corpus_git_argv(&["status", "--porcelain", "--untracked-files=all"]);
-        let status = run_corpus_git(&self.root, &status_argv)
-            .await
-            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
-        let status =
-            ensure_git_success(&status_argv, status).map_err(PlanCorpusBindingError::Storage)?;
+        let status = match run_corpus_git(&self.root, &status_argv).await {
+            Ok(output) => match ensure_git_success(&status_argv, output) {
+                Ok(output) => output,
+                Err(reason) => {
+                    return Ok(Some(git_operation_failure(
+                        "git status --porcelain --untracked-files=all",
+                        reason,
+                    )))
+                }
+            },
+            Err(error) => {
+                return Ok(Some(git_operation_failure(
+                    "git status --porcelain --untracked-files=all",
+                    error.to_string(),
+                )))
+            }
+        };
         if status.stdout.is_empty() {
             return Ok(None);
         }
@@ -270,9 +284,16 @@ impl PlanCorpusRepositoryBinding {
                     reason: CorpusLifecycleError::StagingUnavailable { capabilities },
                 }));
             }
-            Err(error) => return Err(PlanCorpusBindingError::Storage(error.to_string())),
+            Err(error) => {
+                return Ok(Some(git_operation_failure(
+                    "git add --all",
+                    error.to_string(),
+                )))
+            }
             Ok(output) => {
-                ensure_git_success(&stage_argv, output).map_err(PlanCorpusBindingError::Storage)?;
+                if let Err(reason) = ensure_git_success(&stage_argv, output) {
+                    return Ok(Some(git_operation_failure("git add --all", reason)));
+                }
             }
         }
 
@@ -283,16 +304,30 @@ impl PlanCorpusRepositoryBinding {
         );
         let mut commit_argv = corpus_git_argv(&["commit", "--quiet", "-m"]);
         commit_argv.push(message);
-        let commit = run_corpus_git(&self.root, &commit_argv)
-            .await
-            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
-        ensure_git_success(&commit_argv, commit).map_err(PlanCorpusBindingError::Storage)?;
+        match run_corpus_git(&self.root, &commit_argv).await {
+            Ok(output) => {
+                if let Err(reason) = ensure_git_success(&commit_argv, output) {
+                    return Ok(Some(git_operation_failure("git commit", reason)));
+                }
+            }
+            Err(error) => return Ok(Some(git_operation_failure("git commit", error.to_string()))),
+        }
 
         let head_argv = corpus_git_argv(&["rev-parse", "HEAD"]);
-        let head = run_corpus_git(&self.root, &head_argv)
-            .await
-            .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
-        let head = ensure_git_success(&head_argv, head).map_err(PlanCorpusBindingError::Storage)?;
+        let head = match run_corpus_git(&self.root, &head_argv).await {
+            Ok(output) => match ensure_git_success(&head_argv, output) {
+                Ok(output) => output,
+                Err(reason) => {
+                    return Ok(Some(git_operation_failure("git rev-parse HEAD", reason)))
+                }
+            },
+            Err(error) => {
+                return Ok(Some(git_operation_failure(
+                    "git rev-parse HEAD",
+                    error.to_string(),
+                )))
+            }
+        };
         let head_commit = String::from_utf8_lossy(&head.stdout).trim().to_owned();
         sqlx::query("UPDATE plan_corpus_binding SET head_commit = ?, updated_at = ? WHERE project_identity = ?")
             .bind(&head_commit)
@@ -332,9 +367,14 @@ async fn check_repository(root: &Path) -> Result<CorpusStatus, PlanCorpusBinding
     }
 
     let top_argv = corpus_git_argv(&["rev-parse", "--show-toplevel"]);
-    let output = run_corpus_git(root, &top_argv)
-        .await
-        .map_err(|error| PlanCorpusBindingError::Storage(error.to_string()))?;
+    let output = match run_corpus_git(root, &top_argv).await {
+        Ok(output) => output,
+        Err(_) => {
+            return Ok(CorpusStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+            ))
+        }
+    };
     if !output.status.success() {
         return Ok(CorpusStatus::Unavailable(
             CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
@@ -342,7 +382,35 @@ async fn check_repository(root: &Path) -> Result<CorpusStatus, PlanCorpusBinding
     }
 
     let top = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    if top.canonicalize().ok().as_deref() == Some(canonical.as_path()) {
+    if top.canonicalize().ok().as_deref() != Some(canonical.as_path()) {
+        return Ok(CorpusStatus::Unavailable(
+            CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+        ));
+    }
+
+    let git_dir_argv = corpus_git_argv(&["rev-parse", "--absolute-git-dir"]);
+    let git_dir_output = match run_corpus_git(root, &git_dir_argv).await {
+        Ok(output) => output,
+        Err(_) => {
+            return Ok(CorpusStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+            ))
+        }
+    };
+    if !git_dir_output.status.success() {
+        return Ok(CorpusStatus::Unavailable(
+            CORPUS_REPOSITORY_UNAVAILABLE_REASON.into(),
+        ));
+    }
+
+    let git_dir = PathBuf::from(String::from_utf8_lossy(&git_dir_output.stdout).trim());
+    let expected_git_dir = canonical.join(".git");
+    let owns_repository = git_dir.is_absolute()
+        && matches!(
+            (git_dir.canonicalize(), expected_git_dir.canonicalize()),
+            (Ok(actual), Ok(expected)) if actual == expected
+        );
+    if owns_repository {
         Ok(CorpusStatus::Available)
     } else {
         Ok(CorpusStatus::Unavailable(
@@ -369,7 +437,33 @@ async fn run_corpus_git(
             },
         ));
     }
-    egggit::process::run_with_timeout(&argv[1..], cwd, Duration::from_secs(30)).await
+    egggit::process::run_with_timeout_and_policy(
+        &argv[1..],
+        cwd,
+        Duration::from_secs(30),
+        &corpus_git_policy(),
+    )
+    .await
+}
+
+/// The environment policy the corpus lifecycle runs under.
+///
+/// The corpus is the daemon-owned caller that opts into the trusted route's
+/// certified staging: its root is a project-isolated directory outside every
+/// workspace and outside every model grant, so the configuration-surface
+/// certificate is the authority it needs. The model-facing path keeps the
+/// default policy, which still refuses staging.
+fn corpus_git_policy() -> egggit::process::GitEnvPolicy {
+    egggit::process::GitEnvPolicy::default().with_certified_staging()
+}
+
+fn git_operation_failure(operation: &str, reason: impl Into<String>) -> CorpusLifecycleStatus {
+    CorpusLifecycleStatus::Dirty {
+        reason: CorpusLifecycleError::GitOperationFailed {
+            operation: operation.to_owned(),
+            reason: reason.into(),
+        },
+    }
 }
 
 fn ensure_git_success(
@@ -435,6 +529,77 @@ pub(crate) use crate::tool::bash::git_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::{Command, Output};
+
+    fn fixture_git(root: &Path, args: &[&str]) -> Output {
+        let global_config = root
+            .parent()
+            .expect("fixture repository parent")
+            .join("empty-global-git-config");
+        if !global_config.exists() {
+            std::fs::write(&global_config, "").expect("empty fixture global Git config");
+        }
+        Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", global_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run fixture Git command")
+    }
+
+    fn fixture_git_ok(root: &Path, args: &[&str]) -> Output {
+        let output = fixture_git(root, args);
+        assert!(
+            output.status.success(),
+            "fixture git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn init_fixture_repository(root: &Path) {
+        std::fs::create_dir_all(root).expect("fixture repository directory");
+        fixture_git_ok(root, &["init", "--quiet"]);
+        fixture_git_ok(root, &["config", "--local", "user.name", "Corpus Fixture"]);
+        fixture_git_ok(
+            root,
+            &[
+                "config",
+                "--local",
+                "user.email",
+                "corpus-fixture@example.invalid",
+            ],
+        );
+        std::fs::write(root.join("README.md"), "fixture repository\n").expect("fixture marker");
+        fixture_git_ok(root, &["add", "--all"]);
+        fixture_git_ok(root, &["commit", "--quiet", "-m", "fixture baseline"]);
+    }
+
+    fn fixture_commit_count(root: &Path) -> usize {
+        let output = fixture_git_ok(root, &["rev-list", "--count", "HEAD"]);
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("fixture commit count")
+    }
+
+    async fn lifecycle_pool() -> SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory database");
+        sqlx::query(
+            "CREATE TABLE plan_corpus_binding (project_identity TEXT PRIMARY KEY, corpus_root TEXT NOT NULL UNIQUE, repository_identity TEXT NOT NULL, head_commit TEXT, last_observed_digest TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("binding table fixture");
+        pool
+    }
 
     #[test]
     fn project_roots_are_stable_and_isolated() {
@@ -537,45 +702,196 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn dirty_corpus_reports_staging_unavailable_without_failing_turn_or_spawning_add() {
+    async fn changed_corpus_is_committed_once_with_session_and_turn_attribution() {
         let base = tempfile::tempdir().expect("corpus base");
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("in-memory database");
-        sqlx::query(
-            "CREATE TABLE plan_corpus_binding (project_identity TEXT PRIMARY KEY, corpus_root TEXT NOT NULL UNIQUE, repository_identity TEXT NOT NULL, head_commit TEXT, last_observed_digest TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-        )
-        .execute(&pool)
-        .await
-        .expect("binding table fixture");
+        let pool = lifecycle_pool().await;
         let binding =
-            PlanCorpusRepositoryBinding::resolve_with_base("project-lifecycle", base.path(), None)
+            PlanCorpusRepositoryBinding::resolve_with_base("project-commit", base.path(), None)
                 .expect("project binding");
+        init_fixture_repository(&binding.root);
+        let before = fixture_commit_count(&binding.root);
+        std::fs::write(binding.root.join("plan.md"), "# Plan\nchanged intent\n")
+            .expect("write corpus document");
 
-        std::fs::create_dir_all(&binding.root).expect("corpus root");
-        git_fixture::init_repo_with_marker(
-            &binding.root,
-            "fixture
-",
+        let outcome = binding
+            .commit_if_dirty(&pool, "session-s", "turn-t")
+            .await
+            .expect("Git commit should not fail the turn");
+        let head_commit = match outcome {
+            Some(CorpusLifecycleStatus::Committed { head_commit }) => head_commit,
+            other => panic!("expected committed lifecycle status, got {other:?}"),
+        };
+        assert_eq!(fixture_commit_count(&binding.root), before + 1);
+        let message = fixture_git_ok(&binding.root, &["log", "-1", "--format=%B"]);
+        let message = String::from_utf8_lossy(&message.stdout);
+        assert!(
+            message.contains("session=session-s"),
+            "commit message: {message}"
         );
+        assert!(message.contains("turn=turn-t"), "commit message: {message}");
+        let actual_head = fixture_git_ok(&binding.root, &["rev-parse", "HEAD"]);
         assert_eq!(
-            binding
-                .ensure_available(&pool)
-                .await
-                .expect("existing repository"),
-            CorpusStatus::Available
+            head_commit,
+            String::from_utf8_lossy(&actual_head.stdout).trim()
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn clean_corpus_turn_does_not_create_a_commit() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = lifecycle_pool().await;
+        let binding =
+            PlanCorpusRepositoryBinding::resolve_with_base("project-clean", base.path(), None)
+                .expect("project binding");
+        init_fixture_repository(&binding.root);
+        let before = fixture_commit_count(&binding.root);
+
         assert!(binding
             .commit_if_dirty(&pool, "session-clean", "turn-clean")
             .await
             .expect("clean turn is not an error")
             .is_none());
+        assert_eq!(fixture_commit_count(&binding.root), before);
+    }
 
-        let plan = binding.root.join("plan.md");
-        let original = "# Plan\nchanged intent\n";
-        std::fs::write(&plan, original).expect("write corpus document");
+    #[tokio::test(flavor = "current_thread")]
+    async fn corpus_nested_in_another_repository_is_unavailable_and_never_committed() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let parent = base.path().join("parent-repository");
+        init_fixture_repository(&parent);
+        let before = fixture_commit_count(&parent);
+        let binding =
+            PlanCorpusRepositoryBinding::resolve_with_base("project-nested", &parent, None)
+                .expect("nested corpus binding");
+        std::fs::create_dir_all(&binding.root).expect("nested corpus root");
+        std::fs::write(
+            binding.root.join("plan.md"),
+            "# Plan\nforeign working tree\n",
+        )
+        .expect("nested corpus document");
+        let pool = lifecycle_pool().await;
+
+        assert_eq!(
+            binding
+                .repository_status()
+                .await
+                .expect("repository status"),
+            CorpusStatus::Unavailable(CORPUS_REPOSITORY_UNAVAILABLE_REASON.into())
+        );
+        assert_eq!(
+            binding.ensure_available(&pool).await.expect("availability"),
+            CorpusStatus::Unavailable(CORPUS_REPOSITORY_UNAVAILABLE_REASON.into())
+        );
+        assert_eq!(
+            binding
+                .commit_if_dirty(&pool, "session-nested", "turn-nested")
+                .await
+                .expect("nested repository refusal does not fail the turn"),
+            Some(CorpusLifecycleStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into()
+            ))
+        );
+        assert_eq!(fixture_commit_count(&parent), before);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn git_add_failure_degrades_to_dirty_without_failing_the_turn() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = lifecycle_pool().await;
+        let binding = PlanCorpusRepositoryBinding::resolve_with_base(
+            "project-git-failure",
+            base.path(),
+            None,
+        )
+        .expect("project binding");
+        init_fixture_repository(&binding.root);
+        let before = fixture_commit_count(&binding.root);
+        std::fs::write(
+            binding.root.join("plan.md"),
+            "# Plan\nremains uncommitted\n",
+        )
+        .expect("write corpus document");
+        std::fs::write(
+            binding.root.join(".git").join("index.lock"),
+            "held by fixture",
+        )
+        .expect("hold index lock to force git add failure");
+
+        let outcome = binding
+            .commit_if_dirty(&pool, "session-failure", "turn-failure")
+            .await
+            .expect("Git failure is a dirty degradation, not a turn failure");
+        match outcome {
+            Some(CorpusLifecycleStatus::Dirty {
+                reason: CorpusLifecycleError::GitOperationFailed { operation, reason },
+            }) => {
+                assert_eq!(operation, "git add --all");
+                assert!(!reason.is_empty(), "failure carries the Git reason");
+            }
+            other => panic!("expected typed Git failure degradation, got {other:?}"),
+        }
+        assert_eq!(fixture_commit_count(&binding.root), before);
+        assert!(binding
+            .is_dirty()
+            .await
+            .expect("working tree remains dirty"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn head_commit_storage_failure_still_fails_the_turn() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = lifecycle_pool().await;
+        let binding = PlanCorpusRepositoryBinding::resolve_with_base(
+            "project-storage-failure",
+            base.path(),
+            None,
+        )
+        .expect("project binding");
+        init_fixture_repository(&binding.root);
+        let before = fixture_commit_count(&binding.root);
+        std::fs::write(
+            binding.root.join("plan.md"),
+            "# Plan\ncommit before storage error\n",
+        )
+        .expect("write corpus document");
+        sqlx::query(
+            "CREATE TRIGGER reject_head_commit_update BEFORE UPDATE OF head_commit ON plan_corpus_binding WHEN NEW.head_commit IS NOT OLD.head_commit BEGIN SELECT RAISE(ABORT, 'fixture rejects head persistence'); END",
+        )
+        .execute(&pool)
+        .await
+        .expect("head update failure trigger");
+
+        let error = binding
+            .commit_if_dirty(&pool, "session-storage", "turn-storage")
+            .await
+            .expect_err("SQLite head persistence failure remains an error");
+        assert!(matches!(
+            error,
+            PlanCorpusBindingError::Storage(reason)
+                if reason.contains("fixture rejects head persistence")
+        ));
+        assert_eq!(fixture_commit_count(&binding.root), before + 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn filter_bearing_repository_is_refused_before_staging() {
+        let base = tempfile::tempdir().expect("corpus base");
+        let pool = lifecycle_pool().await;
+        let binding = PlanCorpusRepositoryBinding::resolve_with_base(
+            "project-filter-refusal",
+            base.path(),
+            None,
+        )
+        .expect("project binding");
+        init_fixture_repository(&binding.root);
+        fixture_git_ok(
+            &binding.root,
+            &["config", "--local", "filter.test.clean", "exit 1"],
+        );
+        std::fs::write(binding.root.join(".gitattributes"), "*.md filter=test\n")
+            .expect("declare filter");
+        std::fs::write(binding.root.join("plan.md"), "# Plan\nfiltered intent\n")
+            .expect("write corpus document");
         let add_argv = corpus_git_argv(&["add", "--all"]);
         assert_eq!(
             egggit::process::classify_git_request(&add_argv),
@@ -590,26 +906,15 @@ mod tests {
             )) if capabilities == vec![egggit::GitExecutionCapability::CleanSmudgeFilter]
         ));
 
-        let outcome = binding
-            .commit_if_dirty(&pool, "session-17", "turn-42")
-            .await
-            .expect("staging refusal is a dirty degradation, not a turn failure");
         assert_eq!(
-            outcome,
-            Some(CorpusLifecycleStatus::Dirty {
-                reason: CorpusLifecycleError::StagingUnavailable {
-                    capabilities: vec![egggit::GitExecutionCapability::CleanSmudgeFilter],
-                },
-            })
+            binding
+                .commit_if_dirty(&pool, "session-filter", "turn-filter")
+                .await
+                .expect("repository refusal is not a turn failure"),
+            Some(CorpusLifecycleStatus::Unavailable(
+                CORPUS_REPOSITORY_UNAVAILABLE_REASON.into()
+            ))
         );
-        assert_eq!(
-            std::fs::read_to_string(&plan).expect("corpus content remains"),
-            original
-        );
-        assert!(binding
-            .is_dirty()
-            .await
-            .expect("working tree remains dirty"));
     }
 
     #[test]
@@ -618,6 +923,7 @@ mod tests {
         commit_argv.push("planning corpus session=s turn=t".into());
         let argvs = vec![
             corpus_git_argv(&["rev-parse", "--show-toplevel"]),
+            corpus_git_argv(&["rev-parse", "--absolute-git-dir"]),
             corpus_git_argv(&["status", "--porcelain", "--untracked-files=all"]),
             corpus_git_argv(&["add", "--all"]),
             commit_argv,
@@ -625,6 +931,7 @@ mod tests {
         ];
         let expected = vec![
             vec!["git", "rev-parse", "--show-toplevel"],
+            vec!["git", "rev-parse", "--absolute-git-dir"],
             vec!["git", "status", "--porcelain", "--untracked-files=all"],
             vec!["git", "add", "--all"],
             vec![
@@ -680,7 +987,7 @@ mod tests {
     fn unavailable_reason_retains_the_approved_git_route_explanation() {
         assert_eq!(
             CORPUS_REPOSITORY_UNAVAILABLE_REASON,
-            "The approved Git route pins `--work-tree`; `git init` rejects that combination, and CodeGG will not relax the pin, so the corpus repository must be created out of band."
+            "The corpus root must be the top level of its own Git repository. CodeGG does not create the repository or run `git init`, because the trusted route pins `--work-tree` and `git init` rejects that combination; create and initialize the repository out of band at the corpus root."
         );
     }
 

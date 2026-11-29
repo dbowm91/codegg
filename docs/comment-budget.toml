@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 141080
-max_comment_words = 1260723
+max_comment_lines = 141156
+max_comment_words = 1261440
 max_ratio = 0.1328
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -478,7 +478,7 @@ max_ratio = 0.1328
 "crates/egggit/src/diff.rs" = { max_comment_lines = 47, max_ratio = 0.0869 }
 "crates/egggit/src/log.rs" = { max_comment_lines = 30, max_ratio = 0.0991 }
 "crates/egggit/src/operation_state.rs" = { max_comment_lines = 119, max_ratio = 0.1997 }
-"crates/egggit/src/process.rs" = { max_comment_lines = 318, max_ratio = 0.0967 }
+"crates/egggit/src/process.rs" = { max_comment_lines = 387, max_ratio = 0.1105 }
 "crates/egggit/src/refs.rs" = { max_comment_lines = 83, max_ratio = 0.166 }
 "crates/egggit/src/status.rs" = { max_comment_lines = 33, max_ratio = 0.1886 }
 "crates/egggit/src/status_v2.rs" = { max_comment_lines = 79, max_ratio = 0.1149 }
@@ -680,6 +680,7 @@ max_ratio = 0.1328
 "src/permission/approval.rs" = { max_comment_lines = 112, max_ratio = 0.2512 }
 "src/permission/mod.rs" = { max_comment_lines = 382, max_ratio = 0.1228 }
 "src/permission/reviewer.rs" = { max_comment_lines = 175, max_ratio = 0.1205 }
+"src/plan_corpus_repository_binding.rs" = { max_comment_lines = 22, max_ratio = 0.0236 }
 "src/plugin/install.rs" = { max_comment_lines = 122, max_ratio = 0.1408 }
 "src/plugin/lifecycle.rs" = { max_comment_lines = 52, max_ratio = 0.0476 }
 "src/plugin/management.rs" = { max_comment_lines = 140, max_ratio = 0.0748 }
