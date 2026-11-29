@@ -214,6 +214,7 @@ pub struct CoreRuntimeDeps {
     /// to execute a command when this is `None`: an unaudited daemon
     /// effect is not permitted.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
+    pub search_runtime: Option<crate::search_backend::SearchRuntimeContext>,
 }
 
 impl Clone for CoreRuntimeDeps {
@@ -251,6 +252,7 @@ impl Clone for CoreRuntimeDeps {
             remote_target_policy: self.remote_target_policy.clone(),
             node_telemetry: self.node_telemetry.clone(),
             run_store: self.run_store.clone(),
+            search_runtime: self.search_runtime.clone(),
         }
     }
 }
@@ -403,6 +405,7 @@ impl CoreRuntimeDeps {
             remote_target_policy: None,
             node_telemetry: None,
             run_store: None,
+            search_runtime: None,
         }
     }
 
@@ -464,6 +467,7 @@ impl CoreRuntimeDeps {
             remote_target_policy: None,
             node_telemetry: None,
             run_store: None,
+            search_runtime: None,
         }
     }
 
@@ -586,6 +590,7 @@ impl CoreRuntimeDeps {
             remote_target_policy: None,
             node_telemetry: None,
             run_store: None,
+            search_runtime: None,
         }
     }
 
@@ -630,6 +635,14 @@ impl CoreRuntimeDeps {
 
     pub fn with_run_store(mut self, store: Arc<dyn codegg_core::run_store::RunStore>) -> Self {
         self.run_store = Some(store);
+        self
+    }
+
+    pub fn with_search_runtime(
+        mut self,
+        runtime: crate::search_backend::SearchRuntimeContext,
+    ) -> Self {
+        self.search_runtime = Some(runtime);
         self
     }
 

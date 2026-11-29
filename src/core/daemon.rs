@@ -4828,6 +4828,12 @@ impl CoreDaemon {
                 // and the frontend holds no durable state of its own.
                 if let CoreRequest::SkillPromotion { .. } = &payload {
                     Box::pin(super::daemon_skills::handle_skill_promotion(self, payload)).await
+                } else if matches!(
+                    &payload,
+                    CoreRequest::HabitCandidateList { .. }
+                        | CoreRequest::HabitCandidateDismiss { .. }
+                ) {
+                    Box::pin(super::daemon_skills::handle_habit_request(self, payload)).await
                 } else {
                     Box::pin(self.handle_skill_catalogue_request(payload)).await
                 }

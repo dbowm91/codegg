@@ -131,6 +131,9 @@ impl DaemonRequestFamily {
             // M007-I (work packages B and C): the daemon owns the promotion
             // workflow's durable record and its publication.
             CoreRequest::SkillPromotion { .. } => Self::Skills,
+            CoreRequest::HabitCandidateList { .. } | CoreRequest::HabitCandidateDismiss { .. } => {
+                Self::Skills
+            }
             // M007-D: the daemon-owned command catalog and the daemon-effect
             // command executor. Both are project-scoped: the scope names the
             // project and the workspace the catalog is read for and the

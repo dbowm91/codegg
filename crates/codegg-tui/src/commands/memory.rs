@@ -638,8 +638,8 @@ pub(crate) fn apply_memory_result(app: &mut App, toast_message: String, is_error
 }
 
 pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
+    let core_client = app.core_client.clone();
+    let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
         tx,
@@ -647,37 +647,58 @@ pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
         TuiTaskKind::Memory,
         "habit_list",
         async move {
-            let result = (|| {
-                let store = codegg::memory::habit::HabitStore::new()
-                    .map_err(|error| format!("Habit store unavailable: {error}"))?;
-                let status =
-                    ready_only.then_some(codegg::memory::habit::HabitCandidateStatus::Ready);
-                let candidates = store
-                    .list(&project_dir, status, 32)
-                    .map_err(|error| format!("Failed to load habit candidates: {error}"))?;
-                if candidates.is_empty() {
-                    return Ok(if ready_only {
-                        "No ready habit candidates.".to_string()
-                    } else {
-                        "No habit candidates yet.".to_string()
-                    });
+            let result = async {
+                let Some(core_client) = core_client else {
+                    return Err("Core unavailable — check daemon status with /doctor".to_string());
+                };
+                let response = crate::command_route::send_command(
+                    &core_client,
+                    scope,
+                    "habits",
+                    "",
+                    if ready_only { "ready" } else { "" },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                match response {
+                    CoreResponse::Json { data } => {
+                        let candidates = data
+                            .get("candidates")
+                            .cloned()
+                            .ok_or_else(|| "Habit list response is missing candidates".to_string())?;
+                        let candidates = serde_json::from_value::<
+                            Vec<codegg_core::memory::habit::HabitCandidate>,
+                        >(candidates)
+                        .map_err(|error| format!("Invalid habit list response: {error}"))?;
+                        if candidates.is_empty() {
+                            return Ok(if ready_only {
+                                "No ready habit candidates.".to_string()
+                            } else {
+                                "No habit candidates yet.".to_string()
+                            });
+                        }
+                        let mut lines =
+                            vec![format!("Workflow habit candidates ({}):", candidates.len())];
+                        for candidate in candidates {
+                            let id = candidate.id.as_str().chars().take(8).collect::<String>();
+                            let status = format!("{:?}", candidate.status).to_lowercase();
+                            lines.push(format!(
+                                "- [{}] {} — {} ({} successes, {} sessions)",
+                                id,
+                                status,
+                                candidate.summary(),
+                                candidate.successful_occurrences,
+                                candidate.distinct_sessions
+                            ));
+                        }
+                        lines.push("Dismiss with /habit-dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
+                        Ok(lines.join("\n"))
+                    }
+                    CoreResponse::Error { code, message } => Err(format!("{code}: {message}")),
+                    _ => Err("Unexpected habit list response".to_string()),
                 }
-                let mut lines = vec![format!("Workflow habit candidates ({}):", candidates.len())];
-                for candidate in candidates {
-                    let id = candidate.id.as_str().chars().take(8).collect::<String>();
-                    let status = format!("{:?}", candidate.status).to_lowercase();
-                    lines.push(format!(
-                        "- [{}] {} — {} ({} successes, {} sessions)",
-                        id,
-                        status,
-                        candidate.summary(),
-                        candidate.successful_occurrences,
-                        candidate.distinct_sessions
-                    ));
-                }
-                lines.push("Dismiss with /habit-dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
-                Ok(lines.join("\n"))
-            })();
+            }
+            .await;
             Some(match result {
                 Ok(message) => TuiCommand::HabitResult {
                     toast_message: message,
@@ -699,8 +720,8 @@ pub(crate) fn start_habit_dismiss(app: &mut App, id: String) {
             .warning("Invalid habit candidate ID");
         return;
     };
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
+    let core_client = app.core_client.clone();
+    let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
         tx,
@@ -708,18 +729,36 @@ pub(crate) fn start_habit_dismiss(app: &mut App, id: String) {
         TuiTaskKind::Memory,
         "habit_dismiss",
         async move {
-            let result = (|| {
-                let store = codegg::memory::habit::HabitStore::new()
-                    .map_err(|error| format!("Habit store unavailable: {error}"))?;
-                let dismissed = store
-                    .dismiss(&project_dir, &id)
-                    .map_err(|error| format!("Failed to dismiss habit candidate: {error}"))?;
-                Ok(if dismissed {
-                    "Habit candidate dismissed.".to_string()
-                } else {
-                    "Habit candidate not found or already finalized.".to_string()
-                })
-            })();
+            let result = async {
+                let Some(core_client) = core_client else {
+                    return Err("Core unavailable — check daemon status with /doctor".to_string());
+                };
+                let response = crate::command_route::send_command(
+                    &core_client,
+                    scope,
+                    "habit_dismiss",
+                    "",
+                    id.as_str(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                match response {
+                    CoreResponse::Json { data } => {
+                        let changed = data
+                            .get("changed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        Ok(if changed {
+                            "Habit candidate dismissed.".to_string()
+                        } else {
+                            "Habit candidate was already dismissed.".to_string()
+                        })
+                    }
+                    CoreResponse::Error { code, message } => Err(format!("{code}: {message}")),
+                    _ => Err("Unexpected habit dismissal response".to_string()),
+                }
+            }
+            .await;
             Some(match result {
                 Ok(message) => TuiCommand::HabitResult {
                     toast_message: message,

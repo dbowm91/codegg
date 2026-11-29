@@ -206,7 +206,7 @@ pub mod bounds {
     /// Maximum bytes in one command identity.
     pub const MAX_COMMAND_ID_BYTES: usize = 64;
     /// Maximum bytes in one command argument.
-    pub const MAX_ARGUMENT_BYTES: usize = 4 * 1024;
+    pub const MAX_ARGUMENT_BYTES: usize = 8 * 1024;
     /// Maximum result lines in one command execution response.
     pub const MAX_RESULT_LINES: usize = 256;
     /// Maximum serialized command execution response size, in bytes.
@@ -274,8 +274,8 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // M002 reclassifies fifteen forms and serves five more: version 6 refuses version 5.
     // M003 folds the seventeen /lsp rows into one command with seventeen forms: version 7.
     // M003 merges the review surface (v8); M005 brings composer rows under catalog ownership (v9).
-    // M004 consolidates session and process clusters (v10).
-    version: 10,
+    // M004 consolidates session and process clusters (v10); M007 serves research and chat-send (v11).
+    version: 11,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1424,14 +1424,14 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Inspect workflow habit candidates (args: ready)",
             category: CommandCategory::Session,
             domain: CommandDomain::Memory,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
+            kind: CommandKind::DaemonEffect,
+            capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::FrontendEffect,
+                    kind: CommandKind::DaemonEffect,
                     argument_hint: "ready",
-                    argument_required: true,
+                    argument_required: false,
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -1764,12 +1764,12 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Run diagnostics (search backend, MCP, providers)",
             category: CommandCategory::System,
             domain: CommandDomain::Diagnostics,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
+            kind: CommandKind::FrontendEffect,
+            capability: None,
             forms: &[
                 CommandForm {
                     form: "",
-                    kind: CommandKind::DaemonEffect,
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
@@ -2991,10 +2991,10 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// M003 moved the version from 6 to 8; M005 and M004 advance it to 10.
+    /// M003 moved the version from 6 to 8; M005, M004, and M007 advance it to 11.
     /// A client pinned at the previous catalog version must be refused.
     #[test]
-    fn the_catalog_version_includes_m004_consolidation() {
-        assert_eq!(catalog_version(), 10);
+    fn the_catalog_version_includes_m007_daemon_command_routes() {
+        assert_eq!(catalog_version(), 11);
     }
 }

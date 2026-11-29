@@ -627,6 +627,16 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::SessionRead),
         ),
+        R::HabitCandidateList { .. } => OperationDescriptor::new(
+            "habit_candidate_list",
+            ScopeKind::ViaSession,
+            Some(Capability::CommandExecute),
+        ),
+        R::HabitCandidateDismiss { .. } => OperationDescriptor::new(
+            "habit_candidate_dismiss",
+            ScopeKind::ViaSession,
+            Some(Capability::CommandExecute),
+        ),
         // Legacy task queue: explicitly rejected downstream; no project data.
         R::TaskList => OperationDescriptor::new("task_list", ScopeKind::Global, None),
         R::TaskSchedule { .. } => {
@@ -1934,6 +1944,14 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::MemoryForget { id: String::new() },
         R::MemoryConsolidate {
             session_id: String::new(),
+        },
+        R::HabitCandidateList {
+            session_id: String::new(),
+            ready_only: false,
+        },
+        R::HabitCandidateDismiss {
+            session_id: String::new(),
+            habit_id: String::new(),
         },
         R::TaskList,
         R::TaskSchedule {

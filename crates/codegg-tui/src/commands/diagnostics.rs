@@ -496,7 +496,6 @@ fn metric_bytes(
 #[allow(dead_code)]
 #[cfg(test)]
 pub(crate) async fn handle_run_doctor(app: &mut App) {
-    use codegg::search_backend::bootstrap;
     let config = match codegg::config::schema::Config::load() {
         Ok(c) => c,
         Err(e) => {
@@ -506,26 +505,16 @@ pub(crate) async fn handle_run_doctor(app: &mut App) {
             return;
         }
     };
-    let (_svc, report) = bootstrap::bootstrap_search_backend(&config).await;
     let mut lines: Vec<String> = Vec::new();
-
-    if report.connected {
-        lines.push(format!(
-            "search: {} OK ({})",
-            report.search_backend.as_deref().unwrap_or("?"),
-            report.tools.join(", ")
-        ));
-    } else if let Some(err) = &report.connection_error {
-        lines.push(format!(
-            "search: {} unavailable ({err})",
-            report.search_backend.as_deref().unwrap_or("?")
-        ));
-    } else {
-        lines.push(format!(
-            "search: {} (no MCP service)",
-            report.search_backend.as_deref().unwrap_or("?")
-        ));
-    }
+    let search_backend = config
+        .search
+        .as_ref()
+        .and_then(|search| search.backend.as_ref())
+        .map(|backend| format!("{backend:?}"))
+        .unwrap_or_else(|| "not configured".to_string());
+    lines.push(format!(
+        "search: configured backend {search_backend}; no backend was started"
+    ));
 
     // Deterministic tools status
     let integrated = codegg::tool::integrated_config::resolve_integrated_config(&config);
@@ -557,7 +546,6 @@ pub(crate) fn start_run_doctor(app: &mut App) {
         TuiTaskKind::Command,
         "run_doctor",
         async move {
-            use codegg::search_backend::bootstrap;
             let config = match codegg::config::schema::Config::load() {
                 Ok(c) => c,
                 Err(e) => {
@@ -567,29 +555,16 @@ pub(crate) fn start_run_doctor(app: &mut App) {
                     });
                 }
             };
-            let (_svc, report) = bootstrap::bootstrap_search_backend(&config).await;
             let mut lines: Vec<String> = Vec::new();
-
-            if report.connected {
-                lines.push(format!(
-                    "search: {} OK ({})",
-                    report.search_backend.as_deref().unwrap_or("?"),
-                    report.tools.join(", ")
-                ));
-            } else if let Some(err) = &report.connection_error {
-                lines.push(format!(
-                    "search: {} unavailable ({err})",
-                    report.search_backend.as_deref().unwrap_or("?")
-                ));
-            } else {
-                lines.push(format!(
-                    "search: {} (no MCP service)",
-                    report.search_backend.as_deref().unwrap_or("?")
-                ));
-            }
-            for line in report.summary_lines() {
-                tracing::info!(target: "codegg::doctor", "{}", line);
-            }
+            let search_backend = config
+                .search
+                .as_ref()
+                .and_then(|search| search.backend.as_ref())
+                .map(|backend| format!("{backend:?}"))
+                .unwrap_or_else(|| "not configured".to_string());
+            lines.push(format!(
+                "search: configured backend {search_backend}; no backend was started"
+            ));
             if let Some(mcp) = config.mcp.as_ref() {
                 tracing::info!(target: "codegg::doctor", "MCP servers: {}", mcp.len());
             }
@@ -615,8 +590,10 @@ pub(crate) fn start_run_doctor(app: &mut App) {
             }
 
             let summary = lines.join("\n");
-            let is_error = !report.connected;
-            Some(TuiCommand::DoctorResult { summary, is_error })
+            Some(TuiCommand::DoctorResult {
+                summary,
+                is_error: false,
+            })
         },
     );
 }
@@ -718,12 +695,9 @@ pub(crate) fn dispatch_nodes(app: &mut App) {
 }
 
 pub(crate) fn dispatch_tool_backends(app: &mut App) {
-    // Build the report synchronously from the resolved
-    // config. The App doesn't hold a direct reference to
-    // the live `ToolRegistry`, so the connectivity half of
-    // the report is unavailable here (shown by `/mcps`).
-    // M005: this diagnostic must not consult the deprecated
-    // search-backend process-global slots.
+    // Built synchronously from resolved config: the App holds no live
+    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`). M005:
+    // never consult the deprecated search-backend process-global slots.
     let config = codegg::config::schema::Config::load_or_default();
     let search_cfg = config.search.clone().unwrap_or_default();
     let mcp_server_names: Option<Vec<String>> = None;
@@ -844,6 +818,16 @@ mod tool_contract_projection_tests {
         assert!(
             text.contains("daemon's tool contracts are unavailable"),
             "an unattached projection is named, not faked: {text}"
+        );
+    }
+
+    #[test]
+    fn doctor_path_does_not_bootstrap_the_search_backend() {
+        let source = include_str!("diagnostics.rs");
+        let forbidden_call = concat!("bootstrap_search_", "backend(");
+        assert!(
+            !source.contains(forbidden_call),
+            "doctor reports the configured backend without starting it"
         );
     }
 }

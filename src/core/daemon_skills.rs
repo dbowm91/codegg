@@ -82,6 +82,196 @@ pub(crate) async fn handle_skill_promotion(
     }
 }
 
+pub(crate) async fn handle_habit_request(
+    daemon: &crate::core::daemon::CoreDaemon,
+    request: CoreRequest,
+) -> Result<CoreResponse, crate::error::AppError> {
+    match request {
+        CoreRequest::HabitCandidateList {
+            session_id,
+            ready_only,
+        } => {
+            let workspace_root = match habit_workspace_root(daemon, &session_id).await {
+                Ok(root) => root,
+                Err(response) => return Ok(response),
+            };
+            let identity = habit_workspace_identity(&workspace_root);
+            let store = match codegg_core::memory::habit::HabitStore::with_root(habit_root(daemon))
+            {
+                Ok(store) => store,
+                Err(error) => {
+                    return Ok(habit_error(
+                        "habit_store_unavailable",
+                        format!("the habit store is unavailable: {error}"),
+                    ));
+                }
+            };
+            let status =
+                ready_only.then_some(codegg_core::memory::habit::HabitCandidateStatus::Ready);
+            match store.list(&identity, status, 32) {
+                Ok(candidates) => Ok(CoreResponse::Json {
+                    data: serde_json::json!({ "candidates": candidates }),
+                }),
+                Err(error) => Ok(habit_error(
+                    "habit_list_failed",
+                    format!("failed to list habit candidates: {error}"),
+                )),
+            }
+        }
+        CoreRequest::HabitCandidateDismiss {
+            session_id,
+            habit_id,
+        } => {
+            let Some(habit_id) = codegg_core::memory::habit::HabitId::parse(&habit_id) else {
+                return Ok(habit_error(
+                    "habit_id_invalid",
+                    "the habit candidate id is invalid".to_owned(),
+                ));
+            };
+            let workspace_root = match habit_workspace_root(daemon, &session_id).await {
+                Ok(root) => root,
+                Err(response) => return Ok(response),
+            };
+            let identity = habit_workspace_identity(&workspace_root);
+            let store = match codegg_core::memory::habit::HabitStore::with_root(habit_root(daemon))
+            {
+                Ok(store) => store,
+                Err(error) => {
+                    return Ok(habit_error(
+                        "habit_store_unavailable",
+                        format!("the habit store is unavailable: {error}"),
+                    ));
+                }
+            };
+            match store.dismiss(&identity, &habit_id) {
+                Ok(true) => Ok(CoreResponse::Json {
+                    data: serde_json::json!({ "dismissed": true, "changed": true }),
+                }),
+                Ok(false) => match store.load(&identity) {
+                    Ok(candidates) => match candidates
+                        .iter()
+                        .find(|candidate| candidate.id == habit_id)
+                    {
+                        None => Ok(habit_error(
+                            "habit_not_found",
+                            "the habit candidate was not found".to_owned(),
+                        )),
+                        Some(candidate)
+                            if candidate.status
+                                == codegg_core::memory::habit::HabitCandidateStatus::Dismissed =>
+                        {
+                            Ok(CoreResponse::Json {
+                                data: serde_json::json!({
+                                    "dismissed": true,
+                                    "changed": false,
+                                }),
+                            })
+                        }
+                        Some(candidate)
+                            if matches!(
+                                candidate.status,
+                                codegg_core::memory::habit::HabitCandidateStatus::Promoted
+                                    | codegg_core::memory::habit::HabitCandidateStatus::Superseded
+                            ) =>
+                        {
+                            Ok(habit_error(
+                                "habit_not_dismissible",
+                                "the habit candidate has already been promoted or superseded"
+                                    .to_owned(),
+                            ))
+                        }
+                        Some(_) => Ok(habit_error(
+                            "habit_dismiss_refused",
+                            "the habit candidate could not be dismissed in its current state"
+                                .to_owned(),
+                        )),
+                    },
+                    Err(error) => Ok(habit_error(
+                        "habit_store_read_failed",
+                        format!("failed to reread the habit candidate: {error}"),
+                    )),
+                },
+                Err(error) => Ok(habit_error(
+                    "habit_dismiss_failed",
+                    format!("failed to dismiss habit candidate: {error}"),
+                )),
+            }
+        }
+        _ => Ok(habit_error(
+            "habit_request_unsupported",
+            "unsupported habit request".to_owned(),
+        )),
+    }
+}
+
+fn habit_error(code: &'static str, message: String) -> CoreResponse {
+    CoreResponse::Error {
+        code: code.to_owned(),
+        message,
+    }
+}
+
+async fn habit_workspace_root(
+    daemon: &crate::core::daemon::CoreDaemon,
+    session_id: &str,
+) -> Result<PathBuf, CoreResponse> {
+    let Some(pool) = daemon.pool.clone() else {
+        return Err(habit_error(
+            "habit_workspace_unavailable",
+            "the daemon has no session storage".to_owned(),
+        ));
+    };
+    let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+    let binding = match storage.session_binding(session_id).await {
+        Ok(Some(binding))
+            if binding.status == codegg_core::project_storage::BindingStatus::Resolved =>
+        {
+            binding
+        }
+        Ok(_) => {
+            return Err(habit_error(
+                "habit_workspace_unbound",
+                "the session has no resolved workspace binding".to_owned(),
+            ));
+        }
+        Err(error) => {
+            return Err(habit_error(
+                "habit_workspace_binding_failed",
+                format!("failed to resolve the session workspace: {error}"),
+            ));
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (binding.project_id, binding.workspace_id) else {
+        return Err(habit_error(
+            "habit_workspace_unbound",
+            "the session has no durable project/workspace identity".to_owned(),
+        ));
+    };
+    let Some(resolver) = daemon.context_resolver.as_ref() else {
+        return Err(habit_error(
+            "habit_workspace_unavailable",
+            "the daemon has no project context resolver".to_owned(),
+        ));
+    };
+    match resolver
+        .resolve(codegg_core::context::ProjectContextRequest::new(
+            project_id,
+            workspace_id,
+        ))
+        .await
+    {
+        Ok(context) if !context.workspace_root.as_os_str().is_empty() => Ok(context.workspace_root),
+        Ok(_) => Err(habit_error(
+            "habit_workspace_unavailable",
+            "the resolved workspace root is empty".to_owned(),
+        )),
+        Err(error) => Err(habit_error(
+            "habit_workspace_unavailable",
+            format!("the bound workspace could not be resolved: {error}"),
+        )),
+    }
+}
+
 /// A typed refusal, in the compact form the handler converts into an
 /// answer.
 ///
@@ -620,7 +810,7 @@ async fn publish_proposal(
         expected_content_digest: proposal.content_digest.clone(),
         target_scope: scope,
     };
-    let project_identity = workspace_root.to_string_lossy().to_string();
+    let project_identity = habit_workspace_identity(&workspace_root);
     let approved = proposal.clone();
     let publication_habit_root = habit_root(daemon);
     let publication_config_root = global_config_root(&publication_habit_root);
@@ -776,6 +966,24 @@ fn proposal_detail(record: &SkillPromotionRecord) -> SkillProposalDetailDto {
     }
 }
 
+fn habit_workspace_identity(workspace_root: &Path) -> String {
+    workspace_root.to_string_lossy().to_string()
+}
+
+#[cfg(test)]
+mod habit_identity_tests {
+    use super::habit_workspace_identity;
+    use std::path::Path;
+
+    #[test]
+    fn identity_is_the_raw_workspace_root() {
+        assert_eq!(
+            habit_workspace_identity(Path::new("/workspace/project")),
+            "/workspace/project"
+        );
+    }
+}
+
 /// The habit candidate the daemon owns, for one workspace.
 ///
 /// The habit store is keyed on the workspace's canonical root, which is the
@@ -785,7 +993,7 @@ fn load_habit_candidate(
     workspace_root: &Path,
     habit_id: &str,
 ) -> Result<Option<codegg_core::memory::habit::HabitCandidate>, String> {
-    let identity = workspace_root.to_string_lossy().to_string();
+    let identity = habit_workspace_identity(&workspace_root);
     let store = codegg_core::memory::habit::HabitStore::with_root(habit_root.to_path_buf())
         .map_err(|error| error.to_string())?;
     let candidates = store.load(&identity).map_err(|error| error.to_string())?;

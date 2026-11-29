@@ -5770,7 +5770,7 @@ impl App {
             A::SelectAgent => crate::commands::agents::dispatch_agent_select(self, argument),
             A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
             A::OpenImportDialog => crate::commands::import::dispatch_import(self),
-            A::ShowHabits => crate::commands::memory::dispatch_habits(self, argument),
+            A::ShowDoctor => crate::commands::diagnostics::dispatch_doctor(self),
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
             A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
@@ -5917,10 +5917,7 @@ impl App {
             }
             B::MemorySearch => memory::dispatch_memory_search(self, argument),
             B::MemoryRemember => memory::dispatch_memory_remember(self, argument),
-            B::Habits => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::ShowHabits,
-                argument,
-            ),
+            B::Habits => memory::dispatch_habits(self, argument),
             B::HabitDismiss => memory::dispatch_habit_dismiss(self, argument),
             B::SkillPromote => promotion::dispatch_skill_promote(self, argument),
             B::SkillProposals => promotion::dispatch_skill_proposals(self),
@@ -5935,7 +5932,10 @@ impl App {
                 codegg_core::frontend_action::FrontendAction::SearchTranscript,
                 argument,
             ),
-            B::Doctor => diagnostics::dispatch_doctor(self),
+            B::Doctor => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowDoctor,
+                argument,
+            ),
             B::Logs => diagnostics::dispatch_logs(self),
             B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
             B::Lsp => lsp::dispatch_lsp(self, argument),

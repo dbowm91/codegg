@@ -1295,7 +1295,7 @@ pub struct CommandExecuteRequestDto {
     pub command_id: String,
     /// The form's selector. Empty is the command's default form.
     pub form: String,
-    /// The form's argument. At most 4 KiB.
+    /// The form's argument. At most 8 KiB.
     pub argument: String,
     /// The catalog version the frontend resolved the command against.
     pub catalog_version: u64,
@@ -3257,6 +3257,14 @@ pub enum CoreRequest {
     },
     MemoryConsolidate {
         session_id: String,
+    },
+    HabitCandidateList {
+        session_id: String,
+        ready_only: bool,
+    },
+    HabitCandidateDismiss {
+        session_id: String,
+        habit_id: String,
     },
     TaskList,
     TaskSchedule {

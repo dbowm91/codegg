@@ -1,38 +1,6 @@
 # M005 removes out_of_guard: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
 
 [[exemption]]
-id = "chat_send"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M007"
-reason = "ChatSend requires a channel_id and a command effect returns one request, so sending needs an ensure-then-send request; the channel a user is viewing is also frontend state. M007 owns the request."
-route = "TUI built-in handler chat::dispatch_chat_send"
-
-[[exemption]]
-id = "doctor"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M007"
-reason = "No daemon effect-table row serves this declared form; current route is diagnostics::dispatch_doctor."
-route = "TUI built-in handler diagnostics::dispatch_doctor"
-
-[[exemption]]
-id = "habit_dismiss"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M007"
-reason = "No daemon effect-table row serves this declared form; current route is memory::dispatch_habit_dismiss."
-route = "TUI built-in handler memory::dispatch_habit_dismiss"
-
-[[exemption]]
-id = "research"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M007"
-reason = "No daemon effect-table row serves this declared form; current route is research::dispatch_research."
-route = "TUI built-in handler research::dispatch_research"
-
-[[exemption]]
 id = "start_turn"
 form = ""
 defect = "unserved_form"

@@ -60,6 +60,8 @@ pub const REFUSAL_NO_SESSION: &str = "no_session";
 /// This is deliberately not `command_not_served`: that would say the
 /// daemon does not serve the command, which is false.
 pub const REFUSAL_ARGUMENT_UNREADABLE: &str = "argument_unreadable";
+/// The daemon could not resolve a command's workspace binding.
+pub const REFUSAL_WORKSPACE_UNRESOLVED: &str = "workspace_unresolved";
 
 /// The daemon-side context a command's effect is built from: the project,
 /// the workspace, and the session the caller named.
@@ -120,6 +122,39 @@ fn argument_bound(first: &str) -> Result<Option<u32>, ()> {
     first.parse::<u32>().map(Some).map_err(|_| ())
 }
 
+/// Parse the daemon-owned "/research" arguments.
+fn parse_research_argument(
+    argument: &str,
+) -> Result<
+    (
+        String,
+        crate::research::types::ResearchMode,
+        crate::research::types::ResearchDepth,
+    ),
+    (),
+> {
+    let mut question_parts = Vec::new();
+    let mut mode = "narrow-answer";
+    let mut depth = "medium";
+    let mut tokens = argument.split_whitespace();
+    while let Some(token) = tokens.next() {
+        match token {
+            "--mode" => mode = tokens.next().ok_or(())?,
+            "--depth" => depth = tokens.next().ok_or(())?,
+            _ => question_parts.push(token),
+        }
+    }
+    let question = question_parts.join(" ");
+    if question.is_empty() {
+        return Err(());
+    }
+    Ok((
+        question,
+        crate::research::service::parse_mode(mode).map_err(|_| ())?,
+        crate::research::service::parse_depth(depth).map_err(|_| ())?,
+    ))
+}
+
 /// Build a daemon request from its wire shape.
 ///
 /// The requests are built from JSON rather than from typed constructors so
@@ -164,6 +199,14 @@ pub enum CommandEffect {
     /// misreport the daemon's capability — and the catalog publishes
     /// serve-ability from the row's presence, so the form stays dispatchable.
     UnreadableArgument,
+    /// Daemon-owned research workflow; its workspace and runtime stay server-side.
+    Research {
+        question: String,
+        mode: crate::research::types::ResearchMode,
+        depth: crate::research::types::ResearchDepth,
+    },
+    /// Ensure the project's default chat channel and send within the daemon.
+    ChatSend,
 }
 
 /// The command's effect table.
@@ -254,6 +297,16 @@ pub fn build_inner_request(
         // M007-017: `skills`, `worktree` and `tool_contracts` are frontend effects.
         ("models_refresh", "") => json!({ "type": "models_refresh" }),
         ("nodes", "") => json!({ "type": "node_telemetry", "node_id": null }),
+        ("research", "") => {
+            let Ok((question, mode, depth)) = parse_research_argument(argument) else {
+                return Some(CommandEffect::UnreadableArgument);
+            };
+            return Some(CommandEffect::Research {
+                question,
+                mode,
+                depth,
+            });
+        }
 
         // ── sessions ──
         //
@@ -371,6 +424,30 @@ pub fn build_inner_request(
                 return Some(CommandEffect::NeedsSession);
             };
             json!({ "type": "memory_consolidate", "session_id": session_id })
+        }
+        ("habits", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            json!({
+                "type": "habit_candidate_list",
+                "session_id": session_id,
+                "ready_only": argument.trim() == "ready",
+            })
+        }
+        ("habit_dismiss", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            let habit_id = argument.trim();
+            if habit_id.is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            json!({
+                "type": "habit_candidate_dismiss",
+                "session_id": session_id,
+                "habit_id": habit_id,
+            })
         }
 
         // ── the skill promotion workflow ──
@@ -503,6 +580,13 @@ pub fn build_inner_request(
                 "session_id": session_id,
                 "turn_id": first,
             })
+        }
+        // The daemon owns the channel: ensure the default, then send.
+        ("chat_send", "") => {
+            if argument.trim().is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            return Some(CommandEffect::ChatSend);
         }
         // The structured actions of one channel. The argument carries the
         // channel and the optional message id, in that order; a channel the
@@ -1064,6 +1148,36 @@ pub fn build_inner_request(
     json_request(shape).map(|request| CommandEffect::Ready(Box::new(request)))
 }
 
+/// Extract bounded chat mentions using the slash/composer token convention.
+fn command_chat_mentions(body: &str) -> Vec<String> {
+    let mut mentions = Vec::new();
+    for token in body.split_whitespace().take(64) {
+        if mentions.len() >= 16 {
+            break;
+        }
+        let handle = token.trim_matches(|c: char| {
+            c == ',' || c == '.' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')'
+        });
+        let Some(name) = handle.strip_prefix('@') else {
+            continue;
+        };
+        let name = name.trim_matches(|c: char| c == '(' || c == '"' || c == '\'');
+        if name.is_empty() || name.len() > 64 {
+            continue;
+        }
+        if !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        {
+            continue;
+        }
+        if !mentions.iter().any(|mention: &String| mention == name) {
+            mentions.push(name.to_string());
+        }
+    }
+    mentions
+}
+
 /// The effect shape of one mutating plugin form.
 fn plugin_manage_shape(session_id: &str, action: &str, target: &str) -> serde_json::Value {
     json!({
@@ -1377,7 +1491,9 @@ impl CoreDaemon {
                     started_at_ms,
                 ));
             }
-            Some(CommandEffect::Ready(_)) => {}
+            Some(
+                CommandEffect::Ready(_) | CommandEffect::Research { .. } | CommandEffect::ChatSend,
+            ) => {}
         }
 
         // M007-D: the daemon audits every daemon-effect command as a
@@ -1387,6 +1503,14 @@ impl CoreDaemon {
         // Fail closed: without a store the execution would be unaudited,
         // and an unaudited daemon effect is not permitted.
         let workspace_root = self.command_workspace_root(&request.scope).await;
+        if request.command_id == "research" && workspace_root.as_os_str().is_empty() {
+            return Ok(refusal(
+                &request.command_id,
+                REFUSAL_WORKSPACE_UNRESOLVED,
+                "the research workspace could not be resolved by the daemon".to_string(),
+                started_at_ms,
+            ));
+        }
         let workspace_store;
         let store: &dyn RunStore = match self.run_store.as_ref() {
             Some(store) => store.as_ref(),
@@ -1564,6 +1688,116 @@ impl CoreDaemon {
         }
     }
 
+    async fn dispatch_chat_send_effect(
+        &self,
+        ctx: &CommandContext<'_>,
+        request_id: &str,
+        trusted_client_id: &str,
+    ) -> (CommandOutcome, Option<CoreResponse>) {
+        let ensure = crate::core::new_request(
+            format!("{request_id}-chat-channel"),
+            CoreRequest::ChatChannelEnsure {
+                project_id: ctx.project_id.to_string(),
+                name: None,
+            },
+        );
+        let ensured = match self
+            .handle_request_for_client(ensure, trusted_client_id)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => CoreResponse::Error {
+                code: "command_effect_failed".to_string(),
+                message: format!("the chat channel could not be ensured: {error}"),
+            },
+        };
+        let CoreResponse::ChatChannel { channel } = &ensured else {
+            return (summarize(&ensured), Some(ensured));
+        };
+
+        let body = ctx.argument.trim();
+        let send = crate::core::new_request(
+            format!("{request_id}-chat-send"),
+            CoreRequest::ChatSend {
+                channel_id: channel.channel_id.clone(),
+                body: body.to_string(),
+                reply_to: None,
+                thread_root: None,
+                mentions: command_chat_mentions(body),
+                references: Vec::new(),
+                idempotency_key: Some(uuid::Uuid::new_v4().to_string()),
+            },
+        );
+        let response = match self
+            .handle_request_for_client(send, trusted_client_id)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => CoreResponse::Error {
+                code: "command_effect_failed".to_string(),
+                message: format!("the chat message could not be sent: {error}"),
+            },
+        };
+        (summarize(&response), Some(response))
+    }
+
+    async fn dispatch_research_effect(
+        &self,
+        ctx: &CommandContext<'_>,
+        question: String,
+        mode: crate::research::types::ResearchMode,
+        depth: crate::research::types::ResearchDepth,
+    ) -> (CommandOutcome, Option<CoreResponse>) {
+        let scope = crate::protocol::core::CommandCatalogScopeDto {
+            project_id: ctx.project_id.to_string(),
+            workspace_id: ctx.workspace_id.to_string(),
+            session_id: ctx.session_id.map(str::to_string),
+        };
+        let root = self.command_workspace_root(&scope).await;
+        let service = crate::research::service::ResearchService::new(root);
+        let service = match self.deps.search_runtime.as_ref() {
+            Some(runtime) => service.with_search_runtime(runtime.clone()),
+            None => service,
+        };
+        match service.answer_for_agent(&question, mode, depth).await {
+            Ok(answer) => {
+                // One bounded line: the compact answer shape, under the result bound.
+                let mut chars = answer.chars();
+                let mut output = chars.by_ref().take(10_000).collect::<String>();
+                if chars.next().is_some() {
+                    output.push_str(
+                        "
+…[truncated]",
+                    );
+                }
+                (
+                    CommandOutcome {
+                        status: CommandOutcomeStatusDto::Completed,
+                        summary: "research completed".to_string(),
+                        lines: vec![output],
+                        report: None,
+                    },
+                    None,
+                )
+            }
+            Err(error) => {
+                let message = format!("research failed: {error}");
+                (
+                    CommandOutcome {
+                        status: CommandOutcomeStatusDto::Failed,
+                        summary: message.clone(),
+                        lines: vec![message.clone()],
+                        report: None,
+                    },
+                    Some(CoreResponse::Error {
+                        code: "research_failed".to_string(),
+                        message,
+                    }),
+                )
+            }
+        }
+    }
+
     /// Serve one command effect by running the daemon's own handler for the
     /// equivalent request.
     #[allow(clippy::too_many_arguments)]
@@ -1578,6 +1812,20 @@ impl CoreDaemon {
     ) -> (CommandOutcome, Option<CoreResponse>) {
         let inner = match build_inner_request(command_id, form, ctx) {
             Some(CommandEffect::Ready(inner)) => *inner,
+            Some(CommandEffect::ChatSend) => {
+                return self
+                    .dispatch_chat_send_effect(ctx, request_id, trusted_client_id)
+                    .await;
+            }
+            Some(CommandEffect::Research {
+                question,
+                mode,
+                depth,
+            }) => {
+                return self
+                    .dispatch_research_effect(ctx, question, mode, depth)
+                    .await;
+            }
             _ => {
                 return (
                     CommandOutcome {
@@ -1850,6 +2098,8 @@ mod tests {
         ("memory_remember", "", ""),
         ("memory", "forget", ""),
         ("memory", "consolidate", ""),
+        ("habits", "", "ready"),
+        ("habit_dismiss", "", "habit-1"),
         ("skill_promote", "", "habit-1"),
         ("skill_proposals", "", ""),
         ("skill_proposal", "", "publish proposal-1 project"),
@@ -1859,6 +2109,12 @@ mod tests {
         ("control", "", ""),
         ("observe", "", "session-1"),
         ("stop", "", ""),
+        (
+            "research",
+            "",
+            "compare the approaches --mode narrow-answer --depth low",
+        ),
+        ("chat_send", "", "hello @reviewer"),
         ("chat", "actions", ""),
         ("stop_observing", "", ""),
         ("task_del", "", ""),
@@ -2031,16 +2287,7 @@ mod tests {
         }
     }
 
-    /// Every row builds a request the protocol actually has.
-    ///
-    /// The table's rows are built from JSON so that a wrong shape fails
-    /// *closed*. This test is what keeps that from becoming a silent
-    /// refusal: a row whose shape the protocol does not have fails here
-    /// rather than turning into `command_not_served` in production.
-    ///
-    /// Each row is probed with the argument **it declares**, so a row that
-    /// reads more than an identifier is proved with an argument that
-    /// carries what it reads.
+    /// Every row builds the effect it declares; a wrong shape fails closed.
     #[test]
     fn every_row_builds() {
         for (command_id, form, argument) in EFFECT_TABLE {
@@ -2060,10 +2307,61 @@ mod tests {
             let effect = build_inner_request(command_id, form, &ctx)
                 .unwrap_or_else(|| panic!("{command_id}/{form} must have a row"));
             assert!(
-                matches!(effect, CommandEffect::Ready(_)),
-                "{command_id}/{form} must build a request for the argument it declares"
+                matches!(
+                    effect,
+                    CommandEffect::Ready(_)
+                        | CommandEffect::Research { .. }
+                        | CommandEffect::ChatSend
+                ),
+                "{command_id}/{form} must build its daemon effect for the argument it declares"
             );
         }
+    }
+
+    #[test]
+    fn research_and_chat_send_are_daemon_owned_workflows() {
+        let research_ctx = CommandContext {
+            project_id: "project",
+            workspace_id: "workspace",
+            session_id: None,
+            turn_id: None,
+            argument: "compare the approaches --mode narrow-answer --depth low",
+            authority: None,
+        };
+        let Some(CommandEffect::Research {
+            question,
+            mode,
+            depth,
+        }) = build_inner_request("research", "", &research_ctx)
+        else {
+            panic!("research must resolve to its daemon workflow");
+        };
+        assert_eq!(question, "compare the approaches");
+        assert!(matches!(
+            mode,
+            crate::research::types::ResearchMode::NarrowAnswer
+        ));
+        assert!(matches!(depth, crate::research::types::ResearchDepth::Low));
+
+        let chat_ctx = CommandContext {
+            argument: "hello @reviewer",
+            ..research_ctx
+        };
+        assert!(matches!(
+            build_inner_request("chat_send", "", &chat_ctx),
+            Some(CommandEffect::ChatSend)
+        ));
+        assert!(matches!(
+            build_inner_request(
+                "chat_send",
+                "",
+                &CommandContext {
+                    argument: "  ",
+                    ..chat_ctx
+                }
+            ),
+            Some(CommandEffect::UnreadableArgument)
+        ));
     }
 
     /// The `subagent_send` row steers the turn the **session** runs, and never

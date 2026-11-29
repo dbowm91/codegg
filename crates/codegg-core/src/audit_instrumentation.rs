@@ -744,6 +744,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("project_init_publish", "file_mutate"),
     // M007-G (ADR-0057): the mutating plugin forms are file mutations.
     ("plugin_manage", "file_mutate"),
+    ("habit_candidate_dismiss", "agent_delegate"),
     // M007-I (work package B): the promotion workflow. The daemon owns the
     // durable record, so staging, rejecting and publishing are the daemon's
     // effects. The publication writes a skill file, so the operation is
@@ -958,6 +959,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // classification rather than emitting per-poll audit events. Denial
     // *is* audited upstream by `authorize_request`.
     "node_telemetry_read",
+    "habit_candidate_list",
     "memory_consolidate",
     "memory_forget",
     "memory_list",
