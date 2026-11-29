@@ -47,7 +47,7 @@ it. `crates/codegg-tui` depends on the root package, so both callers reach one d
 Tests: `the_promotion_rows_name_the_action_the_form_means`,
 `the_loop_row_schedules_an_interval_job_on_the_callers_session`,
 `the_sandbox_row_carries_the_profile_and_the_revision`, plus the existing closed-table and
-every-row-builds tests, which now cover 87 rows.
+every-row-builds tests, which now cover 81 rows.
 
 ### 2.2 Reclassified to `FrontendEffect` (16)
 
@@ -109,7 +109,7 @@ plan treated the phrase as satisfied in advance.
 |---|---|
 | 1. Every one of the 26 scope forms is served, reclassified, or a named M007 gap | **not met** — 2 forms are blocked (§2.4) |
 | 2. `unserved_form` exemptions owned by M002 number exactly the recorded gaps, and no other milestone's count moved | **not met** — M002 holds 1, and it is not an M007 gap. M003 19 / M004 16 / M005 7 are unchanged; M007 moved 3 → 4 because plan §6 assigns a failing `/chat-send` to it |
-| 3. The census reports the same unserved total minus the forms this milestone served, and the guard is clean with its self-test passing | met — unserved fell 49 → 29 (15 reclassifications, 5 serves), guard clean, 15 self-test defect classes rejected |
+| 3. The census reports the same unserved total minus the forms this milestone served, and the guard is clean with its self-test passing | met — unserved fell 49 → 28 (15 WP1 reclassifications, `/new` reclassified in WP2, 5 serves), guard clean, 15 self-test defect classes rejected |
 | 4. No protocol variant was added and no row was deleted | met — `git diff` over `crates/codegg-protocol` is empty; no effect-table row was removed |
 | 5. `scripts/verify.sh quick` green | see §6 |
 
@@ -119,8 +119,8 @@ Version 5 → 6, once for the milestone as WP5 requires. The bump belongs to M00
 change, which is the sixteen reclassifications; it lands here rather than with `1bc924735`
 because WP5 sequences it last.
 
-Current: **159 commands, 165 forms, 109 daemon-effect, 56 frontend-effect**, 87 effect-table
-rows. `scripts/command_surface_census.py` reports 29 unserved daemon-effect forms and 159
+Current: **159 commands, 165 forms, 109 daemon-effect, 56 frontend-effect**, 81 effect-table
+rows. `scripts/command_surface_census.py` reports 28 unserved daemon-effect forms and 159
 catalog ids, agreeing with the catalog.
 
 Two pre-existing count assertions were stale before this milestone and were corrected, not
