@@ -1,6 +1,6 @@
 # Planning Corpus and Delegated Assignment Roadmap
 
-Status: active
+Status: closed
 
 Long-term references:
 
@@ -236,8 +236,9 @@ Four rules make it hold:
 - **Objective:** the corpus repository has an owner inside CodeGG. A root that is an existing
   directory outside any other repository becomes a corpus repository with `main` as its unborn
   branch, while the work-tree pin stays unconditional for every operation that has a repository.
-- **Dependencies:** P004 (implemented; ADR-0070 accepted). ADR-0071 is the record this milestone
-  produces and is **proposed** — owner acceptance is its one open exit condition.
+- **Dependencies:** P004 (closed; ADR-0070 accepted). ADR-0071 is the record this milestone
+  produces and is **accepted 2026-11-29**; the milestone closed with the acceptance, recorded at
+  `plans/closure/planning-corpus/005-status.md`.
 - **Deliverable boundary:** the typed `egggit` creation entry point and its internal argv shape,
   the creation preconditions and their refusals, the corpus lifecycle step, the guard obligations,
   and the plan, ADR and docs. It does not admit creation under contained execution, does not
@@ -323,6 +324,6 @@ P003 is not part of this definition.
 |---|---|---|---|---|
 | P001 corpus and section-linked items | capability | **closed** — criterion 6 was the only unmet criterion and **P004 discharged it**; closure `plans/closure/planning-corpus/P001-status.md` | `plans/implementation/planning-corpus/P001-corpus-and-section-linked-items.md` | None. The condition was Git staging authority: the trusted route refused `git add` unconditionally, before the configuration-surface detector it already ran could be consulted. P004 made the route admit staging under a clean certificate, and P001's own closure record is not edited. |
 | P002 claim surface completion | capability | **closed** — closure `plans/closure/planning-corpus/P002-status.md` | `plans/implementation/planning-corpus/P002-workstream-claim-surface.md` | None — ADR-0069 discharged; the surface completed with no new store, table family or tool |
-| P003 Eggplan plan-structure adoption | infrastructure | **deferred — eligible after upstream gaps** | not written | Eggplan G1 and G2; a guard-widening ADR |
+| P003 Eggplan plan-structure adoption | infrastructure | **deferred — outside this roadmap's completion definition (§11); carried to the registry's "Milestones eligible for fresh planning"** | not written | Eggplan G1 and G2; a guard-widening ADR. Not unblocked by P005. |
 | P004 corpus commit authority | capability | **closed** — closure `plans/closure/planning-corpus/004-status.md` | `plans/implementation/planning-corpus/004-corpus-commit-authority.md` | None — ADR-0070 (**accepted 2026-11-29**) records the decision this milestone implements |
-| P005 managed repository creation | infrastructure | **closing** — implemented; awaiting owner acceptance of ADR-0071 | `plans/implementation/planning-corpus/005-managed-repository-creation.md` | ADR-0071 remains **proposed**; accepting it is the owner's decision, so the milestone cannot be recorded `closed` by the agent that wrote it |
+| P005 managed repository creation | infrastructure | **closed** — closure `plans/closure/planning-corpus/005-status.md`; ADR-0071 **accepted 2026-11-29** | `plans/implementation/planning-corpus/005-managed-repository-creation.md` | None — the corpus repository is created by CodeGG at first use, and the `--work-tree` pin stays unconditional for every operation that has a repository |

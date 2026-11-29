@@ -1,6 +1,7 @@
 # ADR-0071 — Managed Repository Creation on the Trusted Git Route
 
-Status: proposed
+Status: accepted — accepted 2026-11-29 by owner direction; the decision text is unchanged from
+the proposed version
 Date: 2026-11-29
 Decision owners: repository owner (David Bowman)
 
