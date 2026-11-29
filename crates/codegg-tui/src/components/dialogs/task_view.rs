@@ -32,32 +32,6 @@ use crate::theme::Theme;
 /// `handle_key` below is the implementation and this is the advertisement.
 /// `Esc`, `q`, `↑`/`↓` and `J`/`K` are deliberately absent even though
 /// `handle_key` answers all of them: `SidePanelHost::handle_key` claims
-/// `Shift+Q` as the panel exit and `insert_panel_direction_bindings` binds
-/// bare uppercase `H`/`J`/`K`/`L` (with SHIFT and with NONE, because
-/// terminals disagree about how they encode a shifted letter) as panel
-/// directions, so all of them are answered before this widget is consulted.
-/// `Esc` is absent because it is the mode switch: it means "close" in the
-/// modal box and "leave the widget's mode" in a column, and a hosted hint
-/// cannot promise one of the two. `Home`/`End`/ `PageUp`/`PageDown` are *not*
-/// panel directions, which is why this hint can still promise them.
-fn hint() -> HintLine {
-    let mut hint = HintLine::new();
-    hint.push("j/k", "move")
-        .push("^d/^u", "page")
-        .push("Home/End", "end")
-        .push("g/G", "end")
-        .push("enter", "open")
-        .push("d", "detail")
-        .push("r", "refresh")
-        .push("x", "cancel")
-        .push("u", "resume")
-        .push("t", "trigger")
-        .push("T", "rotate")
-        .push("X", "revoke")
-        .push("e", "trigger refresh");
-    hint
-}
-
 /// One rendered Task-view row (bounded, secret-free).
 #[derive(Debug, Clone)]
 pub struct TaskViewLine {
@@ -254,16 +228,18 @@ impl TaskViewDialog {
         filtered
     }
 
-    /// The selected row's line, for the persistent detail pane.
-    fn selected_line(&self) -> Option<&TaskViewLine> {
-        let selected = self.snapshot.selected_id.as_deref()?;
-        self.snapshot
-            .sections
-            .iter()
-            .flat_map(|(_, lines)| lines.iter())
-            .find(|line| line.id == selected)
-    }
-
+    /// The verbs this box promises a hosted column, spelled the way it spells
+    /// them.
+    ///
+    /// Two keys it dispatches are absent on purpose: bare uppercase
+    /// `H`/`J`/`K`/`L` are panel directions, so
+    /// `insert_panel_direction_bindings` answers them before this widget is
+    /// consulted (with SHIFT and with NONE — terminals disagree about how a
+    /// shifted letter is encoded). `Esc` is absent because it is the mode
+    /// switch: it means "close" in the modal box and "leave the insert mode"
+    /// in a column, and a hosted hint cannot promise one of the two.
+    /// `Home`/`End`/`PageUp`/`PageDown` *are* panel-safe, so the box still
+    /// answers them; the footer stays short rather than listing every one.
     fn hint_line(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.insert {
