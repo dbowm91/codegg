@@ -1301,11 +1301,7 @@ impl App {
                 }
             }
             TuiMsg::ShellAsk { id } => {
-                self.prompt_state.prompt.clear();
-                self.prompt_state
-                    .prompt
-                    .set_text(format!("/shell-ask {}", id));
-                self.ui_state.command_mode = true;
+                crate::commands::shell::begin_shell_ask(self, id.parse().unwrap_or(0));
             }
             TuiMsg::ShellRerun { id } => {
                 self.enqueue_tui_command(TuiCommand::ShellRerun {

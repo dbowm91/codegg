@@ -551,7 +551,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             } else {
                 app.messages_state
                     .toasts
-                    .info("Run /shell-show <id|last> to open one, then L to dock it");
+                    .info("Run /shell show <id|last> to open one, then L to dock it");
                 PanelFill::Cannot("no shell selected")
             }
         }

@@ -66,9 +66,8 @@ use super::super::commands::sessions::{
     start_share_session, start_undo_delete, start_unshare_session,
 };
 use super::super::commands::shell::{
-    handle_run_human_shell, handle_shell_ask, handle_shell_event, handle_shell_expand,
-    handle_shell_include, handle_shell_kill, handle_shell_list, handle_shell_rerun,
-    handle_shell_show,
+    handle_run_human_shell, handle_shell_event, handle_shell_expand, handle_shell_include,
+    handle_shell_kill, handle_shell_list, handle_shell_rerun, handle_shell_show,
 };
 #[allow(unused_imports)]
 use super::super::commands::tasks::{
@@ -697,29 +696,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 }
             }
         }
-        TuiCommand::ChatActionSubmitted {
-            request_id,
-            project_id,
-            channel_id,
-            action,
-            duplicate,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        } => {
-            app.apply_chat_action_submitted(
-                request_id,
-                project_id,
-                channel_id,
-                action,
-                duplicate,
-                error,
-                unauthorized,
-                unsupported,
-                reconnect_epoch,
-            );
-        }
         TuiCommand::ChatActionListLoaded {
             request_id,
             project_id,
@@ -805,8 +781,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             start_task_schedule(app, interval_secs, message);
         }
-        TuiCommand::MemorySummary { command_id } => {
-            start_memory_summary(app, command_id);
+        TuiCommand::MemorySummary { command_id, form } => {
+            start_memory_summary(app, command_id, form);
         }
         TuiCommand::MemorySearch { query } => {
             start_memory_search(app, query);
@@ -2272,9 +2248,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::ShellShow { id } => {
             handle_shell_show(app, id);
-        }
-        TuiCommand::ShellAsk { id, question } => {
-            handle_shell_ask(app, id, question);
         }
         TuiCommand::ShellAskSubmitted {
             id,

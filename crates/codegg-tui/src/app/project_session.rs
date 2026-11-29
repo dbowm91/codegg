@@ -219,7 +219,7 @@ impl App {
     /// Interactive terminal attachments are transport-bound (M002
     /// `handle_disconnect`): the daemon released them server-side, so
     /// every live view moves to reconnecting with scrollback retained.
-    /// Re-attach (`/terminal-attach`) resumes from the last cursor when
+    /// Re-attach (`/terminal attach`) resumes from the last cursor when
     /// the process still lives.
     pub fn on_projection_reconnect(&mut self) {
         self.invalidate_pending_session_submit(true);

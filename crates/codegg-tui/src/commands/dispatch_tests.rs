@@ -148,7 +148,7 @@ async fn empty_and_whitespace_arguments_dispatch_identically() {
         B::AgentSelect,
         B::OpenDocument,
         B::Revert,
-        B::TerminalCreate,
+        B::TerminalSend,
         B::PluginInstall,
         B::Search,
         B::TaskDel,
@@ -201,7 +201,6 @@ async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it
     // The same shape holds for the other guards that precede an effect.
     for (action, usage) in [
         (B::Revert, "Usage: /revert <path>"),
-        (B::TerminalCreate, "Usage: /terminal-create <command>"),
         (B::PluginInstall, "Usage: /plugin-install <path>"),
         (B::PluginEnable, "Usage: /plugin-enable <plugin-id-or-name>"),
         (B::HabitDismiss, "Usage: /habit-dismiss <id>"),

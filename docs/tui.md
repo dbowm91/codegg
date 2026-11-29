@@ -214,9 +214,9 @@ Selecting the Terminal panel loads and paints its shell but leaves the keyboard 
 NOR; press `i` to type into the process and `Esc` to read again.
 
 
-Prefix a command with `!` to run it as a human shell command. A single bang keeps its output out of the model context. Double bang, `!!command`, stages bounded output for a later submitted turn. Use `/shell-include` or `/shell-ask` for the corresponding include and question workflows.
+Prefix a command with `!` to run it as a human shell command. A single bang keeps its output out of the model context. Double bang, `!!command`, stages bounded output for a later submitted turn. Use `/shell list`, `/shell show <id>`, `/shell expand <id> stdout|stderr [range]`, and `/shell kill <id>` to inspect recent runs. In a shell detail view, `i` includes output, `a` arms the composer to ask about that run (Enter submits; Esc cancels), `r` reruns, `k` kills, and `e` expands output; these panel actions replace the former `/shell-include` and `/shell-ask` wrappers. `/shell-rerun <id>` remains available.
 
-Use `/terminal` to open an interactive terminal. It uses the local daemon and can be docked as a panel. See [docs/cli.md](cli.md) for remote server and attach commands.
+Use `/terminal` to open an interactive terminal. Its `attach`, `resume`, `show`, and `focus` forms share the `/terminal` identity. It uses the local daemon and can be docked as a panel. See [docs/cli.md](cli.md) for remote server and attach commands.
 
 ## Files and editor
 

@@ -65,6 +65,8 @@ pub struct PromptState {
     /// session panel must not silently redirect what they type into the
     /// agent. Cancelling clears it and leaves the text in place.
     pub chat_seed: Option<ChatComposeSeed>,
+    /// Run selected from the shell detail panel; the next composer submission asks about it.
+    pub pending_shell_ask: Option<u64>,
     /// When the "press again to stop the agent" confirmation was armed.
     ///
     /// Stopping a running turn is destructive and one keystroke away from a

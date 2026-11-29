@@ -1057,13 +1057,13 @@ mod shell_dispatch_tests {
         let len_after_first = app.focus_manager.len();
         assert_eq!(
             len_after_first, 1,
-            "first /shell-show should push exactly one focus entry"
+            "first /shell show should push exactly one focus entry"
         );
         handle_shell_show(&mut app, 5);
         assert_eq!(
             app.focus_manager.len(),
             len_after_first,
-            "subsequent /shell-show must reuse the existing focus entry, not stack duplicates"
+            "subsequent /shell show must reuse the existing focus entry, not stack duplicates"
         );
     }
 }

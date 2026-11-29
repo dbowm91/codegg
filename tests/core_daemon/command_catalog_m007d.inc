@@ -186,19 +186,18 @@ async fn command_catalog_carries_the_reviewed_classification() {
         catalog.commands.len(),
         // 134 until M003 folded `diff`, `security_review_show` and
         // `security_review_cancel` into forms of `review` and `security_review`;
-        // M005 added the six composer rows the guard could not see.
-        137,
-        "the catalog holds 137 commands"
+        // 108: M004 folded four clusters and dropped two stubs.
+        108,
+        "the catalog holds 108 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
         // 156 until M003 fused `diff`/`review` and added `review files`;
-        // M005's six rows are frontend effects with one form each.
-        163,
-        "the catalog holds 163 command forms"
+        147,
+        "the catalog holds 147 command forms"
     );
-    assert_eq!(daemon_effect, 100, "100 forms are daemon effects");
-    assert_eq!(frontend_effect, 63, "63 forms are frontend effects");
+    assert_eq!(daemon_effect, 86, "86 forms are daemon effects");
+    assert_eq!(frontend_effect, 61, "61 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -564,8 +563,8 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    // 63: M003's `review files` plus M005's six dialog and template forms.
-    assert_eq!(frontend, 63, "63 forms are frontend effects");
+    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
+    assert_eq!(frontend, 61, "61 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -613,6 +612,6 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    // 63: M003's `review files` plus M005's six dialog and template forms.
-    assert_eq!(frontend, 63, "63 forms are frontend effects");
+    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
+    assert_eq!(frontend, 61, "61 forms are frontend effects");
 }

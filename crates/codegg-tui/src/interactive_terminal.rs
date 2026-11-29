@@ -2087,7 +2087,7 @@ impl InteractiveTerminalController {
         }
         match &view.link {
             TerminalLinkState::ResyncRequired(resync) => lines.push(format!(
-                "resync needed ({}) — use /terminal-resume to follow live output",
+                "resync needed ({}) — use /terminal resume to follow live output",
                 resync_reason_label(&resync.reason)
             )),
             TerminalLinkState::Exited {
@@ -2111,7 +2111,7 @@ impl InteractiveTerminalController {
         // keep the recovery on the same line as the diagnosis.
         if view.attachment_id.is_none() && !view.link.is_exited() {
             lines.push(format!(
-                "no attachment — output is not being read; use /terminal-attach {}",
+                "no attachment — output is not being read; use /terminal attach {}",
                 view.handle
             ));
         }
@@ -2119,7 +2119,7 @@ impl InteractiveTerminalController {
         // is the useful part, so it is never flattened into a generic message.
         if let Some(refusal) = view.read.refused.as_deref() {
             lines.push(format!(
-                "live output stopped: {refusal} (re-attach, or /terminal-resume to retry)"
+                "live output stopped: {refusal} (re-attach, or /terminal resume to retry)"
             ));
         }
         Some(lines)
@@ -2191,7 +2191,7 @@ impl InteractiveTerminalController {
         match &view.link {
             TerminalLinkState::ResyncRequired(resync) => {
                 lines.push(format!(
-                    "resync:      {} (base={} next={}); use /terminal-resume to follow live output",
+                    "resync:      {} (base={} next={}); use /terminal resume to follow live output",
                     resync_reason_label(&resync.reason),
                     resync.base_seq,
                     resync.next_seq
@@ -2327,7 +2327,7 @@ impl InteractiveTerminalController {
     /// Re-arm a refused cadence read.
     ///
     /// Only reached from user-driven recovery — a fresh attach, or the
-    /// documented `/terminal-resume`. The cadence never re-arms itself,
+    /// documented `/terminal resume`. The cadence never re-arms itself,
     /// because a self-re-arming refusal is the retry loop.
     pub fn clear_read_refusal(&mut self, handle: &str) {
         if let Some(view) = self.views.get_mut(handle) {

@@ -490,7 +490,7 @@ pub enum SidePanelId {
     Stats,
     /// `/doctor` — diagnostics report.
     Doctor,
-    /// `/shell-list` — recent shell commands.
+    /// `/shell list` — recent shell commands.
     ShellShow,
     /// `/security-review` — enriched security review findings.
     Security,

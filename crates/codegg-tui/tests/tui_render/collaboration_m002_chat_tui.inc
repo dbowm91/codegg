@@ -86,25 +86,25 @@ impl FakeChatClient {
         let mut parts = request.argument.split_whitespace();
         let channel_id = parts.next().unwrap_or_default().to_string();
         let number = parts.next().and_then(|token| token.parse::<u64>().ok());
-        let inner = match request.command_id.as_str() {
-            "chat_history" => CoreRequest::ChatHistoryOlder {
+        let inner = match (request.command_id.as_str(), request.form.as_str()) {
+            ("chat", "history") => CoreRequest::ChatHistoryOlder {
                 channel_id,
                 before_seq: None,
                 limit: None,
             },
-            "chat_sync" => CoreRequest::ChatSync {
+            ("chat", "sync") => CoreRequest::ChatSync {
                 channel_id,
                 from_seq: number.unwrap_or(0),
                 limit: None,
             },
-            "chat_read" => CoreRequest::ChatReadSet {
+            ("chat_read", "") => CoreRequest::ChatReadSet {
                 channel_id,
                 last_read_seq: number.unwrap_or(0),
             },
-            other => {
+            (id, form) => {
                 return CoreResponse::Error {
                     code: "command_not_served".to_string(),
-                    message: format!("the fake does not serve {other}"),
+                    message: format!("the fake does not serve {id} {form}"),
                 }
             }
         };
@@ -1043,7 +1043,7 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
 
     // Chat slash commands are allowlisted while observing; every control
     // family stays blocked.
-    for allowed in ["/chat", "/chat-send", "/chat-history", "/chat-read"] {
+    for allowed in ["/chat", "/chat-send", "/chat history", "/chat-read"] {
         assert!(
             !app.observer.blocks_command(allowed),
             "chat command should be allowed while observing: {allowed}"

@@ -52,7 +52,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 137 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 108 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -60,7 +60,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 137 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 108 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -249,7 +249,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (131 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (102 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -338,14 +338,20 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (137 total)
+### Built-in Commands (108 total)
 
-The **137** is the length of the TUI's cached built-in rows. It is a count
-of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **137**
-commands over **163** argument forms — 100 daemon-effect forms and 63
-frontend-effect forms. The two numbers answer different questions and both
-are guarded.
+The **108** is the length of the TUI's cached built-in rows. It is a count
+of the *cache*, not the product's command count: the daemon's catalog is
+the definition and currently carries **108** command identities over **147**
+argument forms — **86** daemon-effect forms and **61** frontend-effect forms.
+Both counts are guarded.
+
+The `/terminal` family keeps the bare open behavior and folds `attach`,
+`resume`, `show`, and `focus` forms into that identity; `/chat` folds
+`actions`, `history`, and `sync`; `/shell` folds `list`, `show`, `expand`, and
+`kill`; `/memory` keeps its bare summary and folds `list`, `forget`, and
+`consolidate`. A family may be mixed-kind: each form owns its own effect kind
+and capability rather than inheriting the parent's kind.
 
 Representative built-ins:
 
@@ -356,9 +362,9 @@ Representative built-ins:
 | `/files` | | Browse workspace files |
 | `/skills` | | Inspect effective skills and shadowed alternatives (`/skills [name]`) |
 | `/open` | | M006-A: open one workspace-relative document in the editor primary view (`/open <path>`) |
-| `/terminal` | `/term` | Open an interactive terminal in a box; `Shift+L` docks it into the side panel |
+| `/terminal` | `/term` | Open an interactive terminal in a box; forms: `attach`, `resume`, `show`, `focus`; `Shift+L` docks it into the side panel |
+| `/chat` | | Show project chat; forms: `actions`, `history`, `sync` |
 | `/panels` | `/panel`, `/panel-manager` | Side-panel manager: choose which panel the side column holds and bind its `Ctrl+1..Ctrl+0` hotkey. Same box as `⇧S`, but typed — so it also works mid-prompt, where `⇧S` is the letter `S` |
-| `/terminal-clear` | | Clear a terminal's scrollback and screen; the process keeps running |
 | `/connect` | | Add/configure a provider connection (catalog selection + credential form; Eggpool is one optional upstream) |
 | `/connections` | `/connection`, `/select-connection` | Inspect/manage/select existing durable connections |
 | `/exit` | `quit`, `q` | Exit the app |
@@ -377,7 +383,6 @@ Representative built-ins:
 | `/rename` | | Rename session |
 | `/compact` | `summarize` | Compact session |
 | `/timeline` | | Jump to message |
-| `/fork` | | Fork from message |
 | `/undo` | | Undo previous message |
 | `/redo` | | Redo |
 | `/export` | | Export session transcript |
@@ -388,7 +393,6 @@ Representative built-ins:
 | `/reasoning` | `reasoning-effort`, `thinking-budget` | Cycle extended thinking: default / effort / off |
 | `/models` | `/model` | Switch model |
 | `/models-refresh` | `refresh-models` | Refresh model list |
-| `/variants` | | Switch model variant |
 | `/agents` | | Open the "which panel?" box, then load the agent list into it; `Enter` in the list opens the agent's config editor |
 | `/mcps` | | Manage MCP servers |
 | `/tree` | | Show file tree |
@@ -405,12 +409,9 @@ Representative built-ins:
 | `/loop` | | Schedule periodic task |
 | `/tasks` | | List background tasks |
 | `/task-del` | | Delete background task |
-| `/memory` | | Memory dashboard |
+| `/memory` | | Memory dashboard and `list`, `forget`, `consolidate` forms |
 | `/memory-search` | | Search memories |
-| `/memory-list` | | List memories |
 | `/memory-remember` | | Remember something |
-| `/memory-forget` | | Forget a memory |
-| `/memory-consolidate` | | Consolidate session into memories |
 | `/edit-undo` | | Undo the latest durable edit checkpoint |
 | `/edit-reapply` | | Reapply the latest undone edit checkpoint |
 | `/edit-checkpoints` | `/checkpoints`, `/history` | List durable edit checkpoints |
@@ -424,9 +425,8 @@ Representative built-ins:
 | `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
 | `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
 | `/security-review` | | Security review of changed files; `show [run-id]` reopens the result panel without a rerun, `cancel` stops an in-flight run |
-| `/shell-list` | | List recent shell commands |
-| `/shell-show` | | Show shell command detail |
-| `/shell-ask` | | Ask about a shell command |
+| `/shell` | | Inspect recent shell runs with `list`, `show`, `expand`, and `kill` forms |
+| `/shell-rerun` | | Re-run a shell command |
 | `/test` | | Run supervised tests |
 
 `/checkpoint` was removed: it was registered without any execution
@@ -490,9 +490,9 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   `scripts/check_command_catalog_ownership.py` fails the build if a second
   catalog appears in the daemon, the TUI, the desktop host, or the renderer.
 - **A command's name is addressable by its own identity.** Two commands may
-  share one effect and still be two commands: `/memory` and `/memory-list`
-  share a memory-summary effect, and each is executed under the id the user
-  typed. A shared effect is not a shared identity.
+  share one effect without becoming two commands: `/memory` and `/memory list`
+  use the same catalog identity with different forms. A form is not a second
+  identity.
 - **The diff view is daemon-owned.** `/review-change patch` is a **daemon
   effect**: the daemon resolves the checkout from its own durable binding,
   reads the bytes through the read-only git fact layer and answers with the
@@ -518,7 +518,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 137**: Guarded by
+- **Built-in count is 108**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -552,7 +552,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-137 count stays in sync with this documentation. The two
+108 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count
@@ -779,3 +779,9 @@ now have catalog identities. The catalog carries **137** commands over **163**
 forms — **100** daemon-effect and **63** frontend-effect — at version **9**.
 The four remaining dialog rows and two template rows are catalog-owned frontend
 effects; the census and ownership guard cover all five `CommandAction` arms.
+
+Re-verified 2026-11-29 for CSC M004: the cached built-in rows and
+`BuiltinSlashAction` variants number **102**, while the daemon catalog carries
+**108** identities over **147** forms — **86** daemon-effect and **61**
+frontend-effect forms — at catalog version **10**. The census has no stubs,
+duplicates, unexecutable rows, or out-of-guard rows.

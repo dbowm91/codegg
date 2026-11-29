@@ -97,7 +97,7 @@ fn memory_remember_receives_the_text_without_the_command_name() {
 fn memory_forget_receives_the_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-forget habit-7");
+    dispatch_typed(&mut app, "/memory forget habit-7");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::MemoryForget { id } if id == "habit-7"),
@@ -108,7 +108,7 @@ fn memory_forget_receives_the_id_without_the_command_name() {
 #[test]
 fn memory_list_without_daemon_does_not_read_a_tui_local_store() {
     let mut app = App::new_for_testing("/tmp".into());
-    dispatch_typed(&mut app, "/memory-list");
+    dispatch_typed(&mut app, "/memory list");
     let messages = toast_messages(&app);
     assert!(
         messages

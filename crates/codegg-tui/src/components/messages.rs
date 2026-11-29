@@ -2819,7 +2819,7 @@ impl MessagesWidget {
                         lines.push(Line::from(vec![
                             Span::raw("    "),
                             Span::styled(
-                                format!("not in model context; /shell-include {id} to attach"),
+                                format!("not in model context; /shell show {id}, then press i to include"),
                                 Style::default()
                                     .fg(self.theme.muted)
                                     .add_modifier(Modifier::DIM),

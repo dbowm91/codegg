@@ -1102,6 +1102,7 @@ impl App {
                 task_submit_started: false,
                 task_model_choice: None,
                 chat_seed: None,
+                pending_shell_ask: None,
                 stop_armed_at: None,
                 exit_armed_at: None,
                 subagent_addressee: None,
@@ -1679,6 +1680,7 @@ impl App {
                 task_submit_started: false,
                 task_model_choice: None,
                 chat_seed: None,
+                pending_shell_ask: None,
                 stop_armed_at: None,
                 exit_armed_at: None,
                 subagent_addressee: None,
@@ -4751,12 +4753,8 @@ impl App {
                         return;
                     }
                     crossterm::event::KeyCode::Char('a') => {
-                        self.prompt_state.prompt.clear();
-                        self.prompt_state
-                            .prompt
-                            .set_text(format!("/shell-ask {}", id));
-                        self.ui_state.command_mode = true;
                         self.close_dialog();
+                        crate::commands::shell::begin_shell_ask(self, id);
                         return;
                     }
                     crossterm::event::KeyCode::Char('r') => {
@@ -4777,7 +4775,7 @@ impl App {
                         self.prompt_state.prompt.clear();
                         self.prompt_state
                             .prompt
-                            .set_text(format!("/shell-expand {} stdout", id));
+                            .set_text(format!("/shell expand {} stdout", id));
                         self.ui_state.command_mode = true;
                         self.close_dialog();
                         return;
@@ -5857,18 +5855,23 @@ impl App {
             B::Observe => observe::dispatch_observe(self, argument),
             B::StopObserving => observe::dispatch_stop_observing(self),
             B::Panels => panels::dispatch_panels(self),
-            B::Chat => chat::dispatch_chat(self),
+            B::Chat => {
+                let (form, rest) = crate::command_route::split_form("chat", argument);
+                match form {
+                    "" => chat::dispatch_chat(self),
+                    "actions" => chat::dispatch_chat_action_list(self, rest),
+                    "history" => chat::dispatch_chat_history(self),
+                    "sync" => chat::dispatch_chat_sync(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state
+                            .toasts
+                            .warning("Usage: /chat [actions [message-id]|history|sync]");
+                    }
+                }
+            }
             B::ChatSend => chat::dispatch_chat_send(self, argument),
-            B::ChatReply => chat::dispatch_chat_reply(self, argument),
-            B::ChatHistory => chat::dispatch_chat_history(self),
-            B::ChatSync => chat::dispatch_chat_sync(self),
             B::ChatRead => chat::dispatch_chat_read(self),
-            B::ChatEdit => chat::dispatch_chat_edit(self, argument),
-            B::ChatRedact => chat::dispatch_chat_redact(self, argument),
-            B::ChatComposing => chat::dispatch_chat_composing(self, argument),
-            B::ChatActionTask => chat::dispatch_chat_action_task(self, argument),
-            B::ChatActionReview => chat::dispatch_chat_action_review(self, argument),
-            B::ChatActionList => chat::dispatch_chat_action_list(self, argument),
             B::Sessions => sessions::dispatch_sessions(self),
             B::Stop => turn_control::stop(self),
             B::StartTurn => turn_control::start(self),
@@ -5888,8 +5891,6 @@ impl App {
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
             B::Reasoning => reasoning::dispatch_reasoning(self),
             B::ModelsRefresh => session_selection::dispatch_models_refresh(self),
-            B::Variants => session_selection::dispatch_variants(self),
-            B::Fork => sessions::dispatch_fork(self),
             B::Worktree => workspace_dashboard::dispatch_worktree(self, argument),
             B::Editor => editor::dispatch_editor(self),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
@@ -5899,12 +5900,23 @@ impl App {
             B::Workspace => workspace_dashboard::dispatch_workspace(self),
             B::Schedules => tasks::dispatch_schedules(self),
             B::TaskDel => tasks::dispatch_task_del(self, argument),
-            B::Memory => memory::dispatch_memory(self),
+            B::Memory => {
+                let (form, rest) = crate::command_route::split_form("memory", argument);
+                match (form, rest.is_empty()) {
+                    ("", true) => memory::dispatch_memory(self),
+                    ("list", _) => memory::dispatch_memory_list(self, rest),
+                    ("forget", _) => memory::dispatch_memory_forget(self, rest),
+                    ("consolidate", true) => memory::dispatch_memory_consolidate(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state
+                            .toasts
+                            .warning("Usage: /memory [list [namespace]|forget <id>|consolidate]");
+                    }
+                }
+            }
             B::MemorySearch => memory::dispatch_memory_search(self, argument),
-            B::MemoryList => memory::dispatch_memory_list(self, argument),
             B::MemoryRemember => memory::dispatch_memory_remember(self, argument),
-            B::MemoryForget => memory::dispatch_memory_forget(self, argument),
-            B::MemoryConsolidate => memory::dispatch_memory_consolidate(self),
             B::Habits => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::ShowHabits,
                 argument,
@@ -5953,38 +5965,46 @@ impl App {
                 argument,
             ),
             B::SecurityReview => security::dispatch_security_review_forms(self, argument),
-            B::ShellInclude => shell::dispatch_shell_include(self, argument),
-            B::ShellRerun => shell::dispatch_shell_rerun(self, argument),
-            B::ShellKill => shell::dispatch_shell_kill(self, argument),
-            B::ShellList => shell::dispatch_shell_list(self),
-            B::ShellShow => shell::dispatch_shell_show(self, argument),
-            B::ShellExpand => shell::dispatch_shell_expand(self, argument),
-            B::Plugins => plugin_management::show_plugins(self),
-            B::TerminalCreate => interactive_terminal::dispatch_terminal_create(self, argument),
-            B::TerminalList => interactive_terminal::start_terminal_list(self),
-            B::TerminalAttach => interactive_terminal::dispatch_terminal_attach(self, argument),
-            B::TerminalShow => interactive_terminal::dispatch_terminal_show(self, argument),
-            B::Terminal => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::OpenTerminal,
-                argument,
-            ),
-            B::TerminalClear => interactive_terminal::dispatch_terminal_clear(self, argument),
-            B::TerminalFocus => interactive_terminal::dispatch_terminal_focus(self, argument),
-            B::TerminalSend => interactive_terminal::dispatch_terminal_send(self, argument),
-            B::TerminalResize => interactive_terminal::dispatch_terminal_resize(self, argument),
-            B::TerminalResume => interactive_terminal::dispatch_terminal_resume(self, argument),
-            B::TerminalDetach => interactive_terminal::dispatch_terminal_detach(self, argument),
-            B::TerminalTerminate => {
-                interactive_terminal::dispatch_terminal_terminate(self, argument)
+            B::Shell => {
+                let (form, rest) = crate::command_route::split_form("shell", argument);
+                match form {
+                    "list" => shell::dispatch_shell_list(self),
+                    "show" => shell::dispatch_shell_show(self, rest),
+                    "expand" => shell::dispatch_shell_expand(self, rest),
+                    "kill" => shell::dispatch_shell_kill(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state.toasts.warning("Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>");
+                    }
+                }
             }
-            B::TerminalRemove => interactive_terminal::dispatch_terminal_remove(self, argument),
+            B::ShellRerun => shell::dispatch_shell_rerun(self, argument),
+            B::Plugins => plugin_management::show_plugins(self),
+            B::TerminalList => interactive_terminal::start_terminal_list(self),
+            B::TerminalSend => interactive_terminal::dispatch_terminal_send(self, argument),
+            B::Terminal => {
+                let (form, rest) = crate::command_route::split_form("terminal", argument);
+                match form {
+                    "" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenTerminal,
+                        rest,
+                    ),
+                    "attach" => interactive_terminal::dispatch_terminal_attach(self, rest),
+                    "resume" => interactive_terminal::dispatch_terminal_resume(self, rest),
+                    "show" => interactive_terminal::dispatch_terminal_show(self, rest),
+                    "focus" => interactive_terminal::dispatch_terminal_focus(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.messages_state.toasts.warning("Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]");
+                    }
+                }
+            }
             B::PluginInfo => plugin_management::dispatch_plugin_info(self, argument),
             B::PluginEnable => plugin_management::dispatch_plugin_enable(self, argument),
             B::PluginDisable => plugin_management::dispatch_plugin_disable(self, argument),
             B::PluginDoctor => plugin_management::dispatch_plugin_doctor(self, argument),
             B::PluginRemove => plugin_management::dispatch_plugin_remove(self, argument),
             B::PluginInstall => plugin_management::dispatch_plugin_install(self, argument),
-            B::ShellAsk => shell::dispatch_shell_ask(self, argument),
         }
     }
 
@@ -6823,6 +6843,11 @@ impl App {
         }
         if self.prompt_state.show_completions {
             self.prompt_state.show_completions = false;
+            return;
+        }
+        if self.prompt_state.pending_shell_ask.take().is_some() {
+            self.prompt_state.prompt.clear();
+            self.messages_state.toasts.info("Shell question cancelled");
             return;
         }
 
@@ -10944,7 +10969,7 @@ impl App {
     }
 
     /// Project Collaboration M002: kick off a history fetch for
-    /// `project_id`. Public so tests and the `/chat-history`
+    /// `project_id`. Public so tests and the `/chat history`
     /// dispatcher can route through this method without exposing the
     /// private command module.
     pub fn refresh_chat(&mut self, project_id: String) {
@@ -11252,36 +11277,6 @@ impl App {
     /// it is showing.
     pub fn on_chat_composing_hint(&mut self, project_id: String, channel_id: String) {
         crate::commands::chat::on_chat_composing_hint(self, project_id, channel_id);
-    }
-
-    /// Project Collaboration M003: apply a structured-action submit
-    /// completion. Explicit typed operation only; failures retain the
-    /// typed error and fabricate nothing.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_chat_action_submitted(
-        &mut self,
-        request_id: u64,
-        project_id: String,
-        channel_id: String,
-        action: Option<codegg::protocol::core::ChatActionDto>,
-        duplicate: bool,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
-    ) {
-        crate::commands::chat::apply_chat_action_submitted(
-            self,
-            request_id,
-            project_id,
-            channel_id,
-            action,
-            duplicate,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        );
     }
 
     /// Project Collaboration M003: apply a bounded action-list completion.

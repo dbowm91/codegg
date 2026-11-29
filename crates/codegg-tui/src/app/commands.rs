@@ -23,13 +23,13 @@ pub struct ShellPromotionStageResult {
 ///
 /// `request` names the bookkeeping slot the answer belongs to. It is a
 /// distinct type rather than two parallel `Option`s because the difference is
-/// load-bearing: a `/terminal-resume` owns the one shared
+/// load-bearing: a `/terminal resume` owns the one shared
 /// `dialog_state.terminal_request` generation, while a cadence pull owns a
 /// per-attachment read id and must never touch that slot. Encoding it here
 /// means a poll cannot be wired into the shared slot by mistake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalResumeRequest {
-    /// `/terminal-resume`: the shared single-slot generation.
+    /// `/terminal resume`: the shared single-slot generation.
     User(u64),
     /// The cadence pull: a per-attachment read id.
     Pull { read_id: u64, attachment_id: String },
@@ -281,12 +281,9 @@ pub enum TuiCommand {
         message: String,
     },
     MemorySummary {
-        /// The catalog identity the user named.
-        ///
-        /// `/memory` and `/memory-list` are two commands that share one
-        /// effect, so the command that runs must be the one the user
-        /// typed: a command's name is addressable by its own identity.
+        /// The catalog identity and form the user selected.
         command_id: String,
+        form: String,
     },
     MemorySearch {
         query: String,
@@ -699,10 +696,6 @@ pub enum TuiCommand {
     ShellList,
     ShellShow {
         id: u64,
-    },
-    ShellAsk {
-        id: u64,
-        question: String,
     },
     /// A session owner accepted or rejected one explicit shell evidence ask.
     ShellAskSubmitted {
@@ -1507,20 +1500,6 @@ pub enum TuiCommand {
     ChatHint {
         project_id: String,
         channel_id: String,
-    },
-    /// Project Collaboration M003: structured-action submit completion.
-    /// Explicit typed operation only; free text never produces this.
-    /// `duplicate` marks idempotent retry convergence (no second job).
-    ChatActionSubmitted {
-        request_id: u64,
-        project_id: String,
-        channel_id: String,
-        action: Option<codegg::protocol::core::ChatActionDto>,
-        duplicate: bool,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
     },
     /// Project Collaboration M003: bounded action-list completion for
     /// the active channel (optionally filtered to one message).

@@ -3729,16 +3729,3 @@ pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
         app.messages_state.toasts.info("No active session");
     }
 }
-
-pub(crate) fn dispatch_fork(app: &mut App) {
-    if let Some(idx) = app.messages_state.messages.sel_msg {
-        app.messages_state.toasts.info(&format!(
-            "Fork from message {} - use CLI --fork flag for now",
-            idx
-        ));
-    } else {
-        app.messages_state
-            .toasts
-            .info("Select a message with arrow keys first, then use /fork");
-    }
-}

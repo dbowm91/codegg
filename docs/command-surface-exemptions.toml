@@ -1,66 +1,4 @@
-# M005 removes `out_of_guard`: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
-
-[[exemption]]
-id = "fork"
-form = "/fork"
-defect = "stub"
-owner_milestone = "M004"
-reason = "Acknowledged stub: the handler says forking requires a CLI flag."
-
-[[exemption]]
-id = "variants"
-form = "/variants"
-defect = "stub"
-owner_milestone = "M004"
-reason = "Acknowledged stub: the handler returns the default variant without reading the variant set."
-
-[[exemption]]
-id = "chat_action_review"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_action_review."
-route = "TUI built-in handler chat::dispatch_chat_action_review"
-
-[[exemption]]
-id = "chat_action_task"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_action_task."
-route = "TUI built-in handler chat::dispatch_chat_action_task"
-
-[[exemption]]
-id = "chat_composing"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_composing."
-route = "TUI built-in handler chat::dispatch_chat_composing"
-
-[[exemption]]
-id = "chat_edit"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_edit."
-route = "TUI built-in handler chat::dispatch_chat_edit"
-
-[[exemption]]
-id = "chat_redact"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_redact."
-route = "TUI built-in handler chat::dispatch_chat_redact"
-
-[[exemption]]
-id = "chat_reply"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is chat::dispatch_chat_reply."
-route = "TUI built-in handler chat::dispatch_chat_reply"
+# M005 removes out_of_guard: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
 
 [[exemption]]
 id = "chat_send"
@@ -95,73 +33,9 @@ reason = "No daemon effect-table row serves this declared form; current route is
 route = "TUI built-in handler research::dispatch_research"
 
 [[exemption]]
-id = "shell_ask"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is shell::dispatch_shell_ask."
-route = "TUI built-in handler shell::dispatch_shell_ask"
-
-[[exemption]]
-id = "shell_include"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "No daemon effect-table row serves this declared form; current route is shell::dispatch_shell_include."
-route = "TUI built-in handler shell::dispatch_shell_include"
-
-[[exemption]]
 id = "start_turn"
 form = ""
 defect = "unserved_form"
 owner_milestone = "M002"
 reason = "No daemon effect-table row serves this declared form; current route is turn_control::start."
 route = "TUI built-in handler turn_control::start"
-
-[[exemption]]
-id = "terminal_clear"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_clear"
-
-[[exemption]]
-id = "terminal_create"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_create"
-
-[[exemption]]
-id = "terminal_detach"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_detach"
-
-[[exemption]]
-id = "terminal_remove"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_remove"
-
-[[exemption]]
-id = "terminal_resize"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_resize"
-
-[[exemption]]
-id = "terminal_terminate"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M004"
-reason = "The TUI uses the raw InteractiveProcess request family rather than command.execute; the daemon effect table has no row."
-route = "raw CoreRequest::InteractiveProcess* via interactive_terminal::dispatch_terminal_terminate"

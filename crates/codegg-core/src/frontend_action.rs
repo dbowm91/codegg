@@ -320,7 +320,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowAdvisory,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("rename", ""), ("variants", ""), ("fork", "")],
+        forms: &[("rename", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowTimeline,
@@ -370,7 +370,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::FocusTerminal,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("terminal_focus", "")],
+        forms: &[("terminal", "focus")],
     },
     // The six forms M007-017 reclassified from daemon effects to frontend
     // effects. Each arm performs its own effect, so each gets its own
@@ -399,12 +399,12 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowShellRuns,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("shell_list", "")],
+        forms: &[("shell", "list")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowTerminal,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("terminal_show", "")],
+        forms: &[("terminal", "show")],
     },
     // M007-G (ADR-0057): the three read-only plugin forms each read the
     // daemon's published catalogue, and each gets its own action.

@@ -423,7 +423,7 @@ mod tests {
             (SidePanelId::Memory, "/memory-search"),
             (SidePanelId::Plan, "/plan"),
             (SidePanelId::Security, "/security-review-show"),
-            (SidePanelId::ShellShow, "/shell-list"),
+            (SidePanelId::ShellShow, "/shell list"),
         ];
         for (id, loader) in cases {
             for state in [

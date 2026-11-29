@@ -355,7 +355,7 @@ pub fn build_inner_request(
         }
 
         // ── memory ──
-        ("memory", "") | ("memory_list", "") => json!({
+        ("memory", "") | ("memory", "list") => json!({
             "type": "memory_list",
             "namespace": if argument.is_empty() { "user/preferences".to_string() } else { argument.to_string() },
         }),
@@ -365,8 +365,8 @@ pub fn build_inner_request(
             "text": argument,
             "namespace": Some("user/preferences".to_string()),
         }),
-        ("memory_forget", "") => json!({ "type": "memory_forget", "id": argument }),
-        ("memory_consolidate", "") => {
+        ("memory", "forget") => json!({ "type": "memory_forget", "id": argument }),
+        ("memory", "consolidate") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -507,7 +507,7 @@ pub fn build_inner_request(
         // The structured actions of one channel. The argument carries the
         // channel and the optional message id, in that order; a channel the
         // daemon does not know fails closed.
-        ("chat_action_list", "") => {
+        ("chat", "actions") => {
             let message_id = if rest.is_empty() {
                 serde_json::Value::Null
             } else {
@@ -537,7 +537,7 @@ pub fn build_inner_request(
         // The newest window of one channel. The channel travels as the
         // argument and the cursor is unanchored, which is the "newest N"
         // query the chat window wants.
-        ("chat_history", "") => json!({
+        ("chat", "history") => json!({
             "type": "chat_history_older",
             "channel_id": first,
             "before_seq": null,
@@ -547,7 +547,7 @@ pub fn build_inner_request(
         // channel and the cursor the frontend holds. The cursor is
         // required: an argument the daemon cannot read is refused as
         // `argument_unreadable`, not as an unserved command.
-        ("chat_sync", "") => {
+        ("chat", "sync") => {
             let Some(from_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
             };
@@ -574,7 +574,7 @@ pub fn build_inner_request(
         // the handle and, when the frontend resumes from a retained
         // cursor, that cursor. The cursor is optional; a cursor the daemon
         // cannot read is refused.
-        ("terminal_attach", "") => {
+        ("terminal", "attach") => {
             let from_seq = match argument_number(rest) {
                 Ok(seq) => seq,
                 Err(()) => return Some(CommandEffect::UnreadableArgument),
@@ -593,7 +593,7 @@ pub fn build_inner_request(
         // The resume of one interactive process. The argument carries the
         // attachment and the cursor the frontend resumes from. The cursor
         // is required.
-        ("terminal_resume", "") => {
+        ("terminal", "resume") => {
             let Some(from_seq) = argument_number(rest).ok().flatten() else {
                 return Some(CommandEffect::UnreadableArgument);
             };
@@ -805,7 +805,7 @@ pub fn build_inner_request(
         // ── the human shell ──
         //
         // M007-017: `shell_list` is a frontend effect now.
-        ("shell_show", "") | ("shell_expand", "") => json!({
+        ("shell", "show") | ("shell", "expand") => json!({
             "type": "human_shell_run_read",
             "request": {
                 "run_id": first,
@@ -818,7 +818,7 @@ pub fn build_inner_request(
         }),
         // The cancel's authority is the **run's own** binding, not the
         // caller's scope: the daemon resolved it before this row was built.
-        ("shell_kill", "") => {
+        ("shell", "kill") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
@@ -1211,7 +1211,7 @@ impl CoreDaemon {
         form: &str,
         argument: &str,
     ) -> Option<crate::shell::daemon::HumanShellRunScope> {
-        if command_id != "shell_kill" || !form.is_empty() {
+        if command_id != "shell" || form != "kill" {
             return None;
         }
         let run_id = argument_identifier(argument);
@@ -1845,11 +1845,11 @@ mod tests {
         ("goal", "", ""),
         ("state", "", ""),
         ("memory", "", ""),
-        ("memory_list", "", ""),
+        ("memory", "list", ""),
         ("memory_search", "", ""),
         ("memory_remember", "", ""),
-        ("memory_forget", "", ""),
-        ("memory_consolidate", "", ""),
+        ("memory", "forget", ""),
+        ("memory", "consolidate", ""),
         ("skill_promote", "", "habit-1"),
         ("skill_proposals", "", ""),
         ("skill_proposal", "", "publish proposal-1 project"),
@@ -1859,14 +1859,14 @@ mod tests {
         ("control", "", ""),
         ("observe", "", "session-1"),
         ("stop", "", ""),
-        ("chat_action_list", "", ""),
+        ("chat", "actions", ""),
         ("stop_observing", "", ""),
         ("task_del", "", ""),
-        ("chat_history", "", ""),
-        ("chat_sync", "", "probe 1"),
+        ("chat", "history", ""),
+        ("chat", "sync", "probe 1"),
         ("chat_read", "", "probe 1"),
-        ("terminal_attach", "", "probe 1"),
-        ("terminal_resume", "", "probe 1"),
+        ("terminal", "attach", "probe 1"),
+        ("terminal", "resume", "probe 1"),
         ("test", "", "probe 1"),
         ("edit_undo", "", ""),
         ("edit_reapply", "", ""),
@@ -1882,9 +1882,9 @@ mod tests {
         ("shell_rerun", "", "run-1"),
         // M007-H (work package C): the daemon's own `/revert`.
         ("revert", "", "src/lib.rs"),
-        ("shell_show", "", "probe"),
-        ("shell_expand", "", "probe"),
-        ("shell_kill", "", "probe"),
+        ("shell", "show", "probe"),
+        ("shell", "expand", "probe"),
+        ("shell", "kill", "probe"),
         ("terminal_list", "", ""),
         ("terminal_send", "", "probe ZGF0YQ=="),
         ("lsp", "status", ""),
@@ -2223,13 +2223,13 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let effect = build_inner_request("chat_sync", "", &ctx);
+        let effect = build_inner_request("chat", "sync", &ctx);
         assert!(
             matches!(effect, Some(CommandEffect::UnreadableArgument)),
             "a cursor the daemon cannot read must be its own outcome"
         );
         assert!(
-            serves_form("chat_sync", ""),
+            serves_form("chat", "sync"),
             "a form whose argument was wrong is still served"
         );
         // The same argument with a readable cursor builds.
@@ -2239,7 +2239,7 @@ mod tests {
         };
         assert!(
             matches!(
-                build_inner_request("chat_sync", "", &ctx),
+                build_inner_request("chat", "sync", &ctx),
                 Some(CommandEffect::Ready(_))
             ),
             "a readable cursor must build the row"
@@ -2446,8 +2446,7 @@ mod tests {
             }),
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("shell_kill", "", &ctx)
-        else {
+        let Some(CommandEffect::Ready(request)) = build_inner_request("shell", "kill", &ctx) else {
             panic!("shell_kill must build a request");
         };
         assert!(
@@ -2476,13 +2475,13 @@ mod tests {
         };
         assert!(
             matches!(
-                build_inner_request("shell_kill", "", &ctx),
+                build_inner_request("shell", "kill", &ctx),
                 Some(CommandEffect::UnreadableArgument)
             ),
             "a cancel the daemon cannot resolve must refuse the call"
         );
         assert!(
-            serves_form("shell_kill", ""),
+            serves_form("shell", "kill"),
             "a cancel whose run is unknown is still a served form"
         );
         let ctx = CommandContext {
@@ -2491,7 +2490,7 @@ mod tests {
         };
         assert!(
             matches!(
-                build_inner_request("shell_kill", "", &ctx),
+                build_inner_request("shell", "kill", &ctx),
                 Some(CommandEffect::UnreadableArgument)
             ),
             "a cancel that names no run must refuse the call"
@@ -2576,7 +2575,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("chat_action_list", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("chat", "actions", &ctx)
         else {
             panic!("chat_action_list must build a request");
         };
@@ -2601,7 +2600,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("chat_action_list", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("chat", "actions", &ctx)
         else {
             panic!("chat_action_list must build a request");
         };
@@ -2914,7 +2913,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("chat_history", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("chat", "history", &ctx)
         else {
             panic!("chat_history must build a request");
         };
@@ -2937,7 +2936,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("chat_sync", "", &ctx) else {
+        let Some(CommandEffect::Ready(request)) = build_inner_request("chat", "sync", &ctx) else {
             panic!("chat_sync must build a request");
         };
         assert!(
@@ -2981,7 +2980,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal_attach", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal", "attach", &ctx)
         else {
             panic!("terminal_attach must build a request");
         };
@@ -3014,7 +3013,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal_attach", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal", "attach", &ctx)
         else {
             panic!("terminal_attach must build a request");
         };
@@ -3037,7 +3036,7 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal_resume", "", &ctx)
+        let Some(CommandEffect::Ready(request)) = build_inner_request("terminal", "resume", &ctx)
         else {
             panic!("terminal_resume must build a request");
         };

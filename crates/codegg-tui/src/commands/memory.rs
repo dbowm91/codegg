@@ -277,7 +277,7 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
     }
 }
 
-pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
+pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: String) {
     let core_client = app.core_client.clone();
     let workspace_root = app.active_workspace_root();
     let project_namespaces =
@@ -308,7 +308,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 &core_client,
                 scope.clone(),
                 &command_id,
-                "",
+                &form,
                 "user/preferences",
             )
             .await
@@ -326,7 +326,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                     &core_client,
                     scope.clone(),
                     &command_id,
-                    "",
+                    &form,
                     namespace,
                 )
                 .await
@@ -581,8 +581,8 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_forget",
-                "",
+                "memory",
+                "forget",
                 &id,
             )
             .await
@@ -756,6 +756,7 @@ pub(crate) fn dispatch_memory(app: &mut App) {
             tx,
             TuiCommand::MemorySummary {
                 command_id: "memory".to_string(),
+                form: String::new(),
             },
         );
     } else {
@@ -778,7 +779,8 @@ pub(crate) fn dispatch_memory_list(app: &mut App, argument: &str) {
         let _ = send_tui(
             tx,
             TuiCommand::MemorySummary {
-                command_id: "memory_list".to_string(),
+                command_id: "memory".to_string(),
+                form: "list".to_string(),
             },
         );
     } else {
@@ -832,8 +834,8 @@ pub(crate) fn start_memory_consolidate(app: &mut App) {
             let result = crate::command_route::send_command(
                 &core_client,
                 scope,
-                "memory_consolidate",
-                "",
+                "memory",
+                "consolidate",
                 "",
             )
             .await;

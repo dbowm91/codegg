@@ -507,6 +507,10 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // catalog id, so both spellings of the one `review` id are matched.
         "review-change" | "preview-review" => Some(matches!(form.as_str(), "patch" | "files")),
         "security-review" => Some(form == "show"),
+        "terminal" => Some(form == "show"),
+        "chat" => Some(form.is_empty() || matches!(form.as_str(), "actions" | "history" | "sync")),
+        "shell" => Some(matches!(form.as_str(), "list" | "show" | "expand")),
+        "memory" => Some(form.is_empty() || form == "list"),
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -524,9 +528,7 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // denies callers lacking the capability and creates nothing.
         // Free text never becomes an action: only these explicit
         // commands can create work.
-        "chat" | "chat-send" | "chat-reply" | "chat-history" | "chat-sync" |
-        "chat-read" | "chat-edit" | "chat-redact" | "chat-composing" |
-        "chat-action-task" | "chat-action-review" | "chat-action-list" |
+        "chat-send" | "chat-read" |
         // Help/status/navigation (read-only).
         "help" | "status" | "sessions" | "resume" | "continue" |
         "collaborators" | "presence" | "team" |
@@ -538,10 +540,9 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "doctor" | "tree" |
         "tests" |
         // Read-only shell/terminal inspection.
-        "shell-list" | "shell-show" | "shell-include" | "shell-expand" |
-        "terminal-list" | "terminal-show" |
+        "terminal-list" |
         // Read-only memory/research/tool inspection.
-        "memory" | "memory-search" | "memory-list" |
+        "memory-search" |
         "habits" |
         "research-runs" | "research-open" | "research-show" |
         "tool-backends" | "tools" | "backends" |
@@ -670,7 +671,15 @@ mod tests {
             "/security-review show",
             "/lsp status",
             "/lsp context-diagnostics",
-            "/shell-list",
+            "/shell list",
+            "/shell show 42",
+            "/shell expand 42 stdout",
+            "/terminal show h-1",
+            "/chat",
+            "/chat actions",
+            "/chat history",
+            "/chat sync",
+            "/memory list",
             "/memory-search",
         ] {
             assert!(
@@ -708,7 +717,6 @@ mod tests {
             "/connect",
             // Session mutations.
             "/new",
-            "/fork",
             "/rename",
             "/share",
             "/delete",
@@ -725,7 +733,15 @@ mod tests {
             "/checkpoints",
             "/history",
             "/tool-contracts",
-            "/shell-ask",
+            "/shell kill 42",
+            "/shell",
+            "/terminal",
+            "/terminal focus h-1",
+            "/terminal attach h-1",
+            "/terminal resume",
+            "/chat reply",
+            "/memory forget mem-1",
+            "/memory consolidate",
             "/model",
             // The id is one class-mixed command now, so the gate is
             // asserted on forms: a mutating form and the bare id both block.
@@ -748,14 +764,11 @@ mod tests {
             "/test",
             // Shell/terminal control.
             "/shell-rerun",
-            "/shell-kill",
             "/terminal-send",
-            "/terminal-terminate",
             // Plugin/policy mutations.
             "/plugin-enable",
             "/plugin-install",
             // Interactive process control.
-            "/terminal-create",
         ] {
             assert!(
                 state.blocks_command(blocked),

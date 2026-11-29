@@ -1,10 +1,8 @@
 //! Self-contained project chat window (`/chat`).
 //!
 //! This replaces the read-only `InfoType::ProjectChat` panel. The old
-//! surface could only scroll: every mutation (`/chat-send`, `/chat-edit`,
-//! `/chat-redact`, `/chat-read`, `/chat-sync`, `/chat-history`) had to be
-//! typed into the main input field while the window stayed open, so the
-//! window and the input field were two halves of one workflow. Here the
+//! surface could only scroll, so mutations had to use the main input
+//! while the window stayed open. Here the
 //! window owns the whole chat interaction — browse, compose, edit, reply,
 //! redact, mark-read, page, and switch channels.
 //!
