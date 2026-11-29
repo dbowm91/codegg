@@ -58,8 +58,8 @@ use crate::error::StorageError;
 ///
 /// M007-I adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-/// R001 adds **v96**, target-qualified workspace roots; M001 adds v97 todo identity; P001 adds v98 corpus bindings.
-pub const STORAGE_LAYOUT_VERSION: u32 = 98;
+/// Migration markers: R001 v96, M001 v97, P001 v98, P002 v99.
+pub const STORAGE_LAYOUT_VERSION: u32 = 99;
 
 pub struct Database {
     pool: SqlitePool,

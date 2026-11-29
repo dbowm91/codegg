@@ -382,6 +382,42 @@ impl Default for TaskStore {
     }
 }
 
+fn claim_lease_deadline(input: &serde_json::Value, now_ms: i64) -> Result<i64, ToolError> {
+    let lease_seconds = match input.get("lease_seconds") {
+        None => 3600,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=86_400).contains(seconds))
+            .ok_or_else(|| {
+                ToolError::Execution("lease_seconds must be an integer from 1 to 86400".into())
+            })?,
+    };
+    Ok(now_ms.saturating_add(lease_seconds as i64 * 1000))
+}
+
+fn retain_mine_only_workstream_claims(
+    board: &mut codegg_protocol::projection::AgentWorkstreamSnapshot,
+    actor: &codegg_core::workstream_claim::ClaimActor,
+) -> std::collections::HashSet<String> {
+    let (owner_kind, owner_id) = match actor {
+        codegg_core::workstream_claim::ClaimActor::Principal(id) => ("principal", id.as_str()),
+        codegg_core::workstream_claim::ClaimActor::Run(id) => ("run", id.as_str()),
+    };
+    board
+        .claims
+        .retain(|claim| claim.owner_kind == owner_kind && claim.owner_id == owner_id);
+    let visible_claim_ids = board
+        .claims
+        .iter()
+        .map(|claim| claim.claim_id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    board
+        .dependencies
+        .retain(|dependency| visible_claim_ids.contains(&dependency.claim_id));
+    board.unavailable_claim_ids.clear();
+    visible_claim_ids
+}
+
 #[derive(Clone)]
 pub struct TaskTool {
     store: Arc<Mutex<TaskStore>>,
@@ -779,10 +815,19 @@ impl TaskTool {
                             .unwrap_or_default(),
                     ));
                 snapshot.agent_runs.extend(summaries);
-                let board = claims
+                let mut board = claims
                     .project_group(&snapshot, &group_id, &actor)
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let visible_claim_ids = if input["mine_only"].as_bool().unwrap_or(false) {
+                    retain_mine_only_workstream_claims(&mut board, &actor)
+                } else {
+                    board
+                        .claims
+                        .iter()
+                        .map(|claim| claim.claim_id.clone())
+                        .collect()
+                };
                 let (project_id, workspace_id) = self.workstream_scope(&group_id).await?;
                 let events = claims
                     .list_events(&group_id, &project_id, &workspace_id, &actor)
@@ -790,7 +835,10 @@ impl TaskTool {
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 let handoff_requests = events
                     .iter()
-                    .filter(|event| event.action == "handoff_requested")
+                    .filter(|event| {
+                        event.action == "handoff_requested"
+                            && visible_claim_ids.contains(event.claim_id.as_str())
+                    })
                     .rev()
                     .take(16)
                     .map(|event| {
@@ -862,19 +910,63 @@ impl TaskTool {
                             "claim requires a bounded claim_idempotency_key".into(),
                         )
                     })?;
+                let lease_expires_at = Some(claim_lease_deadline(
+                    input,
+                    chrono::Utc::now().timestamp_millis(),
+                )?);
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let instruction =
+                    match input.get("instruction") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(value) => Some(
+                            serde_json::from_value::<
+                                codegg_core::workstream_claim::ClaimInstructionRef,
+                            >(value.clone())
+                            .map_err(|error| {
+                                ToolError::Execution(format!(
+                                    "invalid instruction reference: {error}"
+                                ))
+                            })?,
+                        ),
+                    };
+                let prerequisites = match input.get("prerequisites") {
+                    None => Vec::new(),
+                    Some(value) => serde_json::from_value::<
+                        Vec<codegg_core::workstream_claim::ClaimPrerequisite>,
+                    >(value.clone())
+                    .map_err(|error| {
+                        ToolError::Execution(format!("invalid claim prerequisites: {error}"))
+                    })?,
+                };
                 let claim_actor = actor.clone();
-                let claim = claims
-                    .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
-                        project_id,
-                        workspace_id,
-                        group_id,
-                        actor,
-                        target,
-                        idempotency_key: idempotency_key.into(),
-                        lease_expires_at: None,
-                    })
-                    .await
-                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let claim_input = codegg_core::workstream_claim::NewWorkstreamClaim {
+                    project_id,
+                    workspace_id,
+                    group_id,
+                    actor,
+                    target,
+                    idempotency_key: idempotency_key.into(),
+                    lease_expires_at,
+                    note,
+                    instruction,
+                };
+                let claim_result = if prerequisites.is_empty() {
+                    claims.claim(claim_input).await
+                } else {
+                    claims
+                        .claim_with_prerequisites(claim_input, prerequisites)
+                        .await
+                };
+                let claim =
+                    claim_result.map_err(|error| ToolError::Execution(error.to_string()))?;
                 let group = groups
                     .status(&group_actor, claim.group_id.clone())
                     .await
@@ -926,6 +1018,62 @@ impl TaskTool {
                     .to_projection()
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_workstream_claim_update(&group, projection.clone(), "released");
+                serde_json::to_string(&projection)
+                    .map_err(|error| ToolError::Execution(error.to_string()))
+            }
+            action @ ("complete_claim" | "block_claim" | "unblock_claim") => {
+                let claim_id =
+                    WorkstreamClaimId::parse(input["claim_id"].as_str().unwrap_or_default())
+                        .map_err(|error| {
+                            ToolError::Execution(format!("invalid claim_id: {error}"))
+                        })?;
+                let expected_version = input["expected_version"].as_u64().ok_or_else(|| {
+                    ToolError::Execution(format!("{action} requires expected_version"))
+                })?;
+                let expected_lease_generation =
+                    input["expected_lease_generation"].as_u64().ok_or_else(|| {
+                        ToolError::Execution(format!("{action} requires expected_lease_generation"))
+                    })?;
+                let transition = match action {
+                    "complete_claim" => codegg_core::workstream_claim::ClaimTransition::Complete,
+                    "block_claim" => codegg_core::workstream_claim::ClaimTransition::Block,
+                    _ => codegg_core::workstream_claim::ClaimTransition::Unblock,
+                };
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let claim_actor = actor.clone();
+                let claim = claims
+                    .transition_with_note(
+                        codegg_core::workstream_claim::ClaimCas {
+                            claim_id,
+                            actor,
+                            expected_version,
+                            expected_lease_generation,
+                            transition,
+                            new_owner: None,
+                            lease_expires_at: None,
+                        },
+                        note,
+                    )
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let group = groups
+                    .status(&group_actor, claim.group_id.clone())
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_board_projection(&group, &claim_actor)
+                    .await;
+                let projection = claim
+                    .to_projection()
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_claim_update(&group, projection.clone(), action);
                 serde_json::to_string(&projection)
                     .map_err(|error| ToolError::Execution(error.to_string()))
             }
@@ -1918,6 +2066,7 @@ impl Tool for TaskTool {
     fn description(&self) -> &str {
         concat!(
             "Never batch a wait with other work: a mixed batch rejects it, so it must be re-issued on its own. A solo wait holds no batch execution slot but is bounded by timeout_ms (clamped to 30s). ",
+            "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text; board mine_only shows claims owned by the calling actor. ",
             "For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group. ",
             "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized transient class and the work is still wanted, use the single permitted action=continue. ",
             "Spawn returns both Task and Run ids (durable path: `Task: <task_id> Run: <run_id>`); status/wait use run_id and get uses task_id, with aliases accepted on the durable path. Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. ",
@@ -1937,7 +2086,7 @@ impl Tool for TaskTool {
                 "action": {
                     "type": "string",
                     "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id.",
-                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "request_handoff"]
+                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "complete_claim", "block_claim", "unblock_claim", "request_handoff"]
                 },
                 "scratch_alias": { "type": "string", "maxLength": 32, "description": "Bounded env-safe name for a parent-owned shared scratch resource (action=scratch_create)" },
                 "scratch_id": { "type": "string", "description": "Opaque ScratchId, never a path (action=scratch_revoke or spawn shared_scratch)" },
@@ -2046,13 +2195,40 @@ impl Tool for TaskTool {
                 },
                 "claim_id": {
                     "type": "string",
-                    "description": "Durable WorkstreamClaimId (action=release_claim or request_handoff)"
+                    "description": "Durable WorkstreamClaimId (action=release_claim, complete_claim, block_claim, unblock_claim, or request_handoff)"
                 },
                 "expected_version": { "type": "integer", "minimum": 1 },
                 "expected_lease_generation": { "type": "integer", "minimum": 1 },
                 "target_kind": { "type": "string", "enum": ["task", "path", "interface"] },
                 "target": { "type": "string", "maxLength": 256 },
-                "claim_idempotency_key": { "type": "string", "maxLength": 128 }
+                "claim_idempotency_key": { "type": "string", "maxLength": 128 },
+                "lease_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600, "description": "Claim lease duration in seconds (action=claim; default 3600, maximum 86400)" },
+                "note": { "type": "string", "maxLength": 512, "description": "Bounded status note (claim or complete_claim/block_claim/unblock_claim); not instruction text" },
+                "prerequisites": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "description": "Optional claim or run prerequisites (action=claim); claim prerequisites must name claims in this group",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["claim", "run"] },
+                            "id": { "type": "string", "maxLength": 128 }
+                        },
+                        "required": ["kind", "id"],
+                        "additionalProperties": false
+                    }
+                },
+                "instruction": {
+                    "type": "object",
+                    "description": "Opaque document path and anchor (action=claim); the tool stores this reference but does not resolve it",
+                    "properties": {
+                        "document_path": { "type": "string", "maxLength": 256 },
+                        "anchor": { "type": "string", "maxLength": 128 }
+                    },
+                    "required": ["document_path", "anchor"],
+                    "additionalProperties": false
+                },
+                "mine_only": { "type": "boolean", "description": "For action=board, return only claims owned by the calling actor" }
             },
             "required": ["action"]
         })
@@ -2523,7 +2699,13 @@ impl TaskTool {
 
         if matches!(
             action,
-            "board" | "claim" | "release_claim" | "request_handoff"
+            "board"
+                | "claim"
+                | "release_claim"
+                | "complete_claim"
+                | "block_claim"
+                | "unblock_claim"
+                | "request_handoff"
         ) {
             return self.execute_workstream_action(&input, ctx).await;
         }
@@ -4100,6 +4282,100 @@ mod tests {
     }
 
     #[test]
+    fn mine_only_workstream_board_filters_claims_and_their_edges() {
+        use codegg_core::workstream_claim::ClaimActor;
+        use codegg_protocol::projection::{
+            AgentRunGroupSummaryProjection, AgentWorkstreamSnapshot, WorkstreamClaimProjection,
+            WorkstreamDependencyProjection,
+        };
+
+        let actor = ClaimActor::Run(AgentRunId::new());
+        let actor_id = match &actor {
+            ClaimActor::Run(id) => id.to_string(),
+            ClaimActor::Principal(_) => unreachable!(),
+        };
+        let other_id = AgentRunId::new().to_string();
+        let claim = |claim_id: &str, owner_id: &str| WorkstreamClaimProjection {
+            claim_id: claim_id.into(),
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            group_id: "group-a".into(),
+            kind: "path".into(),
+            target: format!("src/{claim_id}.rs"),
+            state: "claimed".into(),
+            owner_kind: "run".into(),
+            owner_id: owner_id.into(),
+            version: 1,
+            lease_generation: 1,
+            lease_expires_at: None,
+            note: None,
+            instruction: None,
+            updated_at: 1,
+        };
+        let mut board = AgentWorkstreamSnapshot {
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            source_session_id: "session-a".into(),
+            revision: 1,
+            group: AgentRunGroupSummaryProjection::default(),
+            members: vec![],
+            claims: vec![claim("mine", &actor_id), claim("other", &other_id)],
+            dependencies: vec![
+                WorkstreamDependencyProjection {
+                    claim_id: "mine".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-a".into(),
+                    created_at: 1,
+                },
+                WorkstreamDependencyProjection {
+                    claim_id: "other".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-b".into(),
+                    created_at: 1,
+                },
+            ],
+            unavailable_claim_ids: vec!["unavailable".into()],
+            unavailable_member_run_ids: vec![],
+            truncated: false,
+            claims_truncated: false,
+        };
+
+        let visible = retain_mine_only_workstream_claims(&mut board, &actor);
+        assert_eq!(visible, ["mine".to_owned()].into_iter().collect());
+        assert_eq!(
+            board
+                .claims
+                .iter()
+                .map(|item| item.claim_id.as_str())
+                .collect::<Vec<_>>(),
+            ["mine"]
+        );
+        assert_eq!(board.dependencies.len(), 1);
+        assert_eq!(board.dependencies[0].claim_id, "mine");
+        assert!(board.unavailable_claim_ids.is_empty());
+    }
+
+    #[test]
+    fn claim_lease_defaults_to_one_hour_and_enforces_the_24_hour_ceiling() {
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({}), 1_000).unwrap(),
+            3_601_000
+        );
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({"lease_seconds": 86400}), 1_000).unwrap(),
+            86_401_000
+        );
+        for value in [
+            serde_json::json!({"lease_seconds": 0}),
+            serde_json::json!({"lease_seconds": 86401}),
+            serde_json::json!({"lease_seconds": -1}),
+            serde_json::json!({"lease_seconds": 1.5}),
+        ] {
+            assert!(claim_lease_deadline(&value, 1_000).is_err());
+        }
+    }
+
+    #[test]
     fn task_tool_exposes_bounded_coordination_actions_without_handoff_control() {
         let parameters = TaskTool::default().parameters();
         let actions = parameters["properties"]["action"]["enum"]
@@ -4108,10 +4384,46 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect::<Vec<_>>();
-        for action in ["board", "claim", "release_claim", "request_handoff"] {
-            assert!(actions.contains(&action));
-        }
-        assert!(!actions.contains(&"handoff"));
+        assert_eq!(
+            actions,
+            vec![
+                "scratch_create",
+                "scratch_revoke",
+                "spawn",
+                "converge",
+                "convergence_status",
+                "convergence_decide",
+                "convergence_cancel",
+                "spawn_many",
+                "create_group",
+                "status",
+                "get",
+                "message",
+                "interrupt",
+                "wait",
+                "cancel",
+                "continue",
+                "status_group",
+                "wait_group",
+                "cancel_group",
+                "board",
+                "claim",
+                "release_claim",
+                "complete_claim",
+                "block_claim",
+                "unblock_claim",
+                "request_handoff",
+            ]
+        );
+        assert_eq!(parameters["properties"]["lease_seconds"]["default"], 3600);
+        assert_eq!(parameters["properties"]["lease_seconds"]["maximum"], 86400);
+        assert_eq!(parameters["properties"]["note"]["maxLength"], 512);
+        assert_eq!(parameters["properties"]["prerequisites"]["maxItems"], 32);
+        assert_eq!(
+            parameters["properties"]["prerequisites"]["items"]["properties"]["kind"]["enum"],
+            serde_json::json!(["claim", "run"])
+        );
+        assert!(parameters["properties"]["mine_only"].is_object());
     }
 
     #[test]

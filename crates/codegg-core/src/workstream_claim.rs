@@ -1,7 +1,4 @@
-//! Durable intent claims for Agent Workstream Blackboard M003.
-//!
-//! Claims coordinate declared responsibilities only. They are never consulted
-//! by filesystem, Git, sandbox, or scheduler authorization.
+//! Intent claims carry no execution authority.
 
 use std::sync::Arc;
 
@@ -22,6 +19,9 @@ pub const MAX_CLAIM_DEPENDENCIES: usize = 32;
 pub const MAX_CLAIMS_PER_GROUP: usize = 128;
 pub const MAX_CLAIM_EVENTS_PER_GROUP: usize = 4096;
 pub const MAX_CLAIM_LEASE_MS: i64 = 24 * 60 * 60 * 1000;
+pub const MAX_CLAIM_NOTE_CHARS: usize = 512;
+pub const MAX_CLAIM_INSTRUCTION_PATH_BYTES: usize = MAX_CLAIM_TARGET_BYTES;
+pub const MAX_CLAIM_INSTRUCTION_ANCHOR_CHARS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
@@ -71,6 +71,33 @@ impl ClaimTarget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimInstructionRef {
+    pub document_path: String,
+    pub anchor: String,
+}
+
+impl ClaimInstructionRef {
+    fn validate(&self) -> Result<(), WorkstreamClaimError> {
+        let drive_prefix = self.document_path.as_bytes().get(1) == Some(&b':')
+            && self.document_path.as_bytes()[0].is_ascii_alphabetic();
+        if self.document_path.len() > MAX_CLAIM_INSTRUCTION_PATH_BYTES || drive_prefix {
+            return Err(WorkstreamClaimError::InvalidTarget);
+        }
+        normalize_relative_intent(&self.document_path)?;
+        if self.anchor.is_empty()
+            || self.anchor.chars().count() > MAX_CLAIM_INSTRUCTION_ANCHOR_CHARS
+            || self
+                .anchor
+                .chars()
+                .any(|ch| ch.is_control() || is_bidi_control(ch))
+        {
+            return Err(WorkstreamClaimError::InvalidTarget);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaimState {
@@ -116,6 +143,8 @@ pub struct WorkstreamClaim {
     pub version: u64,
     pub lease_generation: u64,
     pub lease_expires_at: Option<i64>,
+    pub note: Option<String>,
+    pub instruction: Option<ClaimInstructionRef>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -137,6 +166,13 @@ impl WorkstreamClaim {
             version: self.version,
             lease_generation: self.lease_generation,
             lease_expires_at: self.lease_expires_at,
+            note: self.note.clone(),
+            instruction: self.instruction.as_ref().map(|reference| {
+                codegg_protocol::projection::WorkstreamClaimInstructionRefProjection {
+                    document_path: reference.document_path.clone(),
+                    anchor: reference.anchor.clone(),
+                }
+            }),
             updated_at: self.updated_at,
         })
     }
@@ -180,6 +216,8 @@ pub struct NewWorkstreamClaim {
     pub target: ClaimTarget,
     pub idempotency_key: String,
     pub lease_expires_at: Option<i64>,
+    pub note: Option<String>,
+    pub instruction: Option<ClaimInstructionRef>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -218,8 +256,8 @@ pub enum WorkstreamClaimError {
     IdempotencyConflict,
     #[error("claim is owned by another actor")]
     OwnedByAnother,
-    #[error("claim revision or lease generation is stale")]
-    StaleRevision,
+    #[error("claim revision or lease generation is stale (current version {current_version})")]
+    StaleRevision { current_version: u64 },
     #[error("claim state transition is not allowed")]
     InvalidTransition,
     #[error("claim capacity is exhausted")]
@@ -256,7 +294,7 @@ impl WorkstreamClaimStore {
         validate_group_actor(&mut conn, group_id, project_id, workspace_id, actor).await?;
         let rows = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE group_id=? AND project_id=? AND workspace_id=? \
              ORDER BY created_at, claim_id LIMIT ?",
         )
@@ -411,7 +449,7 @@ impl WorkstreamClaimStore {
     ) -> Result<(), WorkstreamClaimError> {
         let row = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE claim_id=?",
         )
         .bind(claim_id.as_str())
@@ -501,6 +539,33 @@ impl WorkstreamClaimStore {
         &self,
         input: NewWorkstreamClaim,
     ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
+        self.claim_inner(input, None).await
+    }
+
+    /// Create claims with same-group dependencies atomically.
+    pub async fn claim_with_prerequisites(
+        &self,
+        input: NewWorkstreamClaim,
+        prerequisites: Vec<ClaimPrerequisite>,
+    ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
+        self.claim_inner(input, Some(prerequisites)).await
+    }
+
+    async fn claim_inner(
+        &self,
+        input: NewWorkstreamClaim,
+        prerequisites: Option<Vec<ClaimPrerequisite>>,
+    ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
+        if let Some(prerequisites) = prerequisites.as_ref() {
+            if prerequisites.len() > MAX_CLAIM_DEPENDENCIES
+                || prerequisites
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| prerequisites[..index].contains(value))
+            {
+                return Err(WorkstreamClaimError::InvalidDependency);
+            }
+        }
         let target = input.target.normalized()?;
         let normalized_target = match &input.target {
             ClaimTarget::Task(id) => ClaimTarget::Task(id.clone()),
@@ -511,6 +576,16 @@ impl WorkstreamClaimStore {
             target: normalized_target,
             ..input
         };
+        if input
+            .note
+            .as_ref()
+            .is_some_and(|note| note.chars().count() > MAX_CLAIM_NOTE_CHARS)
+        {
+            return Err(WorkstreamClaimError::InvalidTarget);
+        }
+        if let Some(reference) = input.instruction.as_ref() {
+            reference.validate()?;
+        }
         if input.idempotency_key.is_empty()
             || input.idempotency_key.len() > MAX_CLAIM_IDEMPOTENCY_BYTES
             || input.lease_expires_at.is_some_and(|deadline| {
@@ -524,7 +599,9 @@ impl WorkstreamClaimStore {
             .execute(&mut *conn)
             .await
             .map_err(storage_error)?;
-        let result = self.claim_locked(&mut conn, input, target).await;
+        let result = self
+            .claim_locked(&mut conn, input, target, prerequisites)
+            .await;
         match result {
             Ok(claim) => {
                 sqlx::query("COMMIT")
@@ -545,6 +622,7 @@ impl WorkstreamClaimStore {
         conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
         input: NewWorkstreamClaim,
         target: String,
+        prerequisites: Option<Vec<ClaimPrerequisite>>,
     ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
         validate_group_actor(
             conn,
@@ -575,7 +653,7 @@ impl WorkstreamClaimStore {
 
         if let Some(existing) = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE group_id = ? AND idempotency_key = ?",
         )
         .bind(input.group_id.as_str())
@@ -585,11 +663,46 @@ impl WorkstreamClaimStore {
         .map_err(storage_error)?
         {
             let claim = row_to_claim(&existing)?;
+            let prerequisites_match = if let Some(expected_prerequisites) = prerequisites.as_ref() {
+                let dependency_rows = sqlx::query(
+                    "SELECT prerequisite_claim_id, prerequisite_run_id                      FROM workstream_claim_dependency WHERE claim_id=?",
+                )
+                .bind(claim.claim_id.as_str())
+                .fetch_all(&mut **conn)
+                .await
+                .map_err(storage_error)?;
+                let mut existing_prerequisites = Vec::with_capacity(dependency_rows.len());
+                for row in dependency_rows {
+                    let prerequisite_claim: Option<String> =
+                        row.try_get("prerequisite_claim_id").map_err(storage_error)?;
+                    let prerequisite_run: Option<String> =
+                        row.try_get("prerequisite_run_id").map_err(storage_error)?;
+                    existing_prerequisites.push(match (prerequisite_claim, prerequisite_run) {
+                        (Some(id), None) => ClaimPrerequisite::Claim(
+                            WorkstreamClaimId::parse(&id)
+                                .map_err(|_| WorkstreamClaimError::CorruptState)?,
+                        ),
+                        (None, Some(id)) => ClaimPrerequisite::Run(
+                            AgentRunId::parse(&id).map_err(|_| WorkstreamClaimError::CorruptState)?,
+                        ),
+                        _ => return Err(WorkstreamClaimError::CorruptState),
+                    });
+                }
+                let mut expected_prerequisites = expected_prerequisites.clone();
+                existing_prerequisites.sort_by_key(prerequisite_key);
+                expected_prerequisites.sort_by_key(prerequisite_key);
+                existing_prerequisites == expected_prerequisites
+            } else {
+                true
+            };
             if claim.project_id == input.project_id
                 && claim.workspace_id == input.workspace_id
                 && claim.target.kind() == input.target.kind()
                 && claim.target.normalized()? == target
                 && claim.owner == input.actor
+                && claim.note == input.note
+                && claim.instruction == input.instruction
+                && prerequisites_match
             {
                 return Ok(claim);
             }
@@ -608,7 +721,7 @@ impl WorkstreamClaimStore {
 
         let active = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE group_id = ? AND state IN ('offered','claimed','blocked')",
         )
         .bind(input.group_id.as_str())
@@ -617,10 +730,15 @@ impl WorkstreamClaimStore {
         .map_err(storage_error)?;
         for row in active {
             let current = row_to_claim(&row)?;
-            if current
+            let expired = current
                 .lease_expires_at
-                .is_some_and(|deadline| deadline <= now_ms())
-            {
+                .is_some_and(|deadline| deadline <= now_ms());
+            let owner_is_live = if expired {
+                claim_owner_is_live(conn, &current.owner).await?
+            } else {
+                false
+            };
+            if expired && !owner_is_live {
                 sqlx::query(
                     "UPDATE workstream_claim SET state='released', version=version+1, \
                      lease_generation=lease_generation+1, updated_at=? WHERE claim_id=? \
@@ -658,11 +776,17 @@ impl WorkstreamClaimStore {
 
         let id = WorkstreamClaimId::new();
         let now = now_ms();
+        let instruction_json = input
+            .instruction
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(storage_error)?;
         let inserted = sqlx::query(
             "INSERT INTO workstream_claim \
              (claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-              owner_kind, owner_id, version, lease_generation, lease_expires_at, idempotency_key, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, ?, 1, 1, ?, ?, ?, ?)",
+              owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, idempotency_key, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id.as_str())
         .bind(input.project_id.as_str())
@@ -673,6 +797,8 @@ impl WorkstreamClaimStore {
         .bind(input.actor.kind())
         .bind(input.actor.id())
         .bind(input.lease_expires_at)
+        .bind(input.note.as_deref())
+        .bind(instruction_json)
         .bind(&input.idempotency_key)
         .bind(now)
         .bind(now)
@@ -697,21 +823,43 @@ impl WorkstreamClaimStore {
             version: 1,
             lease_generation: 1,
             lease_expires_at: input.lease_expires_at,
+            note: input.note,
+            instruction: input.instruction,
             created_at: now,
             updated_at: now,
         };
         insert_claim_event(conn, &claim, &claim.owner, "claimed").await?;
+        let mut claim = claim;
+        if let Some(prerequisites) = prerequisites {
+            for prerequisite in prerequisites {
+                let claim_id = claim.claim_id.clone();
+                let actor = claim.owner.clone();
+                let expected_version = claim.version;
+                claim = self
+                    .add_dependency_locked(conn, &claim_id, prerequisite, &actor, expected_version)
+                    .await?;
+            }
+        }
         Ok(claim)
     }
 
     /// Revision- and generation-fenced lifecycle transition.
     pub async fn transition(&self, cas: ClaimCas) -> Result<WorkstreamClaim, WorkstreamClaimError> {
+        self.transition_with_note(cas, None).await
+    }
+
+    /// Transition a claim with optional note.
+    pub async fn transition_with_note(
+        &self,
+        cas: ClaimCas,
+        note: Option<String>,
+    ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
         let mut conn = self.pool.acquire().await.map_err(storage_error)?;
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut *conn)
             .await
             .map_err(storage_error)?;
-        let result = self.transition_locked(&mut conn, cas).await;
+        let result = self.transition_locked(&mut conn, cas, note).await;
         match result {
             Ok(claim) => {
                 sqlx::query("COMMIT")
@@ -731,10 +879,11 @@ impl WorkstreamClaimStore {
         &self,
         conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
         cas: ClaimCas,
+        note: Option<String>,
     ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
         let row = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE claim_id = ?",
         )
         .bind(cas.claim_id.as_str())
@@ -751,19 +900,32 @@ impl WorkstreamClaimStore {
             &cas.actor,
         )
         .await?;
-        if claim.owner != cas.actor {
+        let actor_is_group_owner =
+            claim_actor_is_group_owner(conn, &claim.group_id, &cas.actor).await?;
+        if claim.owner != cas.actor && !actor_is_group_owner {
             return Err(WorkstreamClaimError::OwnedByAnother);
+        }
+        if note
+            .as_ref()
+            .is_some_and(|note| note.chars().count() > MAX_CLAIM_NOTE_CHARS)
+        {
+            return Err(WorkstreamClaimError::InvalidTarget);
         }
         if claim.version != cas.expected_version
             || claim.lease_generation != cas.expected_lease_generation
         {
-            return Err(WorkstreamClaimError::StaleRevision);
+            return Err(WorkstreamClaimError::StaleRevision {
+                current_version: claim.version,
+            });
         }
-        if claim
-            .lease_expires_at
-            .is_some_and(|deadline| deadline <= now_ms())
+        if !actor_is_group_owner
+            && claim
+                .lease_expires_at
+                .is_some_and(|deadline| deadline <= now_ms())
         {
-            return Err(WorkstreamClaimError::StaleRevision);
+            return Err(WorkstreamClaimError::StaleRevision {
+                current_version: claim.version,
+            });
         }
         let (state, owner, deadline, bump_generation) = transition_target(&claim, &cas)?;
         if let Some(new_owner) = owner.as_ref() {
@@ -779,7 +941,7 @@ impl WorkstreamClaimStore {
         let now = now_ms();
         let result = sqlx::query(
             "UPDATE workstream_claim SET state=?, owner_kind=?, owner_id=?, version=version+1, \
-             lease_generation=lease_generation+?, lease_expires_at=?, updated_at=? \
+             lease_generation=lease_generation+?, lease_expires_at=?, note=COALESCE(?, note), updated_at=? \
              WHERE claim_id=? AND version=? AND lease_generation=?",
         )
         .bind(state.as_str())
@@ -787,6 +949,7 @@ impl WorkstreamClaimStore {
         .bind(owner.as_ref().unwrap_or(&claim.owner).id())
         .bind(if bump_generation { 1_i64 } else { 0_i64 })
         .bind(deadline)
+        .bind(note.as_deref())
         .bind(now)
         .bind(claim.claim_id.as_str())
         .bind(cas.expected_version as i64)
@@ -795,7 +958,9 @@ impl WorkstreamClaimStore {
         .await
         .map_err(storage_error)?;
         if result.rows_affected() != 1 {
-            return Err(WorkstreamClaimError::StaleRevision);
+            return Err(WorkstreamClaimError::StaleRevision {
+                current_version: claim.version,
+            });
         }
         claim.state = state;
         if let Some(owner) = owner {
@@ -806,6 +971,9 @@ impl WorkstreamClaimStore {
             claim.lease_generation += 1;
         }
         claim.lease_expires_at = deadline;
+        if let Some(note) = note {
+            claim.note = Some(note);
+        }
         claim.updated_at = now;
         insert_claim_event(conn, &claim, &cas.actor, transition_action(cas.transition)).await?;
         Ok(claim)
@@ -852,7 +1020,7 @@ impl WorkstreamClaimStore {
     ) -> Result<WorkstreamClaim, WorkstreamClaimError> {
         let row = sqlx::query(
             "SELECT claim_id, project_id, workspace_id, group_id, claim_kind, target, state, \
-             owner_kind, owner_id, version, lease_generation, lease_expires_at, created_at, updated_at \
+             owner_kind, owner_id, version, lease_generation, lease_expires_at, note, instruction_ref_json, created_at, updated_at \
              FROM workstream_claim WHERE claim_id=?",
         )
         .bind(claim_id.as_str())
@@ -869,11 +1037,15 @@ impl WorkstreamClaimStore {
             actor,
         )
         .await?;
-        if claim.owner != *actor {
+        if claim.owner != *actor
+            && !claim_actor_is_group_owner(conn, &claim.group_id, actor).await?
+        {
             return Err(WorkstreamClaimError::OwnedByAnother);
         }
         if claim.version != expected_version {
-            return Err(WorkstreamClaimError::StaleRevision);
+            return Err(WorkstreamClaimError::StaleRevision {
+                current_version: claim.version,
+            });
         }
         let fanout: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM workstream_claim_dependency WHERE claim_id=?")
@@ -965,7 +1137,9 @@ impl WorkstreamClaimStore {
         .await
         .map_err(storage_error)?;
         if updated.rows_affected() != 1 {
-            return Err(WorkstreamClaimError::StaleRevision);
+            return Err(WorkstreamClaimError::StaleRevision {
+                current_version: claim.version,
+            });
         }
         claim.version += 1;
         claim.updated_at = now;
@@ -983,6 +1157,46 @@ pub struct WorkstreamClaimEvent {
     pub version: u64,
     pub lease_generation: u64,
     pub created_at: i64,
+}
+
+async fn claim_actor_is_group_owner(
+    conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    group_id: &AgentRunGroupId,
+    actor: &ClaimActor,
+) -> Result<bool, WorkstreamClaimError> {
+    let row = sqlx::query("SELECT owner_kind, owner_run_id FROM agent_run_group WHERE group_id=?")
+        .bind(group_id.as_str())
+        .fetch_optional(&mut **conn)
+        .await
+        .map_err(storage_error)?
+        .ok_or(WorkstreamClaimError::NotFound)?;
+    let owner_kind: String = row.try_get("owner_kind").map_err(storage_error)?;
+    let owner_run_id: Option<String> = row.try_get("owner_run_id").map_err(storage_error)?;
+    Ok(match actor {
+        ClaimActor::Run(run_id) => {
+            owner_kind == "run" && owner_run_id.as_deref() == Some(run_id.as_str())
+        }
+        // Turn-owned principals require a validated group.
+        ClaimActor::Principal(_) => owner_kind == "turn",
+    })
+}
+
+async fn claim_owner_is_live(
+    conn: &mut sqlx::pool::PoolConnection<sqlx::Sqlite>,
+    owner: &ClaimActor,
+) -> Result<bool, WorkstreamClaimError> {
+    let ClaimActor::Run(run_id) = owner else {
+        return Ok(false);
+    };
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_run WHERE run_id=? \
+         AND status NOT IN ('completed','failed','interrupted','cancelled')",
+    )
+    .bind(run_id.as_str())
+    .fetch_one(&mut **conn)
+    .await
+    .map_err(storage_error)?;
+    Ok(count > 0)
 }
 
 async fn validate_group_actor(
@@ -1146,6 +1360,12 @@ fn row_to_claim(row: &sqlx::sqlite::SqliteRow) -> Result<WorkstreamClaim, Workst
         ),
         _ => return Err(WorkstreamClaimError::CorruptState),
     };
+    let note: Option<String> = row.try_get("note").map_err(storage_error)?;
+    let instruction_json: Option<String> =
+        row.try_get("instruction_ref_json").map_err(storage_error)?;
+    let instruction = instruction_json
+        .map(|json| serde_json::from_str(&json).map_err(|_| WorkstreamClaimError::CorruptState))
+        .transpose()?;
     Ok(WorkstreamClaim {
         claim_id: WorkstreamClaimId::parse(
             &row.try_get::<String, _>("claim_id")
@@ -1175,6 +1395,8 @@ fn row_to_claim(row: &sqlx::sqlite::SqliteRow) -> Result<WorkstreamClaim, Workst
             .try_get::<i64, _>("lease_generation")
             .map_err(storage_error)? as u64,
         lease_expires_at: row.try_get("lease_expires_at").map_err(storage_error)?,
+        note,
+        instruction,
         created_at: row.try_get("created_at").map_err(storage_error)?,
         updated_at: row.try_get("updated_at").map_err(storage_error)?,
     })
@@ -1283,6 +1505,13 @@ async fn insert_claim_event(
     Ok(())
 }
 
+fn prerequisite_key(prerequisite: &ClaimPrerequisite) -> String {
+    match prerequisite {
+        ClaimPrerequisite::Claim(id) => format!("claim:{}", id.as_str()),
+        ClaimPrerequisite::Run(id) => format!("run:{}", id.as_str()),
+    }
+}
+
 fn transition_action(transition: ClaimTransition) -> &'static str {
     match transition {
         ClaimTransition::Renew => "renewed",
@@ -1330,5 +1559,30 @@ mod tests {
         ));
         assert!(!targets_overlap("task", "task_a", "task", "task_b"));
         assert!(targets_overlap("task", "task_a", "task", "task_a"));
+    }
+
+    #[test]
+    fn workstream_claim_instruction_reference_rejects_paths_outside_the_corpus_root() {
+        for path in [
+            "../outside.md",
+            "/absolute.md",
+            "C:/absolute.md",
+            "docs\\..\\outside.md",
+        ] {
+            let reference = ClaimInstructionRef {
+                document_path: path.into(),
+                anchor: "## Section".into(),
+            };
+            assert!(matches!(
+                reference.validate(),
+                Err(WorkstreamClaimError::InvalidTarget)
+            ));
+        }
+        ClaimInstructionRef {
+            document_path: "plans/implementation.md".into(),
+            anchor: "## Acceptance".into(),
+        }
+        .validate()
+        .expect("a relative path and bounded anchor are opaque references");
     }
 }

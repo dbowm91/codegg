@@ -76,6 +76,18 @@ and deterministic joins. New callers should prefer typed `AgentRunId` values,
 inspection paths for older clients. Child completion still requires explicit
 parent-side integration when a worktree produced a commit.
 
+The `task` tool also exposes the group-scoped workstream claim lifecycle. A
+parent uses `claim` for an advisory responsibility label (default one-hour
+lease, maximum 24 hours) and may attach up to 32 same-group claim/run
+prerequisites in the same transaction. Version/generation-fenced claim actions
+release or adjust it. A child can complete, block, or unblock only the
+claim owned by its bound run; `board` may use `mine_only: true` to return
+only that actor's claims. A short note (maximum 512 characters) records status
+only: it is not instruction text. An optional document-path/anchor reference
+is stored opaquely and is not resolved by the claim tool. Expiry never
+automatically reaps a claim while its owning run is live; instructions remain
+in the linked corpus document rather than in a claim note.
+
 ## Where It Lives
 
 ```

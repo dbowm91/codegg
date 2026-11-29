@@ -1810,6 +1810,16 @@ impl SidebarWidget {
                                 format!(" · owner {claim_owner}"),
                                 Style::default().fg(self.theme.muted),
                             ),
+                            claim
+                                .note
+                                .as_deref()
+                                .map(|note| {
+                                    Span::styled(
+                                        format!(" · note: {}", clean_inline_text(note, 64)),
+                                        Style::default().fg(self.theme.muted),
+                                    )
+                                })
+                                .unwrap_or_else(|| Span::raw("")),
                             if blocked_dependencies > 0 {
                                 Span::styled(
                                     format!(" · {blocked_dependencies} dependencies"),

@@ -320,6 +320,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 98 {
         migrate_and_record(pool, 98).await?;
     }
+    if current_version < 99 {
+        migrate_and_record(pool, 99).await?;
+    }
 
     Ok(())
 }
@@ -433,6 +436,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             96 => migrate_v96(&mut tx).await?,
             97 => migrate_v97(&mut tx).await?,
             98 => migrate_v98(&mut tx).await?,
+            99 => migrate_v99(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -656,6 +660,20 @@ async fn migrate_v98(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     add_column_ignore_duplicate(
         &mut *tx,
         "ALTER TABLE todo ADD COLUMN plan_digest TEXT".to_string(),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn migrate_v99(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE workstream_claim ADD COLUMN note TEXT".to_string(),
+    )
+    .await?;
+    add_column_ignore_duplicate(
+        &mut *tx,
+        "ALTER TABLE workstream_claim ADD COLUMN instruction_ref_json TEXT".to_string(),
     )
     .await?;
     Ok(())
@@ -4525,6 +4543,66 @@ mod migration_upgrade_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn v98_populated_workstream_claim_gains_nullable_p002_fields() {
+        let directory = tempfile::tempdir().expect("claim migration fixture directory");
+        let path = directory.path().join("v98-populated.db");
+        let pool = open_pool(&path).await;
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=98 {
+            migrate_and_record(&pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+        sqlx::query(
+            "INSERT INTO agent_run_group              (group_id, root_run_id, owner_run_id, join_policy, cancel_remaining, status,               created_at, idempotency_key, owner_kind)              VALUES ('group-a', 'run-a', 'run-a', 'all', 0, 'running', 1, 'legacy-group-key', 'run')",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed the claim's group row");
+        sqlx::query(
+            "INSERT INTO workstream_claim              (claim_id, project_id, workspace_id, group_id, claim_kind, target, state,               owner_kind, owner_id, version, lease_generation, lease_expires_at, idempotency_key, created_at, updated_at)              VALUES ('legacy-claim', 'project-a', 'workspace-a', 'group-a', 'path',                      'src/legacy.rs', 'claimed', 'run', 'run-a', 1, 1, NULL, 'legacy-key', 10, 10)",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed a populated v98 claim row");
+
+        migrate(&pool)
+            .await
+            .expect("apply v99 to a populated claim store");
+        let (target, version): (String, i64) = sqlx::query_as(
+            "SELECT target, version FROM workstream_claim WHERE claim_id='legacy-claim'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read preserved claim");
+        assert_eq!(target, "src/legacy.rs");
+        assert_eq!(version, 1);
+        let (note, instruction): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT note, instruction_ref_json FROM workstream_claim WHERE claim_id='legacy-claim'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read additive claim fields");
+        assert_eq!(note, None, "existing claim note defaults to null");
+        assert_eq!(
+            instruction, None,
+            "existing instruction reference defaults to null"
+        );
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .expect("read upgraded marker");
+        assert_eq!(marker, 99);
+
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn v94_database_gains_the_request_ledger_and_reapplies_idempotently() {
         let directory = tempfile::tempdir().expect("ledger migration fixture directory");
         let path = directory.path().join("v94.db");
@@ -4584,7 +4662,7 @@ mod migration_upgrade_tests {
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 98,
+            version, 99,
             "the layout marker tracks the highest migration"
         );
 
@@ -4667,7 +4745,7 @@ mod migration_upgrade_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(marker, 98);
+        assert_eq!(marker, 99);
         let probe: String = sqlx::query_scalar(
             "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
         )

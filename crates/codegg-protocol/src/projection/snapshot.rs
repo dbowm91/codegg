@@ -590,6 +590,8 @@ mod tests {
             version: 1,
             lease_generation: 1,
             lease_expires_at: None,
+            note: None,
+            instruction: None,
             updated_at: 10,
         };
         let mut snapshot = SessionProjectionSnapshot::empty("s", "p", "w");

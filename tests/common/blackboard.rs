@@ -204,6 +204,8 @@ impl Blackboard {
             target: ClaimTarget::Path(target.to_owned()),
             idempotency_key: key.to_owned(),
             lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+            note: None,
+            instruction: None,
         }
     }
 
