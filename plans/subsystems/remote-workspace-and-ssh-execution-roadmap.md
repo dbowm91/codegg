@@ -585,7 +585,7 @@ that this line's contracts make possible.
 | R001 target model and storage | **closed** | `plans/implementation/remote-workspace/R001-target-model-and-storage.md` | `plans/closure/remote-workspace/R001-status.md` | — |
 | R002 SSH connection manager | **conditionally closed** | `plans/implementation/remote-workspace/R002-ssh-connection-manager.md` | `plans/closure/remote-workspace/R002-status.md` | Live-host probe and on-host forked-survivor evidence not obtained; deterministic fake-`ssh` tests and both guards green |
 | R003 config and registration | not started | eligible for fresh planning after R001+R002+R003a | — | R001, R002, R003a |
-| R003a node role and proxy | **active** | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
+| R003a node role and proxy | **closed** — closure `plans/closure/remote-workspace/R003a-status.md` | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
 | R005 tool wire and forwarding | not started | eligible for fresh planning after R003+R003a | — | R003, R003a |
 | R006 LSP and Git on the target | not started | eligible for fresh planning after R005 | — | R005 |
@@ -594,5 +594,5 @@ that this line's contracts make possible.
 | R009 multi-target placement | future | — | — | Phase 15 |
 
 ADR-0067 and ADR-0068 were accepted on 2026-11-28. R001 is **closed**, R002 is
-**conditionally closed** on live-host evidence, and R003a is **active**. R003 becomes eligible
-once R003a lands, and R005 once R003 and R003a land.
+**conditionally closed** on live-host evidence, and R003a is **closed**. R003 becomes eligible now
+that all three of its inputs have closure records, and R005 once R003 lands.
