@@ -63,3 +63,48 @@ The tui_render family, tui-test receipt, scripts/verify.sh quick, and hosted CI 
 
 - The plan's /lsp preview examples are not present at the M002 baseline: it had separate /lsp-preview command IDs; M004 later grouped LSP forms under /lsp but did not add a preview form.
 - The plan calls the Tab method complete_segment; the implementation names it complete_slash_segment. The behavior is present.
+
+## 6. Open question for the owner: a parent's own bare form
+
+Found while closing out the tui_render family (2026-11-29). **Not a defect claim — a decision
+that has not been taken, recorded so it is not lost.**
+
+The popup rule M002 owns is "Enter on a parent completes and narrows; Enter on a leaf runs". The
+catalog uses the **empty form** to mark a command that is both a command and a parent: eleven
+commands declare an empty form *and* child forms (`/skill`, `/agents`, `/memory`, `/habit`,
+`/research`, `/review`, `/security_review`, `/terminal`, `/plugin`, `/collaborators`, `/chat`),
+while `/lsp` declares no empty form and is therefore a pure parent. Under the popup rule, the
+bare spelling of those eleven narrows to the child menu and never runs the empty form, so:
+
+- `FrontendAction::OpenAgentsDialog` declares the form `("agents", "")`
+  (crates/codegg-core/src/frontend_action.rs:249-257) and `dispatch_agents` opens `Dialog::Agent`
+  for an empty argument (crates/codegg-tui/src/commands/agents.rs:761-763) — but the typed
+  spelling never reaches it. `TuiMsg::OpenAgentDialog` has no producer
+  (crates/codegg-tui/src/app/types.rs:170 declares it, crates/codegg-tui/src/app/input.rs:19
+  handles it, nothing sends it), and `/agent` bare is refused by `argument_required: true` on the
+  `agent_select` empty form, so the agent editor has no typed route at all.
+- Seven of the eleven have a **served daemon effect row** for the empty form — `("memory","")`,
+  `("habit","")`, `("research","")`, `("review","")`, `("security_review","")`,
+  `("collaborators","")` and `("plugin","")` — so those rows are reachable from the daemon
+  and from the desktop, but not from the TUI composer.
+- The shared resolver disagrees with the popup: `codegg_core::command_tree::resolve` answers a
+  bare parent that declares a form with `Resolution::Exact` for that form, and reserves
+  `Resolution::Prefix` for a trailing space
+  (crates/codegg-core/src/command_tree.rs:281-298). The M002 plan's own deliverable sentence
+  says "a space lists that command's children".
+
+**Disposition taken here:** the plan's WP E and its acceptance test
+(`completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments`) are the design
+authority for this surface, so the product was left alone and the stale integration test
+(`bare_agents_opens_the_agent_dialog`) was rewritten to the designed behaviour — Enter on bare
+`/agents` completes the level, narrows to the children and opens no dialog. The alternative
+reading — that the popup should mirror the resolver and run the parent's own form when the
+spelling has no trailing space — would change the bare behaviour of all eleven commands and
+would break that acceptance test, which is a product decision rather than a closeout fix.
+
+**What the owner has to decide:** whether a parent that declares its own empty form is runnable by
+its bare spelling. If it is, the popup rule needs to distinguish "declares a form of its own" from
+"pure parent" (the tree already carries that fact in `Node::declared_form`, which is private to
+`codegg-core`), and the eleven bare forms become reachable again. If it is not, the empty forms of
+those eleven commands are declarations with no typed route, and the catalog and the frontend action
+declarations should stop claiming them.
