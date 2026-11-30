@@ -160,8 +160,18 @@ with a stack overflow inside `regex-automata`'s Thompson compiler (`c_at_least`)
 stack under `lldb` runs `capture_transcript` → `prepare_transcript_row` → `redact_transcript_body`
 → `ProjectionFieldRedactor::redact_text` → `compiled_for` → `Regex::new`, so the pattern is a
 redactor rule and not the `grep` tool's own pattern. It is not payload-dependent (a 1/16 payload
-overflows identically), and the `include_ignored` hypothesis was tried and disproved. No test was
-weakened, ignored, or given a larger stack; `RUST_MIN_STACK` was a diagnostic only.
+overflows identically), and the `include_ignored` hypothesis was tried and disproved.
+
+The bound was then measured, and it changes the finding. `RUST_MIN_STACK=3145728` passes, as do 4
+and 6 MB, so the requirement is a **bounded** 2–3 MB rather than unbounded recursion — and every rule
+set stays shallow (the largest is a five-way alternation), which is why an isolated
+`cargo test -p codegg-core --lib -- redactor` (11 passed) and the sibling delegated-transcript test
+(1 passed) are both green on the default stack. What overflows is one unoptimized-build
+`regex-automata` compile against libtest's 2 MB spawned-thread stack; production runs the same
+compile on the main thread, and an optimized build needs far less. `RUST_MIN_STACK` was a
+**diagnostic** and is not the fix: the prohibition exists to stop a real recursion bug being hidden,
+and that bug is now excluded by measurement, so what remains is a choice between reducing the
+redactor's compile cost and recording the harness limit — not a decision this closure takes.
 
 Hosted evidence is partial, and the earlier statement that no hosted run covers these commits needs
 that qualification. `.github/workflows/ci.yml` triggers on `push` only for `main`, so the routine CI
