@@ -213,6 +213,7 @@ fn mcp_lsp_with_fallback_keeps_lsp_in_definitions() {
         git_read_only: None,
         tool_backends: backends,
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(super::common::lsp::fixture_service()),
         ..Default::default()
     });
     // The native LspTool is registered and exposed to the model

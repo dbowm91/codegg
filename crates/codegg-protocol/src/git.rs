@@ -125,8 +125,8 @@ pub struct GitDiffRequestDto {
     pub session_id: Option<String>,
     /// The repository-relative path to diff.
     ///
-    /// `None` is the **bare** `/diff` branch: the whole working tree against
-    /// `HEAD`. `Some(path)` is the `/diff <path>` branch: that one file
+    /// `None` is the **bare** `patch` form: the whole working tree against
+    /// `HEAD`. `Some(path)` is the `patch <path>` branch: that one file
     /// against `HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,

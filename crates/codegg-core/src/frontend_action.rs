@@ -69,6 +69,24 @@ pub enum FrontendAction {
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
+    SelectAgent,
+    ShowDoctor,
+    OpenImportDialog,
+    ShowPlan,
+    OpenResearchRun,
+    ShowResearchRuns,
+    ShowResearchSection,
+    SearchTranscript,
+    OpenTerminal,
+    ShowTestState,
+    BeginDraftSession,
+    /// Review the files a change touched (the `/review-change files` dialog row).
+    OpenReviewDialog,
+    OpenModelsDialog,
+    OpenMcpDialog,
+    OpenFilesPanel,
+    OpenKeybindDialog,
+    InsertCommandTemplate,
     /// `/toast`: the retained notification history, without the daemon log
     /// tail. Frontend-local for the same reason as `ShowLogs`.
     ShowNotifications,
@@ -116,6 +134,23 @@ impl FrontendAction {
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
+            Self::SelectAgent => "select_agent",
+            Self::ShowDoctor => "show_doctor",
+            Self::OpenImportDialog => "open_import_dialog",
+            Self::ShowPlan => "show_plan",
+            Self::OpenResearchRun => "open_research_run",
+            Self::ShowResearchRuns => "show_research_runs",
+            Self::ShowResearchSection => "show_research_section",
+            Self::SearchTranscript => "search_transcript",
+            Self::OpenTerminal => "open_terminal",
+            Self::ShowTestState => "show_test_state",
+            Self::BeginDraftSession => "begin_draft_session",
+            Self::OpenReviewDialog => "open_review_dialog",
+            Self::OpenModelsDialog => "open_models_dialog",
+            Self::OpenMcpDialog => "open_mcp_dialog",
+            Self::OpenFilesPanel => "open_files_panel",
+            Self::OpenKeybindDialog => "open_keybind_dialog",
+            Self::InsertCommandTemplate => "insert_command_template",
             Self::ShowNotifications => "show_notifications",
         }
     }
@@ -160,6 +195,23 @@ impl FrontendAction {
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
+        FrontendAction::SelectAgent,
+        FrontendAction::ShowDoctor,
+        FrontendAction::OpenImportDialog,
+        FrontendAction::ShowPlan,
+        FrontendAction::OpenResearchRun,
+        FrontendAction::ShowResearchRuns,
+        FrontendAction::ShowResearchSection,
+        FrontendAction::SearchTranscript,
+        FrontendAction::OpenTerminal,
+        FrontendAction::ShowTestState,
+        FrontendAction::BeginDraftSession,
+        FrontendAction::OpenReviewDialog,
+        FrontendAction::OpenModelsDialog,
+        FrontendAction::OpenMcpDialog,
+        FrontendAction::OpenFilesPanel,
+        FrontendAction::OpenKeybindDialog,
+        FrontendAction::InsertCommandTemplate,
         FrontendAction::ShowNotifications,
     ];
 }
@@ -201,7 +253,14 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::OpenAgentsDialog,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("agents", "")],
+        forms: &[
+            ("agents", ""),
+            ("agents", "--all"),
+            ("agents", "diff"),
+            ("agents", "reload"),
+            ("agents", "show"),
+            ("agents", "validate"),
+        ],
     },
     FrontendActionDeclaration {
         action: FrontendAction::OpenConnectDialog,
@@ -266,7 +325,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowAdvisory,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("rename", ""), ("variants", ""), ("fork", "")],
+        forms: &[("rename", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowTimeline,
@@ -316,7 +375,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::FocusTerminal,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("terminal_focus", "")],
+        forms: &[("terminal", "focus")],
     },
     // The six forms M007-017 reclassified from daemon effects to frontend
     // effects. Each arm performs its own effect, so each gets its own
@@ -325,7 +384,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowSkills,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("skills", "")],
+        forms: &[("skill", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowStatus,
@@ -345,29 +404,29 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowShellRuns,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("shell_list", "")],
+        forms: &[("shell", "list")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowTerminal,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("terminal_show", "")],
+        forms: &[("terminal", "show")],
     },
     // M007-G (ADR-0057): the three read-only plugin forms each read the
     // daemon's published catalogue, and each gets its own action.
     FrontendActionDeclaration {
         action: FrontendAction::ShowPlugins,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugins", "")],
+        forms: &[("plugin", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowPluginInfo,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugin_info", "")],
+        forms: &[("plugin", "info")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowPluginDoctor,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("plugin_doctor", "")],
+        forms: &[("plugin", "doctor")],
     },
     // M007-H (D6): the log tail is permanently frontend-local — the daemon
     // discloses no log contents to a frontend. The compact form moved in
@@ -386,6 +445,94 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowNotifications,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("toast", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::SelectAgent,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("agent_select", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowDoctor,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("doctor", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenImportDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("import", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowPlan,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("plan", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenResearchRun,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research", "open")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowResearchRuns,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research", "runs")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowResearchSection,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("research", "show")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::SearchTranscript,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("search", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenTerminal,
+        disposition: FrontendActionDisposition::ProcessLaunching,
+        forms: &[("terminal", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowTestState,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("tests", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::BeginDraftSession,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("new", "")],
+    },
+    // M003: the `/review-change files` dialog form. It mounts the change-review
+    // dialog over the state the frontend already holds and writes nothing,
+    // so it is non-mutating like the other dialog openers.
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenReviewDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("review", "files")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenModelsDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("models", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenMcpDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("mcps", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenFilesPanel,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("files", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenKeybindDialog,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("keybinds", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::InsertCommandTemplate,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("pr", ""), ("issue", "")],
     },
 ];
 
@@ -492,35 +639,30 @@ mod tests {
         }
     }
 
-    /// M007-G (ADR-0057): the three read-only plugin forms each resolve to
-    /// their own declared, non-mutating action.
     #[test]
-    fn the_three_read_only_plugin_forms_are_declared_non_mutating() {
+    fn folded_frontend_forms_resolve_to_their_declared_actions() {
         let expected = [
-            ("plugins", FrontendAction::ShowPlugins),
-            ("plugin_info", FrontendAction::ShowPluginInfo),
-            ("plugin_doctor", FrontendAction::ShowPluginDoctor),
+            ("plugin", "", FrontendAction::ShowPlugins),
+            ("plugin", "info", FrontendAction::ShowPluginInfo),
+            ("plugin", "doctor", FrontendAction::ShowPluginDoctor),
+            ("research", "open", FrontendAction::OpenResearchRun),
+            ("research", "runs", FrontendAction::ShowResearchRuns),
+            ("research", "show", FrontendAction::ShowResearchSection),
+            ("skill", "", FrontendAction::ShowSkills),
         ];
-        for (command_id, action) in expected {
+        for (command_id, form, action) in expected {
+            assert_eq!(action_for_form(command_id, form), Some(action));
             assert_eq!(
-                action_for_form(command_id, ""),
-                Some(action),
-                "{command_id} must resolve to {}",
-                action.as_str()
-            );
-            let declaration = find_declaration(action)
-                .unwrap_or_else(|| panic!("{} must be declared", action.as_str()));
-            assert!(
-                matches!(
-                    declaration.disposition,
-                    FrontendActionDisposition::NonMutating
-                ),
-                "{} must be non-mutating",
-                action.as_str()
+                find_declaration(action).unwrap().disposition,
+                FrontendActionDisposition::NonMutating,
+                "{command_id}/{form} remains presentation-only"
             );
             assert!(
-                declaration.forms.contains(&(command_id, "")),
-                "{} must serve {command_id}",
+                find_declaration(action)
+                    .unwrap()
+                    .forms
+                    .contains(&(command_id, form)),
+                "{} serves {command_id}/{form}",
                 action.as_str()
             );
         }

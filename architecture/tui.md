@@ -545,15 +545,14 @@ no durable messages. Full contract in `architecture/collaboration.md`.
     `←`/`→`/`Home`/`End` edit the buffer; `Enter` submits, `Esc`
     cancels with the buffer intact. `Ctrl+C` closes from any mode.
 
-  The commands remain the supported surface and are the way to compare
-  behavior: `/chat-send`, `/chat-reply`, `/chat-history`, `/chat-sync`,
-  `/chat-read`, `/chat-edit`, `/chat-redact`, `/chat-composing`, plus
-  M003's `/chat-action-task`, `/chat-action-review`, `/chat-action-list`
-  (structured actions only; free text never becomes an action). While
-  observing, `/chat*` commands are allowlisted and bare insert-mode
-  text routes to the observed project's chat; observer-target
-  disconnect leaves chat usable. Action submits while observing go
-  through the same daemon gate plus the semantic capability check.
+  The supported slash surface is the `/chat` family: bare `/chat` opens the
+  browser; `/chat actions [message-id]`, `/chat history`, `/chat read`,
+  `/chat send <text>`, and `/chat sync` use its declared forms. Reply, edit,
+  redact, and composing are browser interactions rather than slash forms.
+  While observing, the bare command and these declared forms remain allowlisted;
+  bare insert-mode text routes to the observed project's chat, and observer-target
+  disconnect leaves chat usable. Structured action submits still go through
+  the daemon gate plus the semantic capability check.
 - **Intent boundary**: the dialog owns presentation and local view state
   only — mode, message cursor, channel highlight, composer buffer. Every
   action is a `TuiMsg` intent (`ChatSend`/`ChatEdit`/`ChatRedact`/
@@ -2162,13 +2161,10 @@ processes included; its remote authorization posture is tracked by
 `plans/subsystems/remote-interactive-process-authorization-corrective-roadmap.md`
 and is not settled by anything here.
 
-- **Slash commands**: `/terminal [handle]` (starts a shell when nothing live is
-  behind it), `/terminal-create <cmd> [args...]`, `/terminal-list`,
-  `/terminal-attach <handle>`, `/terminal-show <handle>`,
-  `/terminal-focus [handle]`, `/terminal-send <handle> <text>`,
-  `/terminal-resize <handle> <cols> <rows>`, `/terminal-resume [handle]`,
-  `/terminal-detach [handle]`, `/terminal-terminate [handle]`,
-  `/terminal-remove [handle]`, `/terminal-clear [handle]`.
+- **Slash commands**: `/terminal` (starts a shell when nothing live is
+  behind it), `/terminal list`, `/terminal show <handle>`,
+  `/terminal focus [handle]`, `/terminal attach <handle>`,
+  `/terminal resume [handle]`, and `/terminal send <handle> <text>`.
 - **Focus gate — one key per meaning.** `/terminal` opens the box **already in
   INS**, so the first character a user types reaches the process. This is the
   contract, and it is deliberately stateless:
@@ -4573,7 +4569,6 @@ starts `default_shell_argv()` (`$SHELL`, falling back to `sh`/`cmd.exe` — the
 same answer `shell::ShellRuntime` gives human `!cmd`) and shows the result. An
 *explicitly named* handle is still honoured as typed, so `/terminal <handle>`
 never silently substitutes a shell for a command the user actually asked for.
-`/terminal-create` remains for running a specific program.
 
 `PanelCtx` grants a panel the state it renders from and nothing else. The
 Terminal panel is granted `&mut InteractiveTerminalController` — the *same*
@@ -4695,7 +4690,7 @@ a hint that named them would be teaching keys that do not work:
   that dispatches them does deliver them from a column.
 
 For the same reason a `set_custom_footer` string is **not** replayed into the
-hint: `/project-init`'s `"a: publish   Esc: cancel"` and `/shell-show`'s
+hint: `/project-init`'s `"a: publish   Esc: cancel"` and `/shell show`'s
 six-verb footer describe the modal box, where `Esc` really does close.
 Reusing them would re-advertise exactly the dead `Esc` the hint exists to stop
 describing. M002b retired twelve in-panel footers and four copies of a
@@ -5434,7 +5429,7 @@ project before returning. Daemon events (`on_chat_message_committed` /
 `_edited` / `_redacted`) already push into the reducer, so a message committed by
 another client appears without a keystroke. `R` was removed because a visible
 refresh command implies a staleness the projection does not have — a manual sync
-is still available as `/chat-history`.
+is still available as `/chat history`.
 
 #### Help dialog search
 
@@ -8201,7 +8196,7 @@ tui/
 │   ├── mod.rs
 │   ├── stats.rs            # stats_node for /tui-stats
 │   ├── plugins.rs          # Plugin management builders
-│   └── shell.rs            # shell_detail_node for /shell-show
+│   └── shell.rs            # shell_detail_node for /shell show
 └── mod.rs                  # TUI entry point, module declarations, re-exports
 ```
 
@@ -8238,7 +8233,7 @@ and ratatui dependencies for testability.
 |--------|----------------|
 | `stats.rs` | `stats_node(diagnostics, task_summary, shell_handles_count) -> UiNode` |
 | `plugins.rs` | Re-exports plugin management builders from `crate::plugin::management_ui` |
-| `shell.rs` | `shell_detail_node(entry) -> UiNode` for `/shell-show` |
+| `shell.rs` | `shell_detail_node(entry) -> UiNode` for `/shell show` |
 
 ### Shared `UiNode` Surface
 
@@ -9232,3 +9227,10 @@ Re-verified 2026-10-25 against `crates/codegg-tui/src/command_route.rs` (`route_
 three `/`-recognition sites are the three questions they are documented as,
 and the cached built-in rows and `BuiltinSlashAction` variants are unchanged
 from `origin/main` (`cb4ceed9d`).
+
+Re-verified 2026-11-29 for CSC M003 against `crates/codegg-core/src/command_catalog.rs`,
+`crates/codegg-tui/src/app/state/observe.rs`, and the TUI observer tests: the documented
+family forms match the catalog, and `is_observer_allowed_command` checks folded commands
+by form. `read_only_policy_blocks_every_control_family` and
+`observer_insert_routes_to_chat_with_zero_control_requests` cover allowed chat forms,
+blocked shell/terminal/plugin mutations, and observer text routing without turn control.

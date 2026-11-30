@@ -1,7 +1,10 @@
 use codegg::memory::{Memory, MemoryStore};
 
 fn create_memory_store() -> MemoryStore {
-    MemoryStore::new().expect("failed to create memory store")
+    static TEST_ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let root = TEST_ROOT.get_or_init(|| tempfile::tempdir().expect("isolated memory test root"));
+    let path = root.path().join(format!("memory-{}", uuid::Uuid::new_v4()));
+    MemoryStore::with_root(path, true).expect("failed to create isolated memory store")
 }
 
 #[test]
@@ -30,7 +33,7 @@ fn test_memory_store_add() {
     let memory = Memory::new("test-ns", "content");
     let id = memory.id.clone();
 
-    let old = store.add(memory);
+    let old = store.add(memory).unwrap();
     assert!(old.is_none());
 
     let retrieved = store.get(&id);
@@ -55,6 +58,6 @@ fn test_memory_store_search_empty() {
 #[test]
 fn test_memory_store_delete_nonexistent() {
     let store = create_memory_store();
-    let result = store.delete("nonexistent-id");
+    let result = store.delete("nonexistent-id").unwrap();
     assert!(result.is_none());
 }

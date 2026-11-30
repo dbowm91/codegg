@@ -374,15 +374,6 @@ pub(crate) fn dispatch_models_refresh(app: &mut App) {
     app.refresh_models();
 }
 
-pub(crate) fn dispatch_variants(app: &mut App) {
-    let model = &app.agent_state.current_model;
-    let base = model.split('/').next_back().unwrap_or(model);
-    app.show_short_or_info(
-        crate::components::dialogs::info::InfoType::Stats,
-        vec![format!("Variants for {}: default (no suffix)", base)],
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

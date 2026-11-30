@@ -399,8 +399,8 @@ pub struct ToolRegistryOptions {
     /// Optional session id, used together with `pool` to enable
     /// session-todo persistence.
     pub session_id: Option<String>,
-    /// Optional pre-built LSP service. When `None`, a default
-    /// `Arc<LspService>` is constructed from `LspConfig::default()`.
+    /// Optional pre-built LSP service. When `None`, both LSP tools are
+    /// refused rather than creating a service outside the runtime owner.
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     /// Daemon-owned editor document authority for dirty-preview rejection.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
@@ -517,7 +517,18 @@ pub struct ToolRegistryOptions {
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     /// Daemon-owned curated memory store used by the bounded read tools.
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
-    /// Stable host-derived project identity used for memory scope.
+    /// Host-resolved namespace set for bounded memory reads. Production
+    /// session construction supplies this from the durable project id and
+    /// execution workspace root; unscoped constructors remain user-only.
+    pub memory_read_scope: Option<codegg_core::memory::MemoryReadScope>,
+    /// Stable host-derived project identity used to resolve the planning
+    /// corpus read root.
+    ///
+    /// This is deliberately not the memory scope: `memory_read_scope` carries a
+    /// hashed namespace set, while the corpus binding is keyed by the identity
+    /// itself (the durable `ProjectId` string, or the workspace root when a
+    /// session has none). The two are different values for different owners,
+    /// which is why this option outlived the memory-scope rewrite.
     pub project_identity: Option<String>,
     /// Host-owned resolved extension catalog used by read-only discovery.
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
@@ -885,9 +896,10 @@ impl ToolRegistry {
             search_runtime.clone(),
         ));
         if let Some(store) = options.memory_store.clone() {
-            let scope = codegg_core::memory::MemoryReadScope::for_project(
-                options.project_identity.as_deref(),
-            );
+            let scope = options
+                .memory_read_scope
+                .clone()
+                .unwrap_or_else(codegg_core::memory::MemoryReadScope::user_only);
             registry.register(crate::tool::memory::MemorySearchTool::new(
                 store.clone(),
                 scope.clone(),
@@ -1154,11 +1166,20 @@ impl ToolRegistry {
                 crate::lsp::m004::service_is_scoped_for(service, sandbox_profile, root)
             })
         });
-        if sandbox_profile.requires_filesystem_containment() && scoped_m004_lsp.is_none() {
-            // Never attach the daemon-wide FullHost client map to a
-            // constrained turn. Only the daemon-created scope for this exact
-            // profile and canonical workspace can enable LSP.
-            let reason = "LSP process isolation is unavailable for constrained profiles";
+        let lsp_service_refusal =
+            if sandbox_profile.requires_filesystem_containment() && scoped_m004_lsp.is_none() {
+                // Never attach the daemon-wide FullHost client map to a
+                // constrained turn. Only the daemon-created scope for this exact
+                // profile and canonical workspace can enable LSP.
+                Some("LSP process isolation is unavailable for constrained profiles")
+            } else if options.lsp_service.is_none() {
+                Some("LSP service is not attached to this turn")
+            } else {
+                None
+            };
+        if let Some(reason) = lsp_service_refusal {
+            // Both adapters refuse together: a turn either gets the verified
+            // service identity shared by lsp and lsp_read, or neither tool.
             registry.register(crate::tool::disabled::DisabledTool::new(
                 "lsp",
                 "Query a language server for code intelligence.",
@@ -1188,11 +1209,9 @@ impl ToolRegistry {
                     .expect("constrained branch checked M004 LSP scope")
                     .clone()
             } else {
-                options.lsp_service.unwrap_or_else(|| {
-                    crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
-                        crate::config::schema::LspConfig::default(),
-                    ))
-                })
+                options
+                    .lsp_service
+                    .expect("unconstrained branch checked attached LSP service")
             };
             let lsp_preview_registry = options.lsp_preview_registry.unwrap_or_else(|| {
                 Arc::new(parking_lot::Mutex::new(
@@ -1698,6 +1717,7 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
@@ -1729,7 +1749,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })
@@ -1758,6 +1778,7 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
@@ -1787,7 +1808,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })
@@ -2176,6 +2197,32 @@ mod lsp_profile_isolation_tests {
                 .status,
             RegistryBackendStatusKind::ConfiguredButUnavailable
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn full_host_profile_refuses_unattached_lsp_service() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+            ..ToolRegistryOptions::default()
+        });
+        let reason = "LSP service is not attached to this turn";
+
+        assert!(registry.contains("lsp"));
+        assert!(registry.contains("lsp_read"));
+        assert!(registry.lsp_service_identity().is_none());
+        assert!(registry.lsp_preview_registry().is_none());
+        for name in ["lsp", "lsp_read"] {
+            let tool = registry.get(name).expect("unattached LSP refusal");
+            assert!(!tool.expose_in_definitions(), "{name} refusal stays hidden");
+            let error = tool
+                .execute(serde_json::json!({}))
+                .await
+                .expect_err("unattached LSP tool must refuse");
+            assert!(
+                format!("{error:?}").contains(reason),
+                "{name} refusal should name the missing service, got {error:?}"
+            );
+        }
     }
 
     #[test]
@@ -2746,10 +2793,17 @@ mod backend_report_tests {
         ExternalToolBackendConfig, ToolBackendConfig, ToolImplementationBackend,
     };
 
+    fn attached_test_lsp_service() -> std::sync::Arc<crate::lsp::service::LspService> {
+        crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
+            crate::config::schema::LspConfig::default(),
+        ))
+    }
+
     fn build_with_backends(backends: ToolBackendConfig) -> ToolRegistry {
         ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             tool_backends: backends,
+            lsp_service: Some(attached_test_lsp_service()),
             sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
             ..ToolRegistryOptions::default()
         })
@@ -2758,6 +2812,7 @@ mod backend_report_tests {
     #[test]
     fn all_native_with_default_registry_reports_active_for_registered_domains() {
         let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            lsp_service: Some(attached_test_lsp_service()),
             sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
             ..ToolRegistryOptions::default()
         });

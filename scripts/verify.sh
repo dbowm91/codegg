@@ -90,6 +90,14 @@ run_guards() {
     echo "==> python3 scripts/check_command_catalog_ownership.py"
     (cd "$REPO_ROOT" && python3 scripts/check_command_catalog_ownership.py)
 
+    # M003: each turn receives one runtime-owned LSP service identity or both
+    # adapters refuse. The constructor guard checks the audited owner sites
+    # and proves that an injected registry fallback is rejected.
+    echo "==> python3 scripts/check_lsp_service_identity.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_lsp_service_identity.py --self-test)
+    echo "==> python3 scripts/check_lsp_service_identity.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_lsp_service_identity.py)
+
     echo "==> python3 scripts/check_frontend_action_set.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_frontend_action_set.py --self-test)
     echo "==> python3 scripts/check_frontend_action_set.py"
@@ -488,6 +496,12 @@ run_guards() {
 
     echo "==> python3 scripts/check_queue_delivery_callsites.py"
     (cd "$REPO_ROOT" && python3 scripts/check_queue_delivery_callsites.py)
+
+    echo "==> python3 scripts/check_memory_test_isolation.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_memory_test_isolation.py --self-test)
+
+    echo "==> python3 scripts/check_memory_test_isolation.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_memory_test_isolation.py)
 
     echo "==> python3 scripts/check_queue_write_transaction_shape.py"
     (cd "$REPO_ROOT" && python3 scripts/check_queue_write_transaction_shape.py)

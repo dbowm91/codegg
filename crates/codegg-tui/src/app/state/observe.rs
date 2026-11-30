@@ -474,13 +474,64 @@ fn truncate_session(session_id: &str) -> String {
 /// blocked (fail closed). Names are normalized (trimmed, leading `/`
 /// stripped, lowercased) before comparison.
 pub fn is_observer_allowed_command(command: &str) -> bool {
-    let normalized = command
-        .trim()
-        .trim_start_matches('/')
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_lowercase();
+    let mut tokens = command.trim().trim_start_matches('/').split_whitespace();
+    let normalized = tokens.next().unwrap_or("").to_lowercase();
+    let tail = tokens.collect::<Vec<_>>().join(" ").to_lowercase();
+    let form = if normalized == "lsp" {
+        crate::command_route::split_form("lsp", &tail).0.to_string()
+    } else {
+        tail.split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    // M003 folds command ids into families whose forms mix inspection and
+    // mutation. Match each folded id on its **form** so a family cannot widen
+    // observer authority: only previously allowed forms remain allowed, and
+    // bare or undeclared forms stay blocked.
+    //
+    // `/lsp` folded seventeen ids; the allowlist follows the full declared
+    // path so a read-only group sibling cannot widen observer authority.
+    // `/review-change` keeps `patch` for the diff route and the
+    // `Dialog::Review` row (`files`), and keeps its `<preview-id>` default
+    // blocked because `/review-change` was never allowed here.
+    // `/security-review` exposes `show` for the result panel and keeps
+    // its start and cancel forms blocked.
+    let folded = match normalized.as_str() {
+        // The `lsp` id's name and id are the same, so the form is the only
+        // thing to read.
+        "lsp" => Some(matches!(
+            form.as_str(),
+            "status"
+                | "servers"
+                | "capabilities"
+                | "errors"
+                | "root"
+                | "cache status"
+                | "context diagnostics"
+        )),
+        // What the user types is the registry name or its alias, not the
+        // catalog id, so both spellings of the one `review` id are matched.
+        "review-change" | "preview-review" => Some(matches!(form.as_str(), "patch" | "files")),
+        "security-review" => Some(form == "show"),
+        "terminal" => Some(matches!(form.as_str(), "list" | "show")),
+        "chat" => Some(
+            form.is_empty()
+                || matches!(
+                    form.as_str(),
+                    "actions" | "history" | "read" | "send" | "sync"
+                ),
+        ),
+        "shell" => Some(matches!(form.as_str(), "list" | "show" | "expand")),
+        "memory" => Some(matches!(form.as_str(), "" | "list" | "search")),
+        "habit" => Some(matches!(form.as_str(), "" | "ready")),
+        "plugin" => Some(matches!(form.as_str(), "" | "info" | "doctor")),
+        "research" => Some(matches!(form.as_str(), "open" | "runs" | "show")),
+        _ => None,
+    };
+    if let Some(allowed) = folded {
+        return allowed;
+    }
     matches!(
         normalized.as_str(),
         // Observer lifecycle itself.
@@ -492,10 +543,6 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // (`agent.delegate` / `job.submit` / `session.read`); the daemon
         // denies callers lacking the capability and creates nothing.
         // Free text never becomes an action: only these explicit
-        // commands can create work.
-        "chat" | "chat-send" | "chat-reply" | "chat-history" | "chat-sync" |
-        "chat-read" | "chat-edit" | "chat-redact" | "chat-composing" |
-        "chat-action-task" | "chat-action-review" | "chat-action-list" |
         // Help/status/navigation (read-only).
         "help" | "status" | "sessions" | "resume" | "continue" |
         "collaborators" | "presence" | "team" |
@@ -504,24 +551,13 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "timestamps" | "toggle-timestamps" | "thinking" | "toggle-thinking" |
         "tui" | "fullscreen" | "themes" | "theme" | "keybinds" |
         "tts" | "voice" |
-        "doctor" | "tree" | "diff" | "review" |
+        "doctor" | "tree" |
         "tests" |
-        // Read-only LSP inspection (no apply/clear/restart/stop/repair).
-        "lsp-status" | "lsp-previews" | "preview-list" |
-        "lsp-preview" | "preview-show" |
-        "lsp-servers" | "lsp-detail" | "lsp-capabilities" |
-        "lsp-errors" | "lsp-root" | "lsp-cache-status" |
-        "lsp-doctor" | "lsp-context-diagnostics" |
-        // Read-only shell/terminal inspection.
-        "shell-list" | "shell-show" | "shell-include" | "shell-expand" |
-        "terminal-list" | "terminal-show" |
-        // Read-only memory/research/tool inspection.
-        "memory" | "memory-search" | "memory-list" |
-        "habits" |
-        "research-runs" | "research-open" | "research-show" |
+        // Read-only tool inspection and the surviving aliases of `/plugin`.
         "tool-backends" | "tools" | "backends" |
-        "plugins" | "plugin-list" | "plugin-ls" | "plugin-info" | "plugin-doctor" |
-        "security-review-show" |
+        "plugin-list" | "plugin-ls" |
+        // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
+        // a spelling an observer can type.
         "tui-stats" |
         // Eggwork M002: a read-only operator read of remote node host
         // telemetry. It observes hosts; it creates no work.
@@ -625,6 +661,42 @@ mod tests {
     }
 
     #[test]
+    fn lsp_observer_allowlist_resolves_full_paths_without_widening_groups() {
+        for allowed in [
+            "/lsp status",
+            "/lsp servers",
+            "/lsp capabilities rust-analyzer",
+            "/lsp errors rust-analyzer",
+            "/lsp root src/lib.rs",
+            "/lsp cache status",
+            "/lsp context diagnostics src/lib.rs",
+        ] {
+            assert!(
+                is_observer_allowed_command(allowed),
+                "read-only LSP path {allowed} remains allowed"
+            );
+        }
+        for blocked in [
+            "/lsp cache clear",
+            "/lsp repair local src/lib.rs",
+            "/lsp repair test tests/example.rs",
+            "/lsp repair cross src/lib.rs tests/example.rs",
+            "/lsp restart rust-analyzer",
+            "/lsp stop rust-analyzer",
+            "/lsp review file src/lib.rs",
+            "/lsp cache",
+            "/lsp repair",
+            "/lsp review",
+            "/lsp unknown",
+        ] {
+            assert!(
+                !is_observer_allowed_command(blocked),
+                "mutating, grouped, or undeclared LSP path {blocked} stays blocked"
+            );
+        }
+    }
+
+    #[test]
     fn read_only_policy_blocks_every_control_family() {
         let mut state = ObserverState::new();
         assert!(!state.blocks_command("/help"));
@@ -639,10 +711,31 @@ mod tests {
             "/stop-observing",
             "/context",
             "/search",
-            "/diff",
-            "/lsp-status",
-            "/shell-list",
-            "/memory-search",
+            "/review-change patch",
+            "/preview-review files",
+            "/security-review show",
+            "/shell list",
+            "/shell show 42",
+            "/shell expand 42 stdout",
+            "/terminal list",
+            "/terminal show h-1",
+            "/chat",
+            "/chat actions",
+            "/chat history",
+            "/chat read",
+            "/chat send hello",
+            "/chat sync",
+            "/memory",
+            "/memory list namespace",
+            "/memory search query",
+            "/habit",
+            "/habit ready",
+            "/plugin",
+            "/plugin info",
+            "/plugin doctor",
+            "/research open run-1",
+            "/research runs",
+            "/research show run-1",
         ] {
             assert!(
                 !state.blocks_command(allowed),
@@ -679,7 +772,6 @@ mod tests {
             "/connect",
             // Session mutations.
             "/new",
-            "/fork",
             "/rename",
             "/share",
             "/delete",
@@ -696,10 +788,29 @@ mod tests {
             "/checkpoints",
             "/history",
             "/tool-contracts",
-            "/shell-ask",
+            "/shell kill 42",
+            "/shell",
+            "/terminal",
+            "/terminal focus h-1",
+            "/terminal attach h-1",
+            "/terminal resume",
+            "/terminal send h-1 text",
+            "/chat reply",
+            "/memory forget mem-1",
+            "/memory consolidate",
+            "/memory remember text",
+            "/habit dismiss h-1",
+            "/plugin disable sample",
+            "/plugin remove sample",
             "/model",
-            "/lsp-preview-apply",
-            "/preview-apply",
+            "/research",
+            // The two review folds keep only the forms their pre-fold
+            // allowlist named, so the default form and the start/cancel
+            // forms are the ones that must block.
+            "/review-change",
+            "/review-change preview-1",
+            "/security-review",
+            "/security-review cancel",
             // Git-adjacent mutations via agent templates.
             "/pr",
             "/issue",
@@ -708,15 +819,11 @@ mod tests {
             "/task-del",
             "/test",
             // Shell/terminal control.
-            "/shell-rerun",
-            "/shell-kill",
-            "/terminal-send",
-            "/terminal-terminate",
+            "/shell rerun 42",
             // Plugin/policy mutations.
-            "/plugin-enable",
-            "/plugin-install",
+            "/plugin enable sample",
+            "/plugin install sample",
             // Interactive process control.
-            "/terminal-create",
         ] {
             assert!(
                 state.blocks_command(blocked),

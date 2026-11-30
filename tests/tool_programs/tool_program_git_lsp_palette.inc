@@ -34,10 +34,10 @@ fn workspace_registry() -> (tempfile::TempDir, ToolRegistry) {
     let registry = ToolRegistry::with_options(ToolRegistryOptions {
         git_read_only: None,
         workspace_root: Some(dir.path().to_path_buf()),
-        // This suite qualifies the historical active LSP adapter catalog.
-        // Constrained defaults intentionally replace lsp/lsp_read with
-        // disabled entries and are covered by their own admission tests.
+        // This suite qualifies the LSP adapter catalog, which refuses both
+        // tools without an attached service.
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(super::common::lsp::fixture_service()),
         ..Default::default()
     });
     (dir, registry)
@@ -410,6 +410,7 @@ async fn lsp_read_matches_canonical_tool_for_every_allowed_read() {
         git_read_only: None,
         workspace_root: Some(dir.path().to_path_buf()),
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(super::common::lsp::fixture_service()),
         ..Default::default()
     });
     let broker = ToolBroker::new(&registry);
@@ -1199,6 +1200,7 @@ fn adapters_are_undiscoverable_via_tool_search() {
     use std::sync::Arc;
     let registry = ToolRegistry::with_options(ToolRegistryOptions {
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(super::common::lsp::fixture_service()),
         ..Default::default()
     });
     // Hidden tools never surface, even without an allow-list.

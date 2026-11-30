@@ -112,7 +112,7 @@ impl fmt::Display for CommandCategory {
 pub enum BuiltinSlashAction {
     ProjectInit,
     Reload,
-    Skills,
+    Skill,
     Exit,
     Help,
     Tree,
@@ -157,17 +157,6 @@ pub enum BuiltinSlashAction {
     /// `Shift+S` is the letter `S` and must stay typeable.
     Panels,
     Chat,
-    ChatSend,
-    ChatReply,
-    ChatHistory,
-    ChatSync,
-    ChatRead,
-    ChatEdit,
-    ChatRedact,
-    ChatComposing,
-    ChatActionTask,
-    ChatActionReview,
-    ChatActionList,
     Sessions,
     Share,
     Unshare,
@@ -185,8 +174,6 @@ pub enum BuiltinSlashAction {
     /// collapse every one of them.
     ExpandAllDisclosures,
     ModelsRefresh,
-    Variants,
-    Fork,
     Worktree,
     Editor,
     /// M006-A: open one workspace-relative document in the
@@ -199,16 +186,7 @@ pub enum BuiltinSlashAction {
     Schedules,
     TaskDel,
     Memory,
-    MemorySearch,
-    MemoryList,
-    MemoryRemember,
-    MemoryForget,
-    MemoryConsolidate,
-    Habits,
-    HabitDismiss,
-    SkillPromote,
-    SkillProposals,
-    SkillProposal,
+    Habit,
     Goal,
     Plan,
     State,
@@ -220,40 +198,14 @@ pub enum BuiltinSlashAction {
     /// Open the retained notification history without daemon log lines.
     Toast,
     ToolContracts,
-    LspStatus,
+    Lsp,
     /// Eggwork M002: read-only view of the configured remote nodes' host
     /// telemetry.
     Nodes,
-    LspPreviews,
-    LspPreview,
-    LspPreviewClear,
-    LspPreviewRefresh,
-    LspPreviewApply,
     /// M006-E: open a review of a pending agent change. Applies nothing
     /// until the user accepts it.
     Review,
-    LspServers,
-    LspCapabilities,
-    LspErrors,
-    LspRoot,
-    LspDoctor,
-    LspContextDiagnostics,
-    LspRepairLocal,
-    LspRepairHunk,
-    LspReviewFile,
-    LspReviewDiff,
-    LspSecurityReview,
-    LspImpact,
-    LspTestRepair,
-    LspInterface,
-    LspCrossRepair,
-    LspCallNeighbors,
-    LspRestart,
-    LspStop,
-    LspCacheStatus,
-    LspCacheClear,
     ToolBackends,
-    Diff,
     Tests,
     Test,
     Revert,
@@ -261,41 +213,11 @@ pub enum BuiltinSlashAction {
     EditReapply,
     EditCheckpoints,
     Research,
-    ResearchRuns,
-    ResearchOpen,
-    ResearchShow,
     SecurityReview,
-    SecurityReviewShow,
-    SecurityReviewCancel,
-    ShellList,
-    ShellShow,
-    ShellInclude,
-    ShellRerun,
-    ShellKill,
-    ShellAsk,
-    ShellExpand,
-    Plugins,
-    TerminalCreate,
-    TerminalList,
-    TerminalAttach,
-    TerminalShow,
-    TerminalFocus,
-    TerminalSend,
-    TerminalResize,
-    TerminalResume,
-    TerminalDetach,
-    TerminalTerminate,
-    TerminalRemove,
-    /// Bare `/terminal`: show the active interactive terminal in a box.
+    Shell,
+    Plugin,
+    /// `/terminal`: open or show the interactive terminal.
     Terminal,
-    /// `/terminal-clear`: drop a terminal's local scrollback.
-    TerminalClear,
-    PluginInfo,
-    PluginEnable,
-    PluginDisable,
-    PluginDoctor,
-    PluginRemove,
-    PluginInstall,
     /// M004: open the session's waiting-prompt box.
     Queue,
     /// C007: address the next prompt to one subagent (`/subagent-send`), or
@@ -630,8 +552,6 @@ impl CommandRegistry {
                 .with_description("Compact session"),
             Command::new("/timeline", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Timeline))
                 .with_description("Jump to message"),
-            Command::new("/fork", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Fork))
-                .with_description("Fork from message"),
             Command::new("/undo", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Undo))
                 .with_description("Undo previous message"),
             Command::new("/redo", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Redo)).with_description("Redo"),
@@ -660,10 +580,8 @@ impl CommandRegistry {
             Command::new("/reload", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Reload))
                 .with_aliases(&["reload", "/skills-refresh", "/agents-refresh"])
                 .with_description("Refresh project runtime assets (/reload skills|agents)"),
-            Command::new("/skills", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Skills))
-                .with_description("Inspect effective skills and shadowed alternatives (/skills [name])"),
-            Command::new("/variants", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Variants))
-                .with_description("Switch model variant"),
+            Command::new("/skill", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Skill))
+                .with_description("Inspect effective skills and shadowed alternatives (/skill [name])"),
             Command::new("/agents", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Agents))
                 .with_description("Manage agents (/agents, /agents --all, show <name>, diff <name>, validate, rebuild)"),
             Command::new("/agent", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::AgentSelect))
@@ -689,6 +607,7 @@ impl CommandRegistry {
             Command::new("/usage", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Usage))
                 .with_description("View rate limits and quota"),
             Command::new("/stats", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::TuiStats))
+                .with_aliases(&["/tui-stats"])
                 .with_description("View session analytics and cost breakdown"),
             Command::new("/queue", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Queue))
                 .with_description(
@@ -731,26 +650,8 @@ impl CommandRegistry {
                 .with_description("Delete background task"),
             Command::new("/memory", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Memory))
                 .with_description("Memory dashboard"),
-            Command::new("/memory-search", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::MemorySearch))
-                .with_description("Search memories (args: query)"),
-            Command::new("/memory-list", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::MemoryList))
-                .with_description("List memories (args: namespace)"),
-            Command::new("/memory-remember", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::MemoryRemember))
-                .with_description("Remember something (args: text)"),
-            Command::new("/memory-forget", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::MemoryForget))
-                .with_description("Forget a memory (args: id)"),
-            Command::new("/memory-consolidate", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::MemoryConsolidate))
-                .with_description("Consolidate session into memories"),
-            Command::new("/habits", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Habits))
-                .with_description("Inspect workflow habit candidates (args: ready)"),
-            Command::new("/habit-dismiss", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::HabitDismiss))
-                .with_description("Dismiss a workflow habit candidate (args: id)"),
-            Command::new("/skill-promote", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SkillPromote))
-                .with_description("Draft one skill proposal from a ready habit (args: habit id)"),
-            Command::new("/skill-proposals", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::SkillProposals))
-                .with_description("List skill proposals"),
-            Command::new("/skill-proposal", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::SkillProposal))
-                .with_description("Preview, publish, or reject a skill proposal (args: id | publish id [project|global] | reject id)"),
+            Command::new("/habit", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Habit))
+                .with_description("Inspect workflow habit candidates (/habit [ready])"),
             Command::new("/goal", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Goal))
                 .with_description("Manage active long-running goal (/goal set, show, pause, resume, clear, done, checkpoint, from-file, budget [show|raise <axis> <n>])"),
             Command::new("/plan", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Plan))
@@ -764,10 +665,6 @@ impl CommandRegistry {
                 .with_aliases(&["/bugs", "/features"])
                 .with_description("GitHub issues")
                 .with_template("Use GitHub MCP (mcp__github) to {args}"),
-            Command::new("/review", CommandCategory::Session, CommandAction::Dialog(Dialog::Review))
-                .with_description("Review changed files"),
-            Command::new("/diff", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Diff))
-                .with_description("Show diff for a file (/diff <path>)"),
             Command::new("/tests", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Tests))
                 .with_description("Show test state (/tests, /tests last, /tests failed)"),
             Command::new("/test", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Test))
@@ -776,12 +673,6 @@ impl CommandRegistry {
                 .with_description("Revert a file change (/revert <path>)"),
             Command::new("/research", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Research))
                 .with_description("Run research on a question (/research <question> [--mode <mode>] [--depth <depth>])"),
-            Command::new("/research-runs", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::ResearchRuns))
-                .with_description("List recent research runs"),
-            Command::new("/research-open", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::ResearchOpen))
-                .with_description("Show artifacts for a research run (/research-open <run_id>)"),
-            Command::new("/research-show", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::ResearchShow))
-                .with_description("Show research runs and details (/research-show report|handoff|claims <run_id>)"),
             Command::new("/search", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Search))
                 .with_description("Search session transcript"),
             Command::new("/doctor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Doctor))
@@ -790,136 +681,26 @@ impl CommandRegistry {
                 .with_description("Show recent daemon log lines and past notifications"),
             Command::new("/toast", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Toast))
                 .with_description("Show the notification history without daemon log lines"),
-            Command::new("/lsp-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStatus))
-                .with_description("Show LSP server status and diagnostics"),
+            Command::new("/lsp", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Lsp))
+                .with_description("LSP control, diagnostics and semantic workflows (args: <form> [args])"),
             Command::new("/nodes", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Nodes))
                 .with_description("Show remote Eggwork node host telemetry"),
-            Command::new("/lsp-previews", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviews))
-                .with_aliases(&["/preview-list"])
-                .with_description("List LSP preview artifacts"),
-            Command::new("/lsp-preview", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreview))
-                .with_aliases(&["/preview-show"])
-                .with_description("Show LSP preview detail (args: <id>)"),
-            Command::new("/lsp-preview-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewClear))
-                .with_aliases(&["/preview-clear"])
-                .with_description("Clear LSP preview(s) (args: <id> or --all)"),
-            Command::new("/lsp-preview-refresh", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewRefresh))
-                .with_aliases(&["/preview-refresh"])
-                .with_description("Refresh LSP preview staleness (args: <id>)"),
-            Command::new("/lsp-preview-apply", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspPreviewApply))
-                .with_aliases(&["/preview-apply"])
-                .with_description("Apply LSP preview patches to disk with hash revalidation (args: <id>)"),
             Command::new("/review-change", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Review))
                 .with_aliases(&["/preview-review"])
-                .with_description("Review a pending agent change before applying it (args: <preview-id>)"),
-            Command::new("/lsp-servers", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspServers))
-                .with_aliases(&["/lsp-detail"])
-                .with_description("List active LSP servers with status, root, generation"),
-            Command::new("/lsp-capabilities", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCapabilities))
-                .with_description("Show effective LSP capabilities (args: server-key)"),
-            Command::new("/lsp-errors", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspErrors))
-                .with_description("Show LSP server errors and health (args: server-key)"),
-            Command::new("/lsp-root", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRoot))
-                .with_description("Diagnose LSP root for a file path (args: <path>)"),
-            Command::new("/lsp-restart", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRestart))
-                .with_description("Restart an LSP server (args: server-key)"),
-            Command::new("/lsp-stop", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspStop))
-                .with_description("Stop one LSP server in the active session workspace"),
-            Command::new("/lsp-cache-status", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCacheStatus))
-                .with_description("Show LSP semantic cache status and stats"),
-            Command::new("/lsp-cache-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCacheClear))
-                .with_description("Clear the active session workspace's LSP semantic cache"),
-            Command::new("/lsp-doctor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspDoctor))
-                .with_description("Diagnose LSP status for a file path (args: <path>)"),
-            Command::new("/lsp-context-diagnostics", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspContextDiagnostics))
-                .with_description("Show LSP context diagnostics for a file path"),
-            Command::new("/lsp-repair-local", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRepairLocal))
-                .with_description("Repair localized issue (args: <path[:line]>)"),
-            Command::new("/lsp-repair-hunk", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspRepairHunk))
-                .with_description("Repair code around diff hunks (args: <path> [hunk-id|range])"),
-            Command::new("/lsp-review-file", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspReviewFile))
-                .with_description("Semantic review of a file (args: <path>)"),
-            Command::new("/lsp-review-diff", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspReviewDiff))
-                .with_description("Review changed files/hunks in current diff"),
-            Command::new("/lsp-security-review", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspSecurityReview))
-                .with_description("Enriched security review (args: [path|diff])"),
-            Command::new("/lsp-impact", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspImpact))
-                .with_description("Impact analysis for a symbol (args: <path:line:col>)"),
-            Command::new("/lsp-test-repair", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspTestRepair))
-                .with_description("Test failure repair (args: <test-file> [failure-text])"),
-            Command::new("/lsp-interface", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspInterface))
-                .with_description("API boundary review (args: <path[:symbol]>)"),
-            Command::new("/lsp-cross-repair", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCrossRepair))
-                .with_description("Cross-file repair context (args: <primary> [related...])"),
-            Command::new("/lsp-call-neighbors", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::LspCallNeighbors))
-                .with_description("Call neighborhood (args: <path:line:col> [incoming|outgoing|both])"),
+                .with_description("Review a pending change, the working-tree patch, or the changed files (args: [patch [path]] | files | <preview-id>)"),
             Command::new("/tool-backends", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ToolBackends))
                 .with_aliases(&["/tools", "/backends"])
                 .with_description("Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)"),
             Command::new("/security-review", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReview))
-                .with_description("Security review of changed files (/security-review [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])"),
-            Command::new("/security-review-show", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReviewShow))
-                .with_description("Reopen the latest security review result panel (no rerun)"),
-            Command::new("/security-review-cancel", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::SecurityReviewCancel))
-                .with_description("Cancel an in-flight security review"),
-            Command::new("/shell-list", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellList))
-                .with_description("List recent shell commands"),
-            Command::new("/shell-show", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellShow))
-                .with_description("Show detailed info for a shell command (args: <id|last>)"),
-            Command::new("/shell-include", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellInclude))
-                .with_description("Include shell output in context (args: <id|last> [--tail N|--stdout|--stderr|--summary])"),
-            Command::new("/shell-rerun", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellRerun))
-                .with_description("Re-run a shell command (args: <id|last>)"),
-            Command::new("/shell-kill", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellKill))
-                .with_description("Kill a running shell command (args: <id|last>)"),
-            Command::new("/shell-ask", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellAsk))
-                .with_description("Ask about shell output (args: <id|last> <question>)"),
-            Command::new("/shell-expand", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ShellExpand))
-                .with_description("Expand raw shell output from projection handle (args: <id|last> stdout|stderr [start..end])"),
+                .with_description("Security review of changed files (args: [show [run-id]] | cancel | [--changed] [--base <ref>] [--json] [--prompts-only] [--findings-only] [--no-content] [--no-filename] [--max-findings N] [--max-prompts N] [--enrich] [--panel])"),
+            Command::new("/shell", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Shell))
+                .with_description("Inspect recent shell commands (/shell list, show, expand, kill)"),
             Command::new("/terminal", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Terminal))
                 .with_description("Open an interactive terminal box, starting a shell if none is live (Shift+L docks it into the panel; args: [handle])")
                 .with_aliases(&["/term"]),
-            Command::new("/terminal-clear", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalClear))
-                .with_description("Clear a terminal's scrollback and screen; the process keeps running (args: [handle])"),
-            Command::new("/terminal-create", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalCreate))
-                .with_description("Create an interactive workspace terminal (args: <command> [args...])"),
-            Command::new("/terminal-list", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalList))
-                .with_description("List interactive terminals in this workspace"),
-            Command::new("/terminal-attach", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalAttach))
-                .with_description("Attach to an interactive terminal (args: <handle>)"),
-            Command::new("/terminal-show", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalShow))
-                .with_description("Show an interactive terminal (args: <handle>)"),
-            Command::new("/terminal-focus", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalFocus))
-                .with_description("Focus an interactive terminal so keystrokes go to the process (args: [handle])"),
-            Command::new("/terminal-send", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalSend))
-                .with_description("Send text to an interactive terminal (args: <handle> <text>)"),
-            Command::new("/terminal-resize", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalResize))
-                .with_description("Resize an interactive terminal (args: <handle> <cols> <rows>)"),
-            Command::new("/terminal-resume", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalResume))
-                .with_description("Resume live terminal output after lag/resync (args: [handle])"),
-            Command::new("/terminal-detach", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalDetach))
-                .with_description("Detach from an interactive terminal; the process keeps running (args: [handle])"),
-            Command::new("/terminal-terminate", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalTerminate))
-                .with_description("Terminate an interactive terminal process (args: [handle])"),
-            Command::new("/terminal-remove", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TerminalRemove))
-                .with_description("Remove an interactive terminal handle, freeing scrollback (args: [handle])"),
-            Command::new("/tui-stats", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::TuiStats))
-                .with_description("Show TUI runtime diagnostics"),
-            Command::new("/plugins", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Plugins))
+            Command::new("/plugin", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Plugin))
                 .with_aliases(&["/plugin-list", "/plugin-ls"])
-                .with_description("List installed and built-in plugins"),
-            Command::new("/plugin-info", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginInfo))
-                .with_description("Show plugin runtime, capabilities, trust, and diagnostics (args: <plugin-id-or-name>)"),
-            Command::new("/plugin-enable", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginEnable))
-                .with_description("Enable a plugin (args: <plugin-id-or-name>)"),
-            Command::new("/plugin-disable", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginDisable))
-                .with_description("Disable a plugin (args: <plugin-id-or-name>)"),
-            Command::new("/plugin-doctor", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginDoctor))
-                .with_description("Diagnose plugin configuration and runtime health (args: [plugin-id-or-name])"),
-            Command::new("/plugin-remove", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginRemove))
-                .with_description("Remove a local installed plugin (args: <plugin-id-or-name>)"),
-            Command::new("/plugin-install", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::PluginInstall))
-                .with_description("Install a plugin from a local path (args: <path>)"),
+                .with_description("List installed and built-in plugins (/plugin)"),
             Command::new("/collaborators", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Collaborators))
                 .with_aliases(&["/presence"])
                 .with_description("Show collaborators for the active project (/collaborators, /collaborators refresh)"),
@@ -940,28 +721,6 @@ impl CommandRegistry {
                 ),
             Command::new("/chat", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Chat))
                 .with_description("Show project chat for the active project (/chat)"),
-            Command::new("/chat-send", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatSend))
-                .with_description("Send a chat message to the active project (/chat-send <text>)"),
-            Command::new("/chat-reply", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatReply))
-                .with_description("Reply to a chat message (/chat-reply <message-id> <text>)"),
-            Command::new("/chat-history", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatHistory))
-                .with_description("Reload the project chat window (/chat-history)"),
-            Command::new("/chat-sync", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatSync))
-                .with_description("Incrementally sync project chat from the cached cursor (/chat-sync)"),
-            Command::new("/chat-read", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatRead))
-                .with_description("Mark project chat as read up to the newest message (/chat-read)"),
-            Command::new("/chat-edit", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatEdit))
-                .with_description("Edit your chat message (/chat-edit <message-id> <new-text>)"),
-            Command::new("/chat-redact", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatRedact))
-                .with_description("Redact your chat message (/chat-redact <message-id> [reason])"),
-            Command::new("/chat-composing", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatComposing))
-                .with_description("Set or clear your typing indicator (/chat-composing on|off)"),
-            Command::new("/chat-action-task", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatActionTask))
-                .with_description("Submit an agent task linked to a chat message (/chat-action-task <message-id> <agent> <prompt>)"),
-            Command::new("/chat-action-review", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatActionReview))
-                .with_description("Request a review linked to a chat message (/chat-action-review <message-id> <agent> <prompt>)"),
-            Command::new("/chat-action-list", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ChatActionList))
-                .with_description("List structured chat actions for the active channel (/chat-action-list [message-id])"),
             Command::new(
                 "/edit-undo",
                 CommandCategory::Session,
@@ -1283,49 +1042,42 @@ mod tests {
 
     #[test]
     fn built_in_command_count_matches_release_docs() {
-        // Registry order, 1-based in `built_in_commands()`: 9th is
-        // `/network`; `/panels` sits at 150th. The old anchors named a
-        // `/projects` spelling that no longer exists, so positions above
-        // are illustrative and only the total is pinned.
-        // Keep `architecture/command.md` counts in sync when adding more.
-        //
-        // These positions were re-derived on 2026-10-21 against the merged
-        // tree. The run of ordinals they replaced was never right: it matched
-        // no ordering in the registry, on this branch or on `main`, and no
-        // guard read it.
-        //
-        // This number moved 164 -> 165 for **M004's `/queue`**, which was
-        // registered without updating this pin or `architecture/command.md`.
-        // Both are now in step; the tripwire itself is unchanged.
-        //
-        // 166 -> 167 for **Eggwork M002's `/nodes`** (the read-only view of
-        // the configured remote nodes' host telemetry).
-        //
-        // 165 -> 166 for **C007's `/subagent-send`**. Two pins guard this
-        // number and they live in different files — this one and
-        // `architecture/command.md` via `command_docs_count_matches_registry`.
-        // Updating only the doc, as the M004 note's wording invites, leaves the
-        // build red here with no indication which of the two drifted.
-        // 167 -> 168 for **M005's `/network`** (the per-principal network
-        // intent policy). `main` added `/nodes` for Eggwork M002 and this
-        // branch added `/network`; both moved the same pin, so the merged
-        // total is one higher than either side alone.
-        //
-        // 168 -> 169 for **M004's `/expand-all`** (the expand-all gesture
-        // that mirrors the `Ctrl+Alt+O` chord). The same pin also lives in
-        // `architecture/command.md` via `command_docs_count_matches_registry`,
-        // so both have to move together.
-        //
-        // 169 -> 167 for M006 of the Workspace/panel corrective: the duplicate
-        // /projects (alias /project) and /workspaces rows are gone; /workspace
-        // is the survivor. The same pin lives in architecture/command.md via
-        // command_docs_count_matches_registry.
-        //
-        // 167 -> 168 for M002 of the advisor-consultation line: `/advisor` is
-        // the daemon-owned bounded advisor status surface. The same pin lives in
-        // architecture/command.md via command_docs_count_matches_registry.
-        // 168 -> 169 for `/toast`, the notification-history-only view.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 169);
+        // Keep the builtin cache length in sync with its architecture/command.md
+        // pin; dialog and template rows are outside this count. The
+        // reconciliation restores the two rows M003's fold could not have known
+        // about — `/advisor` and `/toast` — on top of its 88.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 90);
+    }
+
+    /// WP5: the duplicate identity was two rows, and the fix is one row plus
+    /// the alias the catalogue already declared — so both spellings still
+    /// resolve, and the completion list offers the identity once.
+    #[test]
+    fn the_stats_alias_and_name_resolve_to_one_row() {
+        let registry = CommandRegistry::new();
+        let by_name = registry
+            .find_by_name_or_alias("/stats")
+            .expect("/stats must stay registered");
+        let by_alias = registry
+            .find_by_name_or_alias("/tui-stats")
+            .expect("/tui-stats must stay resolvable through the declared alias");
+        assert_eq!(by_name.name, by_alias.name);
+        assert!(matches!(
+            by_alias.action,
+            CommandAction::Builtin(BuiltinSlashAction::TuiStats)
+        ));
+        assert_eq!(
+            registry
+                .commands()
+                .iter()
+                .filter(|command| matches!(
+                    command.action,
+                    CommandAction::Builtin(BuiltinSlashAction::TuiStats)
+                ))
+                .count(),
+            1,
+            "one row: two spellings of one identity would be two completion entries"
+        );
     }
 
     #[test]
@@ -1418,8 +1170,8 @@ mod tests {
 
     #[test]
     fn agent_change_review_command_is_reachable_by_a_distinct_name() {
-        // The LSP preview review previously shared the name `/review`,
-        // which the changed-files dialog shadowed.
+        // The LSP preview review is routed by `/review-change`, separate from
+        // the changed-files dialog's `files` form.
         let commands = CommandRegistry::built_in_commands();
         let preview_review = commands
             .iter()
@@ -1481,7 +1233,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 161.
+        // source-backed variant assertion; the current total is 84.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1519,7 +1271,7 @@ mod tests {
             B::SubagentSend,
             B::ProjectInit,
             B::Reload,
-            B::Skills,
+            B::Skill,
             B::Exit,
             B::Help,
             B::Tree,
@@ -1554,17 +1306,6 @@ mod tests {
             B::StopObserving,
             B::Panels,
             B::Chat,
-            B::ChatSend,
-            B::ChatReply,
-            B::ChatHistory,
-            B::ChatSync,
-            B::ChatRead,
-            B::ChatEdit,
-            B::ChatRedact,
-            B::ChatComposing,
-            B::ChatActionTask,
-            B::ChatActionReview,
-            B::ChatActionList,
             B::Sessions,
             B::Share,
             B::Unshare,
@@ -1579,8 +1320,6 @@ mod tests {
             B::Reasoning,
             B::ExpandAllDisclosures,
             B::ModelsRefresh,
-            B::Variants,
-            B::Fork,
             B::Worktree,
             B::Editor,
             B::OpenDocument,
@@ -1591,16 +1330,7 @@ mod tests {
             B::Schedules,
             B::TaskDel,
             B::Memory,
-            B::MemorySearch,
-            B::MemoryList,
-            B::MemoryRemember,
-            B::MemoryForget,
-            B::MemoryConsolidate,
-            B::Habits,
-            B::HabitDismiss,
-            B::SkillPromote,
-            B::SkillProposals,
-            B::SkillProposal,
+            B::Habit,
             B::Goal,
             B::Plan,
             B::State,
@@ -1609,35 +1339,9 @@ mod tests {
             B::Logs,
             B::Toast,
             B::ToolContracts,
-            B::LspStatus,
-            B::LspPreviews,
-            B::LspPreview,
-            B::LspPreviewClear,
-            B::LspPreviewRefresh,
-            B::LspPreviewApply,
+            B::Lsp,
             B::Review,
-            B::LspServers,
-            B::LspCapabilities,
-            B::LspErrors,
-            B::LspRoot,
-            B::LspDoctor,
-            B::LspContextDiagnostics,
-            B::LspRepairLocal,
-            B::LspRepairHunk,
-            B::LspReviewFile,
-            B::LspReviewDiff,
-            B::LspSecurityReview,
-            B::LspImpact,
-            B::LspTestRepair,
-            B::LspInterface,
-            B::LspCrossRepair,
-            B::LspCallNeighbors,
-            B::LspRestart,
-            B::LspStop,
-            B::LspCacheStatus,
-            B::LspCacheClear,
             B::ToolBackends,
-            B::Diff,
             B::Tests,
             B::Test,
             B::Revert,
@@ -1645,39 +1349,10 @@ mod tests {
             B::EditReapply,
             B::EditCheckpoints,
             B::Research,
-            B::ResearchRuns,
-            B::ResearchOpen,
-            B::ResearchShow,
             B::SecurityReview,
-            B::SecurityReviewShow,
-            B::SecurityReviewCancel,
-            B::ShellList,
-            B::ShellShow,
-            B::ShellInclude,
-            B::ShellRerun,
-            B::ShellKill,
-            B::ShellAsk,
-            B::ShellExpand,
-            B::Plugins,
-            B::TerminalCreate,
-            B::TerminalList,
-            B::TerminalAttach,
-            B::TerminalShow,
-            B::TerminalFocus,
-            B::TerminalSend,
-            B::TerminalResize,
-            B::TerminalResume,
-            B::TerminalDetach,
-            B::TerminalTerminate,
-            B::TerminalRemove,
+            B::Shell,
+            B::Plugin,
             B::Terminal,
-            B::TerminalClear,
-            B::PluginInfo,
-            B::PluginEnable,
-            B::PluginDisable,
-            B::PluginDoctor,
-            B::PluginRemove,
-            B::PluginInstall,
         ]
     }
 
@@ -1880,7 +1555,9 @@ mod tests {
         // `Stats` arm, so the frame never rendered and the stale
         // `ui_state.dialog` swallowed the next keypress. It now routes to
         // the built-in action — see `stats_command_reaches_a_mountable_action`.
-        for name in ["/models", "/mcps", "/keybinds", "/review"] {
+        // The review dialog is now the `/review-change files` form;
+        // `/files` is the remaining fourth dialog authority.
+        for name in ["/models", "/mcps", "/keybinds", "/files"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),
@@ -1932,7 +1609,6 @@ mod tests {
             ("/edit-reapply", "/edit-reapply"),
             ("/tool-contracts", "/tool-contracts"),
             ("/worktree", "/worktree"),
-            ("/shell-ask", "/shell-ask"),
         ];
         for (literal, canonical) in expectations {
             let cmd = registry
@@ -1947,9 +1623,9 @@ mod tests {
                 "{literal} must carry a bounded executable action"
             );
         }
-        // /edit-undo, /edit-reapply, /tool-contracts, /worktree, /shell-ask
-        // are built-in actions; /model is a dialog alias; checkpoints share
-        // one built-in action.
+        // /edit-undo, /edit-reapply, /tool-contracts, and /worktree are
+        // built-in actions; /model is a dialog alias; checkpoints share one
+        // built-in action.
         let undo = registry.find_by_name_or_alias("/edit-undo").unwrap();
         assert_eq!(
             undo.action,
@@ -1974,11 +1650,6 @@ mod tests {
         assert_eq!(
             worktree.action,
             CommandAction::Builtin(BuiltinSlashAction::Worktree)
-        );
-        let ask = registry.find_by_name_or_alias("/shell-ask").unwrap();
-        assert_eq!(
-            ask.action,
-            CommandAction::Builtin(BuiltinSlashAction::ShellAsk)
         );
     }
 
@@ -2008,7 +1679,7 @@ mod tests {
             "/history",
             "/tool-contracts",
             "/worktree",
-            "/shell-ask",
+            "/shell kill",
         ] {
             assert!(
                 !crate::app::state::observe::is_observer_allowed_command(name),
@@ -2037,10 +1708,10 @@ mod tests {
             commands: CommandRegistry::built_in_commands(),
         };
 
-        let results = registry.filter("preview-show");
+        let results = registry.filter("preview-review");
         assert_eq!(
             results.first().map(|(cmd, _)| cmd.name.as_str()),
-            Some("/lsp-preview")
+            Some("/review-change")
         );
     }
 

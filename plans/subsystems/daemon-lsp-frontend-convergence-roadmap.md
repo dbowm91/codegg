@@ -63,3 +63,12 @@ Exercise daemon IPC and real/fake LSP stdio, two concurrent TUI/GUI clients, two
 ## 7. Deferred and excluded
 
 No general-purpose remote LSP proxy or Monaco WebSocket bridge; no arbitrary server-side LSP executeCommand; no LSP feature implementations in TypeScript; no multi-writer/CRDT; no shared LSP process across distinct worktrees or incompatible sandbox profiles; no frontend parser dependency under selected ADR-0034 Option B. Remote network path optimization and durable unsaved-document recovery are separate workstreams.
+
+## 8. Corrective follow-up
+
+A 2026-11-28 audit found three of this roadmap's own invariants unhonoured by the shipped
+tables and error folds (language-to-server mapping drift, a status fold that collapses
+restart/timeout/capacity into one failure, and a production path that constructs a second
+`LspService` from an empty config). The corrective is
+`plans/subsystems/daemon-lsp-corrective-addendum.md`; this roadmap is **not reopened**, and no
+milestone above changes status.

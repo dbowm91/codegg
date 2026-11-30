@@ -582,11 +582,11 @@ fn infer_workflow_from_input(
 fn suggest_next_workflow_action(outcome: &egglsp::RecipeOutcome) -> Option<String> {
     if !outcome.preview_ids.is_empty() {
         Some(format!(
-            "Preview available: /lsp-preview {}",
+            "Preview available: review it with /review-change {}",
             outcome.preview_ids[0]
         ))
     } else if outcome.fallback_used {
-        Some("Try /lsp-doctor for server health info".to_string())
+        Some("Try /lsp servers for server health info".to_string())
     } else {
         None
     }

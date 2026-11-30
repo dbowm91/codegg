@@ -1877,44 +1877,6 @@ impl EditorWidget<'_> {
                                 lines.push(Line::from("  … larger structural ranges omitted"));
                             }
                         }
-                        Some(LspReadPayloadDto::SignatureHelp {
-                            signatures,
-                            active_signature,
-                            active_parameter,
-                        }) => {
-                            if signatures.is_empty() {
-                                lines.push(Line::from("No signature at this position"));
-                            }
-                            lines.extend(signatures.iter().take(8).enumerate().map(
-                                |(index, signature)| {
-                                    Line::from(format!(
-                                        "{}{}",
-                                        if index == self.lsp.selected_index {
-                                            "> "
-                                        } else {
-                                            "  "
-                                        },
-                                        crate::editor_lsp::truncate_chars(&signature.label, 200,)
-                                    ))
-                                },
-                            ));
-                            // Which overload the server considers live, if it
-                            // said. Left as a separate line rather than
-                            // spliced into the label: the label is the
-                            // server's text and rewriting it would make the
-                            // panel disagree with what was returned.
-                            if let Some(active) = active_signature {
-                                let active = *active as usize;
-                                let parameter = active_parameter.map(|p| p.to_string());
-                                lines.push(Line::from(format!(
-                                    "active signature {}{}",
-                                    active + 1,
-                                    parameter
-                                        .map(|p| format!(" · argument {p}"))
-                                        .unwrap_or_default()
-                                )));
-                            }
-                        }
                         Some(LspReadPayloadDto::FormatPreview(preview)) => {
                             if preview.diff.is_empty() {
                                 lines.push(Line::from("Already formatted — no changes"));
@@ -2043,6 +2005,12 @@ impl EditorWidget<'_> {
                         // slip through unrendered and print "No results".
                         Some(LspReadPayloadDto::SemanticTokens { .. }) => {}
                         Some(LspReadPayloadDto::UnsupportedCapability { .. }) => {}
+                        // Model-only by D4: the daemon serves SignatureHelp and the
+                        // lsp_read tool returns it to the model, but no TUI gesture
+                        // requests it, so this panel has nothing to render. Named
+                        // rather than folded into a wildcard so the arm stays a
+                        // decision, not a default.
+                        Some(LspReadPayloadDto::SignatureHelp { .. }) => {}
                         None => {}
                     }
                 }

@@ -79,7 +79,6 @@ pub(crate) enum TerminalOperation {
     Resize,
     Detach,
     Terminate,
-    Remove,
 }
 
 impl TerminalOperation {
@@ -94,7 +93,6 @@ impl TerminalOperation {
             Self::Resize => "terminal resize dropped",
             Self::Detach => "cannot detach the terminal",
             Self::Terminate => "cannot terminate the terminal",
-            Self::Remove => "cannot remove the terminal",
         }
     }
 }
@@ -172,7 +170,7 @@ pub(crate) fn terminal_core_client(
 
 // ── Create ──────────────────────────────────────────────────────────
 
-/// Start an interactive terminal from `/terminal-create <argv...>`.
+/// Start an interactive terminal from argv.
 ///
 /// Returns whether the request actually began. The panel route needs that
 /// answer: it records "a shell is being created for this panel" in one bit,
@@ -281,9 +279,8 @@ pub(crate) fn default_shell_argv() -> Vec<String> {
 /// Start the default shell and show it in the box.
 ///
 /// This is what `/terminal` with no usable terminal behind it calls. Opening a
-/// terminal is expected to produce a terminal: making the user first invent
-/// an argv for `/terminal-create` and then re-run `/terminal` to see it was
-/// the single thing standing between this command and being usable.
+/// terminal is expected to produce one without requiring a separate command
+/// to construct it first.
 pub(crate) fn spawn_default_terminal(app: &mut App) {
     start_terminal_create(app, default_shell_argv());
 }
@@ -376,7 +373,7 @@ pub(crate) fn apply_terminal_create_finished(
         app.terminal_panel_spawn = false;
         app.messages_state
             .toasts
-            .warning("Terminal created but the TUI view is full; use /terminal-list");
+            .warning("Terminal created but the TUI view is full; use /terminal list");
         return;
     }
     // Creation mints the handle but no attachment: attach immediately so
@@ -386,7 +383,7 @@ pub(crate) fn apply_terminal_create_finished(
 
 // ── List ────────────────────────────────────────────────────────────
 
-/// Start a bounded process-list refresh from `/terminal-list`.
+/// Start a bounded process-list refresh from `/terminal list`.
 pub(crate) fn start_terminal_list(app: &mut App) {
     let workspace_id = match resolve_terminal_workspace(app) {
         Ok(workspace_id) => workspace_id,
@@ -417,8 +414,8 @@ pub(crate) fn start_terminal_list(app: &mut App) {
             let result = match crate::command_route::send_command(
                 &core_client,
                 scope,
-                "terminal_list",
-                "",
+                "terminal",
+                "list",
                 "",
             )
             .await
@@ -501,7 +498,7 @@ pub(crate) fn apply_terminal_list_finished(
 
 // ── Attach / resume ─────────────────────────────────────────────────
 
-/// Start an attach from `/terminal-attach <handle>` (or internally after
+/// Start an attach from `/terminal attach <handle>` (or internally after
 /// create and on reconnect re-attach).
 pub(crate) fn start_terminal_attach(app: &mut App, handle: String) {
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Attach) else {
@@ -529,8 +526,8 @@ pub(crate) fn start_terminal_attach(app: &mut App, handle: String) {
             let result = match crate::command_route::send_command(
                 &core_client,
                 scope,
-                "terminal_attach",
-                "",
+                "terminal",
+                "attach",
                 &argument,
             )
             .await
@@ -665,7 +662,7 @@ pub(crate) fn apply_terminal_attach_finished(
         app.interactive_terminals.apply_resync(&handle, resync);
         app.messages_state
             .toasts
-            .warning("Terminal requires resync; use /terminal-resume to follow live output");
+            .warning("Terminal requires resync; use /terminal resume to follow live output");
     }
     if app.terminal_panel_spawn {
         // The side panel is the surface the user is already reading, so the
@@ -683,13 +680,13 @@ pub(crate) fn apply_terminal_attach_finished(
     }
 }
 
-/// Start a resume from `/terminal-resume [handle]` (defaults to the
+/// Start a resume from `/terminal resume [handle]` (defaults to the
 /// active view). Follows live output after a resync notice.
 pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal-attach <handle>");
+            .warning("No terminal selected; use /terminal list then /terminal attach <handle>");
         return;
     };
     let (Some(attachment_id), Some(from_seq)) = (
@@ -697,7 +694,7 @@ pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
         app.interactive_terminals.resume_cursor(&handle),
     ) else {
         app.messages_state.toasts.warning(&format!(
-            "Terminal {handle} has no attachment; use /terminal-attach {handle}"
+            "Terminal {handle} has no attachment; use /terminal attach {handle}"
         ));
         return;
     };
@@ -722,8 +719,8 @@ pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
             let result = match crate::command_route::send_command(
                 &core_client,
                 scope,
-                "terminal_resume",
-                "",
+                "terminal",
+                "resume",
                 &argument,
             )
             .await
@@ -810,7 +807,7 @@ pub(crate) fn apply_terminal_resume_finished(
     if !release_resume_owner(app, &owner, &handle, None) {
         return;
     }
-    // A `/terminal-resume` is the documented recovery from a stopped cadence,
+    // A `/terminal resume` is the documented recovery from a stopped cadence,
     // so a successful answer re-arms it.
     if !from_pull {
         app.interactive_terminals.clear_read_refusal(&handle);
@@ -828,7 +825,7 @@ pub(crate) fn apply_terminal_resume_finished(
         app.interactive_terminals.apply_resync(&handle, resync);
         app.messages_state
             .toasts
-            .warning("Terminal requires resync; use /terminal-resume to follow live output");
+            .warning("Terminal requires resync; use /terminal resume to follow live output");
     }
     // Both surfaces repaint on the chunk. The box needs the explicit refresh
     // because its content is a pushed dialog; the panel reads the controller on
@@ -868,7 +865,7 @@ fn release_resume_owner(
 //
 // The only output read the TUI ever issues on its own. It rides the event
 // loop's existing pump tick, issues exactly the same bounded
-// `InteractiveProcessResume` `/terminal-resume` issues, and holds per
+// `InteractiveProcessResume` `/terminal resume` issues, and holds per
 // attachment read bookkeeping rather than a shared generation, so it cannot
 // supersede a user's own operation.
 
@@ -967,7 +964,7 @@ pub(crate) fn service_terminal_output_pull(app: &mut App) -> bool {
         TuiTaskKind::Command,
         "terminal_output_pull",
         async move {
-            // Identical to the `/terminal-resume` request: one explicit
+            // Identical to the `/terminal resume` request: one explicit
             // cursor, the daemon's own chunk bound, no client-side cap and no
             // unbounded "give me everything" route.
             let request = codegg::core::new_request(
@@ -1036,7 +1033,7 @@ pub(crate) fn service_terminal_output_pull(app: &mut App) -> bool {
 // ── Input / resize (bounded, coalesced) ─────────────────────────────
 
 /// Queue explicit input bytes and flush them through one bounded M002
-/// input operation. Used by `/terminal-send`, which is an explicit command
+/// input operation. Used by `/terminal send`, which is an explicit command
 /// with a completion the caller is waiting on.
 pub(crate) fn send_terminal_input(app: &mut App, handle: String, bytes: Vec<u8>) {
     if let Err(error) = app.interactive_terminals.queue_input(&handle, &bytes) {
@@ -1175,7 +1172,7 @@ pub(crate) fn flush_terminal_resize(app: &mut App, handle: &str) {
     send_terminal_resize(app, handle.to_string(), attachment_id, cols, rows);
 }
 
-/// Queue a resize from `/terminal-resize <cols> <rows>` and flush the
+/// Queue a resize request and flush the
 /// coalesced (last-wins) size through one M002 resize operation.
 pub(crate) fn start_terminal_resize(app: &mut App, handle: String, cols: u16, rows: u16) {
     if let Err(error) = app.interactive_terminals.queue_resize(&handle, cols, rows) {
@@ -1196,7 +1193,7 @@ fn send_terminal_resize(
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Resize) else {
         // The caller already drained this size out of the coalescing queue. Put
         // it back rather than losing the user's geometry: the next tick, or the
-        // next explicit `/terminal-resize`, then delivers it unchanged.
+        // next explicit resize request, then delivers it unchanged.
         let _ = app.interactive_terminals.queue_resize(&handle, cols, rows);
         return;
     };
@@ -1269,13 +1266,13 @@ fn send_terminal_resize(
 
 // ── Detach / terminate / remove ─────────────────────────────────────
 
-/// Detach from `/terminal-detach [handle]`: releases the caller-owned
-/// attachment; the process is unaffected and scrollback is retained.
+/// Detach the selected terminal: releases the caller-owned attachment;
+/// the process is unaffected and scrollback is retained.
 pub(crate) fn start_terminal_detach(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal-detach <handle>");
+            .warning("No terminal selected; choose a terminal from /terminal list first");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
@@ -1351,13 +1348,13 @@ pub(crate) fn start_terminal_detach(app: &mut App, handle: Option<String>) {
     );
 }
 
-/// Terminate from `/terminal-terminate [handle]`: bounded SIGTERM then
-/// SIGKILL escalation owned by the daemon engine.
+/// Terminate the selected terminal with bounded SIGTERM then SIGKILL
+/// escalation owned by the daemon engine.
 pub(crate) fn start_terminal_terminate(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal-terminate <handle>");
+            .warning("No terminal selected; choose a terminal from /terminal list first");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
@@ -1435,88 +1432,6 @@ pub(crate) fn start_terminal_terminate(app: &mut App, handle: Option<String>) {
     );
 }
 
-/// Remove from `/terminal-remove [handle]`: terminates live processes
-/// first (bounded escalation), then drops the handle and frees
-/// scrollback. The view disappears from the TUI.
-pub(crate) fn start_terminal_remove(app: &mut App, handle: Option<String>) {
-    let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
-        app.messages_state
-            .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal-remove <handle>");
-        return;
-    };
-    let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
-        app.messages_state.toasts.warning(&format!(
-            "Terminal {handle} has no attachment; attach before removing"
-        ));
-        return;
-    };
-    let Some(core_client) = terminal_core_client(app, TerminalOperation::Remove) else {
-        return;
-    };
-    let request_id = app.dialog_state.terminal_request.begin();
-    let tx = app.tui_cmd_tx.clone();
-    spawn_registered_tui_task(
-        tx,
-        &mut app.task_registry,
-        TuiTaskKind::Command,
-        "terminal_remove",
-        async move {
-            let result = match core_client
-                .request(codegg::core::new_request(
-                    format!("terminal-remove-{}", uuid::Uuid::new_v4()),
-                    CoreRequest::InteractiveProcessRemove { attachment_id },
-                ))
-                .await
-            {
-                Ok(CoreResponse::InteractiveProcessRemoved { handle, .. }) => {
-                    TuiCommand::TerminalOpFinished {
-                        request_id,
-                        op: "remove".to_string(),
-                        handle,
-                        exit_code: None,
-                        exit_signal: None,
-                        cols: None,
-                        rows: None,
-                        error: None,
-                    }
-                }
-                Ok(CoreResponse::Error { code, message }) => TuiCommand::TerminalOpFinished {
-                    request_id,
-                    op: "remove".to_string(),
-                    handle,
-                    exit_code: None,
-                    exit_signal: None,
-                    cols: None,
-                    rows: None,
-                    error: Some(terminal_error_hint(&code, &message)),
-                },
-                Ok(other) => TuiCommand::TerminalOpFinished {
-                    request_id,
-                    op: "remove".to_string(),
-                    handle,
-                    exit_code: None,
-                    exit_signal: None,
-                    cols: None,
-                    rows: None,
-                    error: Some(format!("unexpected remove response: {other:?}")),
-                },
-                Err(error) => TuiCommand::TerminalOpFinished {
-                    request_id,
-                    op: "remove".to_string(),
-                    handle,
-                    exit_code: None,
-                    exit_signal: None,
-                    cols: None,
-                    rows: None,
-                    error: Some(format!("remove request failed: {error}")),
-                },
-            };
-            Some(result)
-        },
-    );
-}
-
 /// Apply an input/resize/detach/terminate/remove completion.
 ///
 /// Nine arguments mirror the `TuiCommand::TerminalOpFinished` completion
@@ -1587,9 +1502,9 @@ pub(crate) fn apply_terminal_op_finished(
 
 // ── Dialog view ─────────────────────────────────────────────────────
 
-/// Render one terminal into the terminal dialog (`/terminal-show`).
+/// Render one terminal into the terminal dialog (`/terminal show`).
 /// Show a terminal in the box. The one entry point for every caller that
-/// wants the terminal surface open — `/terminal`, `/terminal-show`, and the
+/// wants the terminal surface open — `/terminal`, `/terminal show`, and the
 /// live-refresh path all land here so they cannot disagree about which
 /// handle is on screen.
 pub(crate) fn show_terminal(app: &mut App, handle: String) {
@@ -1600,7 +1515,7 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     if app.interactive_terminals.view(&handle).is_none() {
         app.messages_state
             .toasts
-            .warning(&format!("Unknown terminal {handle}; use /terminal-list"));
+            .warning(&format!("Unknown terminal {handle}; use /terminal list"));
         return;
     }
     app.interactive_terminals.set_active(&handle);
@@ -1737,19 +1652,19 @@ pub(crate) fn refresh_terminal_dialog(app: &mut App, handle: &str) {
     }
 }
 
-/// Focus one terminal's keyboard from `/terminal-focus [handle]`.
+/// Focus one terminal's keyboard from `/terminal focus [handle]`.
 pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
         app.messages_state
             .toasts
-            .warning("No terminal selected; use /terminal-list then /terminal-focus <handle>");
+            .warning("No terminal selected; use /terminal list then /terminal focus <handle>");
         return;
     };
     if app.interactive_terminals.focus(&handle) {
         refresh_terminal_dialog(app, &handle);
     } else {
         app.messages_state.toasts.warning(&format!(
-            "Cannot focus {handle}: attach a live terminal first (/terminal-attach {handle})"
+            "Cannot focus {handle}: attach a live terminal first (/terminal attach {handle})"
         ));
     }
 }
@@ -1794,9 +1709,11 @@ pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
 
 /// Make the terminal panel ready for the next key.
 ///
-/// Selecting the panel is a load, and a terminal that has loaded is for
-/// typing. A live attachment takes the PTY keyboard; a live but detached
-/// process is re-attached first; an empty panel starts the default shell.
+/// Selecting the panel is a load, never a typing session: a PTY left focused by
+/// an earlier `i` is parked back at NOR here, so walking away and back cannot
+/// leave the keyboard inside the process, and `i` is the one way in. A live but
+/// detached process is re-attached first; an empty panel starts the default
+/// shell.
 ///
 /// An exited or gone handle is left on screen for reading. Its output is the
 /// post-mortem the user came for, and replacing it on sight would throw that
@@ -1813,13 +1730,16 @@ pub(crate) fn ready_terminal_panel(app: &mut App) {
         spawn_default_terminal_for_panel(app);
         return;
     }
+    // A selection is a load, never a typing session. A PTY left focused by an
+    // earlier `i` is parked back at NOR here, so walking away and back cannot
+    // leave the keyboard inside the process; `i` is the one way in.
+    if app.interactive_terminals.is_focused(&handle) {
+        app.interactive_terminals.escape(&handle);
+    }
     if app.interactive_terminals.is_live(&handle) {
-        // An attached process is the panel's content and should own the first
-        // keystroke as soon as the panel is selected. `focus` is idempotent
-        // for an already-focused view, so returning to the panel does not
-        // accidentally put it back into reader mode.
+        // Live and attached: the render is already running, so there is
+        // nothing to do but leave it on screen and NOR.
         if app.interactive_terminals.attachment_id(&handle).is_some() {
-            app.interactive_terminals.focus(&handle);
             return;
         }
         app.terminal_panel_spawn = true;
@@ -2246,7 +2166,7 @@ fn terminal_error_hint(code: &str, message: &str) -> String {
             "{code}: attachment unknown or owned by another client; re-attach ({message})"
         ),
         code if code.contains("handle_gone") => format!(
-            "{code}: terminal handle gone (removed or daemon restarted); use /terminal-list ({message})"
+            "{code}: terminal handle gone (removed or daemon restarted); use /terminal list ({message})"
         ),
         code if code.contains("not_running") => {
             format!("{code}: process already exited; input rejected ({message})")
@@ -2258,28 +2178,12 @@ fn terminal_error_hint(code: &str, message: &str) -> String {
     }
 }
 
-pub(crate) fn dispatch_terminal_create(app: &mut App, argument: &str) {
-    let args = argument;
-    if args.is_empty() {
-        app.show_short_or_info(
-            crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /terminal-create <command> [args...]".to_string()],
-        );
-    } else {
-        // Simple whitespace split: interactive terminals run
-        // through the daemon PTY engine, not a shell, so no
-        // shell metacharacters are interpreted.
-        let argv: Vec<String> = args.split_whitespace().map(str::to_string).collect();
-        crate::commands::interactive_terminal::start_terminal_create(app, argv);
-    }
-}
-
 pub(crate) fn dispatch_terminal_attach(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
         app.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /terminal-attach <handle>".to_string()],
+            vec!["Usage: /terminal attach <handle>".to_string()],
         );
     } else {
         crate::commands::interactive_terminal::start_terminal_attach(app, args.to_string());
@@ -2291,7 +2195,7 @@ pub(crate) fn dispatch_terminal_show(app: &mut App, argument: &str) {
     if args.is_empty() {
         app.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /terminal-show <handle>".to_string()],
+            vec!["Usage: /terminal show <handle>".to_string()],
         );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(
@@ -2329,38 +2233,12 @@ pub(crate) fn dispatch_terminal(app: &mut App, argument: &str) {
             if app.interactive_terminals.view(&handle).is_none() {
                 app.messages_state
                     .toasts
-                    .warning("That terminal is gone — /terminal-list to see the rest");
+                    .warning("That terminal is gone — /terminal list to see the rest");
             } else {
                 crate::commands::interactive_terminal::show_terminal(app, handle);
             }
         }
         _ => crate::commands::interactive_terminal::spawn_default_terminal(app),
-    }
-}
-
-pub(crate) fn dispatch_terminal_clear(app: &mut App, argument: &str) {
-    let args = argument;
-    // No argument means "whichever one I am looking at" — the
-    // box if it is open, else the panel, else the active view.
-    let handle = if args.is_empty() {
-        app.dialog_state
-            .terminal_detail_handle
-            .clone()
-            .or_else(|| app.panel_host.terminal_handle().map(str::to_string))
-            .or_else(|| {
-                app.interactive_terminals
-                    .active_handle()
-                    .map(str::to_string)
-            })
-    } else {
-        Some(args.to_string())
-    };
-    match handle {
-        Some(handle) => crate::commands::interactive_terminal::clear_terminal(app, &handle),
-        None => app
-            .messages_state
-            .toasts
-            .warning("No terminal to clear — /terminal-list"),
     }
 }
 
@@ -2387,36 +2265,7 @@ pub(crate) fn dispatch_terminal_send(app: &mut App, argument: &str) {
         _ => {
             app.show_short_or_info(
                 crate::components::dialogs::info::InfoType::Usage,
-                vec!["Usage: /terminal-send <handle> <text>".to_string()],
-            );
-        }
-    }
-}
-
-pub(crate) fn dispatch_terminal_resize(app: &mut App, argument: &str) {
-    let args = argument;
-    let parts: Vec<&str> = args.split_whitespace().collect();
-    match parts.as_slice() {
-        [handle, cols, rows] => match (cols.parse::<u16>(), rows.parse::<u16>()) {
-            (Ok(cols), Ok(rows)) => {
-                crate::commands::interactive_terminal::start_terminal_resize(
-                    app,
-                    handle.to_string(),
-                    cols,
-                    rows,
-                );
-            }
-            _ => {
-                app.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::Usage,
-                    vec!["Usage: /terminal-resize <handle> <cols> <rows> (numbers)".to_string()],
-                );
-            }
-        },
-        _ => {
-            app.show_short_or_info(
-                crate::components::dialogs::info::InfoType::Usage,
-                vec!["Usage: /terminal-resize <handle> <cols> <rows>".to_string()],
+                vec!["Usage: /terminal send <handle> <text>".to_string()],
             );
         }
     }
@@ -2430,36 +2279,6 @@ pub(crate) fn dispatch_terminal_resume(app: &mut App, argument: &str) {
         Some(args.to_string())
     };
     crate::commands::interactive_terminal::start_terminal_resume(app, handle);
-}
-
-pub(crate) fn dispatch_terminal_detach(app: &mut App, argument: &str) {
-    let args = argument;
-    let handle = if args.is_empty() {
-        None
-    } else {
-        Some(args.to_string())
-    };
-    crate::commands::interactive_terminal::start_terminal_detach(app, handle);
-}
-
-pub(crate) fn dispatch_terminal_terminate(app: &mut App, argument: &str) {
-    let args = argument;
-    let handle = if args.is_empty() {
-        None
-    } else {
-        Some(args.to_string())
-    };
-    crate::commands::interactive_terminal::start_terminal_terminate(app, handle);
-}
-
-pub(crate) fn dispatch_terminal_remove(app: &mut App, argument: &str) {
-    let args = argument;
-    let handle = if args.is_empty() {
-        None
-    } else {
-        Some(args.to_string())
-    };
-    crate::commands::interactive_terminal::start_terminal_remove(app, handle);
 }
 
 #[cfg(test)]
@@ -2808,24 +2627,17 @@ mod tests {
     }
 
     #[test]
-    fn terminal_slash_commands_are_registered() {
+    fn terminal_slash_identities_follow_the_catalog() {
         let registry = crate::command::CommandRegistry::new();
-        for name in [
-            "/terminal-create",
-            "/terminal-list",
-            "/terminal-attach",
-            "/terminal-show",
-            "/terminal-focus",
-            "/terminal-send",
-            "/terminal-resize",
-            "/terminal-resume",
-            "/terminal-detach",
-            "/terminal-terminate",
-            "/terminal-remove",
-        ] {
-            assert!(
-                registry.find_by_name_or_alias(name).is_some(),
-                "{name} missing from the slash registry"
+        assert!(
+            registry.find_by_name_or_alias("/terminal").is_some(),
+            "/terminal missing from the slash registry"
+        );
+        for form in ["list", "send"] {
+            assert_eq!(
+                crate::command_route::split_form("terminal", form).0,
+                form,
+                "/terminal {form} is not a declared catalog form"
             );
         }
     }
@@ -3086,7 +2898,7 @@ mod tests {
     #[test]
     fn terminal_error_hints_are_actionable() {
         assert!(terminal_error_hint("interactive_attachment_gone", "x").contains("re-attach"));
-        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("/terminal-list"));
+        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("/terminal list"));
         assert!(terminal_error_hint("interactive_not_running", "x").contains("already exited"));
     }
 

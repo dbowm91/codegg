@@ -85,14 +85,14 @@ pub(crate) fn refresh_lsp_status(app: &mut App) {
     );
 }
 
-/// Start the off-render-path fetch of the multi-line `/lsp-status` toast.
+/// Start the off-render-path fetch of the multi-line `/lsp status` toast.
 pub(crate) fn request_lsp_status_detail(app: &mut App) {
-    request_lsp_server_status(app, "lsp_status", None);
+    request_lsp_server_status(app, "status", None);
 }
 
 pub(crate) fn request_lsp_server_status(
     app: &mut App,
-    command_id: &'static str,
+    form: &'static str,
     server_id: Option<String>,
 ) {
     if let Some(client) = app.core_client.clone() {
@@ -108,8 +108,8 @@ pub(crate) fn request_lsp_server_status(
                     uuid::Uuid::new_v4().to_string(),
                     crate::command_route::command_execute(
                         scope,
-                        command_id,
-                        "",
+                        "lsp",
+                        form,
                         server_id.as_deref().unwrap_or_default(),
                     ),
                 );
@@ -122,7 +122,7 @@ pub(crate) fn request_lsp_server_status(
                         result,
                     }) => Some(format_lsp_server_status(
                         &result,
-                        command_id,
+                        form,
                         server_id.as_deref(),
                     )),
                     Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
@@ -151,12 +151,12 @@ pub(crate) fn request_lsp_server_status(
         TuiTaskKind::Command,
         "lsp_status_detail",
         async move {
-            let detail = match (command_id, server_id) {
-                ("lsp_servers", _) => lsp_tool.lsp_servers_detail().await,
-                ("lsp_capabilities", Some(server_id)) => {
+            let detail = match (form, server_id) {
+                ("servers", _) => lsp_tool.lsp_servers_detail().await,
+                ("capabilities", Some(server_id)) => {
                     lsp_tool.lsp_capabilities_for_key(&server_id).await
                 }
-                ("lsp_errors", Some(server_id)) => lsp_tool.lsp_errors_for_key(&server_id).await,
+                ("errors", Some(server_id)) => lsp_tool.lsp_errors_for_key(&server_id).await,
                 _ => lsp_tool.lsp_summary_detail().await,
             };
             Some(TuiCommand::LspStatusDetailLoaded { detail })
@@ -166,7 +166,7 @@ pub(crate) fn request_lsp_server_status(
 
 fn format_lsp_server_status(
     result: &codegg::protocol::lsp::LspServerStatusResultDto,
-    command_id: &str,
+    form: &str,
     server_id: Option<&str>,
 ) -> String {
     if result.server_not_found {
@@ -197,7 +197,7 @@ fn format_lsp_server_status(
             } else if server_id.is_some() {
                 line.push_str("\n  No recent server error");
             }
-            if command_id == "lsp_capabilities" {
+            if form == "capabilities" {
                 line.push_str("\n  capabilities: ");
                 let capabilities = server.capabilities.join(", ");
                 line.push_str(if capabilities.is_empty() {
@@ -224,7 +224,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
             async move {
                 let request = codegg::core::new_request(
                     uuid::Uuid::new_v4().to_string(),
-                    crate::command_route::command_execute(scope, "lsp_restart", "", &server_id),
+                    crate::command_route::command_execute(scope, "lsp", "restart", &server_id),
                 );
                 let detail = match client.request(request).await {
                     Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {
@@ -270,7 +270,7 @@ pub(crate) fn request_lsp_restart(app: &mut App, server_id: String) {
     );
 }
 
-pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argument: String) {
+pub(crate) fn request_lsp_control(app: &mut App, form: &'static str, argument: String) {
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
@@ -283,24 +283,24 @@ pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argum
         tx,
         &mut app.task_registry,
         TuiTaskKind::Command,
-        command_id,
+        form,
         async move {
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
-                crate::command_route::command_execute(scope, command_id, "", &argument),
+                crate::command_route::command_execute(scope, "lsp", form, &argument),
             );
             let detail = match client.request(request).await {
                 Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {
                     Ok(codegg::protocol::core::CoreResponse::LspControlResult { result }) => {
-                        let text = match command_id {
-                            "lsp_stop" => {
+                        let text = match form {
+                            "stop" => {
                                 format!("Stopped {} ({})", result.server_id, result.state)
                             }
-                            "lsp_cache_status" => format!(
+                            "cache-status" => format!(
                                 "LSP semantic cache: {} entries, {} bytes ({})",
                                 result.cache_entries, result.cache_bytes, result.state
                             ),
-                            "lsp_cache_clear" => format!(
+                            "cache-clear" => format!(
                                 "Cleared {} LSP cache entries; {} remain",
                                 result.cleared_entries, result.cache_entries
                             ),
@@ -324,7 +324,7 @@ pub(crate) fn request_lsp_control(app: &mut App, command_id: &'static str, argum
     );
 }
 
-pub(crate) fn request_lsp_workflow(app: &mut App, command_id: &'static str, argument: String) {
+pub(crate) fn request_lsp_workflow(app: &mut App, form: &'static str, argument: String) {
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
@@ -341,7 +341,7 @@ pub(crate) fn request_lsp_workflow(app: &mut App, command_id: &'static str, argu
         async move {
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
-                crate::command_route::command_execute(scope, command_id, "", &argument),
+                crate::command_route::command_execute(scope, "lsp", form, &argument),
             );
             let detail = match client.request(request).await {
                 Ok(response) => match crate::command_route::unwrap_inner_result(Ok(response)) {
@@ -496,7 +496,6 @@ fn metric_bytes(
 #[allow(dead_code)]
 #[cfg(test)]
 pub(crate) async fn handle_run_doctor(app: &mut App) {
-    use codegg::search_backend::bootstrap;
     let config = match codegg::config::schema::Config::load() {
         Ok(c) => c,
         Err(e) => {
@@ -507,26 +506,16 @@ pub(crate) async fn handle_run_doctor(app: &mut App) {
             return;
         }
     };
-    let (_svc, report) = bootstrap::bootstrap_search_backend(&config).await;
     let mut lines: Vec<String> = Vec::new();
-
-    if report.connected {
-        lines.push(format!(
-            "search: {} OK ({})",
-            report.search_backend.as_deref().unwrap_or("?"),
-            report.tools.join(", ")
-        ));
-    } else if let Some(err) = &report.connection_error {
-        lines.push(format!(
-            "search: {} unavailable ({err})",
-            report.search_backend.as_deref().unwrap_or("?")
-        ));
-    } else {
-        lines.push(format!(
-            "search: {} (no MCP service)",
-            report.search_backend.as_deref().unwrap_or("?")
-        ));
-    }
+    let search_backend = config
+        .search
+        .as_ref()
+        .and_then(|search| search.backend.as_ref())
+        .map(|backend| format!("{backend:?}"))
+        .unwrap_or_else(|| "not configured".to_string());
+    lines.push(format!(
+        "search: configured backend {search_backend}; no backend was started"
+    ));
 
     // Deterministic tools status
     let integrated = codegg::tool::integrated_config::resolve_integrated_config(&config);
@@ -561,7 +550,6 @@ pub(crate) fn start_run_doctor(app: &mut App) {
         TuiTaskKind::Command,
         "run_doctor",
         async move {
-            use codegg::search_backend::bootstrap;
             let config = match codegg::config::schema::Config::load() {
                 Ok(c) => c,
                 Err(e) => {
@@ -571,29 +559,16 @@ pub(crate) fn start_run_doctor(app: &mut App) {
                     });
                 }
             };
-            let (_svc, report) = bootstrap::bootstrap_search_backend(&config).await;
             let mut lines: Vec<String> = Vec::new();
-
-            if report.connected {
-                lines.push(format!(
-                    "search: {} OK ({})",
-                    report.search_backend.as_deref().unwrap_or("?"),
-                    report.tools.join(", ")
-                ));
-            } else if let Some(err) = &report.connection_error {
-                lines.push(format!(
-                    "search: {} unavailable ({err})",
-                    report.search_backend.as_deref().unwrap_or("?")
-                ));
-            } else {
-                lines.push(format!(
-                    "search: {} (no MCP service)",
-                    report.search_backend.as_deref().unwrap_or("?")
-                ));
-            }
-            for line in report.summary_lines() {
-                tracing::info!(target: "codegg::doctor", "{}", line);
-            }
+            let search_backend = config
+                .search
+                .as_ref()
+                .and_then(|search| search.backend.as_ref())
+                .map(|backend| format!("{backend:?}"))
+                .unwrap_or_else(|| "not configured".to_string());
+            lines.push(format!(
+                "search: configured backend {search_backend}; no backend was started"
+            ));
             if let Some(mcp) = config.mcp.as_ref() {
                 tracing::info!(target: "codegg::doctor", "MCP servers: {}", mcp.len());
             }
@@ -619,8 +594,10 @@ pub(crate) fn start_run_doctor(app: &mut App) {
             }
 
             let summary = lines.join("\n");
-            let is_error = !report.connected;
-            Some(TuiCommand::DoctorResult { summary, is_error })
+            Some(TuiCommand::DoctorResult {
+                summary,
+                is_error: false,
+            })
         },
     );
 }
@@ -774,12 +751,9 @@ pub(crate) fn dispatch_nodes(app: &mut App) {
 }
 
 pub(crate) fn dispatch_tool_backends(app: &mut App) {
-    // Build the report synchronously from the resolved
-    // config. The App doesn't hold a direct reference to
-    // the live `ToolRegistry`, so the connectivity half of
-    // the report is unavailable here (shown by `/mcps`).
-    // M005: this diagnostic must not consult the deprecated
-    // search-backend process-global slots.
+    // Built synchronously from resolved config: the App holds no live
+    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`). M005:
+    // never consult the deprecated search-backend process-global slots.
     let config = codegg::config::schema::Config::load_or_default();
     let search_cfg = config.search.clone().unwrap_or_default();
     let mcp_server_names: Option<Vec<String>> = None;
@@ -903,6 +877,16 @@ mod tool_contract_projection_tests {
         assert!(
             text.contains("daemon's tool contracts are unavailable"),
             "an unattached projection is named, not faked: {text}"
+        );
+    }
+
+    #[test]
+    fn doctor_path_does_not_bootstrap_the_search_backend() {
+        let source = include_str!("diagnostics.rs");
+        let forbidden_call = concat!("bootstrap_search_", "backend(");
+        assert!(
+            !source.contains(forbidden_call),
+            "doctor reports the configured backend without starting it"
         );
     }
 }

@@ -160,9 +160,9 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// The catalog's classification is the reviewed one: 161 commands, 167 forms,
-/// 126 daemon-effect forms and 41 frontend-effect forms (C002 moved `compact`;
-/// notification-surface M005 added `/toast`, a frontend effect).
+/// Reviewed classification: 90 commands, 149 forms, 87 daemon-effect and 62
+/// frontend-effect forms after the two-level family migration, plus `/advisor`
+/// (a daemon effect) and `/toast` (a frontend effect) from the reconciliation.
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
     let pool = migrated_pool().await;
@@ -185,16 +185,23 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        161,
-        "the catalog holds 161 commands"
+        // 134 until M003 folded `diff`, `security_review_show` and
+        // `security_review_cancel` into forms of `review` and `security_review`;
+        // 88: M003 folded twenty leaf commands into their eight parent families;
+        // 90: the reconciliation restored `/advisor` and `/toast`, which the
+        // fold could not see because they landed on this branch after the fork.
+        90,
+        "the catalog holds 90 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        167,
-        "the catalog holds 167 command forms"
+        // 156 until M003 fused `diff`/`review` and added `review files`;
+        // 149: the reconciliation adds one form each for `/advisor` and `/toast`.
+        149,
+        "the catalog holds 149 command forms"
     );
-    assert_eq!(daemon_effect, 126, "126 forms are daemon effects");
-    assert_eq!(frontend_effect, 41, "41 forms are frontend effects");
+    assert_eq!(daemon_effect, 87, "87 forms are daemon effects");
+    assert_eq!(frontend_effect, 62, "62 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -228,7 +235,7 @@ async fn command_execute_refuses_a_frontend_effect() {
     let pool = migrated_pool().await;
     let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007d-frontend"));
     let version = codegg_core::command_catalog::catalog_version();
-    let result = execute(&daemon, "help", "", "", version).await;
+    let result = execute(&daemon, "agent_select", "", "", version).await;
 
     assert_eq!(
         result.status,
@@ -560,7 +567,8 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    assert_eq!(frontend, 41, "41 forms are frontend effects");
+    // 62: main's 61 plus `/toast`, the reconciliation's frontend effect.
+    assert_eq!(frontend, 62, "62 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -608,5 +616,6 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    assert_eq!(frontend, 41, "41 forms are frontend effects");
+    // 62: main's 61 plus `/toast`, the reconciliation's frontend effect.
+    assert_eq!(frontend, 62, "62 forms are frontend effects");
 }

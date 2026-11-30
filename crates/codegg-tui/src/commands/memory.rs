@@ -11,6 +11,15 @@ use crate::task_lifecycle::TuiTaskKind;
 #[cfg(test)]
 use codegg::protocol::core::CoreRequest;
 
+fn project_memory_namespaces(
+    project_id: Option<&str>,
+    workspace_root: Option<&std::path::Path>,
+) -> Vec<(&'static str, String)> {
+    let project_id = project_id.and_then(|id| codegg::identity::ProjectId::parse(id).ok());
+    codegg::memory::MemoryReadScope::resolve(project_id.as_ref(), workspace_root)
+        .project_namespaces()
+}
+
 #[allow(dead_code)]
 #[cfg(test)]
 pub(crate) async fn handle_memory_summary(app: &mut App) {
@@ -20,22 +29,13 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
             .warning("Core unavailable — check daemon status with /doctor");
         return;
     };
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
-    let project_namespace = codegg::memory::project_namespace(&project_dir);
-    if let Some(store) = app.memory_store.as_ref() {
-        let _ = store.migrate_project_namespace(&project_dir);
-    }
+    let workspace_root = app.active_workspace_root();
+    let project_namespaces =
+        project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
     let req_prefs = codegg::core::new_request(
         format!("memory-list-{}", uuid::Uuid::new_v4()),
         CoreRequest::MemoryList {
             namespace: "user/preferences".to_string(),
-        },
-    );
-    let req_proj = codegg::core::new_request(
-        format!("memory-list-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemoryList {
-            namespace: project_namespace.clone(),
         },
     );
     let prefs = match core_client.request(req_prefs).await {
@@ -46,29 +46,22 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-    let mut proj = match core_client.request(req_proj).await {
-        Ok(CoreResponse::Json { data }) => data
-            .get("memories")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    if proj.is_empty() {
-        let legacy_request = codegg::core::new_request(
+    let mut proj = Vec::new();
+    for (_, namespace) in &project_namespaces {
+        let request = codegg::core::new_request(
             format!("memory-list-{}", uuid::Uuid::new_v4()),
             CoreRequest::MemoryList {
-                namespace: codegg::memory::legacy_project_namespace(&project_dir),
+                namespace: namespace.clone(),
             },
         );
-        proj = match core_client.request(legacy_request).await {
-            Ok(CoreResponse::Json { data }) => data
-                .get("memories")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        if let Ok(CoreResponse::Json { data }) = core_client.request(request).await {
+            proj.extend(
+                data.get("memories")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+        }
     }
     let total = prefs.len() + proj.len();
     if total == 0 {
@@ -97,7 +90,7 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
         }
     }
     if !proj.is_empty() {
-        lines.push(format!("  {} ({}):", project_namespace, proj.len()));
+        lines.push(format!("  project memories ({}):", proj.len()));
         for m in proj.iter().take(5) {
             let id = m
                 .get("id")
@@ -128,7 +121,7 @@ pub(crate) async fn handle_memory_search(app: &mut App, query: String) {
     if query.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-search <query>");
+            .warning("Usage: /memory search <query>");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -245,7 +238,7 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
     if id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-forget <id>");
+            .warning("Usage: /memory forget <id>");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -290,16 +283,14 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
     }
 }
 
-pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
+pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: String) {
     let core_client = app.core_client.clone();
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
+    let workspace_root = app.active_workspace_root();
+    let project_namespaces =
+        project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
     // M007-D: the scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
-    if let Some(store) = app.memory_store.as_ref() {
-        let _ = store.migrate_project_namespace(&project_dir);
-    }
     let tx = app.tui_cmd_tx.clone();
 
     spawn_registered_tui_task(
@@ -316,7 +307,6 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 });
             };
 
-            let project_namespace = codegg::memory::project_namespace(&project_dir);
             // M007-D: the daemon owns the effect. The memory list is
             // executed as the catalog's `memory` command, and the response
             // the presentation reads is the one the daemon produced.
@@ -324,7 +314,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 &core_client,
                 scope.clone(),
                 &command_id,
-                "",
+                &form,
                 "user/preferences",
             )
             .await
@@ -336,39 +326,24 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let mut proj = match crate::command_route::send_command(
-                &core_client,
-                scope.clone(),
-                &command_id,
-                "",
-                &project_namespace,
-            )
-            .await
-            {
-                Ok(CoreResponse::Json { data }) => data
-                    .get("memories")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            if proj.is_empty() {
-                proj = match crate::command_route::send_command(
+            let mut proj = Vec::new();
+            for (_, namespace) in &project_namespaces {
+                if let Ok(CoreResponse::Json { data }) = crate::command_route::send_command(
                     &core_client,
                     scope.clone(),
                     &command_id,
-                    "",
-                    &codegg::memory::legacy_project_namespace(&project_dir),
+                    &form,
+                    namespace,
                 )
                 .await
                 {
-                    Ok(CoreResponse::Json { data }) => data
-                        .get("memories")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
+                    proj.extend(
+                        data.get("memories")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
             }
             let total = prefs.len() + proj.len();
             if total == 0 {
@@ -398,7 +373,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String) {
                 }
             }
             if !proj.is_empty() {
-                lines.push(format!("  {} ({}):", project_namespace, proj.len()));
+                lines.push(format!("  project memories ({}):", proj.len()));
                 for m in proj.iter().take(5) {
                     let id = m
                         .get("id")
@@ -426,7 +401,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
     if query.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-search <query>");
+            .warning("Usage: /memory search <query>");
         return;
     }
 
@@ -455,8 +430,8 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_search",
-                "",
+                "memory",
+                "search",
                 &query,
             )
             .await
@@ -550,8 +525,8 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_remember",
-                "",
+                "memory",
+                "remember",
                 &text,
             )
             .await
@@ -583,7 +558,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     if id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Usage: /memory-forget <id>");
+            .warning("Usage: /memory forget <id>");
         return;
     }
 
@@ -612,8 +587,8 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
             match crate::command_route::send_command(
                 &core_client,
                 scope.clone(),
-                "memory_forget",
-                "",
+                "memory",
+                "forget",
                 &id,
             )
             .await
@@ -665,8 +640,8 @@ pub(crate) fn apply_memory_result(app: &mut App, toast_message: String, is_error
 }
 
 pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
+    let core_client = app.core_client.clone();
+    let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
         tx,
@@ -674,37 +649,58 @@ pub(crate) fn start_habit_list(app: &mut App, ready_only: bool) {
         TuiTaskKind::Memory,
         "habit_list",
         async move {
-            let result = (|| {
-                let store = codegg::memory::habit::HabitStore::new()
-                    .map_err(|error| format!("Habit store unavailable: {error}"))?;
-                let status =
-                    ready_only.then_some(codegg::memory::habit::HabitCandidateStatus::Ready);
-                let candidates = store
-                    .list(&project_dir, status, 32)
-                    .map_err(|error| format!("Failed to load habit candidates: {error}"))?;
-                if candidates.is_empty() {
-                    return Ok(if ready_only {
-                        "No ready habit candidates.".to_string()
-                    } else {
-                        "No habit candidates yet.".to_string()
-                    });
+            let result = async {
+                let Some(core_client) = core_client else {
+                    return Err("Core unavailable — check daemon status with /doctor".to_string());
+                };
+                let response = crate::command_route::send_command(
+                    &core_client,
+                    scope,
+                    "habit",
+                    "",
+                    if ready_only { "ready" } else { "" },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                match response {
+                    CoreResponse::Json { data } => {
+                        let candidates = data
+                            .get("candidates")
+                            .cloned()
+                            .ok_or_else(|| "Habit list response is missing candidates".to_string())?;
+                        let candidates = serde_json::from_value::<
+                            Vec<codegg_core::memory::habit::HabitCandidate>,
+                        >(candidates)
+                        .map_err(|error| format!("Invalid habit list response: {error}"))?;
+                        if candidates.is_empty() {
+                            return Ok(if ready_only {
+                                "No ready habit candidates.".to_string()
+                            } else {
+                                "No habit candidates yet.".to_string()
+                            });
+                        }
+                        let mut lines =
+                            vec![format!("Workflow habit candidates ({}):", candidates.len())];
+                        for candidate in candidates {
+                            let id = candidate.id.as_str().chars().take(8).collect::<String>();
+                            let status = format!("{:?}", candidate.status).to_lowercase();
+                            lines.push(format!(
+                                "- [{}] {} — {} ({} successes, {} sessions)",
+                                id,
+                                status,
+                                candidate.summary(),
+                                candidate.successful_occurrences,
+                                candidate.distinct_sessions
+                            ));
+                        }
+                        lines.push("Dismiss with /habit dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
+                        Ok(lines.join("\n"))
+                    }
+                    CoreResponse::Error { code, message } => Err(format!("{code}: {message}")),
+                    _ => Err("Unexpected habit list response".to_string()),
                 }
-                let mut lines = vec![format!("Workflow habit candidates ({}):", candidates.len())];
-                for candidate in candidates {
-                    let id = candidate.id.as_str().chars().take(8).collect::<String>();
-                    let status = format!("{:?}", candidate.status).to_lowercase();
-                    lines.push(format!(
-                        "- [{}] {} — {} ({} successes, {} sessions)",
-                        id,
-                        status,
-                        candidate.summary(),
-                        candidate.successful_occurrences,
-                        candidate.distinct_sessions
-                    ));
-                }
-                lines.push("Dismiss with /habit-dismiss <id>. Ready candidates are eligible for a later skill proposal.".to_string());
-                Ok(lines.join("\n"))
-            })();
+            }
+            .await;
             Some(match result {
                 Ok(message) => TuiCommand::HabitResult {
                     toast_message: message,
@@ -726,8 +722,8 @@ pub(crate) fn start_habit_dismiss(app: &mut App, id: String) {
             .warning("Invalid habit candidate ID");
         return;
     };
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_dir = project_dir.to_string_lossy().into_owned();
+    let core_client = app.core_client.clone();
+    let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
         tx,
@@ -735,18 +731,36 @@ pub(crate) fn start_habit_dismiss(app: &mut App, id: String) {
         TuiTaskKind::Memory,
         "habit_dismiss",
         async move {
-            let result = (|| {
-                let store = codegg::memory::habit::HabitStore::new()
-                    .map_err(|error| format!("Habit store unavailable: {error}"))?;
-                let dismissed = store
-                    .dismiss(&project_dir, &id)
-                    .map_err(|error| format!("Failed to dismiss habit candidate: {error}"))?;
-                Ok(if dismissed {
-                    "Habit candidate dismissed.".to_string()
-                } else {
-                    "Habit candidate not found or already finalized.".to_string()
-                })
-            })();
+            let result = async {
+                let Some(core_client) = core_client else {
+                    return Err("Core unavailable — check daemon status with /doctor".to_string());
+                };
+                let response = crate::command_route::send_command(
+                    &core_client,
+                    scope,
+                    "habit",
+                    "dismiss",
+                    id.as_str(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                match response {
+                    CoreResponse::Json { data } => {
+                        let changed = data
+                            .get("changed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        Ok(if changed {
+                            "Habit candidate dismissed.".to_string()
+                        } else {
+                            "Habit candidate was already dismissed.".to_string()
+                        })
+                    }
+                    CoreResponse::Error { code, message } => Err(format!("{code}: {message}")),
+                    _ => Err("Unexpected habit dismissal response".to_string()),
+                }
+            }
+            .await;
             Some(match result {
                 Ok(message) => TuiCommand::HabitResult {
                     toast_message: message,
@@ -779,6 +793,7 @@ pub(crate) fn dispatch_memory(app: &mut App) {
             tx,
             TuiCommand::MemorySummary {
                 command_id: "memory".to_string(),
+                form: String::new(),
             },
         );
     } else {
@@ -801,7 +816,8 @@ pub(crate) fn dispatch_memory_list(app: &mut App, argument: &str) {
         let _ = send_tui(
             tx,
             TuiCommand::MemorySummary {
-                command_id: "memory_list".to_string(),
+                command_id: "memory".to_string(),
+                form: "list".to_string(),
             },
         );
     } else {
@@ -828,7 +844,68 @@ pub(crate) fn dispatch_memory_forget(app: &mut App, argument: &str) {
 }
 
 pub(crate) fn dispatch_memory_consolidate(app: &mut App) {
-    app.handle_memory_command(Some(("consolidate", "")));
+    start_memory_consolidate(app);
+}
+
+pub(crate) fn start_memory_consolidate(app: &mut App) {
+    if app.session_state.session.is_none() {
+        app.messages_state
+            .toasts
+            .info("No session is attached, so there is nothing to consolidate.");
+        return;
+    }
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("Core unavailable — check daemon status with /doctor");
+        return;
+    };
+    let scope = crate::command_route::scope_for(app);
+    let tx = app.tui_cmd_tx.clone();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Memory,
+        "memory_consolidate",
+        async move {
+            let result = crate::command_route::send_command(
+                &core_client,
+                scope,
+                "memory",
+                "consolidate",
+                "",
+            )
+            .await;
+            let (toast_message, is_error) = match result {
+                Ok(CoreResponse::Json { data }) => {
+                    let count = data
+                        .get("count")
+                        .and_then(serde_json::Value::as_u64)
+                        .or_else(|| {
+                            data.get("memories")
+                                .and_then(serde_json::Value::as_array)
+                                .map(|memories| memories.len() as u64)
+                        })
+                        .unwrap_or(0);
+                    (format!("Consolidated session memories: {count} new"), false)
+                }
+                Ok(CoreResponse::Error { code, message }) => (
+                    format!("Memory consolidation failed: {message} ({code})"),
+                    true,
+                ),
+                Ok(CoreResponse::CommandExecute { result }) => (
+                    format!("Memory consolidation refused: {}", result.summary),
+                    true,
+                ),
+                Ok(_) => ("Unexpected memory consolidation response".to_string(), true),
+                Err(error) => (format!("Memory consolidation failed: {error}"), true),
+            };
+            Some(TuiCommand::MemoryResult {
+                toast_message,
+                is_error,
+            })
+        },
+    );
 }
 
 fn warn_habit_store_unavailable(app: &mut App) {
@@ -849,7 +926,7 @@ pub(crate) fn dispatch_habit_dismiss(app: &mut App, argument: &str) {
     if id.is_empty() {
         app.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /habit-dismiss <id> (use /habits)".to_string()],
+            vec!["Usage: /habit dismiss <id> (use /habit)".to_string()],
         );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitDismiss { id });

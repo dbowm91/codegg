@@ -84,41 +84,19 @@ pub(crate) fn resolve_schedule_id(
     }
 }
 
+/// The durable spec a `/loop` command creates; the daemon's row builds the same one.
 fn durable_schedule_spec(
     workspace_id: String,
     session_id: String,
     interval_secs: u64,
     message: String,
 ) -> codegg::protocol::dto::ScheduleCreateDto {
-    use codegg_core::jobs::schedule::{JobTemplate, MissedRunPolicy, OverlapPolicy, ScheduleKind};
-    use codegg_core::jobs::JobKind;
-
-    let kind = ScheduleKind::Interval {
-        every: std::time::Duration::from_secs(interval_secs),
-        anchor: chrono::Utc::now(),
-    };
-    let job_template = JobTemplate::for_subagent(
-        JobKind::Subagent,
-        message,
-        "build".to_string(),
-        Some(session_id.clone()),
-    );
-
-    codegg::protocol::dto::ScheduleCreateDto {
+    codegg::background_task_migration::loop_schedule_spec(
         workspace_id,
-        session_id: Some(session_id),
-        kind: serde_json::to_value(kind).expect("durable schedule kind is serializable"),
-        job_template: serde_json::to_value(job_template)
-            .expect("durable schedule job template is serializable"),
-        overlap_policy: serde_json::to_value(OverlapPolicy::SkipIfRunning)
-            .expect("durable overlap policy is serializable")
-            .as_str()
-            .expect("overlap policy serializes as a string")
-            .to_string(),
-        missed_run_policy: serde_json::to_value(MissedRunPolicy::RunOnceNow)
-            .expect("durable missed-run policy is serializable"),
-        labels: std::collections::HashMap::new(),
-    }
+        session_id,
+        std::time::Duration::from_secs(interval_secs),
+        message,
+    )
 }
 
 fn schedule_kind(schedule: &codegg::protocol::dto::ScheduleSummaryDto) -> &str {

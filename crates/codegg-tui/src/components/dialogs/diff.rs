@@ -908,7 +908,7 @@ mod tests {
             .collect()
     }
 
-    /// `/diff` has three entry points into the same body — `render_in_panel`,
+    /// `/review-change patch` has three entry points into the same body — `render_in_panel`,
     /// `Component::render`, and the public `render` kept for its modal callers —
     /// and its body has two more layout branches on top of those. Missing one
     /// is the most likely way this milestone ships half-done, so this sweeps

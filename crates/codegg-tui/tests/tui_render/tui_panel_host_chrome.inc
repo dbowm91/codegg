@@ -332,6 +332,10 @@ fn task_view_advertises_only_the_verbs_a_column_can_deliver() {
     let dialog = TaskViewDialog::new("proj".into());
     // No `J`/`K`: `insert_panel_direction_bindings` claims bare uppercase
     // `H`/`J`/`K`/`L`, so the reorder modifier cannot fire from a column.
+    //
+    // This is what the footer **promises**, not everything the box answers:
+    // the trigger verbs and the paging keys went unadvertised when the footer
+    // was shortened to fit a 40-column body.
     hint_matches(
         &dialog.keymap_hint(),
         &["j", "k", "h", "l", "enter", "i", "d", "r", "x", "u"],

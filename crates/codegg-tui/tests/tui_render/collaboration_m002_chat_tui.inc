@@ -86,25 +86,25 @@ impl FakeChatClient {
         let mut parts = request.argument.split_whitespace();
         let channel_id = parts.next().unwrap_or_default().to_string();
         let number = parts.next().and_then(|token| token.parse::<u64>().ok());
-        let inner = match request.command_id.as_str() {
-            "chat_history" => CoreRequest::ChatHistoryOlder {
+        let inner = match (request.command_id.as_str(), request.form.as_str()) {
+            ("chat", "history") => CoreRequest::ChatHistoryOlder {
                 channel_id,
                 before_seq: None,
                 limit: None,
             },
-            "chat_sync" => CoreRequest::ChatSync {
+            ("chat", "sync") => CoreRequest::ChatSync {
                 channel_id,
                 from_seq: number.unwrap_or(0),
                 limit: None,
             },
-            "chat_read" => CoreRequest::ChatReadSet {
+            ("chat", "read") => CoreRequest::ChatReadSet {
                 channel_id,
                 last_read_seq: number.unwrap_or(0),
             },
-            other => {
+            (id, form) => {
                 return CoreResponse::Error {
                     code: "command_not_served".to_string(),
-                    message: format!("the fake does not serve {other}"),
+                    message: format!("the fake does not serve {id} {form}"),
                 }
             }
         };
@@ -848,7 +848,10 @@ async fn unread_badge_clears_on_read() {
             last_read_seq,
             error,
         } => {
-            assert!(error.is_none());
+            assert!(
+                error.is_none(),
+                "the daemon read marker must succeed, got: {error:?}"
+            );
             app.apply_chat_read(project_id, channel_id, last_read_seq, None);
         }
         other => panic!("expected ChatReadMarkerSet, got {other:?}"),
@@ -1043,7 +1046,14 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
 
     // Chat slash commands are allowlisted while observing; every control
     // family stays blocked.
-    for allowed in ["/chat", "/chat-send", "/chat-history", "/chat-read"] {
+    for allowed in [
+        "/chat",
+        "/chat actions",
+        "/chat history",
+        "/chat read",
+        "/chat send hello",
+        "/chat sync",
+    ] {
         assert!(
             !app.observer.blocks_command(allowed),
             "chat command should be allowed while observing: {allowed}"
@@ -1059,10 +1069,10 @@ async fn observer_insert_routes_to_chat_with_zero_control_requests() {
         "/models",
         "/new",
         "/revert",
-        "/lsp-preview-apply",
-        "/shell-rerun",
-        "/terminal-send",
-        "/plugin-enable",
+        "/lsp repair local",
+        "/shell rerun 42",
+        "/terminal send h-1 text",
+        "/plugin enable sample",
     ] {
         assert!(
             app.observer.blocks_command(blocked),

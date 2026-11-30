@@ -132,6 +132,37 @@ pub enum CommandRoute {
     NotServed,
 }
 
+/// Split a typed tail into the command's longest declared form and its rest.
+///
+/// A form is a whitespace-separated selector path, so resolution is a longest
+/// declared prefix rather than a positional guess: `/lsp cache clear` resolves
+/// `cache clear` and leaves an empty rest, and a tail that matches no declared
+/// path keeps the command's empty form. Because the paths come from the
+/// catalog, a spelling the catalog does not declare can never be dispatched —
+/// which is what makes a folded family safe to introduce before the popup
+/// completes its forms.
+pub fn split_form<'a>(command_id: &str, tail: &'a str) -> (&'static str, &'a str) {
+    let Some(command) = find_by_command_id(command_id) else {
+        return ("", tail);
+    };
+    let tail = tail.trim();
+    let mut best: &'static str = "";
+    for form in command.forms {
+        let path = form.form;
+        if path.is_empty() || path.len() <= best.len() {
+            continue;
+        }
+        let matches = tail == path
+            || tail
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+        if matches {
+            best = path;
+        }
+    }
+    (best, tail[best.len()..].trim_start())
+}
+
 /// The route for one catalog form.
 ///
 /// The decision is made from the catalog's own classification, so a frontend
@@ -286,28 +317,78 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_effect_the_daemon_does_not_serve_is_not_served() {
-        // The LSP workflow family has no daemon request: the recipe runs in
-        // the frontend's LSP tool.
-        assert_eq!(route_for("lsp_doctor", ""), CommandRoute::NotServed);
+    fn a_retired_spelling_resolves_to_nothing() {
+        // Retired IDs and renamed parent identities have no route.
+        for retired in [
+            "lsp_doctor",
+            "lsp_preview",
+            "lsp_preview_apply",
+            "lsp_servers",
+            "memory_search",
+            "memory_remember",
+            "chat_read",
+            "chat_send",
+            "terminal_list",
+            "terminal_send",
+            "shell_rerun",
+            "plugin_disable",
+            "plugin_enable",
+            "plugin_install",
+            "plugin_remove",
+            "plugin_info",
+            "plugin_doctor",
+            "research_open",
+            "research_runs",
+            "research_show",
+            "skill_promote",
+            "skill_proposal",
+            "skill_proposals",
+            "habit_dismiss",
+            "plugins",
+            "skills",
+            "habits",
+        ] {
+            assert_eq!(
+                route_for(retired, ""),
+                CommandRoute::NotServed,
+                "{retired} must resolve to nothing"
+            );
+        }
     }
 
     #[test]
-    fn the_mutating_plugin_forms_are_served_by_the_daemon() {
-        // M007-G (ADR-0057): the four mutating plugin forms are daemon
-        // effects with canonical runs; the three read-only ones are frontend
-        // effects and are covered by the frontend-action route instead.
-        for command_id in [
-            "plugin_enable",
-            "plugin_disable",
-            "plugin_remove",
-            "plugin_install",
-        ] {
-            assert!(
-                matches!(route_for(command_id, ""), CommandRoute::DaemonEffect { .. }),
-                "{command_id} must route to the daemon"
+    fn plugin_mutations_route_through_their_family_forms() {
+        for form in ["enable", "disable", "remove", "install"] {
+            assert_eq!(
+                route_for("plugin", form),
+                CommandRoute::DaemonEffect {
+                    command_id: "plugin",
+                    form
+                },
+                "plugin/{form} must route to the daemon"
             );
         }
+    }
+
+    #[test]
+    fn split_form_uses_the_catalog_prefix_and_preserves_the_remaining_argument() {
+        assert_eq!(
+            split_form("skill", "proposal publish proposal-1 global"),
+            ("proposal", "publish proposal-1 global")
+        );
+        assert_eq!(
+            split_form("plugin", "info sample plugin"),
+            ("info", "sample plugin")
+        );
+        assert_eq!(
+            split_form("research", "show report run-1"),
+            ("show", "report run-1")
+        );
+        assert_eq!(split_form("lsp", "cache clear"), ("cache clear", ""));
+        assert_eq!(
+            split_form("lsp", "cache clear extra"),
+            ("cache clear", "extra")
+        );
     }
 
     #[test]
@@ -344,13 +425,14 @@ mod tests {
                 workspace_id: "workspace".to_string(),
                 session_id: Some("session".to_string()),
             },
-            "memory_search",
-            "",
+            "memory",
+            "search",
             "needle",
         );
         match request {
             CoreRequest::CommandExecute { request } => {
-                assert_eq!(request.command_id, "memory_search");
+                assert_eq!(request.command_id, "memory");
+                assert_eq!(request.form, "search");
                 assert_eq!(request.argument, "needle");
                 assert_eq!(request.scope.session_id.as_deref(), Some("session"));
                 assert_eq!(

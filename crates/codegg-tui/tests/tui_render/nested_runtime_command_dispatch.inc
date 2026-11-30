@@ -91,7 +91,7 @@ fn assert_lsp_servers_request_queued(app: &mut App) {
     );
 }
 
-/// `/lsp-servers` schedules its LSP request from inside the event loop's
+/// `/lsp servers` schedules its LSP request from inside the event loop's
 /// runtime without falling into the test constructor's absent-channel path.
 #[test]
 fn lsp_servers_command_queues_inside_the_event_loop_runtime() {
@@ -101,7 +101,7 @@ fn lsp_servers_command_queues_inside_the_event_loop_runtime() {
         app.lsp_tool = Some(sample_lsp_tool());
         app.ensure_tui_cmd_channel();
 
-        type_text(&mut app, "/lsp-servers");
+        type_text(&mut app, "/lsp servers");
         press_enter(&mut app);
         assert_lsp_servers_request_queued(&mut app);
 
@@ -109,30 +109,34 @@ fn lsp_servers_command_queues_inside_the_event_loop_runtime() {
     });
 }
 
-/// The same command with an argument: the argument is read from the command
-/// palette's query, so the whole dispatch path is exercised.
+/// The same command with a form and an argument: both are read from the
+/// command palette's query, so the whole fold and dispatch path is exercised.
 ///
 /// The argument deliberately does **not** start with `/`. The completion
-/// popup's filter is the text from the last `/`, so an absolute argument
-/// would retarget the filter at the path and the popup would resolve the
+/// popup's filter is the text from the last `/`, so an argument containing
+/// one would retarget the filter at the path and the popup would resolve the
 /// command from its own best fuzzy row — a different command. An argument
-/// with a space in it keeps the filter on the whole query, which no command
-/// name can match, so Enter falls back to the leading token, exactly as
-/// `handle_command_key` documents.
+/// with a space in it and no slash keeps the filter on the whole query, which
+/// no command name can match, so Enter falls back to the leading token,
+/// exactly as `handle_command_key` documents.
 #[test]
-fn lsp_doctor_command_with_an_argument_completes_inside_the_event_loop_runtime() {
+fn lsp_root_command_with_an_argument_completes_inside_the_event_loop_runtime() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let mut app = App::new_for_testing("/tmp".to_string());
         app.lsp_tool = Some(sample_lsp_tool());
 
-        type_text(&mut app, "/lsp-doctor src/main.rs");
+        type_text(&mut app, "/lsp root test.rs");
         press_enter(&mut app);
 
         let reported = reported_text(&app);
         assert!(
-            reported.contains("LSP Doctor"),
-            "/lsp-doctor must report the doctor report, got: {reported:?}"
+            reported.contains("Root diagnosis for: test.rs"),
+            "/lsp root must diagnose the argument it was given, got: {reported:?}"
+        );
+        assert!(
+            !reported.contains("Usage: /lsp"),
+            "a supplied argument must not fall through to the usage hint: {reported:?}"
         );
     });
 }
@@ -191,7 +195,7 @@ fn lsp_command_queueing_leaves_the_session_usable() {
         app.lsp_tool = Some(sample_lsp_tool());
         app.ensure_tui_cmd_channel();
 
-        type_text(&mut app, "/lsp-servers");
+        type_text(&mut app, "/lsp servers");
         press_enter(&mut app);
         assert_lsp_servers_request_queued(&mut app);
 

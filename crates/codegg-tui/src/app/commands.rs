@@ -23,13 +23,13 @@ pub struct ShellPromotionStageResult {
 ///
 /// `request` names the bookkeeping slot the answer belongs to. It is a
 /// distinct type rather than two parallel `Option`s because the difference is
-/// load-bearing: a `/terminal-resume` owns the one shared
+/// load-bearing: a `/terminal resume` owns the one shared
 /// `dialog_state.terminal_request` generation, while a cadence pull owns a
 /// per-attachment read id and must never touch that slot. Encoding it here
 /// means a poll cannot be wired into the shared slot by mistake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalResumeRequest {
-    /// `/terminal-resume`: the shared single-slot generation.
+    /// `/terminal resume`: the shared single-slot generation.
     User(u64),
     /// The cadence pull: a per-attachment read id.
     Pull { read_id: u64, attachment_id: String },
@@ -281,12 +281,9 @@ pub enum TuiCommand {
         message: String,
     },
     MemorySummary {
-        /// The catalog identity the user named.
-        ///
-        /// `/memory` and `/memory-list` are two commands that share one
-        /// effect, so the command that runs must be the one the user
-        /// typed: a command's name is addressable by its own identity.
+        /// The catalog identity and form the user selected.
         command_id: String,
+        form: String,
     },
     MemorySearch {
         query: String,
@@ -705,10 +702,6 @@ pub enum TuiCommand {
     ShellShow {
         id: u64,
     },
-    ShellAsk {
-        id: u64,
-        question: String,
-    },
     /// A session owner accepted or rejected one explicit shell evidence ask.
     ShellAskSubmitted {
         id: u64,
@@ -839,12 +832,16 @@ pub enum TuiCommand {
         generation: u64,
         outcome: crate::app::turn_submit::TurnSubmitOutcome,
     },
-    /// A `TurnCancel` request finished. Carries the addressed turn so a
-    /// completion for a turn that has already been superseded is dropped
-    /// rather than applied to whatever is running now.
+    /// A `TurnCancel` request finished; carries the addressed turn so a
+    /// completion for a superseded turn is dropped rather than applied.
     TurnCancelRequested {
         session_id: String,
         turn_id: String,
+        error: Option<String>,
+    },
+    /// A `/start` daemon effect finished; carries the session it ran for.
+    TurnStartRequested {
+        session_id: String,
         error: Option<String>,
     },
     ShellExpand {
@@ -1511,20 +1508,6 @@ pub enum TuiCommand {
         project_id: String,
         channel_id: String,
     },
-    /// Project Collaboration M003: structured-action submit completion.
-    /// Explicit typed operation only; free text never produces this.
-    /// `duplicate` marks idempotent retry convergence (no second job).
-    ChatActionSubmitted {
-        request_id: u64,
-        project_id: String,
-        channel_id: String,
-        action: Option<codegg::protocol::core::ChatActionDto>,
-        duplicate: bool,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
-    },
     /// Project Collaboration M003: bounded action-list completion for
     /// the active channel (optionally filtered to one message).
     ChatActionListLoaded {
@@ -1555,7 +1538,7 @@ pub enum TuiCommand {
     LspStatusRefreshed {
         status: Option<String>,
     },
-    /// Request the multi-line LSP detail summary for the `/lsp-status`
+    /// Request the multi-line LSP detail summary for the `/lsp status`
     /// toast. Awaiting the LSP service is off the render path.
     LspStatusDetailRequested,
     /// Completion of a [`TuiCommand::LspStatusDetailRequested`] round trip.
@@ -1572,12 +1555,19 @@ pub enum TuiCommand {
     LspRestartRequested {
         server_id: String,
     },
+    /// A `/lsp` control form (`stop`, `cache-status`, `cache-clear`).
+    ///
+    /// The catalog id is always `lsp` after the M003 fold; only the form
+    /// varies, and it is the same spelling the catalog declares.
     LspControlRequested {
-        command_id: &'static str,
+        form: &'static str,
         argument: String,
     },
+    /// A `/lsp` workflow form (`root`, `impact`, `review-file`, …).
+    ///
+    /// Same rule as [`Self::LspControlRequested`]: one id, a declared form.
     LspWorkflowRequested {
-        command_id: &'static str,
+        form: &'static str,
         argument: String,
     },
     /// Eggwork M002: request the host telemetry of the configured remote

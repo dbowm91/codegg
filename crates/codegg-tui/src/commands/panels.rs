@@ -315,11 +315,12 @@ pub(crate) enum SelectOutcome {
 /// reads snapshots and starts daemon work, all of which panels are barred
 /// from. A panel with content already (or a bespoke panel) is untouched.
 ///
-/// Returns `true` when the caller should select `id`. That is true for
-/// everything except the two outcomes where a live box owns the keyboard —
-/// [`PanelFill::StillLoading`] and [`PanelFill::OpenedAs`] — because focusing
-/// the panel behind an open modal would claim the badge while every key goes
-/// to the modal.
+/// Returns `true` for every outcome, so the caller always selects `id`:
+/// M002 keeps the column even for an asynchronous filler, because the *panel*
+/// is what the user asked to look at. An asynchronous fill paints its
+/// placeholder and records `App::dock_on_open`, so the finished box is adopted
+/// into this column instead of flashing as a modal — and a box that belongs to
+/// a different panel is docked into *that* one, never this one.
 ///
 /// Whatever happened is recorded on the panel itself, so the column shows the
 /// truth instead of a standing "nothing is loaded".
@@ -379,19 +380,19 @@ fn materialize_hosted_panel(app: &mut App, id: SidePanelId) -> bool {
         PanelFill::StillLoading => {
             app.panel_host
                 .set_placeholder_state(id, PlaceholderState::Loading);
-            // M002: the load is live but its box is not built yet. The box owns
-            // the keyboard, so the column keeps whatever it was showing and the
-            // box is docked into `id` the moment it lands — a modal over the
-            // column the user just chose is the defect this replaces.
+            // M002: the load is live but its box is not built yet. The walk
+            // keeps the column, and the box is docked into it the moment it
+            // lands — a modal over the column the user just chose is the defect
+            // this replaces.
             app.dock_on_open = Some(id);
-            false
+            true
         }
         // A box opened, just not for this panel. It belongs to *that* panel, so
         // that is the one it is docked into; this column is then free to take
         // the selection.
         PanelFill::OpenedAs(other) => {
             app.dock_on_open = Some(other);
-            false
+            true
         }
         // Not hosted, so no placeholder exists and nothing was attempted.
         PanelFill::Bespoke => true,
@@ -466,7 +467,13 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 PanelFill::Filled
             }
         }
-        P::Memory => PanelFill::Cannot("memory search needs a query"),
+        P::Memory => {
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Context,
+                vec!["Memory needs a query — run /memory search <query>".to_string()],
+            );
+            PanelFill::Cannot("memory search needs a query")
+        }
         // The browser mounts with `loading = true` and fills from the reply,
         // so the box is real and incomplete: adopting it here would pin the
         // panel to its spinner.
@@ -508,7 +515,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             } else {
                 app.show_short_or_info(
                     crate::components::dialogs::info::InfoType::Usage,
-                    vec!["Run /shell-show <id|last> to open one, then L to dock it".to_string()],
+                    vec!["Run /shell show <id|last> to open one, then L to dock it".to_string()],
                 );
                 PanelFill::Cannot("no shell selected")
             }
@@ -1396,34 +1403,17 @@ pub(crate) fn dispatch_panels(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// M002: the walk never refuses the column, and it never claims a column a
-    /// live box is still holding.
-    ///
-    /// The two answers are inverses, which is what this asserts: the column is
-    /// selected **exactly** when no box is waiting to land in it. A ready panel
-    /// keeps the selection because the *panel* is what the user asked to look
-    /// at; a panel whose box owns the keyboard hands back `false` and records
-    /// `dock_on_open`, so the box is docked the moment it loads.
-    ///
-    /// The biconditional is what makes this non-vacuous in both directions: an
-    /// arm that answers `false` without recording a destination strands the
-    /// box, and an arm that answers `true` while a box is live claims a column
-    /// whose keys all go to the box.
+    /// M002: the walk never refuses the column. Every selectable panel keeps
+    /// the selection, whatever its fill did, because the *panel* is what the
+    /// user asked to look at.
     #[tokio::test]
     async fn every_panel_the_walk_selects_keeps_the_column() {
         let mut app = App::new_for_testing("/tmp".to_string());
         for id in SidePanelId::ALL.iter().copied() {
-            // Every step of the walk starts a fresh intent, the way the
-            // production path does before it opens a box.
-            app.dock_on_open = None;
-            let selected = materialize_hosted_panel(&mut app, id);
-            assert_eq!(
-                selected,
-                app.dock_on_open.is_none(),
-                "{} must keep the column exactly when no box is waiting to land, \
-                 and dock_on_open was {:?}",
-                id.label(),
-                app.dock_on_open
+            assert!(
+                materialize_hosted_panel(&mut app, id),
+                "{} must keep the column selected",
+                id.label()
             );
         }
     }

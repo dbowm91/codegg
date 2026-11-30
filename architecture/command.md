@@ -19,6 +19,42 @@ under `command.execute` and audited as a canonical `Run`; a **frontend
 effect** is executed locally by the frontend against the declared
 frontend-action set and creates **no** `Run`.
 
+## Form paths and shared tree
+
+A catalog command owns its declared forms. A form's `form` is a space-delimited
+path; the empty path denotes the command itself. `codegg_core::command_tree` splits
+that path into ordered segments and builds the shared hierarchy as an immutable
+projection of `the_catalog()`. The projection contains no independent command
+definitions and is not a second catalog. An intermediate node with children but no
+declared form is a navigation group, not a form and not an executable command.
+
+At level zero, `top_level()` has exactly one candidate per catalog command: a bare
+`/` lists the **88 command names**, alphabetically, never a form or an intermediate
+group. A trailing space after a parent resolves to that parent's first form level.
+Measured with `top_level().len()` (88), cross-checked against the 88 names in
+`the_catalog().commands` and `catalog_ids: 88` from
+`scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
+a form path may have multiple segments, and navigation groups are prefixes within
+that path rather than additional command identities.
+
+**Desktop parity obligation (2026-11-29).** Before the desktop exposes this command
+hierarchy, it must read the daemon-owned `command_tree`, hold no command list of its
+own, and preserve the command/form structure, including multi-segment form paths and
+navigation-only groups. A node that declares a form of its own is a command and runs on
+its bare spelling; a navigation-only group opens its level. This milestone records the
+obligation only; it does not change the desktop.
+
+## Command-surface census and guard
+
+`scripts/command_surface_census.py` derives the composer-row census by joining
+the daemon catalog, TUI registry, dispatch arms, and daemon effect table through
+the shared scanners in `scripts/check_command_catalog_ownership.py`. The guard
+checks catalog/registry ownership, served forms and execution routes,
+unexecutable rows, stubs, duplicate identities, and the complete composer row
+set. Current measured exceptions are recorded in
+`docs/command-surface-exemptions.toml`, with an owner milestone and reason for
+each entry.
+
 ## Where It Lives
 
 - `crates/codegg-core/src/command_catalog.rs` — **the catalog**: the single
@@ -34,7 +70,7 @@ frontend-action set and creates **no** `Run`.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 169 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 90 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -42,7 +78,7 @@ frontend-action set and creates **no** `Run`.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 169 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 90 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -60,7 +96,7 @@ dynamic command sources deliberately — a dynamic source has different trust
 properties from a built-in one — so the desktop does not expose them and a
 plugin- or MCP-contributed command is **not** a catalog command.
 
-`/skills [name]` is a read-only TUI inspection command backed by the active
+`/skill [name]` is a read-only TUI inspection command backed by the active
 workspace's immutable asset snapshot. It reports effective skills and shadow counts;
 `/reload` requests the existing transactional refresh for subsequent turns.
 The model-facing activation path remains the `skill` tool, not a slash command.
@@ -116,7 +152,17 @@ Raw slash text → registry name/alias resolution → typed `CommandAction`
 → existing domain handler. Dispatch matches the resolved action, never
 a raw command string.
 
-1. If action is `Dialog(dialog)` → open that dialog
+The ownership guard parses all five static `CommandAction` arms —
+`Builtin`, `Dialog`, `Template`, `Process`, and `Plugin` — and
+rejects an unrecognized arm. Every static composer row, regardless of arm,
+must resolve by its visible name to exactly one catalog identity, and every
+static catalog identity must have a composer row. There is no separate
+`out_of_guard` exemption list. Each `FrontendEffect` form must also map
+to a declared `FrontendAction`; the TUI dispatches it through
+`App::dispatch_frontend_action`. The M005 dialog and template actions are
+`NonMutating`.
+
+1. If action is `Dialog(dialog)` → dispatch its declared frontend action to open that dialog
 2. If action is `Process` (process-backed):
    - Extract args from user input after command name
    - Send `TuiCommand::PluginCommandRun { spec, args }` through channel
@@ -125,8 +171,7 @@ a raw command string.
 3. If action is `Template`:
    - Extract `args` from user input after command name
    - Render template with `{args}` variable
-   - Add rendered text as user message
-   - Trigger agent processing
+   - Dispatch `FrontendAction::InsertCommandTemplate` to put the rendered text in the composer draft; this does not submit a turn
 4. If action is `Builtin(action)` → exhaustive `BuiltinSlashAction`
    dispatch in `App::dispatch_builtin_command`
 5. If action is `Plugin` → bounded discovery-only toast directing to
@@ -222,7 +267,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (161 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (84 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -311,14 +356,27 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (169 total)
+### Built-in Commands (90 total)
 
-The **169** is the length of the TUI's cached built-in rows. It is a count
-of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **160**
-commands over **166** argument forms — 126 daemon-effect forms and 40
-frontend-effect forms. The two numbers answer different questions and both
-are guarded.
+The **90** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **90**
+command identities over **149** argument forms — **87** daemon-effect forms
+and **62** frontend-effect forms — served by **84** `BuiltinSlashAction`
+variants. The census guards the catalog, composer rows and effect routes.
+The two rows the reconciliation restores are `/advisor`, a daemon effect on
+the shared advisor resolver, and `/toast`, a frontend effect that reads the
+retained notification history.
+
+M003 retired twenty leaf command identities by folding their operations into
+eight families. Their forms are `/memory` (`list`, `forget`, `consolidate`,
+`search`, `remember`), `/chat` (`actions`, `history`, `sync`, `read`, `send`),
+`/terminal` (`attach`, `resume`, `show`, `focus`, `list`, `send`), `/shell`
+(`list`, `show`, `expand`, `kill`, `rerun`), `/plugin` (`disable`, `doctor`,
+`enable`, `info`, `install`, `remove`), `/research` (`open`, `runs`, `show`),
+`/skill` (`promote`, `proposal`, `proposals`), and `/habit` (`dismiss`). The
+`/plugin`, `/skill`, and `/habit` parents replace the former plural spellings.
+Forms keep their own effect kind and capability; for example, research's
+`open`, `runs`, and `show` forms remain frontend effects.
 
 Representative built-ins:
 
@@ -327,11 +385,11 @@ Representative built-ins:
 | `/init` | | Preview and explicitly publish bounded root `AGENTS.md` guidance |
 | `/network` | | Set the child network policy: offline or unrestricted (`/network offline` / `/network unrestricted confirm`) |
 | `/files` | | Browse workspace files |
-| `/skills` | | Inspect effective skills and shadowed alternatives (`/skills [name]`) |
+| `/skill` | | Inspect effective skills and shadowed alternatives (`/skill [name]`); also `promote`, `proposal`, and `proposals` forms |
 | `/open` | | M006-A: open one workspace-relative document in the editor primary view (`/open <path>`) |
-| `/terminal` | `/term` | Open an interactive terminal in a box; `Shift+L` docks it into the side panel |
+| `/terminal` | `/term` | Open an interactive terminal in a box; forms: `attach`, `resume`, `show`, `focus`, `list`, `send`; `Shift+L` docks it into the side panel |
+| `/chat` | | Show project chat; forms: `actions`, `history`, `sync`, `read`, `send` |
 | `/panels` | `/panel`, `/panel-manager` | Side-panel manager: choose which panel the side column holds and bind its `Ctrl+1..Ctrl+0` hotkey. Same box as `⇧S`, but typed — so it also works mid-prompt, where `⇧S` is the letter `S` |
-| `/terminal-clear` | | Clear a terminal's scrollback and screen; the process keeps running |
 | `/connect` | | Add/configure a provider connection (catalog selection + credential form; Eggpool is one optional upstream) |
 | `/connections` | `/connection`, `/select-connection` | Inspect/manage/select existing durable connections |
 | `/exit` | `quit`, `q` | Exit the app |
@@ -350,7 +408,6 @@ Representative built-ins:
 | `/rename` | | Rename session |
 | `/compact` | `summarize` | Compact session |
 | `/timeline` | | Jump to message |
-| `/fork` | | Fork from message |
 | `/undo` | | Undo previous message |
 | `/redo` | | Redo |
 | `/export` | | Export session transcript |
@@ -361,16 +418,16 @@ Representative built-ins:
 | `/reasoning` | `reasoning-effort`, `thinking-budget` | Cycle extended thinking: default / effort / off |
 | `/models` | `/model` | Switch model |
 | `/models-refresh` | `refresh-models` | Refresh model list |
-| `/variants` | | Switch model variant |
 | `/agents` | | Open the "which panel?" box, then load the agent list into it; `Enter` in the list opens the agent's config editor |
 | `/mcps` | | Manage MCP servers |
+| `/plugin` | `/plugin-list`, `/plugin-ls` | List and manage plugins; forms: `disable`, `doctor`, `enable`, `info`, `install`, `remove` |
 | `/tree` | | Show file tree |
 | `/editor` | | Open editor |
 | `/keybinds` | | Customize keybindings |
 | `/context` | | View context window usage |
 | `/cost` | | View token usage and cost |
 | `/usage` | | View rate limits and quota |
-| `/stats` | | View session analytics and cost breakdown |
+| `/stats` | `/tui-stats` | View session analytics and cost breakdown |
 | `/subagent-send` | | Address the next composer prompt to one running subagent (`<name>` or `<task id>`, or bare for the focused tab); `/subagent-send off` clears it. Sends `TurnSteer` to the **parent turn** — the agent running now reads it and decides whether to relay |
 | `/queue` | | Open this session's waiting-prompt box: `j`/`k` move, `r` refresh, `a` add (text then delay), `e` edit in place, `[`/`]` reorder, `d` delete, `s` send the selected prompt to the turn running now |
 | `/tui` | `fullscreen` | Toggle fullscreen mode |
@@ -378,12 +435,8 @@ Representative built-ins:
 | `/loop` | | Schedule periodic task |
 | `/tasks` | | List background tasks |
 | `/task-del` | | Delete background task |
-| `/memory` | | Memory dashboard |
-| `/memory-search` | | Search memories |
-| `/memory-list` | | List memories |
-| `/memory-remember` | | Remember something |
-| `/memory-forget` | | Forget a memory |
-| `/memory-consolidate` | | Consolidate session into memories |
+| `/memory` | | Memory dashboard and `list`, `forget`, `consolidate`, `search`, `remember` forms |
+| `/habit` | | Inspect workflow habit candidates; `dismiss` a candidate |
 | `/edit-undo` | | Undo the latest durable edit checkpoint |
 | `/edit-reapply` | | Reapply the latest undone edit checkpoint |
 | `/edit-checkpoints` | `/checkpoints`, `/history` | List durable edit checkpoints |
@@ -394,17 +447,13 @@ Representative built-ins:
 | `/worktree` | | Open a workspace or worktree in the workspace view |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
-| `/lsp-servers` | `/lsp-detail` | List active LSP servers |
-| `/lsp-preview` | `/preview-show` | Show LSP preview detail |
-| `/review` | | Review changed files |
-| `/review-change` | `/preview-review` | M006-E: review a pending agent change before applying it (`<preview-id>`); `[a]pply or `Esc` to reject |
+| `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache status`, `cache clear`, `context diagnostics [path]`, `repair local <path[:line]>`, `repair test <test-file> [failure-text]`, `repair cross <primary> [related...]`, `review file <path>`, `impact <path:line:col>`, `interface <path[:symbol]>`, `call-neighbors <path:line:col> [incoming/outgoing/both]`. `cache`, `context`, `repair`, and `review` are navigation-only groups, not executable forms. |
+| `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
+| `/research` | | Run research on a question; `open`, `runs`, and `show` forms inspect results |
 | `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
-| `/security-review` | | Security review of changed files |
-| `/shell-list` | | List recent shell commands |
-| `/shell-show` | | Show shell command detail |
-| `/shell-ask` | | Ask about a shell command |
+| `/security-review` | | Security review of changed files; `show [run-id]` reopens the result panel without a rerun, `cancel` stops an in-flight run |
+| `/shell` | | Inspect recent shell runs with `list`, `show`, `expand`, `kill`, and `rerun` forms |
 | `/test` | | Run supervised tests |
-| `/tui-stats` | | Show TUI runtime diagnostics |
 
 `/checkpoint` was removed: it was registered without any execution
 branch and no session-checkpoint operation with the promised semantics
@@ -467,24 +516,35 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   `scripts/check_command_catalog_ownership.py` fails the build if a second
   catalog appears in the daemon, the TUI, the desktop host, or the renderer.
 - **A command's name is addressable by its own identity.** Two commands may
-  share one effect and still be two commands: `/memory` and `/memory-list`
-  share a memory-summary effect, and each is executed under the id the user
-  typed. A shared effect is not a shared identity.
-- **The diff view is daemon-owned.** `/diff` is a **daemon effect**: the
-  daemon resolves the checkout from its own durable binding, reads the
-  bytes through the read-only git fact layer and answers with the diff's
-  own bytes (`src/core/daemon_git.rs`). The frontend sends the form to the
-  daemon through `CoreRequest::CommandExecute` and renders the answer
+  share one effect without becoming two commands: `/memory` and `/memory list`
+  use the same catalog identity with different forms. A form is not a second
+  identity.
+- **The diff view is daemon-owned.** `/review-change patch` is a **daemon
+  effect**: the daemon resolves the checkout from its own durable binding,
+  reads the bytes through the read-only git fact layer and answers with the
+  diff's own bytes (`src/core/daemon_git.rs`). The frontend sends the form to
+  the daemon through `CoreRequest::CommandExecute` and renders the answer
   (`crates/codegg-tui/src/commands/diff.rs`); it no longer spawns `git` and reads the
-  working tree itself. Every invocation opens a **canonical `Run`**, and the
-  catalog's `/diff` descriptor is unchanged — the catalog's version moves by
-  **zero** for the move.
+  working tree itself. Every invocation opens a **canonical `Run`**. The read
+  was the `diff` id when M007-I made it daemon-owned; M003 folded that id into
+  this form without changing who executes it.
 - **A kind is never inferred.** A form's kind comes from the catalog. The
   daemon may never execute a frontend-effect form, and the frontend may
   never execute a daemon-effect form directly — a daemon effect goes
   through `CoreRequest::CommandExecute`, and the daemon authorizes it under
   `command.execute` and audits it as a canonical `Run`.
-- **Built-in count is 169**: Guarded by
+- **A kind is a claim; the route is the evidence.** A form's declared kind says
+  which side of ADR-0052 executes it, so a kind that disagrees with the
+  execution path is a catalog defect rather than a frontend choice. On the
+  daemon side the evidence is the effect table in
+  `src/core/daemon_commands.rs`: a `DaemonEffect` form with no row and no
+  refusal is an unserved claim, and `docs/command-surface-exemptions.toml`
+  records each one by owner. On the frontend side the evidence is the declared
+  action a form names in `crates/codegg-core/src/frontend_action.rs` **and the
+  handler that action dispatches** — a declared action nothing dispatches is
+  the same defect wearing the other hat, which is why a reclassified form is
+  wired to its handler rather than merely declared.
+- **Built-in count is 90**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -518,7 +578,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-169 count stays in sync with this documentation. The two
+90 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count
@@ -724,36 +784,53 @@ Re-verified 2026-10-25 against `crates/codegg-core/src/command_catalog.rs`
 over **167** argument forms — 126 daemon-effect forms and 41 frontend-effect
 forms.
 
-Re-verified 2026-11-28 while closing advisor M002 and roster M001. The live
-numbers moved again, in both directions in one pass: **168** built-in rows in
-the TUI cache, **160** `BuiltinSlashAction` variants, and a daemon catalog of
-**160** commands over **166** argument forms — 126 daemon-effect and 40
-frontend-effect. The command total is confirmed by counting `command_id:`
-descriptors in `crates/codegg-core/src/command_catalog.rs` and the form total
-by counting its `form:` fields; both are the values above.
+Re-verified 2026-11-29 for CSC M003, which folded three command families and is
+the last measurement in this log: the cached built-in rows number **137** and
+`BuiltinSlashAction` has **131** variants; the daemon's catalog carries **131**
+commands over **157** argument forms — **100** daemon-effect forms and **57**
+frontend-effect forms — at catalog version **8**. Three folds produced that
+shape. Seventeen `/lsp-*` ids became the seventeen forms of `/lsp`; the family
+is seventeen rather than twenty-six because the nine ids that could not execute
+were deleted first, not folded. `diff`, `/review`'s dialog row,
+`security-review-show` and `security-review-cancel` became the `patch` and
+`files` forms of `/review-change` and the `show` and `cancel` forms of
+`/security-review`. The second `/stats` row went away, because `/tui-stats` was
+already the catalog's declared alias of `/stats` and a second row was a second
+identity for one command. Every paragraph above this one is a dated record of
+the tree it measured rather than a live claim; the live counts are the ones in
+*How It Works* and the built-in table there, and
+`command_docs_count_matches_registry` parses them.
 
-Two changes produced that: the M006 corrective of the Workspace/panel line
-removed the duplicate `/projects` (alias `/project`) and `/workspaces` rows,
-and M002 of the advisor-consultation line added `/advisor`, the
-daemon-owned bounded advisor status surface. The *variant* count moved for the
-second change only because `BuiltinSlashAction::Advisor` was missing from
-`all_builtin_variants()`: the enum and the registry both held it, so the
-exhaustive list was one short and
-`every_builtin_action_is_referenced_by_a_canonical_command` failed on the
-registry/exhaustive-list mismatch rather than on a missing command. That is
-the same omission the `/nodes`, `/queue` and `/subagent-send` notes above
-record — the fourth occurrence, because the list is hand-maintained and the
-"no surplus" arm is the only thing that sees it.
+Re-verified 2026-11-29 for CSC M005: the cached composer rows remain **137**
+(with **131** `BuiltinSlashAction` variants), while all **137** composer rows
+now have catalog identities. The catalog carries **137** commands over **163**
+forms — **100** daemon-effect and **63** frontend-effect — at version **9**.
+The four remaining dialog rows and two template rows are catalog-owned frontend
+effects; the census and ownership guard cover all five `CommandAction` arms.
 
-The count regexes reach three of these claims (`169 built-in`, `(169 total)`,
-`Built-in count is 169`); `**169** is the length of the TUI's cached built-in
-rows` is prose they cannot see, so it was corrected by hand against the
-registry. All four were then re-checked by re-running both `command_docs_*`
-tests, which parse this file.
+Re-verified 2026-11-29 for CSC M004: the cached built-in rows and
+`BuiltinSlashAction` variants number **102**, while the daemon catalog carries
+**108** identities over **147** forms — **86** daemon-effect and **61**
+frontend-effect forms — at catalog version **10**. The census has no stubs,
+duplicates, unexecutable rows, or out-of-guard rows.
 
-Re-checked again for `/toast`, which moved the registry to **169** built-in
-commands and the enum to **161** `BuiltinSlashAction` variants. That bump also
-moved this paragraph's own illustrations: the three quoted claims above are
-read by the guard exactly like the claims they describe, so a stale example here
-fails the test it is explaining. The lesson is the one this section keeps
-repeating — prose about a count is a count.
+Re-verified 2026-11-29 for M003: the cached built-in rows number **88**
+over **82** `BuiltinSlashAction` variants; the daemon catalog carries
+**88** identities over **147** forms — **86** daemon-effect and **61**
+frontend-effect forms — at catalog version **12**. The census reports no
+duplicates, stubs, unexecutable rows, or out-of-guard rows.
+
+Re-verified 2026-11-29 for command-hierarchy M004: the catalog still carries
+**88** identities over **147** forms — **86** daemon-effect and **61**
+frontend-effect forms — and advances to version **13** for the seven LSP path
+re-spellings.
+
+Re-verified 2026-11-30 for the reconciliation with `main`'s command-hierarchy
+closeout: the cached built-in rows number **90** over **84**
+`BuiltinSlashAction` variants, and the daemon catalog carries **90** identities
+over **149** forms — **87** daemon-effect and **62** frontend-effect — at
+catalog version **14**. The delta from M003's final measurement is exactly the
+two commands the fold could not see, because they landed on the feature branch
+after its fork point: `/advisor` (a daemon effect on the shared advisor
+resolver) and `/toast` (a frontend effect over the retained notification
+history).

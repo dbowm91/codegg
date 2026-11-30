@@ -788,7 +788,10 @@ pub fn render_preview_detail(entry: &crate::preview_registry::PreviewArtifactEnt
         lines.push("Applied: no — this preview has not been applied.".to_string());
     }
 
-    lines.push("To apply: use /lsp-preview-apply with explicit user approval.".to_string());
+    lines.push(
+        "To apply: open the review with /review-change <preview-id> and approve explicitly."
+            .to_string(),
+    );
     lines.push("Export does not mark as applied — it is a read-only handoff.".to_string());
 
     lines.join("\n")
@@ -3665,7 +3668,7 @@ mod tests {
 
     /// Proves the handler write-side logic: validate → write via
     /// `write_preview_apply_plan_atomically_enough` → mark applied only
-    /// after full success. This mirrors the `/lsp-preview-apply` TUI
+    /// after full success. This mirrors the TUI preview-apply
     /// handler path.
     #[test]
     fn handler_write_side_validate_write_mark_applied() {
@@ -3885,10 +3888,10 @@ mod tests {
     #[test]
     fn render_workflow_display_suggested_next() {
         let display = make_display(|d| {
-            d.suggested_next = Some("/lsp-preview preview-1".to_string());
+            d.suggested_next = Some("/review-change preview-1".to_string());
         });
         let text = render_workflow_display(&display);
-        assert!(text.contains("Suggested: /lsp-preview preview-1"));
+        assert!(text.contains("Suggested: /review-change preview-1"));
     }
 
     #[test]
@@ -3913,7 +3916,7 @@ mod tests {
             d.truncation_notes = vec!["truncated".to_string()];
             d.preview_ids = vec!["p1".to_string()];
             d.policy_summary = Some("policy".to_string());
-            d.suggested_next = Some("/lsp-doctor".to_string());
+            d.suggested_next = Some("/lsp servers".to_string());
         });
         let text = render_workflow_display(&display);
         assert!(text.contains("## Repair Local"));

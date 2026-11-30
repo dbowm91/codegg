@@ -7,7 +7,6 @@
 
 use super::App;
 use crate::app::commands::TuiCommand;
-use std::sync::Arc;
 
 /// Dispatch a typed line the way the composer does.
 ///
@@ -74,7 +73,7 @@ fn task_del_receives_the_id_without_the_command_name() {
 fn memory_search_receives_the_query_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-search needle");
+    dispatch_typed(&mut app, "/memory search needle");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::MemorySearch { query } if query == "needle"),
@@ -86,10 +85,10 @@ fn memory_search_receives_the_query_without_the_command_name() {
 fn memory_remember_receives_the_text_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-remember remember the milk");
+    dispatch_typed(&mut app, "/memory remember the milk");
     let command = take_command(&mut app);
     assert!(
-        matches!(&command, TuiCommand::MemoryRemember { text } if text == "remember the milk"),
+        matches!(&command, TuiCommand::MemoryRemember { text } if text == "the milk"),
         "the memory write must carry the text, not the typed line: {command:?}"
     );
 }
@@ -98,7 +97,7 @@ fn memory_remember_receives_the_text_without_the_command_name() {
 fn memory_forget_receives_the_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/memory-forget habit-7");
+    dispatch_typed(&mut app, "/memory forget habit-7");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::MemoryForget { id } if id == "habit-7"),
@@ -107,20 +106,15 @@ fn memory_forget_receives_the_id_without_the_command_name() {
 }
 
 #[test]
-fn memory_list_receives_no_query_argument() {
+fn memory_list_without_daemon_does_not_read_a_tui_local_store() {
     let mut app = App::new_for_testing("/tmp".into());
-    app.set_memory_store(Arc::new(codegg::memory::MemoryStore::default()));
-    dispatch_typed(&mut app, "/memory-list");
+    dispatch_typed(&mut app, "/memory list");
     let messages = toast_messages(&app);
     assert!(
-        !messages
+        messages
             .iter()
-            .any(|m| m.contains("Unknown memory command")),
-        "the list sub-command must be recognised: {messages:?}"
-    );
-    assert!(
-        messages.iter().any(|m| m.contains("No memories yet")),
-        "the list sub-command must summarise the store: {messages:?}"
+            .any(|message| message.contains("Core unavailable")),
+        "memory commands must require the daemon-owned store: {messages:?}"
     );
 }
 
@@ -128,7 +122,7 @@ fn memory_list_receives_no_query_argument() {
 fn habit_dismiss_receives_the_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/habit-dismiss habit-7");
+    dispatch_typed(&mut app, "/habit dismiss habit-7");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::HabitDismiss { id } if id == "habit-7"),
@@ -140,7 +134,7 @@ fn habit_dismiss_receives_the_id_without_the_command_name() {
 fn habits_receives_the_ready_filter_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/habits ready");
+    dispatch_typed(&mut app, "/habit ready");
     let command = take_command(&mut app);
     assert!(
         matches!(&command, TuiCommand::HabitList { ready_only: true }),

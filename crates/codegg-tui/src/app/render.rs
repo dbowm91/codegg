@@ -903,7 +903,7 @@ impl App {
     /// M006-E: an open review takes over the viewport. It is a modal decision
     /// surface — the user must accept or reject — so it is the one place M006
     /// does not stay non-modal, and it is reachable only via an explicit
-    /// `/review`.
+    /// `/review-change files`.
     fn render_change_review(&mut self, frame: &mut Frame, area: Rect) {
         crate::components::change_review::ChangeReviewView::new(
             &self.change_review_state,
@@ -3785,6 +3785,17 @@ impl App {
     fn render_completions(&mut self, frame: &mut Frame, prompt_area: Rect) {
         let rows = self.completion_rows();
         let sel = self.prompt_state.completion_sel;
+        let slash_level = (self.prompt_state.completion_type == CompletionType::Slash)
+            .then(|| self.slash_level());
+        let completion_title = slash_level.as_ref().map_or_else(
+            || COMPLETION_HINT.to_string(),
+            |level| {
+                format!(
+                    " {} · ↑↓ navigate · Tab complete · Enter run/open · Esc cancel ",
+                    level.breadcrumb
+                )
+            },
+        );
         // Popup inner width, so descriptions get an ellipsis instead of
         // being cut mid-word by the widget's hard clip.
         //
@@ -3933,12 +3944,18 @@ impl App {
             frame.render_widget(Clear, empty_area);
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title(COMPLETION_HINT)
+                .title(completion_title.as_str())
                 .title_style(Style::default().fg(self.ui_state.theme.muted))
                 .border_style(Style::default().fg(self.ui_state.theme.border))
                 .style(Style::default().bg(self.ui_state.theme.background));
+            let empty_message = slash_level
+                .as_ref()
+                .and_then(|level| level.current)
+                .filter(|node| node.argument_required)
+                .map(|node| format!(" accepted args: {} ", node.argument_hint))
+                .unwrap_or_else(|| " No results ".to_string());
             frame.render_widget(
-                Paragraph::new(" No results ")
+                Paragraph::new(empty_message)
                     .block(block)
                     .alignment(ratatui::layout::Alignment::Center),
                 empty_area,
@@ -3970,7 +3987,7 @@ impl App {
         frame.render_widget(Clear, compl_area);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(COMPLETION_HINT)
+            .title(completion_title.as_str())
             .title_style(Style::default().fg(self.ui_state.theme.muted))
             .border_style(Style::default().fg(self.ui_state.theme.border))
             .style(Style::default().bg(self.ui_state.theme.background));

@@ -23,6 +23,8 @@ pub mod present_card;
 mod project_session;
 mod prompt_turn;
 mod render;
+#[cfg(test)]
+mod slash_completion_tests;
 pub mod turn_submit;
 mod types;
 
@@ -99,7 +101,6 @@ use codegg::agent::builtin_agents;
 use codegg::config::schema::SessionTemplate;
 use codegg::core::CoreClient;
 use codegg::error::AppError;
-use codegg::memory::MemoryStore;
 use codegg::permission::PermissionRequest;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::projection::caps::ProjectionCapabilities;
@@ -371,11 +372,6 @@ pub struct App {
     pub policy_ui: crate::commands::policy::PolicyUiState,
     pub session_store: Option<Arc<SessionStore>>,
     pub message_store: Option<Arc<MessageStore>>,
-    pub memory_store: Option<Arc<MemoryStore>>,
-    /// Cached `memory_auto_consolidate` flag. Refreshed at session start
-    /// (`new_session`) so the per-turn `AgentFinished` handler does not
-    /// re-parse the config TOML on every turn.
-    pub memory_auto_consolidate: bool,
     /// Run store for querying run history. Set externally after App creation.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
     /// User preferences backed by SQLite. Holds the active theme id and
@@ -547,11 +543,11 @@ pub struct App {
     /// Reentrancy guard for the `/security-review` slash command.
     /// `Some(task_state)` while a background review is in flight;
     /// `None` when idle. Carries the `tokio::task::AbortHandle` so the
-    /// user can cancel via `/security-review-cancel`. Cleared on both
+    /// user can cancel via `/security-review cancel`. Cleared on both
     /// success and failure by the handler in `crates/codegg-tui/src/lib.rs`.
     pub security_review_running: Option<crate::task_lifecycle::SecurityReviewTaskState>,
     /// Latest completed security review receipt, kept in memory so the
-    /// user can reopen the result panel via `/security-review-show`.
+    /// user can reopen the result panel via `/security-review show`.
     ///
     /// Persistence is intentionally deferred: the codebase lacks a
     /// generic session-artifact or message-metadata mechanism that would
@@ -763,6 +759,23 @@ pub struct App {
     pub change_review_state: crate::app::state::change_review::ChangeReviewState,
 }
 
+struct SlashCompletionLevel {
+    /// The fully resolved node whose children form this level, or the root
+    /// when no command segment has been completed.
+    current: Option<&'static codegg_core::command_tree::Node>,
+    candidates: Vec<&'static codegg_core::command_tree::Node>,
+    filter: String,
+    breadcrumb: String,
+    unresolved: bool,
+    replace_start: usize,
+}
+
+fn slash_segment_order(left: &str, right: &str) -> std::cmp::Ordering {
+    left.to_ascii_lowercase()
+        .cmp(&right.to_ascii_lowercase())
+        .then_with(|| left.cmp(right))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingTurnSubmission {
     pub session_id: String,
@@ -864,20 +877,6 @@ impl App {
         let command_registry = crate::command::CommandRegistry::new_for_workspace_root(
             std::path::Path::new(&project_dir),
         );
-        use crate::components::completion_overlay::{CompletionItem, CompletionItemKind};
-        let slash_completions: Vec<CompletionItem> = command_registry
-            .commands()
-            .iter()
-            .map(|c| CompletionItem {
-                label: c.name.clone(),
-                description: if c.description.is_empty() {
-                    None
-                } else {
-                    Some(c.description.clone())
-                },
-                kind: CompletionItemKind::File,
-            })
-            .collect();
         let vim_mode = cfg.and_then(|c| c.vim_mode).unwrap_or(false);
         let help_lines = build_help_lines(vim_mode, HelpMode::Insert, HelpRoute::Command);
         let keybinds = cfg.and_then(|c| c.keybinds.as_ref()).map(|raw| {
@@ -1092,7 +1091,6 @@ impl App {
             },
             prompt_state: PromptState {
                 prompt: PromptWidget::new(Arc::clone(&theme)),
-                slash_completions,
                 file_completions: Vec::new(),
                 agent_completions: Vec::new(),
                 completion_filter: String::new(),
@@ -1111,6 +1109,7 @@ impl App {
                 task_submit_started: false,
                 task_model_choice: None,
                 chat_seed: None,
+                pending_shell_ask: None,
                 stop_armed_at: None,
                 exit_armed_at: None,
                 subagent_addressee: None,
@@ -1223,12 +1222,6 @@ impl App {
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
-            memory_store: None,
-            memory_auto_consolidate: codegg::config::schema::Config::load()
-                .ok()
-                .and_then(|c| c.experimental)
-                .and_then(|e| e.memory_auto_consolidate)
-                .unwrap_or(false),
             frame_plan: FramePlan::default(),
             dialog_area: None,
             completion_visible_rows: 0,
@@ -1581,20 +1574,6 @@ impl App {
         let command_registry = crate::command::CommandRegistry::new_for_workspace_root(
             std::path::Path::new(&project_dir),
         );
-        use crate::components::completion_overlay::{CompletionItem, CompletionItemKind};
-        let slash_completions: Vec<CompletionItem> = command_registry
-            .commands()
-            .iter()
-            .map(|c| CompletionItem {
-                label: c.name.clone(),
-                description: if c.description.is_empty() {
-                    None
-                } else {
-                    Some(c.description.clone())
-                },
-                kind: CompletionItemKind::File,
-            })
-            .collect();
         let help_lines = build_help_lines(false, HelpMode::Insert, HelpRoute::Command);
         let bindings = super::input::build_bindings(None, false);
         let theme = Arc::new(Theme::dark());
@@ -1693,7 +1672,6 @@ impl App {
             },
             prompt_state: PromptState {
                 prompt: PromptWidget::new(Arc::clone(&theme)),
-                slash_completions,
                 file_completions: Vec::new(),
                 agent_completions: Vec::new(),
                 completion_filter: String::new(),
@@ -1712,6 +1690,7 @@ impl App {
                 task_submit_started: false,
                 task_model_choice: None,
                 chat_seed: None,
+                pending_shell_ask: None,
                 stop_armed_at: None,
                 exit_armed_at: None,
                 subagent_addressee: None,
@@ -1821,12 +1800,6 @@ impl App {
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
-            memory_store: None,
-            memory_auto_consolidate: codegg::config::schema::Config::load()
-                .ok()
-                .and_then(|c| c.experimental)
-                .and_then(|e| e.memory_auto_consolidate)
-                .unwrap_or(false),
             frame_plan: FramePlan::default(),
             dialog_area: None,
             completion_visible_rows: 0,
@@ -2992,7 +2965,7 @@ impl App {
 
     /// Store the latest completed security review receipt. Subsequent
     /// calls overwrite the previous one. The user can reopen the result
-    /// panel via `/security-review-show`.
+    /// panel via `/security-review show`.
     pub fn set_latest_security_review(
         &mut self,
         receipt: codegg::security::workflow::SecurityReviewReceipt,
@@ -4156,6 +4129,15 @@ impl App {
             return;
         }
 
+        if self.prompt_state.show_completions
+            && self.prompt_state.completion_type == CompletionType::Slash
+            && key.code == crossterm::event::KeyCode::Tab
+            && key.modifiers == crossterm::event::KeyModifiers::NONE
+        {
+            self.complete_slash_segment();
+            return;
+        }
+
         if self.ui_state.command_mode {
             debug_log!("routing to handle_command_key");
             self.handle_command_key(key);
@@ -4772,12 +4754,8 @@ impl App {
                         return;
                     }
                     crossterm::event::KeyCode::Char('a') => {
-                        self.prompt_state.prompt.clear();
-                        self.prompt_state
-                            .prompt
-                            .set_text(format!("/shell-ask {}", id));
-                        self.ui_state.command_mode = true;
                         self.close_dialog();
+                        crate::commands::shell::begin_shell_ask(self, id);
                         return;
                     }
                     crossterm::event::KeyCode::Char('r') => {
@@ -4798,7 +4776,7 @@ impl App {
                         self.prompt_state.prompt.clear();
                         self.prompt_state
                             .prompt
-                            .set_text(format!("/shell-expand {} stdout", id));
+                            .set_text(format!("/shell expand {} stdout", id));
                         self.ui_state.command_mode = true;
                         self.close_dialog();
                         return;
@@ -5414,16 +5392,11 @@ impl App {
         debug_log!("handle_completion_key: action={:?}", action);
         match action {
             Some(InputAction::NavigateUp) => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
+                self.move_completion(-1);
                 true
             }
             Some(InputAction::NavigateDown) => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
+                self.move_completion(1);
                 true
             }
             Some(InputAction::Send) => {
@@ -5501,18 +5474,15 @@ impl App {
             // which is how the second, differently-ordered popup appeared in
             // the first place. The highlighted row is now always the row
             // Enter executes.
-            Some(InputAction::NavigateUp) => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
-            }
-            Some(InputAction::NavigateDown) => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
-            }
+            Some(InputAction::NavigateUp) => self.move_completion(-1),
+            Some(InputAction::NavigateDown) => self.move_completion(1),
             Some(InputAction::Send) => {
+                if self.prompt_state.show_completions
+                    && self.prompt_state.completion_type == CompletionType::Slash
+                {
+                    self.handle_slash_enter();
+                    return;
+                }
                 // Resolve from the popup when it has a row, so the executed
                 // command is always the highlighted one. The popup's filter is
                 // the whole query including its argument text, so
@@ -5592,8 +5562,17 @@ impl App {
         // branch compares a raw command name.
         match cmd.action.clone() {
             crate::command::CommandAction::Dialog(dialog) => {
+                use codegg_core::frontend_action::FrontendAction as A;
                 self.ui_state.command_mode = false;
-                self.open_dialog(dialog);
+                let action = match dialog {
+                    Dialog::Model => A::OpenModelsDialog,
+                    Dialog::Mcp => A::OpenMcpDialog,
+                    Dialog::Files => A::OpenFilesPanel,
+                    Dialog::Keybind => A::OpenKeybindDialog,
+                    Dialog::Review => A::OpenReviewDialog,
+                    _ => unreachable!("unmapped CommandAction::Dialog value"),
+                };
+                self.dispatch_frontend_action(action, "");
             }
             crate::command::CommandAction::Process => {
                 if self.prompt_state.pending_send {
@@ -5647,24 +5626,10 @@ impl App {
                 let mut variables = std::collections::HashMap::new();
                 variables.insert("args".to_string(), args);
                 let rendered = codegg::command::execute_command_template(&template, &variables);
-                self.messages_state
-                    .messages
-                    .add_user_message(rendered.clone(), Some(self.agent_state.plan_mode));
-                self.prompt_state.prompt.clear();
-                self.prompt_state.show_completions = false;
-                self.reset_live_token_estimate();
-                self.set_session_status(SessionStatus::Working);
-                // Same transport rule as `prompt_turn.rs`: `RemoteCore` alone
-                // is not the WebSocket attach frontend. On the socket-daemon
-                // frontend a mode-only gate pushed the rendered template into
-                // the absent `remote_send_tx` and cleared `pending_send`,
-                // pinning the session in `Working` with nothing submitted.
-                if self.is_ws_attach_transport() {
-                    self.send_remote_message(RemoteTuiMessage::Input { text: rendered });
-                    self.prompt_state.pending_send = false;
-                } else {
-                    self.prompt_state.pending_send = true;
-                }
+                self.dispatch_frontend_action(
+                    codegg_core::frontend_action::FrontendAction::InsertCommandTemplate,
+                    &rendered,
+                );
             }
             crate::command::CommandAction::Plugin => {
                 crate::commands::close_command_mode(self);
@@ -5739,6 +5704,65 @@ impl App {
     /// deliberately still a match, not a table: a new `BuiltinSlashAction`
     /// variant must fail to compile until it has an arm here, where a runtime
     /// lookup would silently do nothing.
+    /// Dispatch a reclassified frontend-effect form to the handler it names.
+    ///
+    /// ADR-0052 gives a frontend-effect form exactly one declared action, and
+    /// this is where that action names its handler: the arms below delegate
+    /// here for the forms M002 reclassified, so the declaration and the
+    /// execution cannot drift. The wildcard covers actions whose form still
+    /// dispatches from its own arm and so never reaches this match.
+    pub(crate) fn dispatch_frontend_action(
+        &mut self,
+        action: codegg_core::frontend_action::FrontendAction,
+        argument: &str,
+    ) {
+        use codegg_core::frontend_action::FrontendAction as A;
+        match action {
+            A::SelectAgent => crate::commands::agents::dispatch_agent_select(self, argument),
+            A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
+            A::OpenImportDialog => crate::commands::import::dispatch_import(self),
+            A::ShowDoctor => crate::commands::diagnostics::dispatch_doctor(self),
+            A::ShowPluginInfo => {
+                if argument.is_empty() {
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /plugin info <plugin-id-or-name>".to_string()],
+                    );
+                } else {
+                    crate::commands::plugin_management::show_plugin_info(self, argument);
+                }
+            }
+            A::ShowPluginDoctor => crate::commands::plugin_management::doctor_plugin(
+                self,
+                (!argument.is_empty()).then_some(argument),
+            ),
+
+            A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
+            A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
+            A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
+            A::ShowResearchRuns => crate::commands::research::dispatch_research_runs(self),
+            A::OpenResearchRun => crate::commands::research::dispatch_research_open(self, argument),
+            A::ShowResearchSection => {
+                crate::commands::research::dispatch_research_show(self, argument)
+            }
+            A::OpenTerminal => {
+                crate::commands::interactive_terminal::dispatch_terminal(self, argument)
+            }
+            A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
+            A::OpenReviewDialog => self.open_dialog(Dialog::Review),
+            A::OpenModelsDialog => self.open_dialog(Dialog::Model),
+            A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
+            A::OpenFilesPanel => self.open_dialog(Dialog::Files),
+            A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
+            A::InsertCommandTemplate => {
+                self.ui_state.command_mode = false;
+                self.prompt_state.prompt.set_text(argument.to_string());
+                self.prompt_state.show_completions = false;
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn dispatch_builtin_command(
         &mut self,
         action: crate::command::BuiltinSlashAction,
@@ -5748,26 +5772,46 @@ impl App {
         // No argument and an empty argument mean the same thing.
         let argument = argument.unwrap_or_default().trim();
         use crate::commands::{
-            agents, appearance, change_review, chat, compaction, control, diagnostics, diff,
-            edit_history, editor, exit_control, file_tree, goals, help, import,
-            interactive_terminal, lsp, memory, observe, panels, plugin_management, policy,
-            presence, project_init, promotion, provider_connections, queue, reasoning, research,
-            revert, security, session_report, session_selection, sessions, shell, skills,
-            subagent_steer, tasks, team, test, transcript, turn_control, work_orders,
-            workspace_dashboard,
+            agents, appearance, change_review, chat, compaction, control, diagnostics,
+            edit_history, editor, exit_control, file_tree, goals, help, interactive_terminal, lsp,
+            memory, observe, panels, plugin_management, policy, presence, project_init, promotion,
+            provider_connections, queue, reasoning, research, revert, security, session_report,
+            session_selection, sessions, shell, skills, subagent_steer, tasks, team, test,
+            transcript, turn_control, work_orders, workspace_dashboard,
         };
         match action {
             B::ProjectInit => project_init::dispatch_project_init(self),
             B::Queue => queue::open_queue_box(self),
             B::SubagentSend => subagent_steer::dispatch_addressee_command(self, argument),
             B::Reload => agents::dispatch_reload(self),
-            B::Skills => skills::dispatch_skills(self, argument),
+            B::Skill => {
+                let (form, rest) = crate::command_route::split_form("skill", argument);
+                match (form, rest.is_empty()) {
+                    ("", _) => skills::dispatch_skills(self, rest),
+                    ("promote", _) => promotion::dispatch_skill_promote(self, rest),
+                    ("proposal", _) => promotion::dispatch_skill_proposal(self, rest),
+                    ("proposals", true) => promotion::dispatch_skill_proposals(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /skill [name]|promote <habit id>|proposal <id|publish|reject>|proposals".to_string()]);
+                    }
+                }
+            }
             B::Exit => exit_control::dispatch_exit(self),
             B::Help => help::dispatch_help(self),
             B::Tree => file_tree::dispatch_tree(self),
-            B::AgentSelect => agents::dispatch_agent_select(self, argument),
-            B::Agents => agents::dispatch_agents(self, argument),
-            B::New => sessions::dispatch_new(self),
+            B::AgentSelect => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::SelectAgent,
+                argument,
+            ),
+            B::Agents => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenAgentsDialog,
+                argument,
+            ),
+            B::New => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::BeginDraftSession,
+                argument,
+            ),
             B::Compact => compaction::handle_compact_session(self),
             B::Connect => provider_connections::dispatch_connect(self),
             B::Connections => provider_connections::dispatch_connections(self),
@@ -5790,18 +5834,27 @@ impl App {
             B::Observe => observe::dispatch_observe(self, argument),
             B::StopObserving => observe::dispatch_stop_observing(self),
             B::Panels => panels::dispatch_panels(self),
-            B::Chat => chat::dispatch_chat(self),
-            B::ChatSend => chat::dispatch_chat_send(self, argument),
-            B::ChatReply => chat::dispatch_chat_reply(self, argument),
-            B::ChatHistory => chat::dispatch_chat_history(self),
-            B::ChatSync => chat::dispatch_chat_sync(self),
-            B::ChatRead => chat::dispatch_chat_read(self),
-            B::ChatEdit => chat::dispatch_chat_edit(self, argument),
-            B::ChatRedact => chat::dispatch_chat_redact(self, argument),
-            B::ChatComposing => chat::dispatch_chat_composing(self, argument),
-            B::ChatActionTask => chat::dispatch_chat_action_task(self, argument),
-            B::ChatActionReview => chat::dispatch_chat_action_review(self, argument),
-            B::ChatActionList => chat::dispatch_chat_action_list(self, argument),
+            B::Chat => {
+                let (form, rest) = crate::command_route::split_form("chat", argument);
+                match form {
+                    "" => chat::dispatch_chat(self),
+                    "actions" => chat::dispatch_chat_action_list(self, rest),
+                    "history" => chat::dispatch_chat_history(self),
+                    "sync" => chat::dispatch_chat_sync(self),
+                    "read" => chat::dispatch_chat_read(self),
+                    "send" => chat::dispatch_chat_send(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![
+                                "Usage: /chat [actions [message-id]|history|read|send <text>|sync]"
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                }
+            }
             B::Sessions => sessions::dispatch_sessions(self),
             B::Stop => turn_control::stop(self),
             B::StartTurn => turn_control::start(self),
@@ -5812,14 +5865,15 @@ impl App {
             B::Undo => transcript::dispatch_undo(self),
             B::Redo => transcript::dispatch_redo(self),
             B::Export => sessions::dispatch_export(self, argument),
-            B::Import => import::dispatch_import(self),
+            B::Import => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenImportDialog,
+                argument,
+            ),
             B::Timestamps => transcript::dispatch_timestamps(self),
             B::Thinking => transcript::dispatch_thinking(self),
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
             B::Reasoning => reasoning::dispatch_reasoning(self),
             B::ModelsRefresh => session_selection::dispatch_models_refresh(self),
-            B::Variants => session_selection::dispatch_variants(self),
-            B::Fork => sessions::dispatch_fork(self),
             B::Worktree => workspace_dashboard::dispatch_worktree(self, argument),
             B::Editor => editor::dispatch_editor(self),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
@@ -5829,100 +5883,146 @@ impl App {
             B::Workspace => workspace_dashboard::dispatch_workspace(self),
             B::Schedules => tasks::dispatch_schedules(self),
             B::TaskDel => tasks::dispatch_task_del(self, argument),
-            B::Memory => memory::dispatch_memory(self),
-            B::MemorySearch => memory::dispatch_memory_search(self, argument),
-            B::MemoryList => memory::dispatch_memory_list(self, argument),
-            B::MemoryRemember => memory::dispatch_memory_remember(self, argument),
-            B::MemoryForget => memory::dispatch_memory_forget(self, argument),
-            B::MemoryConsolidate => memory::dispatch_memory_consolidate(self),
-            B::Habits => memory::dispatch_habits(self, argument),
-            B::HabitDismiss => memory::dispatch_habit_dismiss(self, argument),
-            B::SkillPromote => promotion::dispatch_skill_promote(self, argument),
-            B::SkillProposals => promotion::dispatch_skill_proposals(self),
-            B::SkillProposal => promotion::dispatch_skill_proposal(self, argument),
+            B::Memory => {
+                let (form, rest) = crate::command_route::split_form("memory", argument);
+                match (form, rest.is_empty()) {
+                    ("", true) => memory::dispatch_memory(self),
+                    ("list", _) => memory::dispatch_memory_list(self, rest),
+                    ("forget", _) => memory::dispatch_memory_forget(self, rest),
+                    ("consolidate", true) => memory::dispatch_memory_consolidate(self),
+                    ("remember", _) => memory::dispatch_memory_remember(self, rest),
+                    ("search", _) => memory::dispatch_memory_search(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /memory [list [namespace]|forget <id>|consolidate|remember <text>|search <query>]".to_string()]);
+                    }
+                }
+            }
+            B::Habit => {
+                let (form, rest) = crate::command_route::split_form("habit", argument);
+                match (form, rest.is_empty()) {
+                    ("", _) => memory::dispatch_habits(self, rest),
+                    ("dismiss", _) => memory::dispatch_habit_dismiss(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /habit [ready]|dismiss <id>".to_string()],
+                        );
+                    }
+                }
+            }
             B::Goal => goals::dispatch_goal(self, argument),
-            B::Plan => session_report::dispatch_plan(self, argument),
+            B::Plan => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowPlan,
+                argument,
+            ),
             B::State => session_report::dispatch_state(self),
-            B::Search => transcript::dispatch_search(self, argument),
-            B::Doctor => diagnostics::dispatch_doctor(self),
+            B::Search => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::SearchTranscript,
+                argument,
+            ),
+            B::Doctor => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowDoctor,
+                argument,
+            ),
             B::Logs => diagnostics::dispatch_logs(self),
             B::Toast => {
                 self.pending_logs_view = Some(LogsView::Notifications);
                 crate::commands::panels::select_panel(self, crate::panels::SidePanelId::Logs);
             }
             B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
-            B::LspStatus => diagnostics::dispatch_lsp_status(self),
+            B::Lsp => lsp::dispatch_lsp(self, argument),
             B::Nodes => diagnostics::dispatch_nodes(self),
-            B::LspPreviews => lsp::dispatch_lsp_previews(self),
-            B::LspPreview => lsp::dispatch_lsp_preview(self, argument),
-            B::LspPreviewClear => lsp::dispatch_lsp_preview_clear(self, argument),
-            B::LspPreviewRefresh => lsp::dispatch_lsp_preview_refresh(self, argument),
             B::Review => change_review::dispatch_review(self, argument),
-            B::LspPreviewApply => change_review::dispatch_lsp_preview_apply(self, argument),
-            B::LspServers => lsp::dispatch_lsp_servers(self),
-            B::LspCapabilities => lsp::dispatch_lsp_capabilities(self, argument),
-            B::LspErrors => lsp::dispatch_lsp_errors(self, argument),
-            B::LspRoot => lsp::dispatch_lsp_root(self, argument),
-            B::LspDoctor => lsp::dispatch_lsp_doctor(self, argument),
-            B::LspContextDiagnostics => lsp::dispatch_lsp_context_diagnostics(self, argument),
-            B::LspRepairLocal => lsp::dispatch_lsp_repair_local(self, argument),
-            B::LspRepairHunk => lsp::dispatch_lsp_repair_hunk(self, argument),
-            B::LspReviewFile => lsp::dispatch_lsp_review_file(self, argument),
-            B::LspReviewDiff => lsp::dispatch_lsp_review_diff(self),
-            B::LspSecurityReview => lsp::dispatch_lsp_security_review(self, argument),
-            B::LspImpact => lsp::dispatch_lsp_impact(self, argument),
-            B::LspTestRepair => lsp::dispatch_lsp_test_repair(self, argument),
-            B::LspInterface => lsp::dispatch_lsp_interface(self, argument),
-            B::LspCrossRepair => lsp::dispatch_lsp_cross_repair(self, argument),
-            B::LspCallNeighbors => lsp::dispatch_lsp_call_neighbors(self, argument),
-            B::LspRestart => lsp::dispatch_lsp_restart(self, argument),
-            B::LspStop => lsp::dispatch_lsp_stop(self, argument),
-            B::LspCacheStatus => lsp::dispatch_lsp_cache_status(self),
-            B::LspCacheClear => lsp::dispatch_lsp_cache_clear(self, argument),
             B::ToolBackends => diagnostics::dispatch_tool_backends(self),
-            B::Diff => diff::dispatch_diff(self, argument),
-            B::Tests => test::dispatch_tests(self, argument),
+            B::Tests => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::ShowTestState,
+                argument,
+            ),
             B::Test => test::dispatch_test(self, argument),
             B::Revert => revert::dispatch_revert(self, argument),
             B::EditUndo => edit_history::dispatch_edit_undo(self, argument),
             B::EditReapply => edit_history::dispatch_edit_reapply(self, argument),
             B::EditCheckpoints => edit_history::dispatch_edit_checkpoints(self, argument),
-            B::Research => research::dispatch_research(self, argument),
-            B::ResearchRuns => research::dispatch_research_runs(self),
-            B::ResearchOpen => research::dispatch_research_open(self, argument),
-            B::ResearchShow => research::dispatch_research_show(self, argument),
-            B::SecurityReview => security::dispatch_security_review(self, argument),
-            B::SecurityReviewShow => security::dispatch_security_review_show(self),
-            B::SecurityReviewCancel => security::dispatch_security_review_cancel(self),
-            B::ShellInclude => shell::dispatch_shell_include(self, argument),
-            B::ShellRerun => shell::dispatch_shell_rerun(self, argument),
-            B::ShellKill => shell::dispatch_shell_kill(self, argument),
-            B::ShellList => shell::dispatch_shell_list(self),
-            B::ShellShow => shell::dispatch_shell_show(self, argument),
-            B::ShellExpand => shell::dispatch_shell_expand(self, argument),
-            B::Plugins => plugin_management::show_plugins(self),
-            B::TerminalCreate => interactive_terminal::dispatch_terminal_create(self, argument),
-            B::TerminalList => interactive_terminal::start_terminal_list(self),
-            B::TerminalAttach => interactive_terminal::dispatch_terminal_attach(self, argument),
-            B::TerminalShow => interactive_terminal::dispatch_terminal_show(self, argument),
-            B::Terminal => interactive_terminal::dispatch_terminal(self, argument),
-            B::TerminalClear => interactive_terminal::dispatch_terminal_clear(self, argument),
-            B::TerminalFocus => interactive_terminal::dispatch_terminal_focus(self, argument),
-            B::TerminalSend => interactive_terminal::dispatch_terminal_send(self, argument),
-            B::TerminalResize => interactive_terminal::dispatch_terminal_resize(self, argument),
-            B::TerminalResume => interactive_terminal::dispatch_terminal_resume(self, argument),
-            B::TerminalDetach => interactive_terminal::dispatch_terminal_detach(self, argument),
-            B::TerminalTerminate => {
-                interactive_terminal::dispatch_terminal_terminate(self, argument)
+            B::Research => {
+                let (form, rest) = crate::command_route::split_form("research", argument);
+                match form {
+                    "" => research::dispatch_research(self, rest),
+                    "runs" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowResearchRuns,
+                        rest,
+                    ),
+                    "open" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenResearchRun,
+                        rest,
+                    ),
+                    "show" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowResearchSection,
+                        rest,
+                    ),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /research <question>|runs|open <run_id>|show <section> <run_id>".to_string()]);
+                    }
+                }
             }
-            B::TerminalRemove => interactive_terminal::dispatch_terminal_remove(self, argument),
-            B::PluginInfo => plugin_management::dispatch_plugin_info(self, argument),
-            B::PluginEnable => plugin_management::dispatch_plugin_enable(self, argument),
-            B::PluginDisable => plugin_management::dispatch_plugin_disable(self, argument),
-            B::PluginDoctor => plugin_management::dispatch_plugin_doctor(self, argument),
-            B::PluginRemove => plugin_management::dispatch_plugin_remove(self, argument),
-            B::PluginInstall => plugin_management::dispatch_plugin_install(self, argument),
-            B::ShellAsk => shell::dispatch_shell_ask(self, argument),
+            B::SecurityReview => security::dispatch_security_review_forms(self, argument),
+            B::Shell => {
+                let (form, rest) = crate::command_route::split_form("shell", argument);
+                match form {
+                    "list" => shell::dispatch_shell_list(self),
+                    "show" => shell::dispatch_shell_show(self, rest),
+                    "expand" => shell::dispatch_shell_expand(self, rest),
+                    "kill" => shell::dispatch_shell_kill(self, rest),
+                    "rerun" => shell::dispatch_shell_rerun(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>|rerun <id|last>".to_string()]);
+                    }
+                }
+            }
+            B::Terminal => {
+                let (form, rest) = crate::command_route::split_form("terminal", argument);
+                match form {
+                    "" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenTerminal,
+                        rest,
+                    ),
+                    "attach" => interactive_terminal::dispatch_terminal_attach(self, rest),
+                    "resume" => interactive_terminal::dispatch_terminal_resume(self, rest),
+                    "show" => interactive_terminal::dispatch_terminal_show(self, rest),
+                    "focus" => interactive_terminal::dispatch_terminal_focus(self, rest),
+                    "list" => interactive_terminal::start_terminal_list(self),
+                    "send" => interactive_terminal::dispatch_terminal_send(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]|list|send <handle> <text>".to_string()]);
+                    }
+                }
+            }
+            B::Plugin => {
+                let (form, rest) = crate::command_route::split_form("plugin", argument);
+                match form {
+                    "" => plugin_management::show_plugins(self),
+                    "info" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowPluginInfo,
+                        rest,
+                    ),
+                    "doctor" => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowPluginDoctor,
+                        rest,
+                    ),
+                    "enable" => plugin_management::dispatch_plugin_enable(self, rest),
+                    "disable" => plugin_management::dispatch_plugin_disable(self, rest),
+                    "remove" => plugin_management::dispatch_plugin_remove(self, rest),
+                    "install" => plugin_management::dispatch_plugin_install(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /plugin|info [name]|doctor [name]|enable <name>|disable <name>|remove <name>|install <path>".to_string()]);
+                    }
+                }
+            }
         }
     }
 
@@ -6395,11 +6495,7 @@ impl App {
                     self.process_msg(msg);
                 }
             }
-            ClickTarget::Completion => {
-                if self.prompt_state.completion_sel > 0 {
-                    self.prompt_state.completion_sel -= 1;
-                }
-            }
+            ClickTarget::Completion => self.move_completion(-1),
             ClickTarget::Scrollbar { .. } => {
                 self.messages_state.messages.scroll_page_up();
             }
@@ -6428,12 +6524,7 @@ impl App {
                     self.process_msg(msg);
                 }
             }
-            ClickTarget::Completion => {
-                let max_sel = self.completion_rows().len().saturating_sub(1);
-                if self.prompt_state.completion_sel < max_sel {
-                    self.prompt_state.completion_sel += 1;
-                }
-            }
+            ClickTarget::Completion => self.move_completion(1),
             ClickTarget::Scrollbar { .. } => {
                 self.messages_state.messages.scroll_page_down();
             }
@@ -6760,6 +6851,11 @@ impl App {
         }
         if self.prompt_state.show_completions {
             self.prompt_state.show_completions = false;
+            return;
+        }
+        if self.prompt_state.pending_shell_ask.take().is_some() {
+            self.prompt_state.prompt.clear();
+            self.messages_state.toasts.info("Shell question cancelled");
             return;
         }
 
@@ -7812,13 +7908,6 @@ impl App {
     /// before the user had typed anything. The draft state below answers those
     /// surfaces without a row, and the first prompt creates the session.
     pub(crate) fn new_session(&mut self) {
-        // Refresh the cached consolidation flag at session start so the
-        // per-turn handler does not re-parse the config TOML.
-        self.memory_auto_consolidate = codegg::config::schema::Config::load()
-            .ok()
-            .and_then(|c| c.experimental)
-            .and_then(|e| e.memory_auto_consolidate)
-            .unwrap_or(false);
         if let Some(config_watcher) = self.config_watcher.as_ref() {
             if let Ok(config) = config_watcher.reload_now() {
                 if let Some(templates) = config.templates.as_ref() {
@@ -8240,185 +8329,10 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_memory_command(&mut self, action: Option<(&str, &str)>) {
-        let mem_store = match &self.memory_store {
-            Some(s) => s,
-            None => {
-                self.messages_state
-                    .toasts
-                    .error("Memory store not available");
-                return;
-            }
-        };
-
-        let project_dir = self.active_workspace_root().unwrap_or_default();
-        let project_dir_text = project_dir.to_string_lossy().into_owned();
-        let project_namespace = codegg::memory::project_namespace(&project_dir_text);
-        let _ = mem_store.migrate_project_namespace(&project_dir_text);
-
-        match action {
-            None | Some(("list", "")) => {
-                let prefs = mem_store.list("user/preferences");
-                let proj = mem_store.list(&project_namespace);
-                let total = prefs.len() + proj.len();
-                if total == 0 {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::MemoryResults,
-                        vec![
-                            "No memories yet. Use /memory-remember <text> to save something."
-                                .to_string(),
-                        ],
-                    );
-                } else {
-                    let mut lines = vec![format!("Memory Summary ({} total):", total)];
-                    if !prefs.is_empty() {
-                        lines.push(format!("  user/preferences ({}):", prefs.len()));
-                        for m in prefs.iter().take(5) {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            lines.push(format!(
-                                "    - [{}] {}",
-                                m.id.chars().take(8).collect::<String>(),
-                                title
-                            ));
-                        }
-                        if prefs.len() > 5 {
-                            lines.push(format!("    ... and {} more", prefs.len() - 5));
-                        }
-                    }
-                    if !proj.is_empty() {
-                        lines.push(format!("  {} ({}):", project_namespace, proj.len()));
-                        for m in proj.iter().take(5) {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            lines.push(format!(
-                                "    - [{}] {}",
-                                m.id.chars().take(8).collect::<String>(),
-                                title
-                            ));
-                        }
-                        if proj.len() > 5 {
-                            lines.push(format!("    ... and {} more", proj.len() - 5));
-                        }
-                    }
-                    self.open_info_dialog(
-                        crate::components::dialogs::info::InfoType::MemoryResults,
-                        lines,
-                    );
-                }
-            }
-            Some(("search", query)) => {
-                if query.is_empty() {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::Usage,
-                        vec!["Usage: /memory-search <query>".to_string()],
-                    );
-                    return;
-                }
-                let results = mem_store.search(query);
-                if results.is_empty() {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::MemoryResults,
-                        vec![format!("No memories found matching '{}'", query)],
-                    );
-                } else {
-                    let lines: Vec<String> = results
-                        .iter()
-                        .take(10)
-                        .map(|m| {
-                            let title = m.title.as_deref().unwrap_or("(untitled)");
-                            format!("- [{}] {}", m.id.chars().take(8).collect::<String>(), title)
-                        })
-                        .collect();
-                    let msg = if results.len() > 10 {
-                        format!(
-                            "Found {} memories (showing 10):\n{}",
-                            results.len(),
-                            lines.join("\n")
-                        )
-                    } else {
-                        format!("Found {} memory:\n{}", results.len(), lines.join("\n"))
-                    };
-                    self.open_info_dialog(
-                        crate::components::dialogs::info::InfoType::MemoryResults,
-                        msg.lines().map(str::to_string).collect(),
-                    );
-                }
-            }
-            Some(("remember", text)) => {
-                if text.is_empty() {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::Usage,
-                        vec!["Usage: /memory-remember <text to remember>".to_string()],
-                    );
-                    return;
-                }
-                let memory = codegg::memory::Memory::new("user/preferences", text);
-                mem_store.add(memory);
-            }
-            Some(("forget", id)) => {
-                if id.is_empty() {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::Usage,
-                        vec!["Usage: /memory-forget <id>".to_string()],
-                    );
-                    return;
-                }
-                if mem_store.delete(id).is_none() {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::MemoryResults,
-                        vec![format!("Memory '{}' not found", id)],
-                    );
-                }
-            }
-            Some(("consolidate", _)) => {
-                let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
-                let message_store = self.message_store.clone();
-                let core_client = self.core_client.clone();
-                let mem_store_clone = mem_store.clone();
-                let project_identity = self.active_workspace_root().unwrap_or_default();
-                self.task_registry
-                    .spawn(TuiTaskKind::Memory, "memory-consolidate", async move {
-                        let messages =
-                            if let (Some(client), Some(sid)) = (core_client, session_id.clone()) {
-                                let request = codegg::core::new_request(
-                                    format!("session-messages-{}", uuid::Uuid::new_v4()),
-                                    codegg::protocol::core::CoreRequest::SessionMessagesLoad {
-                                        session_id: sid,
-                                    },
-                                );
-                                match client.request(request).await {
-                                    Ok(codegg::protocol::core::CoreResponse::SessionMessages {
-                                        messages,
-                                        ..
-                                    }) => codegg::protocol_conversions::dtos_to_messages(messages).unwrap_or_else(|e| {
-                                        tracing::error!(error = %e, "dtos_to_messages conversion failed");
-                                        Default::default()
-                                    }),
-                                    _ => Vec::new(),
-                                }
-                            } else if let (Some(sid), Some(store)) =
-                                (session_id.as_ref(), message_store.as_ref())
-                            {
-                                store.list(sid).await.unwrap_or_default()
-                            } else {
-                                Vec::new()
-                            };
-                        if messages.is_empty() {
-                            return;
-                        }
-                        let project_identity = project_identity.to_string_lossy().into_owned();
-                        let _ = mem_store_clone.migrate_project_namespace(&project_identity);
-                        let new_memories =
-                            mem_store_clone.consolidate_session(&messages, &project_identity);
-                        tracing::info!("Manual consolidation: {} new memories", new_memories.len());
-                    });
-            }
-            Some((cmd, _)) => {
-                self.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::Usage,
-                    vec![format!("Unknown memory command: /{}", cmd)],
-                );
-            }
-        }
+    pub(crate) fn handle_memory_command(&mut self, _action: Option<(&str, &str)>) {
+        self.messages_state
+            .toasts
+            .error("Core unavailable — check daemon status with /doctor");
     }
 
     pub(crate) fn handle_research_command(&mut self, args: &str) {
@@ -9365,48 +9279,352 @@ impl App {
             .collect();
     }
 
-    /// The completion rows currently visible, in popup order.
+    /// Resolve the current slash query to its deepest valid command-tree level.
     ///
-    /// This is the single ordering used by the popup renderer, keyboard
-    /// navigation bounds, mouse hit-testing, and [`Self::accept_completion`].
-    /// Deriving each of those independently is what let the popup show
-    /// fuzzy-ranked matches while Tab accepted a different entry: the renderer
-    /// sorted by fuzzy score, the accept path filtered by prefix in catalog
-    /// order, and the click hit-test sized itself from the unfiltered list.
-    fn completion_rows(&self) -> Vec<&crate::components::completion_overlay::CompletionItem> {
-        use crate::components::completion_overlay::CompletionItem;
-        match self.prompt_state.completion_type {
-            CompletionType::Slash => {
-                let filter = self.prompt_state.completion_filter.trim_start_matches('/');
-                let mut scored: Vec<(&CompletionItem, usize)> = self
-                    .prompt_state
-                    .slash_completions
-                    .iter()
-                    .filter_map(|item| {
-                        let item_name = item.label.trim_start_matches('/');
-                        let score = if filter.is_empty() {
-                            usize::MAX
-                        } else {
-                            codegg::util::fuzzy::fuzzy_score(filter, item_name)
-                        };
-                        if filter.is_empty() || score > 0 {
-                            Some((item, score))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if !filter.is_empty() {
-                    scored.sort_by_key(|b| std::cmp::Reverse(b.1));
-                }
-                scored.into_iter().map(|(item, _)| item).collect()
+    /// The final typed token filters the current level; completed tokens resolve
+    /// through the shared tree, and an unknown one keeps the last valid level.
+    fn slash_level(&self) -> SlashCompletionLevel {
+        use codegg_core::command_tree::{top_level, Node};
+
+        let text = self.prompt_state.prompt.text();
+        let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
+        let before_cursor = &text[..cursor];
+        let Some(slash_pos) = before_cursor.rfind('/').filter(|pos| {
+            *pos == 0
+                || before_cursor[..*pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace)
+        }) else {
+            return SlashCompletionLevel {
+                current: None,
+                candidates: top_level().iter().collect(),
+                filter: String::new(),
+                breadcrumb: "/".to_string(),
+                unresolved: false,
+                replace_start: cursor,
+            };
+        };
+
+        let body = before_cursor[slash_pos + 1..].to_string();
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let trailing_space = body.chars().next_back().is_some_and(char::is_whitespace);
+        let segment_start = body
+            .char_indices()
+            .rev()
+            .find_map(|(index, ch)| ch.is_whitespace().then_some(index + ch.len_utf8()))
+            .unwrap_or(0);
+        let replace_start = slash_pos + 1 + segment_start;
+        let roots = top_level();
+        let root_candidates: Vec<&'static Node> = roots.iter().collect();
+
+        if tokens.is_empty() {
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: String::new(),
+                breadcrumb: "/".to_string(),
+                unresolved: false,
+                replace_start,
+            };
+        }
+
+        let root_token = tokens[0].trim_start_matches('/');
+        let root = roots.iter().find(|node| {
+            node.segment
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(root_token)
+        });
+
+        // Until a root name is followed by whitespace it is still the
+        // top-level segment, including when the text exactly names a parent.
+        if tokens.len() == 1 && !trailing_space {
+            let has_match = roots.iter().any(|node| {
+                let name = node.segment.trim_start_matches('/');
+                let name = name.to_ascii_lowercase();
+                let filter = root_token.to_ascii_lowercase();
+                name.starts_with(&filter) || name.contains(&filter)
+            });
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: root_token.to_string(),
+                breadcrumb: "/".to_string(),
+                unresolved: !has_match,
+                replace_start: slash_pos + 1,
+            };
+        }
+
+        let Some(root) = root else {
+            let has_match = roots.iter().any(|node| {
+                let name = node.segment.trim_start_matches('/').to_ascii_lowercase();
+                let filter = root_token.to_ascii_lowercase();
+                name.starts_with(&filter) || name.contains(&filter)
+            });
+            return SlashCompletionLevel {
+                current: None,
+                candidates: root_candidates,
+                filter: root_token.to_string(),
+                breadcrumb: "/".to_string(),
+                unresolved: !has_match || trailing_space || tokens.len() > 1,
+                replace_start,
+            };
+        };
+
+        let mut current = root;
+        let remaining = &tokens[1..];
+        let completed_count = if trailing_space {
+            remaining.len()
+        } else {
+            remaining.len().saturating_sub(1)
+        };
+        let mut unresolved = false;
+        let mut filter = if trailing_space {
+            String::new()
+        } else {
+            remaining.last().copied().unwrap_or_default().to_string()
+        };
+
+        for segment in remaining.iter().take(completed_count) {
+            if let Some(child) = current
+                .children
+                .iter()
+                .find(|child| child.segment.eq_ignore_ascii_case(segment))
+            {
+                current = child;
+            } else {
+                // Keep the last node reached, and show its unfiltered children.
+                unresolved = true;
+                filter.clear();
+                break;
             }
-            CompletionType::File => self.prompt_state.file_completions.iter().collect(),
-            CompletionType::Agent => self.prompt_state.agent_completions.iter().collect(),
+        }
+
+        if !filter.is_empty() && !current.children.is_empty() {
+            let needle = filter.to_ascii_lowercase();
+            unresolved = !current.children.iter().any(|node| {
+                let name = node.segment.to_ascii_lowercase();
+                name.starts_with(&needle) || name.contains(&needle)
+            });
+        }
+
+        let root_node = roots
+            .iter()
+            .find(|node| node.command_id == current.command_id);
+        let mut breadcrumb = root_node
+            .map(|node| node.segment.to_string())
+            .unwrap_or_else(|| current.segment.to_string());
+        if let Some(root_node) = root_node {
+            for segment in current.form.split_whitespace() {
+                if !segment.is_empty() && !root_node.form.split_whitespace().any(|s| s == segment) {
+                    breadcrumb.push_str(" › ");
+                    breadcrumb.push_str(segment);
+                }
+            }
+        }
+
+        SlashCompletionLevel {
+            current: Some(current),
+            candidates: current.children.iter().collect(),
+            filter,
+            breadcrumb,
+            unresolved,
+            replace_start,
         }
     }
 
+    fn slash_candidate_nodes(&self) -> Vec<&'static codegg_core::command_tree::Node> {
+        let level = self.slash_level();
+        let needle = level.filter.to_ascii_lowercase();
+        let mut prefix = Vec::new();
+        let mut substring = Vec::new();
+        for &node in &level.candidates {
+            let name = node.segment.trim_start_matches('/').to_ascii_lowercase();
+            if needle.is_empty() || name.starts_with(&needle) {
+                prefix.push(node);
+            } else if name.contains(&needle) {
+                substring.push(node);
+            }
+        }
+        let order = |left: &&'static codegg_core::command_tree::Node,
+                     right: &&'static codegg_core::command_tree::Node| {
+            slash_segment_order(
+                left.segment.trim_start_matches('/'),
+                right.segment.trim_start_matches('/'),
+            )
+        };
+        prefix.sort_by(order);
+        substring.sort_by(order);
+        if needle.is_empty() || !prefix.is_empty() || !substring.is_empty() {
+            prefix.extend(substring);
+            prefix
+        } else {
+            // A miss in the active segment keeps the last valid menu visible.
+            let mut candidates = level.candidates;
+            candidates.sort_by(order);
+            candidates
+        }
+    }
+
+    /// The single row list used by rendering, navigation, and hit testing.
+    fn completion_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
+        use crate::components::completion_overlay::CompletionItem;
+        match self.prompt_state.completion_type {
+            CompletionType::Slash => self
+                .slash_candidate_nodes()
+                .into_iter()
+                .map(|node| CompletionItem {
+                    label: node.segment.to_string(),
+                    description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
+                    kind: Default::default(),
+                })
+                .collect(),
+            CompletionType::File => self.prompt_state.file_completions.clone(),
+            CompletionType::Agent => self.prompt_state.agent_completions.clone(),
+        }
+    }
+
+    fn move_completion(&mut self, delta: isize) {
+        let row_count = self.completion_rows().len();
+        if row_count == 0 {
+            self.prompt_state.completion_sel = 0;
+            return;
+        }
+        let current = self.prompt_state.completion_sel % row_count;
+        self.prompt_state.completion_sel =
+            (current as isize + delta).rem_euclid(row_count as isize) as usize;
+    }
+
+    fn complete_slash_segment(&mut self) {
+        let level = self.slash_level();
+        if level.unresolved {
+            return;
+        }
+        let Some(node) = self
+            .slash_candidate_nodes()
+            .get(self.prompt_state.completion_sel)
+            .copied()
+        else {
+            return;
+        };
+        self.complete_slash_candidate(node, true);
+    }
+
+    /// Complete the highlighted segment into the composer.
+    fn complete_slash_candidate(
+        &mut self,
+        node: &'static codegg_core::command_tree::Node,
+        open_level: bool,
+    ) {
+        let level = self.slash_level();
+        let text = self.prompt_state.prompt.get_text();
+        let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
+        let suffix = &text[cursor..];
+        let segment = if level.current.is_none() {
+            node.segment.trim_start_matches('/')
+        } else {
+            node.segment
+        };
+        let add_space = open_level
+            && !node.children.is_empty()
+            && !suffix.chars().next().is_some_and(char::is_whitespace);
+        let insertion_end = level.replace_start + segment.len() + usize::from(add_space);
+        let new_text = format!(
+            "{}{}{}{}",
+            &text[..level.replace_start],
+            segment,
+            if add_space { " " } else { "" },
+            suffix
+        );
+        self.prompt_state.prompt.set_text(new_text);
+        self.prompt_state.prompt.set_cursor(insertion_end);
+        self.update_completions();
+    }
+
+    fn handle_slash_enter(&mut self) {
+        let level = self.slash_level();
+        if level.unresolved {
+            return;
+        }
+        let candidates = self.slash_candidate_nodes();
+        if !level.filter.is_empty() && candidates.len() > 1 {
+            return;
+        }
+
+        let Some(node) = candidates.get(self.prompt_state.completion_sel).copied() else {
+            let query = self.prompt_state.prompt.get_text();
+            self.finish_slash_resolution(&query);
+            return;
+        };
+
+        // A node that declares a form of its own is executable by name; a node
+        // that only groups children is a level, and its bare spelling narrows.
+        if !node.children.is_empty() && !node.declares_form() {
+            self.complete_slash_candidate(node, true);
+            return;
+        }
+
+        // Complete a unique partial match (or the highlighted row at an
+        // unfiltered level) before resolving and dispatching its form.
+        self.complete_slash_candidate(node, false);
+        if !self.ui_state.command_mode {
+            self.prompt_state.show_completions = false;
+            return;
+        }
+        let query = self.prompt_state.prompt.get_text();
+        self.finish_slash_resolution(&query);
+    }
+
+    fn finish_slash_resolution(&mut self, query: &str) {
+        use codegg_core::command_tree::Resolution;
+
+        let Resolution::Exact {
+            command_id,
+            argument,
+            argument_hint,
+            argument_required,
+            ..
+        } = codegg_core::command_tree::resolve(query)
+        else {
+            return;
+        };
+
+        if argument_required && argument.trim().is_empty() {
+            self.add_assistant_text(format!("accepted args: {argument_hint}"));
+            return;
+        }
+        if !self.ui_state.command_mode {
+            self.prompt_state.show_completions = false;
+            return;
+        }
+
+        let Some(command_name) = codegg_core::command_tree::top_level()
+            .iter()
+            .find(|node| node.command_id == command_id)
+            .map(|node| node.segment.to_string())
+        else {
+            return;
+        };
+        let Some(command) = self
+            .command_registry
+            .find_by_name_or_alias(&command_name)
+            .cloned()
+        else {
+            return;
+        };
+
+        self.execute_command(&command, Some(query));
+        self.ui_state.command_mode = false;
+        self.dialog_state.command_palette.set_query("");
+        self.prompt_state.prompt.clear();
+        self.prompt_state.show_completions = false;
+    }
+
     fn accept_completion(&mut self) {
+        if self.prompt_state.completion_type == CompletionType::Slash {
+            self.handle_slash_enter();
+            return;
+        }
         let selected = self
             .completion_rows()
             .get(self.prompt_state.completion_sel)
@@ -10676,7 +10894,7 @@ impl App {
     }
 
     /// Project Collaboration M002: kick off a history fetch for
-    /// `project_id`. Public so tests and the `/chat-history`
+    /// `project_id`. Public so tests and the `/chat history`
     /// dispatcher can route through this method without exposing the
     /// private command module.
     pub fn refresh_chat(&mut self, project_id: String) {
@@ -10984,36 +11202,6 @@ impl App {
     /// it is showing.
     pub fn on_chat_composing_hint(&mut self, project_id: String, channel_id: String) {
         crate::commands::chat::on_chat_composing_hint(self, project_id, channel_id);
-    }
-
-    /// Project Collaboration M003: apply a structured-action submit
-    /// completion. Explicit typed operation only; failures retain the
-    /// typed error and fabricate nothing.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_chat_action_submitted(
-        &mut self,
-        request_id: u64,
-        project_id: String,
-        channel_id: String,
-        action: Option<codegg::protocol::core::ChatActionDto>,
-        duplicate: bool,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
-    ) {
-        crate::commands::chat::apply_chat_action_submitted(
-            self,
-            request_id,
-            project_id,
-            channel_id,
-            action,
-            duplicate,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        );
     }
 
     /// Project Collaboration M003: apply a bounded action-list completion.
@@ -11492,14 +11680,6 @@ impl App {
             return;
         }
         self.message_store = Some(store);
-    }
-
-    pub fn set_memory_store(&mut self, store: Arc<MemoryStore>) {
-        if matches!(self.ui_state.mode, AppMode::RemoteCore { .. }) {
-            tracing::warn!("set_memory_store ignored: AppMode::RemoteCore (daemon owns storage)");
-            return;
-        }
-        self.memory_store = Some(store);
     }
 
     /// Install the effective agent catalog while preserving a usable UI
@@ -14856,7 +15036,7 @@ mod lsp_command_dispatch_tests {
         app.execute_command(&cmd, Some(query));
     }
 
-    // ── /lsp-servers ──
+    // ── /lsp servers ──
 
     #[test]
     fn lsp_servers_with_tool_produces_toast() {
@@ -14864,7 +15044,7 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-servers");
+        dispatch(&mut app, "/lsp servers");
         assert!(!app.messages_state.toasts.is_empty());
         assert!(!app.ui_state.command_mode);
     }
@@ -14872,17 +15052,17 @@ mod lsp_command_dispatch_tests {
     #[test]
     fn lsp_servers_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-servers");
+        dispatch(&mut app, "/lsp servers");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-capabilities ──
+    // ── /lsp capabilities ──
 
     #[test]
     fn lsp_capabilities_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities");
+        dispatch(&mut app, "/lsp capabilities");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -14892,24 +15072,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities rust-analyzer");
+        dispatch(&mut app, "/lsp capabilities rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_capabilities_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-capabilities rust-analyzer");
+        dispatch(&mut app, "/lsp capabilities rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-errors ──
+    // ── /lsp errors ──
 
     #[test]
     fn lsp_errors_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors");
+        dispatch(&mut app, "/lsp errors");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -14919,17 +15099,17 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors rust-analyzer");
+        dispatch(&mut app, "/lsp errors rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-root ──
+    // ── /lsp root ──
 
     #[test]
     fn lsp_root_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-root");
+        dispatch(&mut app, "/lsp root");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -14937,17 +15117,17 @@ mod lsp_command_dispatch_tests {
     fn lsp_root_with_path_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-root /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-root /tmp/test.rs", None);
+        dispatch(&mut app, "/lsp root /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp root /tmp/test.rs", None);
     }
 
-    // ── /lsp-restart ──
+    // ── /lsp restart ──
 
     #[test]
     fn lsp_restart_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart");
+        dispatch(&mut app, "/lsp restart");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -14957,11 +15137,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart rust-analyzer");
+        dispatch(&mut app, "/lsp restart rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-stop ──
+    // ── /lsp stop ──
 
     #[test]
     fn lsp_stop_no_args_produces_toast() {
@@ -14969,7 +15149,7 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-stop");
+        dispatch(&mut app, "/lsp stop");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -14979,41 +15159,41 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-stop --all");
+        dispatch(&mut app, "/lsp stop --all");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_stop_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-stop");
+        dispatch(&mut app, "/lsp stop");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cache-status ──
+    // ── /lsp cache status ──
 
     #[test]
     fn lsp_cache_status_with_tool_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-status");
-        assert_lsp_report(&app, "/lsp-cache-status", None);
+        dispatch(&mut app, "/lsp cache status");
+        assert_lsp_report(&app, "/lsp cache status", None);
     }
 
     #[test]
     fn lsp_cache_status_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cache-status");
+        dispatch(&mut app, "/lsp cache status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cache-clear ──
+    // ── /lsp cache clear ──
 
     #[test]
     fn lsp_cache_clear_no_args_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-clear");
+        dispatch(&mut app, "/lsp cache clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15021,151 +15201,34 @@ mod lsp_command_dispatch_tests {
     fn lsp_cache_clear_with_root_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cache-clear /tmp/proj");
+        dispatch(&mut app, "/lsp cache clear /tmp/proj");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_cache_clear_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cache-clear");
+        dispatch(&mut app, "/lsp cache clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-preview-apply ──
-
-    #[test]
-    fn lsp_preview_apply_missing_id_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-apply");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_apply_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-apply some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview ──
-
-    #[test]
-    fn lsp_preview_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview-refresh ──
-
-    #[test]
-    fn lsp_preview_refresh_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-refresh");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_refresh_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-refresh some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_refresh_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-refresh some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-preview-clear ──
-
-    #[test]
-    fn lsp_preview_clear_no_args_stays_silent() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear");
-        assert!(
-            app.messages_state.toasts.is_empty(),
-            "clearing previews is a direct action; the command must not toast its own outcome"
-        );
-        assert_eq!(
-            app.ui_state.dialog,
-            Dialog::None,
-            "clearing previews opens no report"
-        );
-    }
-
-    #[test]
-    fn lsp_preview_clear_with_id_produces_toast() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_preview_clear_all_stays_silent() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-preview-clear --all");
-        assert!(
-            app.messages_state.toasts.is_empty(),
-            "clearing all previews is a direct action; the command must not toast its own outcome"
-        );
-        assert_eq!(
-            app.ui_state.dialog,
-            Dialog::None,
-            "clearing previews opens no report"
-        );
-    }
-
-    #[test]
-    fn lsp_preview_clear_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-preview-clear some-id");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-capabilities invalid key ──
-
+    // ── /lsp capabilities invalid key ──
     #[test]
     fn lsp_capabilities_with_invalid_key_shows_not_found() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-capabilities nonexistent-server");
+        dispatch(&mut app, "/lsp capabilities nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-errors without tool ──
+    // ── /lsp errors without tool ──
 
     #[test]
     fn lsp_errors_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-errors rust-analyzer");
+        dispatch(&mut app, "/lsp errors rust-analyzer");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15175,11 +15238,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-errors nonexistent-server");
+        dispatch(&mut app, "/lsp errors nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-restart invalid key ──
+    // ── /lsp restart invalid key ──
 
     #[test]
     fn lsp_restart_with_invalid_key_shows_not_found() {
@@ -15187,11 +15250,11 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-restart nonexistent-server");
+        dispatch(&mut app, "/lsp restart nonexistent-server");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-status ──
+    // ── /lsp status ──
 
     #[test]
     fn lsp_status_with_tool_produces_toast() {
@@ -15199,24 +15262,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-status");
+        dispatch(&mut app, "/lsp status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_status_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-status");
+        dispatch(&mut app, "/lsp status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-repair-local ──
+    // ── /lsp repair local ──
 
     #[test]
     fn lsp_repair_local_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-local");
+        dispatch(&mut app, "/lsp repair local");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15226,51 +15289,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-local /tmp/test.rs:10:5");
-        assert_lsp_report(&app, "/lsp-repair-local /tmp/test.rs:10:5", None);
+        dispatch(&mut app, "/lsp repair local /tmp/test.rs:10:5");
+        assert_lsp_report(&app, "/lsp repair local /tmp/test.rs:10:5", None);
     }
 
     #[test]
     fn lsp_repair_local_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-repair-local /tmp/test.rs");
+        dispatch(&mut app, "/lsp repair local /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-repair-hunk ──
-
-    #[test]
-    fn lsp_repair_hunk_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-hunk");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    #[test]
-    fn lsp_repair_hunk_with_path_opens_report() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-repair-hunk /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-repair-hunk /tmp/test.rs", None);
-    }
-
-    #[test]
-    fn lsp_repair_hunk_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-repair-hunk /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-review-file ──
-
+    // ── /lsp review file ──
     #[test]
     fn lsp_review_file_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-file");
+        dispatch(&mut app, "/lsp review file");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15280,62 +15315,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-file /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-review-file /tmp/test.rs", None);
+        dispatch(&mut app, "/lsp review file /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp review file /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_review_file_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-review-file /tmp/test.rs");
+        dispatch(&mut app, "/lsp review file /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-review-diff ──
-
-    #[test]
-    fn lsp_review_diff_no_args_opens_report() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-review-diff");
-        assert_lsp_report(&app, "/lsp-review-diff", None);
-    }
-
-    #[test]
-    fn lsp_review_diff_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-review-diff");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-security-review ──
-
-    #[test]
-    fn lsp_security_review_no_args_opens_report() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-security-review");
-        assert_lsp_report(&app, "/lsp-security-review", None);
-    }
-
-    #[test]
-    fn lsp_security_review_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-security-review");
-        assert!(!app.messages_state.toasts.is_empty());
-    }
-
-    // ── /lsp-impact ──
-
+    // ── /lsp impact ──
     #[test]
     fn lsp_impact_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-impact");
+        dispatch(&mut app, "/lsp impact");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15345,24 +15341,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-impact /tmp/test.rs:10:5");
-        assert_lsp_report(&app, "/lsp-impact /tmp/test.rs:10:5", None);
+        dispatch(&mut app, "/lsp impact /tmp/test.rs:10:5");
+        assert_lsp_report(&app, "/lsp impact /tmp/test.rs:10:5", None);
     }
 
     #[test]
     fn lsp_impact_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-impact /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp impact /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-test-repair ──
+    // ── /lsp repair test ──
 
     #[test]
     fn lsp_test_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-test-repair");
+        dispatch(&mut app, "/lsp repair test");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15372,24 +15368,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-test-repair /tmp/test_test.rs");
-        assert_lsp_report(&app, "/lsp-test-repair /tmp/test_test.rs", None);
+        dispatch(&mut app, "/lsp repair test /tmp/test_test.rs");
+        assert_lsp_report(&app, "/lsp repair test /tmp/test_test.rs", None);
     }
 
     #[test]
     fn lsp_test_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-test-repair /tmp/test_test.rs");
+        dispatch(&mut app, "/lsp repair test /tmp/test_test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-interface ──
+    // ── /lsp interface ──
 
     #[test]
     fn lsp_interface_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-interface");
+        dispatch(&mut app, "/lsp interface");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15399,24 +15395,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-interface /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-interface /tmp/test.rs", None);
+        dispatch(&mut app, "/lsp interface /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp interface /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_interface_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-interface /tmp/test.rs");
+        dispatch(&mut app, "/lsp interface /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-cross-repair ──
+    // ── /lsp repair cross ──
 
     #[test]
     fn lsp_cross_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cross-repair");
+        dispatch(&mut app, "/lsp repair cross");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15426,24 +15422,24 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-cross-repair /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-cross-repair /tmp/test.rs", None);
+        dispatch(&mut app, "/lsp repair cross /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp repair cross /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_cross_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-cross-repair /tmp/test.rs");
+        dispatch(&mut app, "/lsp repair cross /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-call-neighbors ──
+    // ── /lsp call-neighbors ──
 
     #[test]
     fn lsp_call_neighbors_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-call-neighbors");
+        dispatch(&mut app, "/lsp call-neighbors");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15453,71 +15449,23 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-call-neighbors /tmp/test.rs:10:5");
-        assert_lsp_report(&app, "/lsp-call-neighbors /tmp/test.rs:10:5", None);
+        dispatch(&mut app, "/lsp call-neighbors /tmp/test.rs:10:5");
+        assert_lsp_report(&app, "/lsp call-neighbors /tmp/test.rs:10:5", None);
     }
 
     #[test]
     fn lsp_call_neighbors_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-call-neighbors /tmp/test.rs:10:5");
+        dispatch(&mut app, "/lsp call-neighbors /tmp/test.rs:10:5");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp-doctor ──
-
-    #[test]
-    fn lsp_doctor_missing_arg_shows_usage() {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-doctor");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("Usage")),
-            "missing arg must show Usage toast, got: {texts:?}"
-        );
-    }
-
-    #[test]
-    fn lsp_doctor_with_path_opens_report() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = App::new_for_testing("/tmp".into());
-        app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-doctor /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-doctor /tmp/test.rs", Some("LSP Doctor"));
-    }
-
-    #[test]
-    fn lsp_doctor_without_tool_shows_unavailable() {
-        let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-doctor /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("LSP not available")),
-            "no-tool dispatch must surface LSP-not-available, got: {texts:?}"
-        );
-    }
-
-    // ── /lsp-context-diagnostics ──
-
+    // ── /lsp context diagnostics ──
     #[test]
     fn lsp_context_diagnostics_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-context-diagnostics");
+        dispatch(&mut app, "/lsp context diagnostics");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state
@@ -15537,14 +15485,14 @@ mod lsp_command_dispatch_tests {
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp-context-diagnostics /tmp/test.rs");
-        assert_lsp_report(&app, "/lsp-context-diagnostics /tmp/test.rs", None);
+        dispatch(&mut app, "/lsp context diagnostics /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp context diagnostics /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_context_diagnostics_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp-context-diagnostics /tmp/test.rs");
+        dispatch(&mut app, "/lsp context diagnostics /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state
@@ -15556,6 +15504,26 @@ mod lsp_command_dispatch_tests {
             texts.iter().any(|t| t.contains("LSP not available")),
             "no-tool dispatch must surface LSP-not-available, got: {texts:?}"
         );
+    }
+
+    #[test]
+    fn plugin_info_and_doctor_reach_a_handler() {
+        for query in ["/plugin info sample", "/plugin doctor"] {
+            let mut app = App::new_for_testing("/tmp".into());
+            dispatch(&mut app, query);
+            let texts: Vec<String> = app
+                .messages_state
+                .toasts
+                .iter()
+                .map(|t| t.message.clone())
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("Plugin manager not available")),
+                "{query} reached no handler, got: {texts:?}"
+            );
+        }
     }
 
     // ── render fallback helpers ──
@@ -16654,10 +16622,10 @@ mod skills_command_tests {
     use super::*;
 
     #[test]
-    fn skills_command_uses_snapshot_path_and_reports_unavailable_snapshot() {
+    fn skill_command_uses_snapshot_path_and_reports_unavailable_snapshot() {
         let mut app = App::new_for_testing("/tmp".into());
-        app.prompt_state.prompt.set_text("/skills".into());
-        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Skills, Some("/skills"));
+        app.prompt_state.prompt.set_text("/skill".into());
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Skill, Some("/skill"));
         assert!(app
             .messages_state
             .toasts
@@ -18140,5 +18108,59 @@ mod center_tab_tests {
             app.ui_state.files.active().is_none(),
             "a document is not on screen at the same time as a run"
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_frontend_command_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn dialog_command_rows_open_their_existing_dialogs() {
+        for (name, expected) in [
+            ("/models", Dialog::Model),
+            ("/mcps", Dialog::Mcp),
+            ("/files", Dialog::Files),
+            ("/keybinds", Dialog::Keybind),
+        ] {
+            let mut app = App::new_for_testing("/tmp".into());
+            let command = app
+                .command_registry
+                .find_by_name_or_alias(name)
+                .expect("catalog dialog row is registered")
+                .clone();
+
+            app.execute_command(&command, Some(name));
+
+            assert_eq!(
+                app.ui_state.dialog, expected,
+                "{name} must open its existing dialog"
+            );
+        }
+    }
+
+    #[test]
+    fn template_command_rows_fill_the_composer_without_sending() {
+        for name in ["/pr", "/issue"] {
+            let mut app = App::new_for_testing("/tmp".into());
+            let command = app
+                .command_registry
+                .find_by_name_or_alias(name)
+                .expect("catalog template row is registered")
+                .clone();
+            let query = format!("{name} list open requests");
+
+            app.execute_command(&command, Some(&query));
+
+            assert_eq!(
+                app.prompt_state.prompt.get_text(),
+                "Use GitHub MCP (mcp__github) to list open requests",
+                "{name} must render into the composer draft"
+            );
+            assert!(
+                !app.prompt_state.pending_send,
+                "{name} inserts a draft and does not submit a turn"
+            );
+        }
     }
 }

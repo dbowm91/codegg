@@ -1930,32 +1930,32 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/shell-list",
+            key: "/shell list",
             action: "List recent shell commands",
             condition: None,
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/shell-show <id>",
+            key: "/shell show <id>",
             action: "Show shell command details",
             condition: None,
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/shell-include <id>",
-            action: "Include output in context",
+            key: "/shell expand <id> stdout|stderr [range]",
+            action: "Expand shell command output",
             condition: None,
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/shell-rerun <id>",
-            action: "Rerun shell command",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Command,
-            key: "/shell-kill <id>",
+            key: "/shell kill <id>",
             action: "Kill running shell command",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/shell rerun <id>",
+            action: "Rerun shell command",
             condition: None,
         },
         HelpEntry {
@@ -1966,10 +1966,29 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/terminal-clear",
-            action: "Clear a terminal's scrollback and screen; the process keeps running",
+            key: "/terminal attach <handle>",
+            action: "Attach to an interactive terminal",
             condition: None,
         },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/terminal resume [handle]",
+            action: "Resume live terminal output",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/terminal show <handle>",
+            action: "Show an interactive terminal",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/terminal focus [handle]",
+            action: "Send keystrokes to an interactive terminal",
+            condition: None,
+        },
+
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Shift+L / Shift+Right",
@@ -2026,32 +2045,8 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/terminal-create <cmd>",
-            action: "Create an interactive workspace terminal",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Command,
-            key: "/terminal-list",
+            key: "/terminal list",
             action: "List interactive terminals in this workspace",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Command,
-            key: "/terminal-attach <handle>",
-            action: "Attach to an interactive terminal",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Command,
-            key: "/terminal-detach [handle]",
-            action: "Detach (process keeps running)",
-            condition: None,
-        },
-        HelpEntry {
-            mode: HelpMode::Command,
-            key: "/terminal-terminate [handle]",
-            action: "Terminate an interactive terminal process",
             condition: None,
         },
         HelpEntry {
@@ -2094,14 +2089,26 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/chat-send <text>",
+            key: "/chat send <text>",
             action: "Send a chat message (bare input while observing)",
             condition: None,
         },
         HelpEntry {
             mode: HelpMode::Command,
-            key: "/chat-history",
+            key: "/chat history",
             action: "Reload the project chat window",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/chat actions [message-id]",
+            action: "List structured actions for a message",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Command,
+            key: "/chat sync",
+            action: "Sync project chat changes",
             condition: None,
         },
         HelpEntry {

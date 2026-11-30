@@ -348,6 +348,12 @@ impl WorkstreamClaimStore {
 
     /// Bounded append-only transition provenance. This carries no claim
     /// target, description, prompt, or free-form agent text.
+    ///
+    /// Events are ordered by `created_at` and then by `rowid`, not by
+    /// `event_id`: the id is a random UUID, so using it as the tiebreaker let
+    /// two transitions that landed in the same millisecond list in an arbitrary
+    /// order — the actions of one claim are a causal sequence, and insertion
+    /// order is what preserves it.
     pub async fn list_events(
         &self,
         group_id: &AgentRunGroupId,
@@ -359,7 +365,8 @@ impl WorkstreamClaimStore {
         validate_group_actor(&mut conn, group_id, project_id, workspace_id, actor).await?;
         let rows = sqlx::query(
             "SELECT event_id, claim_id, actor_kind, actor_id, action, version, lease_generation, created_at \
-             FROM workstream_claim_event WHERE group_id=? ORDER BY created_at, event_id LIMIT ?",
+             FROM workstream_claim_event WHERE group_id=? \
+             ORDER BY created_at, rowid LIMIT ?",
         )
         .bind(group_id.as_str())
         .bind(MAX_CLAIM_EVENTS_PER_GROUP as i64 + 1)

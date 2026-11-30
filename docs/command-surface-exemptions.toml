@@ -1,0 +1,5 @@
+# M005 removes out_of_guard: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
+#
+# The manifest is empty: every daemon-effect form in the catalog has an
+# effect-table row. `start_turn` was the last one and is served by the
+# daemon's own `CommandEffect::StartTurn`.

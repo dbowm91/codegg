@@ -117,7 +117,7 @@ pub(crate) fn apply_skill_promotion_finished(
             if proposals.is_empty() {
                 app.open_info_dialog(
                     crate::components::dialogs::info::InfoType::MemoryResults,
-                    vec!["No skill proposals yet. Use /skill-promote <habit-id>.".to_string()],
+                    vec!["No skill proposals yet. Use /skill promote <habit-id>.".to_string()],
                 );
                 return;
             }
@@ -126,7 +126,7 @@ pub(crate) fn apply_skill_promotion_finished(
                 lines.push(proposal_summary_line(proposal));
             }
             lines.push(
-                "Preview with /skill-proposal <id>; reject with /skill-proposal reject <id>; request a new draft with /skill-promote <habit-id>."
+                "Preview with /skill proposal <id>; reject with /skill proposal reject <id>; request a new draft with /skill promote <habit-id>."
                     .to_string(),
             );
             app.open_info_dialog(
@@ -212,7 +212,7 @@ fn proposal_detail_lines(detail: &SkillProposalDetailDto) -> Vec<String> {
         ));
     }
     lines.push(
-        "Request a revised draft with /skill-promote <habit-id>; rejection does not dismiss the habit."
+        "Request a revised draft with /skill promote <habit-id>; rejection does not dismiss the habit."
             .to_string(),
     );
     lines
@@ -223,7 +223,7 @@ pub(crate) fn dispatch_skill_promote(app: &mut App, argument: &str) {
         return;
     }
     let Some(habit_id) = codegg::memory::habit::HabitId::parse(argument) else {
-        show_promotion_usage(app, "Usage: /skill-promote <ready habit id>");
+        show_promotion_usage(app, "Usage: /skill promote <ready habit id>");
         return;
     };
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
@@ -281,7 +281,7 @@ pub(crate) fn dispatch_skill_proposal(app: &mut App, argument: &str) {
     let id_text = if let Some(publish_args) = argument.strip_prefix("publish") {
         let parts = publish_args.split_whitespace().collect::<Vec<_>>();
         if parts.len() != 2 {
-            show_promotion_usage(app, "Usage: /skill-proposal publish <id> [project|global]");
+            show_promotion_usage(app, "Usage: /skill proposal publish <id> [project|global]");
             return;
         }
         target_scope = Some(match parts[1] {
@@ -303,7 +303,7 @@ pub(crate) fn dispatch_skill_proposal(app: &mut App, argument: &str) {
     if codegg::skills::promotion::SkillProposalId::parse(&id_text).is_none() {
         show_promotion_usage(
             app,
-            "Usage: /skill-proposal <id> or /skill-proposal reject <id>",
+            "Usage: /skill proposal <id> or /skill proposal reject <id>",
         );
         return;
     }

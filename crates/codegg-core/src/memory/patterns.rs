@@ -57,6 +57,48 @@ pub enum PatternType {
     ToolPreference,
 }
 
+impl PatternType {
+    fn title_prefix(&self) -> &'static str {
+        match self {
+            Self::UserPreference => "Preference:",
+            Self::CodingConvention => "Convention:",
+            Self::Deprecation => "Deprecated:",
+            Self::NamingPattern => "Naming:",
+            Self::Architecture => "Architecture:",
+            Self::ToolPreference => "Tool:",
+        }
+    }
+}
+
+/// Build the stable topic key used by consolidation from a memory title.
+/// Known generated prefixes retain their category; unknown titles use the
+/// whole title so older or manually-created records still match exactly.
+pub fn topic_key_from_title(title: &str) -> String {
+    let title = title.trim();
+    let known_types = [
+        PatternType::UserPreference,
+        PatternType::CodingConvention,
+        PatternType::Deprecation,
+        PatternType::NamingPattern,
+        PatternType::Architecture,
+        PatternType::ToolPreference,
+    ];
+    for pattern_type in known_types {
+        let prefix = pattern_type.title_prefix();
+        if title
+            .get(..prefix.len())
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        {
+            return format!(
+                "{}:{}",
+                prefix.to_lowercase(),
+                title[prefix.len()..].trim().to_lowercase()
+            );
+        }
+    }
+    title.to_lowercase()
+}
+
 impl std::fmt::Display for PatternType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -328,14 +370,7 @@ impl ScoredMemory {
     }
 
     fn generate_title(&self) -> String {
-        match self.pattern_type {
-            PatternType::UserPreference => format!("Preference: {}", self.matched_text),
-            PatternType::CodingConvention => format!("Convention: {}", self.matched_text),
-            PatternType::NamingPattern => format!("Naming: {}", self.matched_text),
-            PatternType::Architecture => format!("Architecture: {}", self.matched_text),
-            PatternType::Deprecation => format!("Deprecated: {}", self.matched_text),
-            PatternType::ToolPreference => format!("Tool: {}", self.matched_text),
-        }
+        format!("{} {}", self.pattern_type.title_prefix(), self.matched_text)
     }
 
     fn generate_content(&self) -> String {
@@ -354,6 +389,22 @@ use std::collections::HashMap;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn topic_keys_decode_known_prefixes_and_preserve_unknown_titles() {
+        assert_eq!(
+            topic_key_from_title("Preference: Concise Code"),
+            "preference::concise code"
+        );
+        assert_eq!(
+            topic_key_from_title("Naming: Concise Code"),
+            "naming::concise code"
+        );
+        assert_eq!(
+            topic_key_from_title("Custom: Whole Title"),
+            "custom: whole title"
+        );
+    }
 
     #[test]
     fn test_preference_detection() {

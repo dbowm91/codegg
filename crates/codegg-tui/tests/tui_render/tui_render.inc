@@ -696,6 +696,60 @@ fn render_completions_tiny_terminal() {
     );
 }
 
+fn assert_rendered_items_in_order(buffer: &Buffer, items: &[&str]) {
+    let text = text_in_buffer(buffer);
+    let positions: Vec<usize> = items
+        .iter()
+        .map(|item| {
+            text.lines()
+                .position(|line| {
+                    line.split('│')
+                        .any(|segment| segment.split_whitespace().next() == Some(*item))
+                })
+                .unwrap_or_else(|| panic!("rendered popup is missing {item}:\n{text}"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "popup items are not alphabetically ordered: {items:?} in\n{text}"
+    );
+}
+
+#[test]
+fn lsp_composer_popup_narrows_through_group_levels() {
+    let mut root_app = test_app();
+    root_app.on_paste("/lsp ".to_string());
+    assert!(root_app.prompt_state.show_completions);
+    const ROOT_ROWS: [&str; 14] = [
+        "cache",
+        "call-neighbors",
+        "capabilities",
+        "context",
+        "errors",
+        "impact",
+        "interface",
+        "repair",
+        "restart",
+        "review",
+        "root",
+        "servers",
+        "status",
+        "stop",
+    ];
+    let root_frame = assert_render_ok(&mut root_app, 120, 40);
+    assert_rendered_items_in_order(&root_frame, &ROOT_ROWS[..8]);
+
+    root_app.prompt_state.completion_sel = ROOT_ROWS.len() - 1;
+    let root_tail_frame = assert_render_ok(&mut root_app, 120, 40);
+    assert_rendered_items_in_order(&root_tail_frame, &ROOT_ROWS[6..]);
+
+    let mut cache_app = test_app();
+    cache_app.on_paste("/lsp cache ".to_string());
+    assert!(cache_app.prompt_state.show_completions);
+    let cache_frame = assert_render_ok(&mut cache_app, 120, 40);
+    assert_rendered_items_in_order(&cache_frame, &["clear", "status"]);
+}
+
 #[test]
 fn render_outer_border_at_extreme_small_sizes() {
     // Cover widths/heights near 1 so the corner rendering math
@@ -2338,34 +2392,34 @@ fn text_above_prompt(buffer: &Buffer, prompt_top: u16) -> String {
 #[test]
 fn command_palette_shows_single_exact_match() {
     let mut app = test_app();
-    app.ui_state.command_mode = true;
-    // Drive the real key path so this exercises the same transition the user
-    // hits, then narrow to exactly one result — the `max_h == 1` state that
-    // previously rendered zero rows. `fuzzy_score` matches subsequences, so no
-    // short query collapses to one result on its own; truncating reproduces the
-    // exact-match state deterministically.
-    for c in "/plugin-doctor".chars() {
+    // The hierarchical completion path is /plugin doctor; its exact child
+    // query narrows the live popup without mutating retired palette state.
+    for c in "/plugin doctor".chars() {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-    app.dialog_state.command_palette.filtered.truncate(1);
-    app.dialog_state.command_palette.cursor = 0;
-    app.dialog_state.command_palette.scroll = 0;
-    assert_eq!(
-        app.dialog_state.command_palette.filtered.len(),
-        1,
-        "fixture must produce exactly one match to exercise the off-by-one"
-    );
-    let expected = app.dialog_state.command_palette.filtered[0].name.clone();
+    assert!(app.prompt_state.show_completions);
+    let expected = "doctor";
 
     let buf = assert_render_ok(&mut app, 100, 32);
+    // The premise is a popup holding **exactly one** row: the off-by-one this
+    // test was written for rendered zero rows at that height. The render pass
+    // counts the filtered rows it drew, so the count is read off the surface.
+    assert_eq!(
+        app.completion_visible_rows, 1,
+        "fixture must produce exactly one match to exercise the off-by-one"
+    );
     // Assert above the prompt band only: the prompt echoes the typed query, so
     // a whole-buffer search would pass even when the popup renders nothing.
     let prompt_top = app.frame_plan.prompt.y;
     let above = text_above_prompt(&buf, prompt_top);
     assert!(
-        above.to_lowercase().contains(&expected.to_lowercase()),
-        "the single exact match {expected:?} must be rendered in the popup; \
-         rows above the prompt were {:?}",
+        above.to_lowercase().contains(expected),
+        "the exact child {expected:?} must be rendered in the popup; rows above the prompt were {:?}",
+        above
+    );
+    assert!(
+        !above.to_lowercase().contains("disable"),
+        "the exact query must not leave sibling matches in the popup: {:?}",
         above
     );
 }
@@ -2467,20 +2521,13 @@ fn backspace_updates_prompt_and_filter_together_while_completions_open() {
 #[test]
 fn completion_popup_order_matches_tab_accept_order() {
     let mut app = test_app();
-    for label in ["/preview-apply", "/preview-show", "/preview-clear"] {
-        app.prompt_state.slash_completions.push(CompletionItem {
-            label: label.into(),
-            description: None,
-            kind: CompletionItemKind::File,
-        });
-    }
     app.prompt_state.completion_type = CompletionType::Slash;
-    app.prompt_state.completion_filter = "preview".into();
     app.prompt_state.show_completions = true;
-    app.prompt_state.prompt.set_text("/preview".into());
+    app.ui_state.command_mode = true;
+    app.prompt_state.prompt.set_text("/agents ".into());
     app.prompt_state
         .prompt
-        .set_cursor_at_column(0, "/preview".len());
+        .set_cursor_at_column(0, "/agents ".len());
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -2499,19 +2546,20 @@ fn completion_popup_order_matches_tab_accept_order() {
             .map(|x| buf[(x, area.y + 1)].symbol().to_string())
             .collect::<String>()
     };
-    let expected = ["/preview-apply", "/preview-show", "/preview-clear"]
+    let expected = ["--all", "diff", "reload", "show", "validate"]
         .into_iter()
         .find(|label| drawn_first.contains(label))
         .unwrap_or_else(|| panic!("no completion row drawn: {drawn_first:?}"));
 
-    // Enter is the accept key (`InputAction::Send`).
-    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    // Tab completes the selected row without dispatching it.
+    app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
 
-    assert!(
-        app.prompt_state.prompt.get_text().contains(expected),
-        "accepting the first drawn row ({expected}) must insert that command, got {:?}",
-        app.prompt_state.prompt.get_text()
+    assert_eq!(
+        app.prompt_state.prompt.get_text(),
+        format!("/agents {expected}"),
+        "Tab must insert the first row the popup drew"
     );
+    assert!(app.ui_state.command_mode, "Tab must not execute a command");
 }
 
 /// A filtered completion list must not size its click target from the
@@ -2520,16 +2568,10 @@ fn completion_popup_order_matches_tab_accept_order() {
 #[test]
 fn completion_hit_rect_covers_only_drawn_rows() {
     let mut app = test_app();
-    for i in 0..40 {
-        app.prompt_state.slash_completions.push(CompletionItem {
-            label: format!("/zz-command-{i}"),
-            description: None,
-            kind: CompletionItemKind::File,
-        });
-    }
     app.prompt_state.completion_type = CompletionType::Slash;
-    app.prompt_state.completion_filter = "zz-command-1".into();
     app.prompt_state.show_completions = true;
+    app.prompt_state.prompt.set_text("/".into());
+    app.prompt_state.prompt.set_cursor_at_column(0, 1);
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -2550,6 +2592,56 @@ fn completion_hit_rect_covers_only_drawn_rows() {
         app.completion_visible_rows <= 8,
         "popup is capped at 8 rows, got {}",
         app.completion_visible_rows
+    );
+}
+
+#[test]
+fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
+    for (query, breadcrumb) in [
+        ("/", "/"),
+        ("/agents ", "/agents"),
+        ("/collaborators ", "/collaborators"),
+    ] {
+        let mut app = test_app();
+        app.prompt_state.completion_type = CompletionType::Slash;
+        app.prompt_state.show_completions = true;
+        app.prompt_state.prompt.set_text(query.into());
+        app.prompt_state.prompt.set_cursor_at_column(0, query.len());
+        let buffer = assert_render_ok(&mut app, 120, 32);
+        let rendered = text_in_buffer(&buffer);
+        assert!(
+            rendered.contains(breadcrumb),
+            "the popup border should show {breadcrumb:?}: {rendered:?}"
+        );
+        match query {
+            "/" => assert!(
+                !rendered.contains("--all"),
+                "the root level must not leak a child form: {rendered:?}"
+            ),
+            "/agents " => {
+                for form in ["--all", "diff", "reload", "show", "validate"] {
+                    assert!(rendered.contains(form), "missing {form:?}: {rendered:?}");
+                }
+            }
+            "/collaborators " => assert!(
+                rendered.contains("presence"),
+                "the collaborator child should be visible: {rendered:?}"
+            ),
+            _ => unreachable!(),
+        }
+    }
+
+    let mut app = test_app();
+    let query = "/agents show ";
+    app.prompt_state.completion_type = CompletionType::Slash;
+    app.prompt_state.show_completions = true;
+    app.prompt_state.prompt.set_text(query.into());
+    app.prompt_state.prompt.set_cursor_at_column(0, query.len());
+    let buffer = assert_render_ok(&mut app, 120, 32);
+    let rendered = text_in_buffer(&buffer);
+    assert!(
+        rendered.contains("accepted args: <name>"),
+        "a required leaf argument should be shown instead of No results: {rendered:?}"
     );
 }
 

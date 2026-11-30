@@ -1,4 +1,4 @@
-//! The `/diff` command handler (M007-I, work package A).
+//! The `/review-change patch` handler (M007-I, work package A).
 //!
 //! The diff view is a **daemon** effect: the daemon resolves the checkout
 //! from its own durable binding and reads the bytes through the read-only
@@ -16,7 +16,7 @@ use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::CoreResponse;
 
-/// Run `/diff <path>` — or the bare `/diff` — against the daemon.
+/// Run `patch <path>` — or the bare `patch` form — against the daemon.
 ///
 /// The empty path is the **bare** branch: the whole working tree against
 /// `HEAD`. The two branches are mutually exclusive, exactly as they were
@@ -39,7 +39,8 @@ pub(crate) fn start_diff(app: &mut App, path: String) {
                 });
             };
             let response =
-                crate::command_route::send_command(&core_client, scope, "diff", "", &path).await;
+                crate::command_route::send_command(&core_client, scope, "review", "patch", &path)
+                    .await;
             match response {
                 Ok(response) => Some(TuiCommand::DiffFinished {
                     response: Some(response),

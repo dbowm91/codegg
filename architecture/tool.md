@@ -28,8 +28,10 @@ auto-fix field. Unsupported project families return a resolver miss.
 Session tool construction threads the daemon-resolved LSP service and a
 bounded turn-local preview-registry handle through `SessionToolContext` into
 `ToolRegistryOptions`. The model-facing `lsp` and hidden `lsp_read` adapters
-share the supplied service, and direct-only `lsp_preview_apply` consumes the
-same explicit preview handle plus canonical workspace locks and host-bound
+share the supplied service; if a service is absent (or a constrained M004
+scope does not match), both are registered as refusing stubs instead of
+constructing an independent service. Direct-only `lsp_preview_apply` consumes
+the same explicit preview handle plus canonical workspace locks and host-bound
 session/workspace identity. Its only model input is an opaque preview ID; it
 delegates checked mutation to `src/lsp/mutation.rs::apply_preview` and cannot
 be called by Tool Programs.
@@ -504,8 +506,8 @@ advertised):
 | **git** | Core | `git.rs` | Git command execution with subcommand/args. 30s timeout. |
 | **git_read** | Hidden | `git_read.rs` | Hidden program-only git read adapter (`ProgrammaticOnly`), broker-callable by programs, never model-visible or discoverable. |
 | **git_query** | Deferred | `git_read.rs` | Model-facing read facade delegating to `git_read` for bounded status/diff/log/branch inspection. |
-| **lsp** | Core, or hidden `DisabledTool` | `lsp.rs` | LSP client tools. Exactly one variant is always registered: native wrapper, or a `DisabledTool` stub when the backend is `disabled` or MCP-configured without fallback. |
-| **lsp_read** | Hidden | `lsp_read.rs` | Hidden program-only LSP read adapter, always registered so it fails closed as a typed execution error without a live server. |
+| **lsp** | Core, or hidden `DisabledTool` | `lsp.rs` | LSP client tool. Uses the attached turn service; a missing service or unmatched constrained scope is refused, as are disabled or MCP-without-fallback backends. |
+| **lsp_read** | Hidden, or hidden `DisabledTool` | `lsp_read.rs` | Hidden program-only read adapter sharing the same attached service as `lsp`; refused when that service is unavailable or the constrained scope does not match. |
 | **commit** | Deferred | `commit.rs` | LLM-generated commit messages from diff (`git` stays core). |
 | **security** | Deferred, or hidden `DisabledTool` | `security.rs` | Security scanning (wraps eggsentry). Same one-of-two backend logic as `lsp`; immediate for the `security-review` role. |
 | **plan_enter** | Core | `plan.rs` | Enter plan mode (reduced toolset). |
@@ -561,8 +563,10 @@ registered at all.
 ### Conditional: Memory Tools (2 tools)
 
 Registered only when `ToolRegistryOptions.memory_store` is `Some`
-(`src/tool/mod.rs:844-853`); scope derives from
-`MemoryReadScope::for_project(project_identity)`:
+(`src/tool/mod.rs:844-853`); the scope is built once in the session factory by
+`MemoryReadScope::resolve(project_id, workspace_root)`, which admits the user
+namespace, the durable `ProjectId` namespace, the workspace-path namespace and
+their legacy MD5 forms (the last three read-only):
 
 | Tool | Disclosure | Description |
 |------|------------|-------------|

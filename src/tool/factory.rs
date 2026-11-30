@@ -349,6 +349,13 @@ pub fn build_session_tool_registry_with_run_store_root(
         research_model,
         sandbox_profile,
         memory_store,
+        memory_read_scope: Some(
+            codegg_core::memory::MemoryReadScope::resolve(
+                project_id.as_ref(),
+                Some(&execution.workspace_root),
+            )
+            .with_session_id(session_id),
+        ),
         project_identity,
         extension_catalog,
         // M005 corrective C005: carry the process admission policy into the

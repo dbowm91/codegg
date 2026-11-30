@@ -4828,6 +4828,12 @@ impl CoreDaemon {
                 // and the frontend holds no durable state of its own.
                 if let CoreRequest::SkillPromotion { .. } = &payload {
                     Box::pin(super::daemon_skills::handle_skill_promotion(self, payload)).await
+                } else if matches!(
+                    &payload,
+                    CoreRequest::HabitCandidateList { .. }
+                        | CoreRequest::HabitCandidateDismiss { .. }
+                ) {
+                    Box::pin(super::daemon_skills::handle_habit_request(self, payload)).await
                 } else {
                     Box::pin(self.handle_skill_catalogue_request(payload)).await
                 }
@@ -6652,9 +6658,8 @@ mod tests {
         }
     }
 
-    /// M004: shared fixture for `SessionPromptSubmit` tests. Creates
-    /// a session bound to a temp workspace and keeps the directory
-    /// alive for the test body.
+    /// M004: shared fixture for the `SessionPromptSubmit` and `/start` tests.
+    /// Creates a session bound to a temp workspace and keeps it alive.
     async fn prompt_submit_session(daemon: &CoreDaemon) -> (tempfile::TempDir, String) {
         let workspace_dir = tempfile::tempdir().unwrap();
         let (project_id, workspace_id) = seed_test_context(daemon, workspace_dir.path()).await;
@@ -6674,9 +6679,8 @@ mod tests {
         (workspace_dir, session_id)
     }
 
-    /// M004: seed one healthy `openai` connection plus a `gpt-4o`
-    /// catalog entry and pin the session selection to it, so
-    /// `SessionPromptSubmit` can resolve a durable model.
+    /// M004: seed one healthy `openai` connection plus a `gpt-4o` catalog
+    /// entry and pin the session selection to it, so a durable model resolves.
     async fn seed_prompt_submit_selection(daemon: &CoreDaemon, session_id: &str) {
         use codegg_core::identity::PrincipalId;
         use codegg_core::provider_connections::{
@@ -7006,6 +7010,90 @@ mod tests {
             matches!(resp, CoreResponse::TurnAdmissionReceipt { .. }),
             "expected durable admission receipt, got {resp:?}"
         );
+        let filter = EventFilter {
+            session_id: Some(session_id.clone()),
+            include_global: true,
+            client_id: None,
+        };
+        let events = daemon.event_log.replay_from(0, &filter).await;
+        assert!(
+            events.iter().any(|env| matches!(
+                &env.payload,
+                CoreEvent::TurnStarted { session_id: sid, .. } if sid == &session_id
+            )),
+            "expected TurnStarted for {session_id}"
+        );
+
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    /// CSC M002: a `/start` command execution reaches the daemon's own turn
+    /// admission — a durable receipt and a published `TurnStarted`, not a row.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_start_command_is_dispatched_into_a_turn_admission() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        seed_prompt_submit_selection(&daemon, &session_id).await;
+        daemon.clients.register_with_principal(
+            "local-client".to_owned(),
+            "local".to_owned(),
+            None,
+            codegg_core::transport_auth::AuthenticatedPrincipal::local_owner("local-client"),
+        );
+        let pool = daemon.pool.clone().expect("test daemon pool");
+        let session = codegg_core::session::SessionStore::new(pool)
+            .get(&session_id)
+            .await
+            .expect("read the session")
+            .expect("the session exists");
+
+        let response = Box::pin(daemon.handle_request_for_client(
+            crate::core::new_request(
+                "req-start-turn".into(),
+                CoreRequest::CommandExecute {
+                    request: crate::protocol::core::CommandExecuteRequestDto {
+                        scope: crate::protocol::core::CommandCatalogScopeDto {
+                            project_id: session.project_id.clone(),
+                            workspace_id: session.workspace_id.clone().unwrap_or_default(),
+                            session_id: Some(session_id.clone()),
+                        },
+                        command_id: "start_turn".to_string(),
+                        form: String::new(),
+                        argument: "carry on with the tests".to_string(),
+                        catalog_version: codegg_core::command_catalog::catalog_version(),
+                    },
+                },
+            ),
+            "local-client",
+        ))
+        .await
+        .expect("the daemon must answer");
+        let result = match response {
+            CoreResponse::CommandExecute { result } => result,
+            other => panic!("expected a command execution result, got {other:?}"),
+        };
+        let inner = result
+            .response
+            .clone()
+            .expect("the effect's inner response");
+        let inner: CoreResponse =
+            serde_json::from_value(inner).expect("decode the effect's inner response");
+        assert!(
+            matches!(inner, CoreResponse::TurnAdmissionReceipt { .. }),
+            "the start command must be admitted as a turn, got {inner:?}"
+        );
+
         let filter = EventFilter {
             session_id: Some(session_id.clone()),
             include_global: true,

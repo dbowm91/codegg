@@ -1116,10 +1116,11 @@ impl LspService {
     }
 
     /// Build a new service wrapped in an `Arc<Self>` with the
-    /// back-reference set. This is the preferred constructor for
-    /// production paths that need auto-activation of the exit
-    /// receiver from `&self` callers (e.g.
-    /// `get_or_create_client`).
+    /// back-reference set. This is for a service owner that is intentionally
+    /// creating a distinct client map and process authority (for example, the
+    /// standalone `Lsp` wrapper). A turn registry must receive its runtime's
+    /// existing service and refuse when it is absent; it must not use this
+    /// constructor as a fallback.
     pub fn new_arc(config: LspConfig) -> Arc<Self> {
         Self::new_arc_with_launcher(config, Arc::new(DirectLspProcessLauncher))
     }
@@ -1138,8 +1139,11 @@ impl LspService {
     }
 
     /// Build a service with one immutable process owner for all server
-    /// generations. This is the injection point for daemon-owned constrained
-    /// launchers; callers must create a distinct service per execution scope.
+    /// generations. Runtime owners use this family to create an explicitly
+    /// scoped service (including a daemon-owned constrained launcher); callers
+    /// must create a distinct service per execution scope. A turn registry
+    /// receives that service rather than constructing one when its dependency
+    /// is missing.
     pub fn new_arc_with_launcher(
         config: LspConfig,
         process_launcher: Arc<dyn LspProcessLauncher>,
@@ -2808,11 +2812,11 @@ impl LspService {
     /// them by hash-map iteration.
     pub async fn existing_client_keys_for_root(&self, root: &Path) -> Vec<String> {
         let prefix = format!("{}:", root.display());
-        let mut keys: Vec<String> = self
-            .client_keys()
-            .await
-            .into_iter()
+        let clients = self.clients.read().await;
+        let mut keys: Vec<String> = clients
+            .keys()
             .filter(|key| key.starts_with(&prefix))
+            .cloned()
             .collect();
         keys.sort();
         keys
@@ -6031,6 +6035,54 @@ mod tests {
         assert!(!r1.0.is_empty());
         assert!(r1.1 < Duration::from_secs(1));
         assert!(r2.1 < Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn existing_client_keys_for_root_steady_state_measurement() {
+        let target_root = Path::new("/tmp/m005-target-root");
+        let svc = LspService::new(LspConfig::Disabled(false));
+        let client = Arc::new(
+            LspClient::test_stub(
+                "m005-stub",
+                target_root,
+                Arc::new(AtomicUsize::new(0)),
+                LspClientOptions::default(),
+            )
+            .await
+            .expect("test client should be created"),
+        );
+
+        {
+            let mut clients = svc.clients.write().await;
+            for index in 0..4096 {
+                let root = if index < 64 {
+                    target_root.display().to_string()
+                } else {
+                    format!("/tmp/m005-other-{}", index % 64)
+                };
+                clients.insert(format!("{root}:server-{index}"), client.clone());
+            }
+        }
+
+        let keys = svc.existing_client_keys_for_root(target_root).await;
+        assert_eq!(keys.len(), 64);
+        assert!(keys
+            .iter()
+            .all(|key| key.starts_with("/tmp/m005-target-root:")));
+
+        let iterations = 1000;
+        let started = std::time::Instant::now();
+        for _ in 0..iterations {
+            std::hint::black_box(svc.existing_client_keys_for_root(target_root).await);
+        }
+        let elapsed = started.elapsed();
+        eprintln!(
+            "[m005 root-key lookup] clients=4096 matches=64 iterations={iterations} elapsed={elapsed:?} per_read={:?}",
+            elapsed / iterations
+        );
+
+        svc.clients.write().await.clear();
+        let _ = client.shutdown().await;
     }
 
     /// Test: publication race remains safe — either publication occurs and

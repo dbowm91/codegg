@@ -32,6 +32,21 @@ impl App {
         // the target is armed but unbound the text is dropped rather than
         // silently rerouted to the agent, because that is the exact mistake
         // the target badge exists to prevent.
+        // A shell detail-panel ask uses the next composer submission as the
+        // question, rather than routing it as a new model turn or chat message.
+        if let Some(id) = self.prompt_state.pending_shell_ask {
+            if self.prompt_state.pending_send {
+                self.messages_state
+                    .toasts
+                    .warning("Still waiting for previous prompt to finish");
+                return;
+            }
+            self.prompt_state.pending_shell_ask = None;
+            self.prompt_state.prompt.clear();
+            self.prompt_state.show_completions = false;
+            crate::commands::shell::handle_shell_ask(self, id, trimmed_text);
+            return;
+        }
         if self.input_target() == crate::panels::InputTarget::Chat {
             if trimmed_text.starts_with('/') {
                 // Slash input stays a command: posting "/help" into a shared

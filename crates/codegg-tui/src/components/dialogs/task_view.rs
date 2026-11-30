@@ -223,12 +223,16 @@ impl TaskViewDialog {
         filtered
     }
 
-    /// The hint follows the view's active mode and intentionally lists only a
-    /// subset of handled keys: in Normal mode, `q` also closes and `↑`/`↓`
-    /// also move. A hosted column uses `Shift+Q` for its exit; `Esc` is the
-    /// mode switch. Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed
-    /// by `insert_panel_direction_bindings` before this widget is consulted
-    /// (with SHIFT and NONE, because terminals encode shifted letters differently).
+    /// The hint follows the view's active mode and lists only a subset of
+    /// the handled keys. In Normal mode, `q` also closes and `↑`/`↓` also
+    /// move; a hosted column uses `Shift+Q` for exit. `Esc` is the mode
+    /// switch and is absent because modal and column semantics differ.
+    ///
+    /// Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed by
+    /// `insert_panel_direction_bindings` before this widget is consulted
+    /// (with SHIFT and NONE, because terminals encode shifted letters
+    /// differently). `Home`/`End`/`PageUp`/`PageDown` are panel-safe; the
+    /// footer stays short rather than listing every key.
     fn hint_line(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.insert {

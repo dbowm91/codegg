@@ -166,7 +166,7 @@ impl InfoDialog {
         self.custom_footer = Some(footer);
     }
 
-    /// False for `/shell-show`: its caller row names five keys (`i`/`a`/`r`/`k`/`e`)
+    /// False for `/shell show`: its caller row names five keys (`i`/`a`/`r`/`k`/`e`)
     /// whose **verbs** no arm of `handle_key` dispatches. `k` is not an
     /// exception to that — it reaches the scroll arm and scrolls, which is why
     /// the row was misleading rather than merely unsupported; the other four
@@ -453,7 +453,7 @@ impl Component for InfoDialog {
     ///
     /// A caller-supplied footer is deliberately not reused: `/project-init`'s
     /// `"a: publish   Esc: cancel"` describes the **modal** box, where `Esc`
-    /// really does close. `renders_caller_footer` covers `/shell-show`.
+    /// really does close. `renders_caller_footer` covers `/shell show`.
     ///
     /// Per `InfoType` and not per `DialogType`: `ProjectInit` and `Team` share
     /// `DialogType::Team` and therefore one panel, and only the first of the

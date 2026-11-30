@@ -26,7 +26,7 @@ fn published_catalogue(
         .map(|(_, snapshot)| snapshot.plugin_catalogue.iter().cloned().collect())
 }
 
-/// Render the published catalogue as the `/plugins` list.
+/// Render the published catalogue as the `/plugin` list.
 pub(crate) fn show_published_plugins(app: &mut App) {
     let Some(entries) = published_catalogue(app) else {
         plugin_catalogue_unavailable(app);
@@ -130,7 +130,7 @@ pub(crate) fn show_published_plugin_doctor(app: &mut App, query: Option<&str>) {
 /// Issue one of the four mutating plugin forms to the daemon. The request
 /// travels as a `command.execute`, so the daemon records it as a canonical
 /// `Run` and authorizes the inner request with `plugin.manage`.
-pub(crate) fn request_plugin_manage(app: &mut App, command_id: &'static str, argument: &str) {
+pub(crate) fn request_plugin_manage(app: &mut App, form: &'static str, argument: &str) {
     let Some(core_client) = app.core_client.clone() else {
         crate::commands::plugin_management::plugin_manager_unavailable(app);
         return;
@@ -145,45 +145,45 @@ pub(crate) fn request_plugin_manage(app: &mut App, command_id: &'static str, arg
         "plugin_manage",
         async move {
             let response =
-                crate::command_route::send_command(&core_client, scope, command_id, "", &argument)
+                crate::command_route::send_command(&core_client, scope, "plugin", form, &argument)
                     .await;
-            Some(plugin_manage_outcome(command_id, response))
+            Some(plugin_manage_outcome(form, response))
         },
     );
 }
 
 fn plugin_manage_outcome(
-    command_id: &str,
+    form: &str,
     response: Result<CoreResponse, codegg::error::AppError>,
 ) -> TuiCommand {
     let result = match response {
         Ok(CoreResponse::PluginManageResult { result }) => result,
         Ok(CoreResponse::Error { code, message }) => {
-            return failure_outcome(command_id, format!("{code}: {message}"))
+            return failure_outcome(form, format!("{code}: {message}"))
         }
         Ok(CoreResponse::CommandExecute { result }) => {
             let (code, reason) = crate::command_route::refusal_parts(&result);
-            return failure_outcome(command_id, format!("{code}: {reason}"));
+            return failure_outcome(form, format!("{code}: {reason}"));
         }
         Ok(_) => {
             return failure_outcome(
-                command_id,
+                form,
                 "the daemon returned an unexpected response".to_string(),
             )
         }
-        Err(error) => return failure_outcome(command_id, error.to_string()),
+        Err(error) => return failure_outcome(form, error.to_string()),
     };
     let message = result.message.clone();
-    match command_id {
-        "plugin_enable" => TuiCommand::PluginEnableFinished {
+    match form {
+        "enable" => TuiCommand::PluginEnableFinished {
             plugin_id: result.plugin_id,
             error: None,
         },
-        "plugin_disable" => TuiCommand::PluginDisableFinished {
+        "disable" => TuiCommand::PluginDisableFinished {
             plugin_id: result.plugin_id,
             error: None,
         },
-        "plugin_remove" => TuiCommand::PluginRemoveFinished {
+        "remove" => TuiCommand::PluginRemoveFinished {
             plugin_id: result.plugin_id,
             removed_files: !result.removed_paths.is_empty(),
             install_path: result.install_path.clone(),
@@ -198,17 +198,17 @@ fn plugin_manage_outcome(
     }
 }
 
-fn failure_outcome(command_id: &str, error: String) -> TuiCommand {
-    match command_id {
-        "plugin_enable" => TuiCommand::PluginEnableFinished {
+fn failure_outcome(form: &str, error: String) -> TuiCommand {
+    match form {
+        "enable" => TuiCommand::PluginEnableFinished {
             plugin_id: String::new(),
             error: Some(error),
         },
-        "plugin_disable" => TuiCommand::PluginDisableFinished {
+        "disable" => TuiCommand::PluginDisableFinished {
             plugin_id: String::new(),
             error: Some(error),
         },
-        "plugin_remove" => TuiCommand::PluginRemoveFinished {
+        "remove" => TuiCommand::PluginRemoveFinished {
             plugin_id: String::new(),
             removed_files: false,
             install_path: None,
@@ -391,19 +391,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_mutating_plugin_forms_travel_to_the_daemon() {
-        for command_id in [
-            "plugin_enable",
-            "plugin_disable",
-            "plugin_remove",
-            "plugin_install",
-        ] {
+        for form in ["enable", "disable", "remove", "install"] {
             let daemon = Arc::new(RecordingDaemon::default());
             let mut app = App::new_for_testing("/tmp".to_string());
             let (tx, mut rx) = tokio::sync::mpsc::channel(16);
             app.tui_cmd_tx = Some(tx);
             app.set_core_client(daemon.clone());
 
-            request_plugin_manage(&mut app, command_id, "probe-plugin");
+            request_plugin_manage(&mut app, form, "probe-plugin");
 
             let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
                 .await
@@ -417,7 +412,7 @@ mod tests {
                         | TuiCommand::PluginRemoveFinished { .. }
                         | TuiCommand::PluginInstallFinished { .. }
                 ),
-                "{command_id} must complete through a plugin completion command"
+                "{form} must complete through a plugin completion command"
             );
 
             let seen = daemon
@@ -425,11 +420,12 @@ mod tests {
                 .lock()
                 .expect("the recorder is not poisoned")
                 .clone();
-            assert_eq!(seen.len(), 1, "{command_id} must issue one request");
+            assert_eq!(seen.len(), 1, "{form} must issue one request");
             let CoreRequest::CommandExecute { request } = &seen[0] else {
-                panic!("{command_id} must travel as a command execution");
+                panic!("{form} must travel as a command execution");
             };
-            assert_eq!(request.command_id, command_id);
+            assert_eq!(request.command_id, "plugin");
+            assert_eq!(request.form, form);
             assert_eq!(request.argument, "probe-plugin");
         }
     }

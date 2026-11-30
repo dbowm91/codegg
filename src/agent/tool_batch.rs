@@ -3698,7 +3698,7 @@ mod batch_admission_tests {
         drop(held);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn admission_deadline_edge_returns_one_terminal_outcome_and_cleans_queue() {
         for (release_after, should_admit) in [
             (Duration::from_millis(80), true),

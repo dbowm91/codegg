@@ -58,6 +58,32 @@ servers are never evicted. Service instances remain separated by canonical
 worktree root and execution profile; configuration fingerprints are not
 merged across service instances.
 
+### Runtime and service identity (M003)
+
+A service identity is shared within a turn, not process-global across unrelated
+runtimes or execution scopes. The daemon creates the configured FullHost
+service in `src/lsp/mod.rs::configured_service`; constrained Linux turns get a
+separate M004 service whose launcher is bound to that turn's resolved profile
+and canonical workspace. If the required service is absent or its M004 scope
+does not match, both model-facing `lsp` and hidden `lsp_read` are refused.
+The standalone TUI remains a distinct owner: its local `Lsp::new` service is
+shared with its in-process core, not substituted into a daemon turn.
+
+| Runtime / use | Service owner | Turn registry behavior |
+|---|---|---|
+| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service` | Both adapters receive the same `Arc<LspService>` |
+| Linux constrained daemon turn | Daemon-owned `M004LspServiceScope`, one profile/workspace scope per turn | Both adapters receive the matching scoped service; otherwise both are refused before a target starts |
+| Other constrained platform or missing FullHost dependency | No usable attached service | Both adapters are refused; the registry does not create a fallback service |
+| Standalone TUI / in-process core | Local `Lsp::new` owner | The local service is shared with that core; this is not a registry fallback |
+| Effect-catalog fingerprint helper | Isolated service attached to a synthetic contract registry | Not a turn service and never attached to an agent registry |
+
+The audited direct constructor calls are pinned by
+`scripts/check_lsp_service_identity.py` (including its injected-fallback
+self-test): 2 daemon-owned production sites (`configured_service` and M004),
+2 reviewed local-by-design sites (standalone `Lsp::new` and the non-turn
+effect-catalog probe), and 140 test sites. The guard reports any additional
+production call site as unapproved; test-only construction remains allowed.
+
 `lsp_process_admission.max_live_servers` optionally sets a daemon-wide count
 budget shared by FullHost and constrained LSP service scopes. It defaults to
 `null` (unbounded, preserving existing behavior); zero is invalid. Each child
@@ -1215,8 +1241,12 @@ The order is deliberate and every step can only narrow the choice:
    target's extension. `egglsp::server::servers_for_extension` returns every
    claimant rather than the first, precisely so this step can see a second one;
    two claimants is a polyglot answer, not a pick.
-3. **Exactly one warm client.**
-4. **Otherwise ambiguous**, naming the candidates.
+3. **Extension-less filename detection** through
+   `egglsp::language::detect_language` and `language_id_to_server_id`; for
+   example, a warm Dockerfile server is selected for `Dockerfile` even when
+   other servers are warm.
+4. **Exactly one warm client.**
+5. **Otherwise ambiguous**, naming the candidates.
 
 `Ambiguous` is not a readiness state and must not be treated as one: retrying
 does not make the ambiguity go away. It carries `AmbiguousClients`, which holds
@@ -1231,8 +1261,11 @@ one: same status, same absent payload, same “nothing to see yet.”
 Denial is *not* `NotReady`. A precondition failure is an `CoreResponse::Error`
 with a non-enumerable message; `NotReady` means "no warm server". Conflating
 them would tell a caller that a forbidden request was merely early.
-`OutsideWorkspace` and `SessionNotFound` deliberately share one message *and*
-one code so neither becomes an existence oracle.
+`OutsideWorkspace`, `SessionNotFound`, and `AttachmentNotFound` deliberately share
+one message *and* one code so none becomes an existence oracle. Warm operation
+failures preserve `ServerRestarted`, request timeout, and process-capacity refusal
+as distinct denials; unrelated operation errors remain `ServerFailed` rather than
+being mislabeled as unsupported or not-ready.
 
 #### Daemon-owned root, shared containment
 
@@ -1462,7 +1495,25 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str>
 pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str>
 ```
 
-Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby, Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more.
+Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby,
+Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more. Extension matching and the
+explicit extension-less `SPECIAL_FILENAMES` mapping for Dockerfile/Makefile are ASCII case-insensitive;
+detected language IDs still route through `egglsp::server::find_server_for_language` for server
+authority.
+
+#### M005 resolution-cost measurements (local)
+
+Local macOS measurements used the installed `rust-analyzer`, `pyright-langserver`, and `clangd`
+commands. The three-server cold-resolution set took 2.260583 ms before the change; post-change runs
+took 16.240458 ms and 22.314875 ms, so no cold-start improvement was observed. The 300-call
+steady-state sample moved from 52.956833 ms (176.522 µs/call) to 2.364333 ms (7.881 µs/call).
+For `existing_client_keys_for_root`, filtering 64 matches from 4,096 clients over 1,000 reads moved
+from 229.812208 ms (229.812 µs/read) to 134.806875 ms (134.806 µs/read). These local timings are
+observations, not latency guarantees.
+
+PATH remains higher priority than the downloaded-binary cache; changing that order could select a
+different binary when both exist. Therefore the first lookup still scans PATH even if a cached
+download is present.
 
 ### root.rs - Project Root Detection
 
@@ -2406,7 +2457,10 @@ This pass closes the gap between "implemented by commit message" and "verified b
 ## Supported Languages
 
 The table below lists commonly used examples; the full registry is
-`server_definitions()` in `crates/egglsp/src/server.rs`.
+`server_definitions()` in `crates/egglsp/src/server.rs` (42 definitions as
+of 2026-11-28). The language-to-server lookup is derived from each definition's
+`languages` list, so additions belong in this registry rather than in a
+separate mapping.
 
 | Language | Server | Command |
 |----------|--------|---------|
@@ -2422,6 +2476,10 @@ The table below lists commonly used examples; the full registry is
 | Scala | metals | metals |
 | Dart | dart-analysis-server | dart language-server --client-id codegg |
 | Swift | swift-sourcekit | sourcekit-lsp |
+| CSS/Sass | css-language-server | vscode-css-language-server --stdio |
+| XML | lemminx | lemminx |
+| CMake | cmake-language-server | cmake-language-server |
+| Makefile | makefile-language-server | makefile-lsp |
 | Haskell | haskell-language-server | haskell-language-server-wrapper --lsp |
 | Lua | lua-language-server | lua-language-server |
 | PHP | php-language-server | php-language-server |
@@ -4867,17 +4925,17 @@ Spot-checked 2026-10-06 against `crates/egglsp/src/` (authoritative), the
 This document is large (4300+ lines), so the load-bearing numeric and
 structural claims were verified rather than every line.
 
-Corrected 2026-10-27 (re-corrected 2026-10-27): **39 LSP servers**:
-`server_definitions()` in `crates/egglsp/src/server.rs:27` returns 39
-`LspServerDef` entries — counted with `rg -c '^\s+id: "'` (39) and confirmed
-by the repo's own `python3 scripts/measure_overview_counts.py` ("LSP server
-definitions 39"). An earlier pass in this same session wrote 40 in error;
-`docs/LSP.md` matches at 39.
+Corrected 2026-10-27 (re-corrected 2026-10-27): **39 LSP servers** at that
+verification date. `server_definitions()` in `crates/egglsp/src/server.rs:27`
+returned 39 `LspServerDef` entries, confirmed with `rg` and the overview
+measurement script. M001 added three definitions on 2026-11-28; the current
+count is **42** (also recorded in the Supported Languages section above and the
+current overview count table).
 
-Confirmed accurate, no change needed:
-- **39 LSP servers**: `server_definitions()` in `crates/egglsp/src/server.rs:27`
-  returns exactly 39 `LspServerDef` entries (was 39 at Phase 6 verification;
-  re-counted 2026-10-27 with `rg` and the overview measurement script).
+Historical count confirmed, no change needed:
+- **39 LSP servers as of 2026-10-27**: `server_definitions()` in
+  `crates/egglsp/src/server.rs:27` returned exactly 39 `LspServerDef` entries
+  at Phase 6 verification; this dated snapshot is superseded by the current 42.
 - **Backend abstraction**: `ToolImplementationBackendSchema`
   (`crates/codegg-config/src/schema.rs`) has exactly the 4 documented values —
   `Native`, `Mcp`, `Builtin`, `Disabled`. The

@@ -526,7 +526,7 @@ pub(crate) fn dispatch_research_open(app: &mut App, argument: &str) {
     if run_id.is_empty() {
         app.open_info_dialog(
             crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /research-open <run_id>".to_string()],
+            vec!["Usage: /research open <run_id>".to_string()],
         );
     } else {
         app.handle_research_open_command(run_id);
@@ -546,7 +546,7 @@ pub(crate) fn dispatch_research_show(app: &mut App, argument: &str) {
             app.open_info_dialog(
                 crate::components::dialogs::info::InfoType::Usage,
                 vec![
-                    "Usage: /research-show <section> <run_id> (section: report, brief, claims, handoff)"
+                    "Usage: /research show <section> <run_id> (section: report, brief, claims, handoff)"
                         .to_string(),
                 ],
             );

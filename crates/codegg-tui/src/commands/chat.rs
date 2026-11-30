@@ -12,11 +12,10 @@
 //! `ChatState::begin_ensure` / `begin_history` and `apply_*` drops stale
 //! completions. Sends carry an idempotency key and merge by `message_id`,
 //! so duplicate deliveries converge without duplication. Hints
-//! (`ChatMessageCommitted` / `ChatComposingUpdated`) only flag
-//! `needs_resync`; they never spawn a task per update — the next explicit
-//! refresh (panel open, user action, or reconnect) performs the single
-//! re-fetch. Live full-message events apply directly when they target the
-//! cached active channel.
+//! (`ChatMessageCommitted` / `ChatComposingUpdated`) only flag `needs_resync`;
+//! per-update tasks never spawn. A refresh from panel open, user action, or
+//! reconnect performs one re-fetch. Live full-message events apply directly
+//! when they target the cached active channel.
 //!
 //! Security: principals come from transport authority daemon-side; this
 //! module never invents authorship and never infers permission
@@ -215,7 +214,7 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
             // from `seq >= from_seq`, so an unanchored forward request
             // returns the OLDEST page — which meant opening `/chat` on a
             // busy channel showed ancient messages and the newest ones
-            // were unreachable without a manual `/chat-sync`. Backward
+            // were unreachable without a manual `/chat sync`. Backward
             // paging with no anchor is the "newest N" query the window
             // actually wants. Older daemons keep the forward path.
             if backward_paging {
@@ -226,8 +225,8 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
                 return match crate::command_route::send_command(
                     &core_client,
                     scope,
-                    "chat_history",
-                    "",
+                    "chat",
+                    "history",
                     &argument,
                 )
                 .await
@@ -503,14 +502,8 @@ pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
             // M007-D: the daemon owns the effect. The argument carries the
             // channel and the cursor the frontend holds.
             let argument = format!("{channel_id} {from_seq}");
-            match crate::command_route::send_command(
-                &core_client,
-                scope,
-                "chat_sync",
-                "",
-                &argument,
-            )
-            .await
+            match crate::command_route::send_command(&core_client, scope, "chat", "sync", &argument)
+                .await
             {
                 Ok(CoreResponse::ChatSync {
                     messages,
@@ -663,7 +656,7 @@ pub(crate) fn start_chat_send(
 ) {
     let trimmed = body.trim().to_string();
     if trimmed.is_empty() {
-        show_chat_usage(app, "Usage: /chat-send <text> — message body is empty");
+        show_chat_usage(app, "Usage: /chat send <text> — message body is empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
@@ -877,7 +870,7 @@ pub(crate) fn start_chat_edit(
 ) {
     let trimmed = new_body.trim().to_string();
     if trimmed.is_empty() {
-        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
+        show_chat_usage(app, "Edited message body cannot be empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
@@ -894,7 +887,7 @@ pub(crate) fn start_chat_edit(
     }) else {
         show_chat_usage(
             app,
-            "Message not in the local window — run /chat-history first, then retry",
+            "Message not in the local window — run /chat history first, then retry",
         );
         return;
     };
@@ -1172,14 +1165,8 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
             // M007-D: the argument carries the channel and the sequence the
             // frontend marked.
             let argument = format!("{cid} {last_seq}");
-            match crate::command_route::send_command(
-                &core_client,
-                scope,
-                "chat_read",
-                "",
-                &argument,
-            )
-            .await
+            match crate::command_route::send_command(&core_client, scope, "chat", "read", &argument)
+                .await
             {
                 Ok(CoreResponse::ChatReadMarker { last_read_seq, .. }) => {
                     Some(TuiCommand::ChatReadMarkerSet {
@@ -1792,206 +1779,9 @@ fn start_chat_composing_refresh(app: &mut App, project_id: String) {
     );
 }
 
-/// Re-fetch only the composing snapshot for the active channel — tail marker.
-/// M003 structured-action helpers follow (explicit typed operations only).
-fn _chat_m003_anchor() {}
+// ── M003: Structured chat action projection ─────────────────────────
 
-// ── M003: Separately authorized structured chat actions ───────────────
-//
-// Explicit typed operations only. Free text — including command-like
-// text sent via `start_chat_send` or `route_observer_insert_to_chat` —
-// never constructs a `ChatActionSubmit`; only these explicit
-// `/chat-action-*` entry points do. The daemon checks `project.chat`
-// plus the ordinary semantic capability and calls the canonical
-// Job services; denials create nothing.
-
-use codegg::protocol::core::{ChatActionDto, ChatActionSubmitDto};
-
-/// Maximum prompt bytes accepted by the TUI composer (matches the
-/// daemon bound; oversized input fails fast with the draft retained).
-pub const CHAT_ACTION_PROMPT_MAX_BYTES: usize = 8192;
-
-/// Submit an agent task linked to a message. Explicit command only.
-pub(crate) fn start_chat_action_task(
-    app: &mut App,
-    project_id: String,
-    message_id: String,
-    workspace_id: String,
-    agent: String,
-    prompt: String,
-) {
-    let payload = ChatActionSubmitDto::AgentTask {
-        workspace_id,
-        agent,
-        prompt,
-        session_id: None,
-        title: None,
-    };
-    start_chat_action_submit(app, project_id, message_id, payload);
-}
-
-/// Submit a review request linked to a message. Explicit command only.
-pub(crate) fn start_chat_action_review(
-    app: &mut App,
-    project_id: String,
-    message_id: String,
-    workspace_id: String,
-    agent: String,
-    prompt: String,
-) {
-    let payload = ChatActionSubmitDto::ReviewRequest {
-        workspace_id,
-        agent,
-        prompt,
-        session_id: None,
-        title: None,
-    };
-    start_chat_action_submit(app, project_id, message_id, payload);
-}
-
-/// Generic explicit action submit through the daemon gate.
-fn start_chat_action_submit(
-    app: &mut App,
-    project_id: String,
-    message_id: String,
-    payload: ChatActionSubmitDto,
-) {
-    if message_id.is_empty() || message_id.len() > 128 {
-        show_chat_usage(
-            app,
-            "Usage: /chat-action-* <message-id> … — invalid message id",
-        );
-        return;
-    }
-    let prompt_len = match &payload {
-        ChatActionSubmitDto::AgentTask { prompt, .. }
-        | ChatActionSubmitDto::ReviewRequest { prompt, .. } => Some(prompt.len()),
-        _ => None,
-    };
-    if prompt_len.is_some_and(|len| len > CHAT_ACTION_PROMPT_MAX_BYTES) {
-        app.chat.note_failed_action(
-            &project_id,
-            "chat_invalid_input: action prompt exceeds 8 KiB".to_string(),
-        );
-        refresh_chat_panel(app);
-        return;
-    }
-    let Some(request_id) = app.chat.begin_action(&project_id) else {
-        return;
-    };
-    let reconnect_epoch = app.chat.reconnect_epoch;
-    let known_channel = active_channel_for(app, &project_id);
-    if app.core_client.is_none() {
-        app.chat.note_failed_action(
-            &project_id,
-            "Core unavailable — check daemon status with /doctor".to_string(),
-        );
-        refresh_chat_panel(app);
-        return;
-    }
-    let core_client = app.core_client.clone();
-    let tx = app.tui_cmd_tx.clone();
-    let pid = project_id.clone();
-    let idempotency_key = uuid::Uuid::new_v4().to_string();
-    spawn_registered_tui_task(
-        tx,
-        &mut app.task_registry,
-        TuiTaskKind::Command,
-        "chat_action_submit",
-        async move {
-            let finish = |action: Option<ChatActionDto>,
-                          duplicate: bool,
-                          channel_id: String,
-                          error: Option<String>,
-                          unauthorized: bool,
-                          unsupported: bool| {
-                TuiCommand::ChatActionSubmitted {
-                    request_id,
-                    project_id: pid.clone(),
-                    channel_id,
-                    action,
-                    duplicate,
-                    error,
-                    unauthorized,
-                    unsupported,
-                    reconnect_epoch,
-                }
-            };
-            let Some(core_client) = core_client else {
-                return Some(finish(
-                    None,
-                    false,
-                    String::new(),
-                    Some("Core unavailable".to_string()),
-                    false,
-                    true,
-                ));
-            };
-            if !negotiate_chat(&core_client).await {
-                return Some(finish(None, false, String::new(), None, false, true));
-            }
-            let channel_id = match known_channel {
-                Some(id) => id,
-                None => match ensure_default_channel(&core_client, &pid).await {
-                    Ok(channel) => channel.channel_id,
-                    Err((error, unauthorized)) => {
-                        return Some(finish(
-                            None,
-                            false,
-                            String::new(),
-                            error,
-                            unauthorized,
-                            false,
-                        ));
-                    }
-                },
-            };
-            let req = codegg::core::new_request(
-                format!("chat-action-submit-{}", uuid::Uuid::new_v4()),
-                CoreRequest::ChatActionSubmit {
-                    channel_id: channel_id.clone(),
-                    message_id: message_id.clone(),
-                    action: payload,
-                    idempotency_key,
-                },
-            );
-            match core_client.request(req).await {
-                Ok(CoreResponse::ChatAction { action, duplicate }) => Some(finish(
-                    Some(action),
-                    duplicate,
-                    channel_id,
-                    None,
-                    false,
-                    false,
-                )),
-                Ok(CoreResponse::Error { code, message }) => Some(finish(
-                    None,
-                    false,
-                    channel_id,
-                    Some(format!("{code}: {message}")),
-                    unauthorized_of(&code) || code == "chat_action_denied",
-                    false,
-                )),
-                Ok(other) => Some(finish(
-                    None,
-                    false,
-                    channel_id,
-                    Some(format!("Unexpected core response: {other:?}")),
-                    false,
-                    false,
-                )),
-                Err(e) => Some(finish(
-                    None,
-                    false,
-                    channel_id,
-                    Some(format!("Chat action failed: {e}")),
-                    false,
-                    false,
-                )),
-            }
-        },
-    );
-}
+use codegg::protocol::core::ChatActionDto;
 
 /// List structured actions for the active channel, optionally filtered
 /// to one message. Explicit command only.
@@ -2004,7 +1794,7 @@ pub(crate) fn start_chat_action_list(
         if target.is_empty() || target.len() > 128 {
             show_chat_usage(
                 app,
-                "Usage: /chat-action-list [message-id] — invalid message id",
+                "Usage: /chat actions [message-id] — invalid message id",
             );
             return;
         }
@@ -2085,8 +1875,8 @@ pub(crate) fn start_chat_action_list(
             match crate::command_route::send_command(
                 &core_client,
                 scope,
-                "chat_action_list",
-                "",
+                "chat",
+                "actions",
                 &argument,
             )
             .await
@@ -2118,61 +1908,6 @@ pub(crate) fn start_chat_action_list(
             }
         },
     );
-}
-
-/// Apply a `ChatActionSubmitted` completion. Failures retain the typed
-/// error and fabricate nothing; duplicates converge.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_chat_action_submitted(
-    app: &mut App,
-    request_id: u64,
-    project_id: String,
-    channel_id: String,
-    action: Option<ChatActionDto>,
-    _duplicate: bool,
-    error: Option<String>,
-    unauthorized: bool,
-    unsupported: bool,
-    reconnect_epoch: u64,
-) {
-    if unsupported {
-        app.chat.set_capability(false);
-        app.chat.note_failed_action(
-            &project_id,
-            "Chat actions unavailable — daemon does not support chat actions".to_string(),
-        );
-        refresh_chat_panel(app);
-        return;
-    }
-    if unauthorized {
-        app.chat.clear_project(&project_id);
-        app.messages_state
-            .toasts
-            .warning("Chat action denied — project not found or missing capability");
-        refresh_chat_panel(app);
-        return;
-    }
-    if let Some(error) = error {
-        app.chat.note_failed_action(&project_id, error.clone());
-        refresh_chat_panel(app);
-        return;
-    }
-    let Some(action) = action else {
-        app.chat.note_failed_action(
-            &project_id,
-            "Chat action failed: empty response".to_string(),
-        );
-        refresh_chat_panel(app);
-        return;
-    };
-    let _ = app.chat.apply_action_submitted(
-        request_id,
-        &project_id,
-        &channel_id,
-        &action,
-        reconnect_epoch,
-    );
-    refresh_chat_panel(app);
 }
 
 /// Apply a `ChatActionListLoaded` completion.
@@ -2249,29 +1984,6 @@ pub(crate) fn dispatch_chat_send(app: &mut App, argument: &str) {
     crate::commands::chat::start_chat_send(app, project_id, body, None);
 }
 
-pub(crate) fn dispatch_chat_reply(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let rest = argument;
-    let Some((target, body)) = rest.split_once(' ') else {
-        show_chat_usage(app, "Usage: /chat-reply <message-id> <text>");
-        return;
-    };
-    let body = body.trim();
-    if body.is_empty() {
-        show_chat_usage(app, "Usage: /chat-reply <message-id> <text>");
-        return;
-    }
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_send(
-        app,
-        project_id,
-        body.to_string(),
-        Some(target.trim().to_string()),
-    );
-}
-
 pub(crate) fn dispatch_chat_history(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
@@ -2301,119 +2013,6 @@ pub(crate) fn dispatch_chat_read(app: &mut App) {
         return;
     };
     crate::commands::chat::start_chat_read(app, project_id);
-}
-
-pub(crate) fn dispatch_chat_edit(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let rest = argument;
-    let Some((target, body)) = rest.split_once(' ') else {
-        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
-        return;
-    };
-    if body.trim().is_empty() {
-        show_chat_usage(app, "Usage: /chat-edit <message-id> <new-text>");
-        return;
-    }
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_edit(
-        app,
-        project_id,
-        target.trim().to_string(),
-        body.trim().to_string(),
-    );
-}
-
-pub(crate) fn dispatch_chat_redact(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let rest = argument;
-    if rest.is_empty() {
-        show_chat_usage(app, "Usage: /chat-redact <message-id> [reason]");
-        return;
-    }
-    let (target, reason) = match rest.split_once(' ') {
-        Some((t, r)) if !r.trim().is_empty() => (t.trim().to_string(), Some(r.trim().to_string())),
-        _ => (rest.trim().to_string(), None),
-    };
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_redact(app, project_id, target, reason);
-}
-
-pub(crate) fn dispatch_chat_composing(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let arg = argument;
-    let composing = match arg.to_lowercase().as_str() {
-        "on" | "true" | "1" | "start" => true,
-        "off" | "false" | "0" | "stop" | "clear" => false,
-        _ => {
-            show_chat_usage(app, "Usage: /chat-composing on|off");
-            return;
-        }
-    };
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_composing(app, project_id, composing);
-}
-
-pub(crate) fn dispatch_chat_action_task(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let rest = argument;
-    // Explicit form: <message-id> <workspace-id> <agent> <prompt…>.
-    let mut parts = rest.splitn(4, ' ');
-    let message_id = parts.next().unwrap_or_default().trim();
-    let workspace_id = parts.next().unwrap_or_default().trim();
-    let agent = parts.next().unwrap_or_default().trim();
-    let prompt = parts.next().unwrap_or_default().trim();
-    if message_id.is_empty() || workspace_id.is_empty() || agent.is_empty() || prompt.is_empty() {
-        show_chat_usage(
-            app,
-            "Usage: /chat-action-task <message-id> <workspace-id> <agent> <prompt>",
-        );
-        return;
-    }
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_action_task(
-        app,
-        project_id,
-        message_id.to_string(),
-        workspace_id.to_string(),
-        agent.to_string(),
-        prompt.to_string(),
-    );
-}
-
-pub(crate) fn dispatch_chat_action_review(app: &mut App, argument: &str) {
-    close_command_mode(app);
-    let rest = argument;
-    let mut parts = rest.splitn(4, ' ');
-    let message_id = parts.next().unwrap_or_default().trim();
-    let workspace_id = parts.next().unwrap_or_default().trim();
-    let agent = parts.next().unwrap_or_default().trim();
-    let prompt = parts.next().unwrap_or_default().trim();
-    if message_id.is_empty() || workspace_id.is_empty() || agent.is_empty() || prompt.is_empty() {
-        show_chat_usage(
-            app,
-            "Usage: /chat-action-review <message-id> <workspace-id> <agent> <prompt>",
-        );
-        return;
-    }
-    let Some(project_id) = app.chat_target_project_id() else {
-        return;
-    };
-    crate::commands::chat::start_chat_action_review(
-        app,
-        project_id,
-        message_id.to_string(),
-        workspace_id.to_string(),
-        agent.to_string(),
-        prompt.to_string(),
-    );
 }
 
 pub(crate) fn dispatch_chat_action_list(app: &mut App, argument: &str) {

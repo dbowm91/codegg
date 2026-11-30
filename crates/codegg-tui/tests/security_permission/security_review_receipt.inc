@@ -332,25 +332,25 @@ fn security_review_panel_selection_clamps_on_filter_change() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn security_review_show_command_is_registered() {
+fn the_show_and_cancel_forms_belong_to_the_one_security_review_row() {
+    // M003 folded `/security-review-show` and `/security-review-cancel` into
+    // forms of `/security-review`, so the workflow is one row and neither
+    // retired spelling survives as a name that resolves.
     let cmd = COMMAND_REGISTRY
-        .find_by_name_or_alias("security-review-show")
-        .expect("/security-review-show command should be registered");
-    assert_eq!(cmd.name, "/security-review-show");
+        .find_by_name_or_alias("security-review")
+        .expect("/security-review command should be registered");
+    assert_eq!(cmd.name, "/security-review");
     assert_eq!(
         cmd.action,
-        CommandAction::Builtin(BuiltinSlashAction::SecurityReviewShow)
+        CommandAction::Builtin(BuiltinSlashAction::SecurityReview)
     );
     assert!(cmd.dialog.is_none());
-}
-
-#[test]
-fn security_review_cancel_command_is_registered() {
-    let cmd = COMMAND_REGISTRY
-        .find_by_name_or_alias("security-review-cancel")
-        .expect("/security-review-cancel command should be registered");
-    assert_eq!(cmd.name, "/security-review-cancel");
-    assert!(cmd.dialog.is_none());
+    for retired in ["security-review-show", "security-review-cancel"] {
+        assert!(
+            COMMAND_REGISTRY.find_by_name_or_alias(retired).is_none(),
+            "/{retired} is a form now, so the id must resolve to nothing"
+        );
+    }
 }
 
 #[test]
@@ -364,8 +364,8 @@ fn security_review_show_without_receipt_warns() {
 
     app.prompt_state
         .prompt
-        .set_text("/security-review-show".to_string());
-    let len = "/security-review-show".chars().count();
+        .set_text("/security-review show".to_string());
+    let len = "/security-review show".chars().count();
     app.prompt_state.prompt.set_cursor(len);
     app.process_msg(TuiMsg::SubmitPrompt);
 
@@ -390,8 +390,8 @@ fn security_review_show_with_receipt_opens_dialog() {
 
     app.prompt_state
         .prompt
-        .set_text("/security-review-show".to_string());
-    let len = "/security-review-show".chars().count();
+        .set_text("/security-review show".to_string());
+    let len = "/security-review show".chars().count();
     app.prompt_state.prompt.set_cursor(len);
     app.process_msg(TuiMsg::SubmitPrompt);
 

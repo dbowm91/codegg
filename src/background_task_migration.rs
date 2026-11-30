@@ -33,6 +33,46 @@ pub fn parse_duration(s: &str) -> Option<Duration> {
     }
 }
 
+/// The durable spec a `/loop` command creates: one interval schedule that runs a
+/// subagent on the session the caller is in. The daemon's effect-table row and the
+/// frontend's own schedule path both build it here, so the two cannot drift.
+pub fn loop_schedule_spec(
+    workspace_id: String,
+    session_id: String,
+    interval: Duration,
+    message: String,
+) -> crate::protocol::dto::ScheduleCreateDto {
+    let kind = ScheduleKind::Interval {
+        every: interval,
+        anchor: chrono::Utc::now(),
+    };
+    let job_template = JobTemplate::for_subagent(
+        JobKind::Subagent,
+        message,
+        "build".to_string(),
+        Some(session_id.clone()),
+    );
+    // The wire field is a plain string, so take the enum's own serde name
+    // rather than restating it here.
+    let overlap_policy = serde_json::to_value(OverlapPolicy::SkipIfRunning)
+        .expect("an overlap policy is serializable")
+        .as_str()
+        .expect("an overlap policy serializes as a string")
+        .to_string();
+
+    crate::protocol::dto::ScheduleCreateDto {
+        workspace_id,
+        session_id: Some(session_id),
+        kind: serde_json::to_value(kind).expect("a schedule kind is serializable"),
+        job_template: serde_json::to_value(job_template)
+            .expect("a schedule job template is serializable"),
+        overlap_policy,
+        missed_run_policy: serde_json::to_value(MissedRunPolicy::RunOnceNow)
+            .expect("a missed-run policy is serializable"),
+        labels: std::collections::HashMap::new(),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
     #[error("storage error: {0}")]

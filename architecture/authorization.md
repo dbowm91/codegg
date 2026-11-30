@@ -599,6 +599,8 @@ approval preferences and never project-keyed):
 | `interactive_process_resize` | global | `none` |
 | `interactive_process_resume` | global | `none` |
 | `interactive_process_terminate` | global | `none` |
+| `habit_candidate_dismiss` | via_session | `command.execute` |
+| `habit_candidate_list` | via_session | `command.execute` |
 | `job_attempts` | via_job | `session.read` |
 | `job_cancel` | via_job | `job.cancel` |
 | `job_get` | via_job | `session.read` |

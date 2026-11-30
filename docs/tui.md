@@ -46,6 +46,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/toast` | Show this session's notifications without the daemon log tail |
 | `/logs` | Show the daemon log tail followed by the notifications |
 
+Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
+
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
 | Key | Action |
@@ -64,6 +66,10 @@ Use the live help for the full keymap. Two-modifier shortcuts use `Ctrl+Alt`.
 ## Composer
 
 The composer has Insert and Normal modes. The mode badge shows which mode is active. In Insert mode, text goes into the prompt. In Normal mode, keys control the composer and the focused panel. `Enter` submits; `Shift+Enter` inserts a newline. Press `Esc` to return from Insert mode to Normal mode. Pressing `Esc` does not quit the application.
+
+### Slash-command completion
+
+Type `/` to browse exactly the 88 top-level catalog command names, in alphabetical order; a bare slash never mixes in forms or navigation groups. Type a space after a parent command to browse its next level. The current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` runs a command that declares a form of its own — the bare `/agents` opens the agents surface — and opens the level of a navigation group, which declares no form of its own. If a command needs an argument, the composer reports its accepted-argument hint instead of dispatching it. For `/lsp`, the first level mixes the four groups with the ten single-segment forms alphabetically; `/lsp cache ` narrows to `clear` and `status`. Group rows have no description and are navigation prefixes, not executable forms.
 
 ### Moving the caret in `[NOR]` mode
 
@@ -230,9 +236,9 @@ Selecting the Terminal panel loads and paints its shell but leaves the keyboard 
 NOR; press `i` to type into the process and `Esc` to read again.
 
 
-Prefix a command with `!` to run it as a human shell command. A single bang keeps its output out of the model context. Double bang, `!!command`, stages bounded output for a later submitted turn. Use `/shell-include` or `/shell-ask` for the corresponding include and question workflows.
+Prefix a command with `!` to run it as a human shell command. A single bang keeps its output out of the model context. Double bang, `!!command`, stages bounded output for a later submitted turn. Use `/shell list`, `/shell show <id>`, `/shell expand <id> stdout|stderr [range]`, and `/shell kill <id>` to inspect recent runs. In a shell detail view, `i` includes output, `a` arms the composer to ask about that run (Enter submits; Esc cancels), `r` reruns, `k` kills, and `e` expands output; these panel actions replace the former `/shell-include` and `/shell-ask` wrappers. `/shell-rerun <id>` remains available.
 
-Use `/terminal` to open an interactive terminal. It uses the local daemon and can be docked as a panel. See [docs/cli.md](cli.md) for remote server and attach commands.
+Use `/terminal` to open an interactive terminal. Its `attach`, `resume`, `show`, and `focus` forms share the `/terminal` identity. It uses the local daemon and can be docked as a panel. See [docs/cli.md](cli.md) for remote server and attach commands.
 
 ## Files and editor
 

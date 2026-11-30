@@ -8,17 +8,16 @@
 //!
 //! This file is the regression coverage for the commands the TUI has
 //! migrated, organised by command family. The family is the catalog's
-//! `CommandDomain`, and the family list is the closure artifact's family
-//! column: a family's coverage is one test, and a migrated command with no
-//! test fails the family it belongs to.
+//! `CommandDomain`: a family's coverage is one test, and a migrated command
+//! with no test fails the family it belongs to.
 //!
-//! The coverage has three parts, and each is a different claim:
+//! The coverage has three parts, each a different claim:
 //!
 //! 1. the command's **route** is a daemon effect the daemon serves;
 //! 2. the TUI issues a `CoreRequest::CommandExecute` carrying that
 //!    command's identity and its argument;
 //! 3. the response the TUI's presentation receives is the daemon's inner
-//!    response, verbatim — so the observable outcome does not change.
+//!    response, verbatim.
 
 use std::sync::{Arc, Mutex};
 
@@ -43,10 +42,10 @@ use codegg::protocol::core::{
 const MIGRATED: &[(&str, &str, &str)] = &[
     // Memory
     ("memory", "", "Memory"),
-    ("memory_list", "", "Memory"),
-    ("memory_search", "", "Memory"),
-    ("memory_remember", "", "Memory"),
-    ("memory_forget", "", "Memory"),
+    ("memory", "list", "Memory"),
+    ("memory", "search", "Memory"),
+    ("memory", "remember", "Memory"),
+    ("memory", "forget", "Memory"),
     // System
     ("reload", "", "System"),
     ("nodes", "", "System"),
@@ -58,15 +57,25 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     // Execution
     ("goal", "", "Execution"),
     ("task_del", "", "Execution"),
-    ("terminal_attach", "", "Execution"),
-    ("terminal_resume", "", "Execution"),
-    ("terminal_list", "", "Execution"),
+    ("terminal", "attach", "Execution"),
+    ("terminal", "resume", "Execution"),
+    ("terminal", "list", "Execution"),
+    ("terminal", "send", "Execution"),
+    ("shell", "rerun", "Execution"),
     ("test", "", "Execution"),
     ("tasks", "", "Execution"),
     ("task", "", "Execution"),
     ("state", "", "Execution"),
     // Agent
     ("schedules", "", "Agent"),
+    ("habit", "dismiss", "Memory"),
+    ("skill", "promote", "Memory"),
+    ("skill", "proposal", "Memory"),
+    ("skill", "proposals", "Memory"),
+    ("plugin", "enable", "System"),
+    ("plugin", "disable", "System"),
+    ("plugin", "remove", "System"),
+    ("plugin", "install", "System"),
     // Provider
     ("models_refresh", "", "Provider"),
     // Session
@@ -81,11 +90,12 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     ("control", "", "Session"),
     // Collaboration
     ("stop", "", "Collaboration"),
-    ("chat_action_list", "", "Collaboration"),
+    ("chat", "actions", "Collaboration"),
     ("stop_observing", "", "Collaboration"),
-    ("chat_history", "", "Collaboration"),
-    ("chat_sync", "", "Collaboration"),
-    ("chat_read", "", "Collaboration"),
+    ("chat", "history", "Collaboration"),
+    ("chat", "sync", "Collaboration"),
+    ("chat", "read", "Collaboration"),
+    ("chat", "send", "Collaboration"),
     ("observe", "", "Collaboration"),
     ("collaborators", "", "Collaboration"),
     ("collaborators", "presence", "Collaboration"),
@@ -256,10 +266,8 @@ fn chat_channel(project_id: &str) -> ChatChannelDto {
 /// The command execution the recorder answers with, per command id.
 ///
 /// The daemon's executor returns the inner response verbatim, so the
-/// recorder answers the response the command's own effect would have
-/// produced. Only the commands whose *shape* the arm must reach are
-/// answered specially; every other command answers a generic JSON
-/// payload, which is enough for an arm that only has to issue it.
+/// recorder answers what the command's own effect would have produced.
+/// Only the commands whose *shape* an arm must reach answer specially.
 fn command_execute_response(command_id: &str) -> CoreResponse {
     let inner = match command_id {
         "schedules" => serde_json::json!({
@@ -277,6 +285,17 @@ fn command_execute_response(command_id: &str) -> CoreResponse {
                 "created_at_ms": 0,
                 "updated_at_ms": 0,
             }],
+        }),
+        "start_turn" => serde_json::json!({
+            "type": "turn_admission_receipt",
+            "receipt": {
+                "submission_id": "submission-1",
+                "session_id": "session-1",
+                "turn_id": "turn-1",
+                "status": "running",
+                "accepted_at_ms": 0,
+                "updated_at_ms": 0,
+            },
         }),
         "approval" => serde_json::json!({
             "type": "approval_preference",
@@ -326,6 +345,28 @@ fn recorded_for(recorder: &RecordingClient, command_id: &str) -> Option<(String,
         .find(|(id, _, _)| id == command_id)
 }
 
+fn recorded_for_form(
+    recorder: &RecordingClient,
+    command_id: &str,
+    form: &str,
+) -> Option<(String, String, String)> {
+    recorder
+        .seen()
+        .iter()
+        .filter_map(executed)
+        .find(|(id, candidate_form, _)| id == command_id && candidate_form == form)
+}
+
+async fn wait_for_form(recorder: &RecordingClient, command_id: &str, form: &str) {
+    for _ in 0..200 {
+        if recorded_for_form(recorder, command_id, form).is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the TUI did not issue {command_id} {form}");
+}
+
 /// Wait until the TUI has issued a request for a command.
 async fn wait_for_command(recorder: &RecordingClient, command_id: &str) {
     for _ in 0..200 {
@@ -345,23 +386,11 @@ fn app_with_recorder(recorder: Arc<RecordingClient>) -> App {
     app
 }
 
-/// Wait until the recorder has seen at least `count` requests.
-async fn wait_for_requests(recorder: &RecordingClient, count: usize) {
-    for _ in 0..200 {
-        if recorder.seen().len() >= count {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    panic!("the TUI did not issue {count} request(s)");
-}
-
 // ── 1. The route ─────────────────────────────────────────────────────
 
 /// Every migrated command's route is a daemon effect the daemon serves.
 ///
-/// A migrated command whose route is not a daemon effect would be executed
-/// locally, and the milestone's rule is that it is not.
+/// A migrated command whose route is not a daemon effect would run locally.
 #[test]
 fn every_migrated_command_routes_to_the_daemon() {
     for (command_id, form, _) in MIGRATED {
@@ -411,8 +440,7 @@ fn the_migrated_commands_cover_the_claimed_families() {
 
 // ── 2. The TUI's request ─────────────────────────────────────────────
 
-/// The Memory family: the TUI issues a `CommandExecute` for each of the
-/// four memory commands, carrying the command's identity and its argument.
+/// The TUI carries memory operations through the catalog's parent forms.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_memory_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());
@@ -420,57 +448,60 @@ async fn the_memory_family_is_executed_by_the_daemon() {
     let client = app.core_client.clone().expect("the recorder is the client");
 
     crate::commands::memory::start_memory_search(&mut app, "needle".to_string());
-    wait_for_requests(&recorder, 1).await;
+    wait_for_form(&recorder, "memory", "search").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_search"),
+        recorded_for_form(&recorder, "memory", "search"),
         Some((
-            "memory_search".to_string(),
-            String::new(),
+            "memory".to_string(),
+            "search".to_string(),
             "needle".to_string()
         )),
         "the search command must carry its query as the argument"
     );
 
     crate::commands::memory::start_memory_remember(&mut app, "a fact".to_string());
-    wait_for_requests(&recorder, 2).await;
+    wait_for_form(&recorder, "memory", "remember").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_remember"),
+        recorded_for_form(&recorder, "memory", "remember"),
         Some((
-            "memory_remember".to_string(),
-            String::new(),
+            "memory".to_string(),
+            "remember".to_string(),
             "a fact".to_string()
         )),
         "the remember command must carry its text as the argument"
     );
 
     crate::commands::memory::start_memory_forget(&mut app, "mem-1".to_string());
-    wait_for_requests(&recorder, 3).await;
+    wait_for_form(&recorder, "memory", "forget").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_forget"),
+        recorded_for_form(&recorder, "memory", "forget"),
         Some((
-            "memory_forget".to_string(),
-            String::new(),
+            "memory".to_string(),
+            "forget".to_string(),
             "mem-1".to_string()
         )),
-        "the forget command must carry its id as the argument"
+        "the forget form must carry its id as the argument"
     );
 
-    crate::commands::memory::start_memory_summary(&mut app, "memory".to_string());
-    wait_for_command(&recorder, "memory").await;
-    let summary = recorded_for(&recorder, "memory").expect("the summary is a command");
+    crate::commands::memory::start_memory_summary(&mut app, "memory".to_string(), String::new());
+    wait_for_form(&recorder, "memory", "").await;
+    let summary =
+        recorded_for_form(&recorder, "memory", "").expect("the bare summary is a command");
     assert!(
         !summary.2.is_empty(),
         "the summary command must carry the namespace as its argument"
     );
 
-    // `/memory-list` is a second command that shares the effect, and it is
-    // addressable by its own identity.
-    crate::commands::memory::start_memory_summary(&mut app, "memory_list".to_string());
-    wait_for_command(&recorder, "memory_list").await;
+    crate::commands::memory::start_memory_summary(
+        &mut app,
+        "memory".to_string(),
+        "list".to_string(),
+    );
+    wait_for_form(&recorder, "memory", "list").await;
     assert_eq!(
-        recorded_for(&recorder, "memory_list").map(|(id, _, _)| id),
-        Some("memory_list".to_string()),
-        "the list command must be executed as the catalog's memory_list command"
+        recorded_for_form(&recorder, "memory", "list").map(|(id, _, _)| id),
+        Some("memory".to_string()),
+        "the list form must execute as the catalog's memory command"
     );
 
     drop(client);
@@ -530,15 +561,15 @@ async fn the_execution_family_is_executed_by_the_daemon() {
     // The attach names the terminal it attaches to; a fresh view has no
     // retained cursor, so the argument is the handle alone.
     crate::commands::interactive_terminal::start_terminal_attach(&mut app, "handle-1".to_string());
-    wait_for_command(&recorder, "terminal_attach").await;
+    wait_for_form(&recorder, "terminal", "attach").await;
     assert_eq!(
-        recorded_for(&recorder, "terminal_attach"),
+        recorded_for_form(&recorder, "terminal", "attach"),
         Some((
-            "terminal_attach".to_string(),
-            String::new(),
+            "terminal".to_string(),
+            "attach".to_string(),
             "handle-1".to_string()
         )),
-        "the attach must carry the terminal handle as its argument"
+        "the attach form must carry the terminal handle as its argument"
     );
 }
 
@@ -580,6 +611,72 @@ async fn the_session_family_is_executed_by_the_daemon() {
     );
 }
 
+/// `/start` is a daemon effect: the draft travels as the command's argument.
+///
+/// The daemon owns the transcript, so the view sends the draft and keeps its
+/// own copy of the user's message; the daemon composes the turn from both.
+#[tokio::test]
+async fn the_start_command_carries_the_draft_as_its_argument() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+
+    let session = codegg::session::Session {
+        id: "session-1".to_string(),
+        project_id: "project-1".to_string(),
+        ..Default::default()
+    };
+    app.session_state.session = Some(session);
+    app.session_state.stopped_turn = true;
+    app.prompt_state
+        .prompt
+        .set_text("carry on with the tests".to_string());
+
+    crate::commands::turn_control::start(&mut app);
+    wait_for_command(&recorder, "start_turn").await;
+    assert_eq!(
+        recorded_for(&recorder, "start_turn"),
+        Some((
+            "start_turn".to_string(),
+            String::new(),
+            "carry on with the tests".to_string()
+        )),
+        "the start command must carry the draft as its argument"
+    );
+    assert!(
+        app.messages_state.messages.messages.iter().any(|message| {
+            message.role == crate::components::messages::MessageRole::User
+                && message.text_content() == "carry on with the tests"
+        }),
+        "the view keeps its own copy of the user's message"
+    );
+    assert!(
+        app.prompt_state.prompt.get_text().is_empty(),
+        "the composer is consumed by the command that carries the draft"
+    );
+}
+
+/// `/start` keeps its local guard: nothing is sent when no turn is stopped.
+#[tokio::test]
+async fn the_start_command_refuses_a_session_that_is_not_stopped() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+
+    let session = codegg::session::Session {
+        id: "session-1".to_string(),
+        project_id: "project-1".to_string(),
+        ..Default::default()
+    };
+    app.session_state.session = Some(session);
+    app.session_state.stopped_turn = false;
+
+    crate::commands::turn_control::start(&mut app);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(
+        recorded_for(&recorder, "start_turn").is_none(),
+        "a start with nothing stopped must not reach the daemon"
+    );
+}
+
 /// The Collaboration family: the turn cancel and the structured-action
 /// listing are executed by the daemon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -611,15 +708,15 @@ async fn the_collaboration_family_is_executed_by_the_daemon() {
         "project-1".to_string(),
         Some("msg-1".to_string()),
     );
-    wait_for_command(&recorder, "chat_action_list").await;
+    wait_for_form(&recorder, "chat", "actions").await;
     assert_eq!(
-        recorded_for(&recorder, "chat_action_list"),
+        recorded_for_form(&recorder, "chat", "actions"),
         Some((
-            "chat_action_list".to_string(),
-            String::new(),
+            "chat".to_string(),
+            "actions".to_string(),
             "channel-1 msg-1".to_string()
         )),
-        "the action listing must carry the channel and the message id as its argument"
+        "the actions form must carry the channel and the message id"
     );
 
     // The unsubscribe names the subscription the daemon issued, so the
@@ -685,36 +782,36 @@ async fn the_collaboration_family_is_executed_by_the_daemon() {
     );
 
     crate::commands::chat::start_chat_history(&mut app, "project-1".to_string());
-    wait_for_command(&recorder, "chat_history").await;
+    wait_for_form(&recorder, "chat", "history").await;
     assert_eq!(
-        recorded_for(&recorder, "chat_history"),
+        recorded_for_form(&recorder, "chat", "history"),
         Some((
-            "chat_history".to_string(),
-            String::new(),
+            "chat".to_string(),
+            "history".to_string(),
             "channel-1".to_string()
         )),
-        "the newest window must carry the channel as its argument"
+        "the history form must carry the channel as its argument"
     );
 
     crate::commands::chat::start_chat_sync(&mut app, "project-1".to_string());
-    wait_for_command(&recorder, "chat_sync").await;
+    wait_for_form(&recorder, "chat", "sync").await;
     assert_eq!(
-        recorded_for(&recorder, "chat_sync"),
+        recorded_for_form(&recorder, "chat", "sync"),
         Some((
-            "chat_sync".to_string(),
-            String::new(),
+            "chat".to_string(),
+            "sync".to_string(),
             "channel-1 0".to_string()
         )),
-        "the incremental sync must carry the channel and the cursor as its argument"
+        "the sync form must carry the channel and the cursor as its argument"
     );
 
     crate::commands::chat::start_chat_read(&mut app, "project-1".to_string());
-    wait_for_command(&recorder, "chat_read").await;
+    wait_for_form(&recorder, "chat", "read").await;
     assert_eq!(
-        recorded_for(&recorder, "chat_read"),
+        recorded_for_form(&recorder, "chat", "read"),
         Some((
-            "chat_read".to_string(),
-            String::new(),
+            "chat".to_string(),
+            "read".to_string(),
             "channel-1 0".to_string()
         )),
         "the read marker must carry the channel and the sequence as its argument"
@@ -1047,8 +1144,8 @@ async fn the_inner_response_reaches_the_presentation_verbatim() {
             workspace_id: "workspace".to_string(),
             session_id: Some("session".to_string()),
         },
-        "memory_search",
-        "",
+        "memory",
+        "search",
         "needle",
     )
     .await
@@ -1089,7 +1186,7 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
             }
         }
     }
-    assert_eq!(checked, 41, "41 forms are frontend effects");
+    assert_eq!(checked, 62, "62 forms are frontend effects");
 }
 
 // ── The projection consumption (M007-H, D3/D4) ─────────────────────────────

@@ -5,8 +5,7 @@
 //! an authorized `chat.v1` round-trip through `CoreClient` (M001 contract),
 //! keyed by canonical `project_id` / `channel_id`. Structured chat actions
 //! (M003) render as bounded reference/status projections only; free text
-//! stored or rendered here never executes privileged work — only explicit
-//! `/chat-action-*` commands can create work through the daemon gate.
+//! stored or rendered here never executes privileged work.
 //!
 //! Invariants:
 //!
@@ -201,7 +200,7 @@ pub struct ProjectChat {
     /// channel. Reference/status only (ids/kind/title/job/status);
     /// prompts stay daemon-side in the canonical job store.
     pub actions: Vec<codegg::protocol::core::ChatActionDto>,
-    /// M003: last action-submit failure (secret-free, display-truncated).
+    /// M003: last action request error (secret-free, display-truncated).
     pub last_action_error: Option<String>,
     /// M003: the last unread count derived, with the key it was derived at.
     ///
@@ -621,7 +620,7 @@ impl ChatState {
         entry.retention_floor_seq = retention_floor_seq;
         entry.history_truncated = has_older;
         // Keep the forward sync cursor ahead of the newest message held,
-        // so `/chat-sync` resumes from the live head rather than replaying
+        // so `/chat sync` resumes from the live head rather than replaying
         // history the window already shows.
         if let Some(newest) = entry.messages.back().map(|m| m.seq) {
             entry.next_cursor = entry.next_cursor.max(newest.saturating_add(1));
@@ -1166,7 +1165,7 @@ impl ChatState {
     /// full history stays daemon-side).
     pub const MAX_ACTIONS: usize = 50;
 
-    /// Begin an action submit/list round-trip. Returns the request id
+    /// Begin an action-list round-trip. Returns the request id
     /// the completion must echo. Reuses the chat generation so stale
     /// completions (tab switch, stop, reconnect) drop at apply time.
     pub fn begin_action(&mut self, project_id: &str) -> Option<u64> {
@@ -1180,53 +1179,7 @@ impl ChatState {
         Some(request_id)
     }
 
-    /// Apply an action-submit completion. Merges the durable projection
-    /// by `action_id` when it targets the cached active channel;
-    /// cross-channel pages are ignored (fail closed). Duplicate retries
-    /// converge (no second row). Returns `false` for stale completions.
-    pub fn apply_action_submitted(
-        &mut self,
-        request_id: u64,
-        project_id: &str,
-        channel_id: &str,
-        action: &codegg::protocol::core::ChatActionDto,
-        reconnect_epoch: u64,
-    ) -> bool {
-        if reconnect_epoch != self.reconnect_epoch {
-            return false;
-        }
-        if !valid_locator(project_id) || !valid_locator(channel_id) {
-            return false;
-        }
-        if action.project_id != project_id || action.channel_id != channel_id {
-            return false;
-        }
-        let Some(entry) = self.entries.get_mut(project_id) else {
-            return false;
-        };
-        if entry.current_request_id != 0 && entry.current_request_id != request_id {
-            return false;
-        }
-        entry.current_request_id = 0;
-        if entry.status == ChatStatus::Unavailable {
-            return false;
-        }
-        if entry
-            .active_channel_id
-            .as_deref()
-            .is_some_and(|active| active != channel_id)
-        {
-            return false;
-        }
-        entry.active_channel_id = Some(channel_id.to_string());
-        Self::merge_action(entry, action.clone());
-        entry.last_action_error = None;
-        self.sequence_counter = self.sequence_counter.saturating_add(1);
-        entry.sequence = self.sequence_counter;
-        true
-    }
-
-    /// Record a failed action submit: retains the typed error, fabricates
+    /// Record a failed action-list request: retains the typed error, fabricates
     /// nothing into the action window.
     pub fn note_failed_action(&mut self, project_id: &str, error: String) {
         if !valid_locator(project_id) {
@@ -1486,7 +1439,7 @@ impl ChatState {
                     "Error: {}",
                     entry.last_error.as_deref().unwrap_or("unknown error")
                 ));
-                lines.push("Retry with /chat-history.".to_string());
+                lines.push("Retry with /chat history.".to_string());
                 lines
             }
             _ => {
@@ -1511,13 +1464,13 @@ impl ChatState {
                 ];
                 if entry.messages.is_empty() {
                     lines.push("No messages yet.".to_string());
-                    lines.push("Use /chat-send <text> to start the conversation.".to_string());
+                    lines.push("Use /chat send <text> to start the conversation.".to_string());
                 } else {
                     let total = entry.messages.len();
                     let start = total.saturating_sub(MAX_CHAT_DISPLAY_MESSAGES);
                     if start > 0 {
                         lines.push(format!(
-                            "… {} older messages (bounded window; use /chat-history for paging)",
+                            "… {} older messages (bounded window; use /chat history for paging)",
                             start
                         ));
                     }
@@ -1531,10 +1484,10 @@ impl ChatState {
                     }
                     if entry.resync_required {
                         lines.push(String::new());
-                        lines.push("Retention moved — resync with /chat-sync.".to_string());
+                        lines.push("Retention moved — resync with /chat sync.".to_string());
                     } else if entry.needs_resync {
                         lines.push(String::new());
-                        lines.push("Stale — refresh with /chat-history to resync.".to_string());
+                        lines.push("Stale — refresh with /chat history to resync.".to_string());
                     }
                 }
                 let composing = entry.active_composing(now_ms);
@@ -1568,13 +1521,11 @@ impl ChatState {
                 }
                 lines.push(String::new());
                 lines.push(
-                    "Commands: /chat-send <text> · /chat-reply <id> <text> · /chat-history · /chat-read · /chat-edit · /chat-redact"
+                    "Commands: /chat send <text> · /chat read · /chat history · /chat sync · /chat actions [message-id]"
                         .to_string(),
                 );
-                lines.push(
-                    "Actions (explicit only): /chat-action-task <msg> <agent> <prompt> · /chat-action-review <msg> <agent> <prompt> · /chat-action-list [msg]"
-                        .to_string(),
-                );
+                lines
+                    .push("Use /chat actions [message-id] to list structured actions.".to_string());
                 lines
             }
         }
@@ -1795,7 +1746,7 @@ mod tests {
         assert_eq!(entry.messages.front().unwrap().seq, 1);
         assert_eq!(entry.messages.back().unwrap().seq, base * 2 - 10);
         assert!(entry.has_older);
-        // The forward cursor stays ahead of the live head so `/chat-sync`
+        // The forward cursor stays ahead of the live head so `/chat sync`
         // still resumes correctly after paging back.
         assert!(entry.next_cursor > base * 2);
     }

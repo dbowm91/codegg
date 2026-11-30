@@ -68,6 +68,7 @@ use codegg_tui::app::state::chat::ChatStatus;
 use codegg_tui::app::state::file_tree::{FileTreeStatus, FileTreeStructure};
 use codegg_tui::app::state::panel_hotkeys::PanelHotkeys;
 use codegg_tui::app::state::work_orders::TaskScheduleDraft;
+use codegg_tui::app::state::TaskViewSection;
 use codegg_tui::components::component::{Component, DialogType};
 use codegg_tui::components::dialogs::agent::AgentDialog;
 use codegg_tui::components::dialogs::chat::{ChatDialog, ChatSnapshot};
@@ -98,7 +99,7 @@ use codegg_tui::components::dialogs::security_review::SecurityReviewDialog;
 use codegg_tui::components::dialogs::session::SessionDialog;
 use codegg_tui::components::dialogs::share::ShareDialog;
 use codegg_tui::components::dialogs::task_schedule::{TaskScheduleDialog, TaskScheduleSeed};
-use codegg_tui::components::dialogs::task_view::TaskViewDialog;
+use codegg_tui::components::dialogs::task_view::{TaskViewDialog, TaskViewLine, TaskViewSnapshot};
 use codegg_tui::components::dialogs::template::TemplateDialog;
 use codegg_tui::components::dialogs::theme::ThemePickerDialog;
 use codegg_tui::components::dialogs::tree::{TreeDialog, TreeNode};
@@ -810,6 +811,26 @@ fn seeded_session(theme: &Arc<Theme>) -> Box<dyn Component> {
     Box::new(dialog)
 }
 
+fn seeded_task_view(_theme: &Arc<Theme>) -> Box<dyn Component> {
+    let mut dialog = TaskViewDialog::new("project-1".to_string());
+    let row = |id: &str| TaskViewLine {
+        id: id.to_string(),
+        title: id.to_string(),
+        detail: String::new(),
+        attention: None,
+    };
+    dialog.set_snapshot(TaskViewSnapshot {
+        sections: vec![
+            (TaskViewSection::Running, vec![row("running")]),
+            (TaskViewSection::Waiting, vec![row("waiting")]),
+            (TaskViewSection::Recent, vec![row("recent")]),
+        ],
+        selected_id: Some("waiting".to_string()),
+        ..TaskViewSnapshot::default()
+    });
+    Box::new(dialog)
+}
+
 fn seeded_template(theme: &Arc<Theme>) -> Box<dyn Component> {
     let mut dialog = TemplateDialog::new(Arc::clone(theme));
     dialog.set_templates(
@@ -885,6 +906,7 @@ const CONTENT_MAKERS: &[(&str, ContentMaker)] = &[
     ("SecurityReview", seeded_security_review),
     ("Session", seeded_session),
     ("Template", seeded_template),
+    ("TaskView", seeded_task_view),
     ("Tree", seeded_tree),
 ];
 

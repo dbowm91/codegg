@@ -172,6 +172,15 @@ messages = ["\"Chat has no project bound — not arming the composer\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "cancel"
+constructor = "info"
+count = 1
+disposition = "echo"
+rule = "Reports the operator's own cancellation of a pending shell question (rule 4)."
+messages = ["\"Shell question cancelled\""]
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "commit_picker_catalog_selection"
 constructor = "error"
 count = 1
@@ -453,10 +462,10 @@ messages = ["\"Human shell is disabled by configuration\"", "\"No active project
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
 symbol = "send_prompt"
 constructor = "warning"
-count = 3
+count = 4
 disposition = "alert"
-rule = "Chat and observer refusals clear or block input; retain the actionable reason in /toast history."
-messages = ["\"Chat target has no project bound — not sending\"", "&crate::app::state::observe::observer_blocked_message(&trimmed_text),", "placeholder.as_str()"]
+rule = "Chat and observer refusals clear or block input, and a second submit while a turn is running is dropped; retain the actionable reason in /toast history."
+messages = ["\"Chat target has no project bound — not sending\"", "\"Still waiting for previous prompt to finish\"", "&crate::app::state::observe::observer_blocked_message(&trimmed_text),", "placeholder.as_str()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
@@ -541,15 +550,6 @@ messages = ["\"No pending preview with that id\"", "\"The preview could not be r
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
-symbol = "dispatch_lsp_preview_apply"
-constructor = "info"
-count = 3
-disposition = "alert"
-rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history."
-messages = ["\"LSP preview apply requires the daemon core client\"", "&format!( \"Preview is STALE — base content has changed since creation.\\n\\ Refresh/recompute the preview bef...", "refusal.message()"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/change_review.rs"
 symbol = "open_carried"
 constructor = "warning"
 count = 1
@@ -574,15 +574,6 @@ count = 1
 disposition = "alert"
 rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history."
 messages = ["\"The applied file changed on disk and this buffer still has unsaved edits — \\ save or reload before editing..."]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/chat.rs"
-symbol = "apply_chat_action_submitted"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
-messages = ["\"Chat action denied — project not found or missing capability\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/chat.rs"
@@ -1036,15 +1027,6 @@ messages = ["\"That terminal is gone — /terminal-list to see the rest\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
-symbol = "dispatch_terminal_clear"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal to clear — /terminal-list\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
 symbol = "focus_terminal"
 constructor = "warning"
 count = 2
@@ -1105,15 +1087,6 @@ count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
 messages = ["&error"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
-symbol = "start_terminal_remove"
-constructor = "warning"
-count = 2
-disposition = "alert"
-rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal selected; use /terminal-list then /terminal-remove <handle>\"", "&format!( \"Terminal {handle} has no attachment; attach before removing\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1232,6 +1205,22 @@ disposition = "alert"
 rule = "Missable failure; retain it as an alert in searchable toast history."
 messages = ["\"Invalid habit candidate ID\""]
 
+[[site]]
+path = "crates/codegg-tui/src/commands/memory.rs"
+symbol = "start_memory_consolidate"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: this actionable failure remains in retained toast history."
+messages = ["\"Core unavailable — check daemon status with /doctor\""]
+[[site]]
+path = "crates/codegg-tui/src/commands/memory.rs"
+symbol = "start_memory_consolidate"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "Alert: a refusal that explains why the key did nothing, kept on info per M006's measurement."
+messages = ["\"No session is attached, so there is nothing to consolidate.\""]
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "start_memory_forget"
@@ -2116,6 +2105,14 @@ messages = ["\"Redacted shell output and question accepted for the session\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "begin_shell_ask"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "Alert: announces the modal ask input the operator may miss; a dialog would cover the prompt it asks them to type into."
+messages = ["&format!( \"Ask a question about shell run {id} and press Enter; Esc cancels\" )"]
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "handle_run_human_shell"
 constructor = "error"
 count = 2
@@ -2518,6 +2515,24 @@ count = 1
 disposition = "alert"
 rule = "The async stop race explains that the turn finished before cancellation; retain this outcome in toast history."
 messages = ["\"The agent had already finished - nothing to stop\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "apply_start_result"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A carry-on the daemon refuses leaves the stopped turn in place; the cause must stay readable in /toast history."
+messages = ["&format!(\"Could not carry on: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "start"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A carry-on with no daemon core cannot be retried from the UI, so the reason stays in retained history."
+messages = ["\"Cannot carry on: the codegg core is unavailable.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/turn_control.rs"

@@ -66,9 +66,8 @@ use super::super::commands::sessions::{
     start_share_session, start_undo_delete, start_unshare_session,
 };
 use super::super::commands::shell::{
-    handle_run_human_shell, handle_shell_ask, handle_shell_event, handle_shell_expand,
-    handle_shell_include, handle_shell_kill, handle_shell_list, handle_shell_rerun,
-    handle_shell_show,
+    handle_run_human_shell, handle_shell_event, handle_shell_expand, handle_shell_include,
+    handle_shell_kill, handle_shell_list, handle_shell_rerun, handle_shell_show,
 };
 #[allow(unused_imports)]
 use super::super::commands::tasks::{
@@ -231,33 +230,27 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             crate::commands::diagnostics::request_lsp_status_detail(app);
         }
         TuiCommand::LspErrorsRequested { server_id } => {
-            crate::commands::diagnostics::request_lsp_server_status(
-                app,
-                "lsp_errors",
-                Some(server_id),
-            );
+            crate::commands::diagnostics::request_lsp_server_status(app, "errors", Some(server_id));
         }
         TuiCommand::LspServersRequested => {
-            crate::commands::diagnostics::request_lsp_server_status(app, "lsp_servers", None);
+            crate::commands::diagnostics::request_lsp_server_status(app, "servers", None);
         }
         TuiCommand::LspCapabilitiesRequested { server_id } => {
             crate::commands::diagnostics::request_lsp_server_status(
                 app,
-                "lsp_capabilities",
+                "capabilities",
                 Some(server_id),
             );
         }
         TuiCommand::LspRestartRequested { server_id } => {
             crate::commands::diagnostics::request_lsp_restart(app, server_id);
         }
-        TuiCommand::LspControlRequested {
-            command_id,
-            argument,
-        } => crate::commands::diagnostics::request_lsp_control(app, command_id, argument),
-        TuiCommand::LspWorkflowRequested {
-            command_id,
-            argument,
-        } => crate::commands::diagnostics::request_lsp_workflow(app, command_id, argument),
+        TuiCommand::LspControlRequested { form, argument } => {
+            crate::commands::diagnostics::request_lsp_control(app, form, argument)
+        }
+        TuiCommand::LspWorkflowRequested { form, argument } => {
+            crate::commands::diagnostics::request_lsp_workflow(app, form, argument)
+        }
         TuiCommand::LspStatusDetailLoaded { detail } => {
             let text = detail.unwrap_or_else(|| "No LSP server connected".to_string());
             app.show_short_or_info(
@@ -719,29 +712,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 }
             }
         }
-        TuiCommand::ChatActionSubmitted {
-            request_id,
-            project_id,
-            channel_id,
-            action,
-            duplicate,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        } => {
-            app.apply_chat_action_submitted(
-                request_id,
-                project_id,
-                channel_id,
-                action,
-                duplicate,
-                error,
-                unauthorized,
-                unsupported,
-                reconnect_epoch,
-            );
-        }
         TuiCommand::ChatActionListLoaded {
             request_id,
             project_id,
@@ -824,8 +794,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             start_task_schedule(app, interval_secs, message);
         }
-        TuiCommand::MemorySummary { command_id } => {
-            start_memory_summary(app, command_id);
+        TuiCommand::MemorySummary { command_id, form } => {
+            start_memory_summary(app, command_id, form);
         }
         TuiCommand::MemorySearch { query } => {
             start_memory_search(app, query);
@@ -2292,9 +2262,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ShellShow { id } => {
             handle_shell_show(app, id);
         }
-        TuiCommand::ShellAsk { id, question } => {
-            handle_shell_ask(app, id, question);
-        }
         TuiCommand::ShellAskSubmitted {
             id,
             promotion_id,
@@ -2417,6 +2384,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             error,
         } => {
             crate::commands::turn_control::apply_cancel_result(app, &session_id, &turn_id, error);
+        }
+        TuiCommand::TurnStartRequested { session_id, error } => {
+            crate::commands::turn_control::apply_start_result(app, &session_id, error);
         }
         TuiCommand::ShellExpand { id, stream, range } => {
             handle_shell_expand(app, id, stream, range);

@@ -1920,17 +1920,15 @@ async fn execute_agent_task(
         } else {
             None
         };
-    let lsp_service = if security_bundle.is_some() {
-        if effective_child.requires_filesystem_containment() {
-            m004_lsp_scope.as_ref().map(|scope| scope.service())
-        } else {
-            Some(crate::lsp::service::LspService::new_arc(
-                crate::lsp::config_lsp_to_egglsp(config.lsp.clone().unwrap_or_default()),
-            ))
-        }
-    } else {
-        None
-    };
+    // Receive or refuse: the service a turn hands its tools is the daemon's, or
+    // a containment-scoped one this turn owns. Building one here would start
+    // language servers from a child turn with no admission, no live-process
+    // budget and no contained profile, which is exactly the fallback
+    // `scripts/check_lsp_service_identity.py` rejects. `create_m004_lsp_service_scope`
+    // answers `Some` only under filesystem containment, so an unconstrained
+    // profile gets `None` here and the LSP tools report themselves unavailable
+    // instead of running unadmitted.
+    let lsp_service = m004_lsp_scope.as_ref().map(|scope| scope.service());
 
     let mut tool_registry = ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
         workspace_root: request.workspace_root.clone(),

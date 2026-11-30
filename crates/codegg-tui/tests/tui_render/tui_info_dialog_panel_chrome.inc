@@ -4,8 +4,8 @@
 //! ## Why this suite exists
 //!
 //! `InfoDialog` is one widget that the host mounts for **fourteen** panels
-//! (`/cost`, `/usage`, `/context`, `/shell-show`, `/stats`, `/tasks`, `/goal`,
-//! `/memory-search`, `/doctor`, `/collaborators`, `/team`, `/control`,
+//! (`/cost`, `/usage`, `/context`, `/shell show`, `/stats`, `/tasks`, `/goal`,
+//! `/memory search`, `/doctor`, `/collaborators`, `/team`, `/control`,
 //! `/logs`, `/project-init`), so every defect below was visible in fourteen
 //! places at once. Its modal render paints three stacked bordered boxes —
 //! title, content, footer — and the panel host has *already* painted a border,
