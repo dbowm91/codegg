@@ -5784,6 +5784,7 @@ impl App {
                 self,
                 (!argument.is_empty()).then_some(argument),
             ),
+
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
             A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
@@ -15622,6 +15623,26 @@ mod lsp_command_dispatch_tests {
             texts.iter().any(|t| t.contains("LSP not available")),
             "no-tool dispatch must surface LSP-not-available, got: {texts:?}"
         );
+    }
+
+    #[test]
+    fn plugin_info_and_doctor_reach_a_handler() {
+        for query in ["/plugin info sample", "/plugin doctor"] {
+            let mut app = App::new_for_testing("/tmp".into());
+            dispatch(&mut app, query);
+            let texts: Vec<String> = app
+                .messages_state
+                .toasts
+                .iter()
+                .map(|t| t.message.clone())
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t.contains("Plugin manager not available")),
+                "{query} reached no handler, got: {texts:?}"
+            );
+        }
     }
 
     // ── render fallback helpers ──
