@@ -224,7 +224,8 @@ is a pre-existing red in the Linux containment qualification, not a consequence 
 commits on this branch; §10 records it.
 
 §4 claims no more than these rows: this milestone's own tests are green, and the workspace sweep
-this line would land on is not.
+this line would land on is green too — 18,093 run, 18,093 passed, 0 failed, 11 skipped, measured at
+`0217dc6ab` and recorded in §4.
 
 ## 5. Invariant review
 
