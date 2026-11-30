@@ -154,6 +154,17 @@ Verified on the merged tree after the repair: `codegg-tui --lib` 3,357 passed / 
 `tui_render` 1,257 passed / 0 failed, `host::tests` 13, `exec_workspace_path_policy` 2,
 `core_daemon storage_migrations` 5, and `scripts/verify.sh quick` passed.
 
+**The full workspace sweep is green at `0217dc6ab`.** The same companion shape as the red
+measurement above, with a private cache root so the result is a property of the product and not of
+the host:
+`XDG_CACHE_HOME="$(mktemp -d)" CARGO_BUILD_JOBS=2 cargo nextest run --workspace --locked --profile ci --no-fail-fast`
+→ **18,093 tests run, 18,093 passed, 0 failed, 11 skipped** in 401.3 s.
+
+The two counts are what make that a repair rather than a deletion: the red measurement at
+`418215000` ran the same **18,093** tests with the same **11** skipped, so no test was removed,
+ignored or newly skipped to reach green — the 36 that failed now pass. The one *leaky* result in the
+red round is not leaky here.
+
 **The 36th is fixed too, and the cause was not the one the fault pointed at.**
 `delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` aborted
 with a stack overflow, and the faulting frame was inside `regex-automata`'s Thompson compiler
