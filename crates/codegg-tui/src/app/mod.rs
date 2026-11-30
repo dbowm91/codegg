@@ -9967,11 +9967,28 @@ impl App {
                         debug_log!("composer claim: open line below");
                     }
                     ComposerVerb::Undo => {
-                        self.prompt_state.prompt.undo();
+                        // The verb reports in both branches. A silent no-op
+                        // would teach the operator that `u` is dead, and
+                        // "there was nothing to undo" is a different fact from
+                        // "nothing happened" — so the two branches say
+                        // different things and neither can be mistaken for the
+                        // other. The wording names the composer because the
+                        // transcript has its own undo with its own message.
+                        let undone = self.prompt_state.prompt.undo();
+                        self.messages_state.toasts.info(if undone {
+                            "Undid the composer's last edit"
+                        } else {
+                            "Nothing to undo in the composer"
+                        });
                         debug_log!("composer claim: undo");
                     }
                     ComposerVerb::Redo => {
-                        self.prompt_state.prompt.redo();
+                        let redone = self.prompt_state.prompt.redo();
+                        self.messages_state.toasts.info(if redone {
+                            "Redid the composer's last edit"
+                        } else {
+                            "Nothing to redo in the composer"
+                        });
                         debug_log!("composer claim: redo");
                     }
                     ComposerVerb::WordForward => {

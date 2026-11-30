@@ -1813,16 +1813,13 @@ pub(crate) fn ready_terminal_panel(app: &mut App) {
         spawn_default_terminal_for_panel(app);
         return;
     }
-    // A selection is a load, never a typing session. A PTY left focused by an
-    // earlier `i` is parked back at NOR here, so walking away and back cannot
-    // leave the keyboard inside the process; `i` is the one way in.
-    if app.interactive_terminals.is_focused(&handle) {
-        app.interactive_terminals.escape(&handle);
-    }
     if app.interactive_terminals.is_live(&handle) {
-        // Live and attached: the render is already running, so there is
-        // nothing to do but leave it on screen and NOR.
+        // An attached process is the panel's content and should own the first
+        // keystroke as soon as the panel is selected. `focus` is idempotent
+        // for an already-focused view, so returning to the panel does not
+        // accidentally put it back into reader mode.
         if app.interactive_terminals.attachment_id(&handle).is_some() {
+            app.interactive_terminals.focus(&handle);
             return;
         }
         app.terminal_panel_spawn = true;

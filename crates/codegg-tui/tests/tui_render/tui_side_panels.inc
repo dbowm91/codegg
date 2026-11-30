@@ -1073,8 +1073,9 @@ async fn selecting_the_terminal_panel_takes_the_keyboard() {
 async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
     let mut app = test_app();
     app.ui_state.input_mode = InputMode::Normal;
-    // Session -> Chat -> Terminal -> Help -> Tree.
-    for _ in 0..4 {
+    // Session -> Chat -> Terminal -> Workspace -> Help -> Tree.
+    // Workspace is a registered panel between Terminal and Help.
+    for _ in 0..5 {
         app.on_key(key(KeyCode::Down, KeyModifiers::SHIFT));
     }
     assert_eq!(app.panel_host.active(), SidePanelId::Tree);

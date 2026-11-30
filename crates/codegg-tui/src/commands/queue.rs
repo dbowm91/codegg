@@ -96,6 +96,24 @@ pub fn send_now_refusal_message(
     }
 }
 
+/// M006: the sentence for a reorder that produced no mutation.
+///
+/// Chosen here rather than in the dialog for the same reason as
+/// [`send_now_refusal_message`]: the input layer owns the notification, and
+/// a value keeps the test able to assert *which* refusal happened.
+pub fn reorder_refusal_message(
+    reason: crate::components::dialogs::queue::QueueReorderRefusal,
+) -> &'static str {
+    use crate::components::dialogs::queue::QueueReorderRefusal;
+    match reason {
+        QueueReorderRefusal::Delivering => {
+            "That prompt is being delivered right now, so it cannot be reordered."
+        }
+        QueueReorderRefusal::AlreadyEarliest => "That prompt is already first in the queue.",
+        QueueReorderRefusal::AlreadyLatest => "That prompt is already last in the queue.",
+    }
+}
+
 /// Who receives a steering payload, and who still holds it if the daemon
 /// refuses.
 ///

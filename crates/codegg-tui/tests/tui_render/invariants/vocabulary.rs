@@ -349,7 +349,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("ResearchBrowser", "j/k move · enter open · r refresh"),
     ("SecurityReview", "j/k move · PgUp/PgDn page · f filter · n notes · p prompts · enter preview · h jump hunk · ]/[ hunk nav"),
     ("Plugin", "j/k scroll"),
-    ("TaskView", "j/k move · ^d/^u page · Home/End end · g/G end · enter open · d detail · r refresh · x cancel · u resume · t trigger · T rotate · X revoke · e trigger refresh"),
+    ("TaskView", "j/k move · h/l section · enter open · i filter · d detail · r refresh · x cancel · u resume"),
     ("Queue", "j/k move · [ ] reorder · a add · e edit · d delete · s send now · r refresh"),
     ("Context", "j/k scroll"),
     ("Cost", "j/k scroll"),

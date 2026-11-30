@@ -312,12 +312,12 @@ impl Component for TaskViewDialog {
             KeyCode::Char('J') => Some(TuiMsg::TaskViewReorder { delta: 1 }),
             KeyCode::Char('K') => Some(TuiMsg::TaskViewReorder { delta: -1 }),
             // h/l move by section: one row at a time is j/k's job.
-            KeyCode::Char('h') => self
-                .section_delta(false)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
-            KeyCode::Char('l') => self
-                .section_delta(true)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
+            KeyCode::Char('h') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(false).unwrap_or(0),
+            }),
+            KeyCode::Char('l') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(true).unwrap_or(0),
+            }),
             KeyCode::Enter => Some(TuiMsg::TaskViewOpen),
             KeyCode::Char('r') => Some(TuiMsg::TaskViewRefresh),
             KeyCode::Char('d') => Some(TuiMsg::TaskViewDetail),

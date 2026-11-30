@@ -84,10 +84,10 @@ messages = ["\"Active project changed; preview cancelled without writing\"", "\"
 path = "crates/codegg-tui/src/app/input.rs"
 symbol = "process_msg"
 constructor = "warning"
-count = 1
+count = 4
 disposition = "alert"
-rule = "Unsupported paging is actionable compatibility info; keep it in retained /toast history."
-messages = ["\"This daemon does not support loading older chat history — restart or upgrade the daemon\","]
+rule = "A refusal that changes nothing on screen: unsupported paging is actionable compatibility info, and a queue reorder/send-now the box cannot perform leaves the row exactly where it was. The sentence is the whole outcome, so it stays in retained /toast history."
+messages = ["\"This daemon does not support loading older chat history — restart or upgrade the daemon\",", "&crate::commands::queue::reorder_refusal_message(reason)", "&crate::commands::queue::send_now_refusal_message(\n    crate::components::dialogs::queue::QueueSendRefusal::NoActiveTurn,\n)", "&crate::commands::queue::send_now_refusal_message(reason)"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -3072,10 +3072,10 @@ messages = ["&message"]
 path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "run_composer_claim"
 constructor = "info"
-count = 0
-disposition = "removed"
-rule = "Undo/redo visibly change the composer; remove direct-action acknowledgments."
-messages = ["\"Redid the last edit\"", "\"Undid the last edit\"", "&format!(\"Pasted {characters} characters\")"]
+count = 2
+disposition = "result"
+rule = "A composer verb reports in both branches: a silent no-op would teach the operator that the key is dead, and \"nothing to undo\" is a different fact from \"the edit was undone\"."
+messages = ["\"Undid the composer's last edit\"", "\"Nothing to undo in the composer\"", "\"Redid the composer's last edit\"", "\"Nothing to redo in the composer\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -4332,10 +4332,10 @@ messages = ["&format!( \"Panel moved to the {}; the {} is now {}\", next.label()
 path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "dock_open_box"
 constructor = "info"
-count = 0
-disposition = "removed"
-rule = "Echo: the rendered panel layout shows the result; no toast is needed."
-messages = ["&format!( \"{} moved to the {}; the {} is now {}\", id.label(), placement.label(), from.label(), describe_vac..."]
+count = 1
+disposition = "result"
+rule = "The panel moving is visible; what the vacated edge shows now is not (it either restores its previous panel or collapses), so the swap reports both."
+messages = ["&format!( \"{} moved to the {}; the {} is now {}\", id.label(), placement.label(), from.label(), describe_vacated(app, from) )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/panels.rs"

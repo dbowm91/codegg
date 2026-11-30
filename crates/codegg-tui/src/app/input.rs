@@ -781,9 +781,14 @@ impl App {
             TuiMsg::QueueReorderSelected { entry_ids } => {
                 crate::commands::queue::start_queue_reorder(self, entry_ids);
             }
-            // The selected row already says it is being delivered; repeating
-            // that state in a toast would only echo the queue surface.
-            TuiMsg::QueueReorderUnavailable { .. } => {}
+            // A refusal changes nothing on screen, so the sentence is the
+            // whole outcome: the box cannot move the row, and the operator
+            // pressed the key. It stays in the retained history.
+            TuiMsg::QueueReorderUnavailable { reason } => {
+                self.messages_state
+                    .toasts
+                    .warning(crate::commands::queue::reorder_refusal_message(reason));
+            }
             // M006. The one refusal this layer makes for itself is "nothing is
             // running": `active_turn_id` is a snapshot of the session's turn
             // state, and pressing `s` into a definite no would be a round trip to
@@ -791,15 +796,24 @@ impl App {
             // direction — it sends a request the daemon can refuse truthfully —
             // so the check is a fast path, never an authority.
             TuiMsg::QueueSendNowSelected { entry_id } => {
-                // The queue already shows whether a turn is available; do not
-                // toast a direct-action echo of that state.
                 if self.session_state.active_turn_id.is_some() {
                     crate::commands::queue::start_queue_send_now(self, entry_id);
+                } else {
+                    // Nothing is running, so the prompt stays where it is.
+                    // That is a fact about the session, not about the row:
+                    // nothing else on screen says it, so say it here.
+                    self.messages_state.toasts.warning(
+                        crate::commands::queue::send_now_refusal_message(
+                            crate::components::dialogs::queue::QueueSendRefusal::NoActiveTurn,
+                        ),
+                    );
                 }
             }
-            // A delivering row is visibly marked in the queue; no second
-            // notification is needed for this local refusal.
-            TuiMsg::QueueSendNowUnavailable { .. } => {}
+            TuiMsg::QueueSendNowUnavailable { reason } => {
+                self.messages_state
+                    .toasts
+                    .warning(crate::commands::queue::send_now_refusal_message(reason));
+            }
             TuiMsg::SubmitQuestionAnswers { answers_json } => {
                 if let Some(session_id) = self.dialog_state.question_session_id.take() {
                     let answers = answers_json.clone();

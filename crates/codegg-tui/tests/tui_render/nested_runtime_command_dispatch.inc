@@ -51,6 +51,27 @@ fn toast_messages(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// Everything the app has said, from whichever surface is carrying it.
+///
+/// `/lsp-doctor`'s output length is data-dependent: `show_short_or_info` toasts
+/// a short report and opens a scrollable `InfoDialog` for a long one. The
+/// doctor report is a multi-section document, so the dialog is the surface it
+/// lands on — but the property worth asserting is "the report reached the
+/// operator", not "the report was short enough to be a toast". Reading both
+/// surfaces asserts the former without quietly assuming the latter.
+fn reported_text(app: &App) -> String {
+    let mut parts: Vec<String> = toast_messages(app);
+    if let Some(lines) = app
+        .focus_manager
+        .with_component::<codegg_tui::components::dialogs::info::InfoDialog, _>(|dialog| {
+            dialog.content_lines().to_vec()
+        })
+    {
+        parts.push(lines.join("\n"));
+    }
+    parts.join("\n")
+}
+
 fn assert_lsp_servers_request_queued(app: &mut App) {
     let request = app
         .tui_cmd_rx
@@ -108,10 +129,10 @@ fn lsp_doctor_command_with_an_argument_completes_inside_the_event_loop_runtime()
         type_text(&mut app, "/lsp-doctor src/main.rs");
         press_enter(&mut app);
 
-        let messages = toast_messages(&app);
+        let reported = reported_text(&app);
         assert!(
-            messages.iter().any(|m| m.contains("LSP Doctor")),
-            "/lsp-doctor must report the doctor report, got: {messages:?}"
+            reported.contains("LSP Doctor"),
+            "/lsp-doctor must report the doctor report, got: {reported:?}"
         );
     });
 }

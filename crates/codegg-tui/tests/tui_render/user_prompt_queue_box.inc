@@ -1193,12 +1193,16 @@ async fn user_prompt_queue_delete_path_issues_no_second_read() {
     );
 }
 
-/// `push_dialog` refuses a duplicate dialog type, so a second `/queue` would
-/// otherwise be swallowed without a word.
+/// `push_dialog` refuses a duplicate dialog type, so a second `/queue` must
+/// not close, replace, or re-read the box the first one opened.
+///
+/// The open box is the answer: it is already on screen, and a second copy
+/// would be a second projection to keep in agreement with the first.
 #[test]
-fn user_prompt_queue_second_open_is_answered_not_ignored() {
+fn user_prompt_queue_second_open_keeps_the_open_box() {
     let mut app = app_with_queue(vec![entry("a", 0, "alpha", "pending")]);
     run_slash_command(&mut app, "/queue");
+    let before = dialog_entries(&app);
 
     // The second open goes through the command surface directly rather than
     // the composer: a mounted modal short-circuits command mode, so typing
@@ -1208,10 +1212,13 @@ fn user_prompt_queue_second_open_is_answered_not_ignored() {
     codegg_tui::commands::queue::open_queue_box(&mut app);
 
     assert!(
-        toast_texts(&app).iter().any(|m| m.contains("already open")),
-        "a second /queue must say the box is already open, not silently do \
-         nothing: {:?}",
-        toast_texts(&app)
+        matches!(app.ui_state.dialog, Dialog::Queue),
+        "a second /queue closed or replaced the open box"
+    );
+    assert_eq!(
+        dialog_entries(&app),
+        before,
+        "a second /queue must not rebuild the mounted projection"
     );
 }
 

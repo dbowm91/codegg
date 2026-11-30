@@ -379,19 +379,19 @@ fn materialize_hosted_panel(app: &mut App, id: SidePanelId) -> bool {
         PanelFill::StillLoading => {
             app.panel_host
                 .set_placeholder_state(id, PlaceholderState::Loading);
-            // M002: the load is live but its box is not built yet. The walk
-            // keeps the column, and the box is docked into it the moment it
-            // lands — a modal over the column the user just chose is the defect
-            // this replaces.
+            // M002: the load is live but its box is not built yet. The box owns
+            // the keyboard, so the column keeps whatever it was showing and the
+            // box is docked into `id` the moment it lands — a modal over the
+            // column the user just chose is the defect this replaces.
             app.dock_on_open = Some(id);
-            true
+            false
         }
         // A box opened, just not for this panel. It belongs to *that* panel, so
         // that is the one it is docked into; this column is then free to take
         // the selection.
         PanelFill::OpenedAs(other) => {
             app.dock_on_open = Some(other);
-            true
+            false
         }
         // Not hosted, so no placeholder exists and nothing was attempted.
         PanelFill::Bespoke => true,
@@ -923,12 +923,38 @@ pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
     let from = app.panel_host.placement();
     let placement = edge_named_by(dir, from);
     app.panel_host.dock(id, placement);
+    // The panel moving is visible; what the edge it left is showing now is not.
+    // Nothing is said when the gesture names the edge the panel is already on —
+    // there is no second edge to describe, and the layout already shows that it
+    // did not move.
+    if from != placement {
+        app.messages_state.toasts.info(&format!(
+            "{} moved to the {}; the {} is now {}",
+            id.label(),
+            placement.label(),
+            from.label(),
+            describe_vacated(app, from)
+        ));
+    }
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     if let Some(widget) = unmounted {
         app.panel_host.adopt(id, widget);
     }
     select_panel(app, id);
     focus_panel(app);
+}
+
+/// What the edge a panel just left is showing `now`.
+///
+/// The vacated edge either restores the panel it held before or collapses, and
+/// that is a layout change the user did not ask for and cannot watch happen —
+/// so it is the part of a move that has to be said out loud.
+fn describe_vacated(app: &App, placement: PanelPlacement) -> String {
+    if app.panel_host.is_visible_at(placement) {
+        app.panel_host.panel_at(placement).label().to_string()
+    } else {
+        "collapsed".to_string()
+    }
 }
 
 /// The edge a directional gesture names.
@@ -1370,17 +1396,34 @@ pub(crate) fn dispatch_panels(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// M002: the walk never refuses the column. Every selectable panel keeps
-    /// the selection, whatever its fill did, because the *panel* is what the
-    /// user asked to look at.
+    /// M002: the walk never refuses the column, and it never claims a column a
+    /// live box is still holding.
+    ///
+    /// The two answers are inverses, which is what this asserts: the column is
+    /// selected **exactly** when no box is waiting to land in it. A ready panel
+    /// keeps the selection because the *panel* is what the user asked to look
+    /// at; a panel whose box owns the keyboard hands back `false` and records
+    /// `dock_on_open`, so the box is docked the moment it loads.
+    ///
+    /// The biconditional is what makes this non-vacuous in both directions: an
+    /// arm that answers `false` without recording a destination strands the
+    /// box, and an arm that answers `true` while a box is live claims a column
+    /// whose keys all go to the box.
     #[tokio::test]
     async fn every_panel_the_walk_selects_keeps_the_column() {
         let mut app = App::new_for_testing("/tmp".to_string());
         for id in SidePanelId::ALL.iter().copied() {
-            assert!(
-                materialize_hosted_panel(&mut app, id),
-                "{} must keep the column selected",
-                id.label()
+            // Every step of the walk starts a fresh intent, the way the
+            // production path does before it opens a box.
+            app.dock_on_open = None;
+            let selected = materialize_hosted_panel(&mut app, id);
+            assert_eq!(
+                selected,
+                app.dock_on_open.is_none(),
+                "{} must keep the column exactly when no box is waiting to land, \
+                 and dock_on_open was {:?}",
+                id.label(),
+                app.dock_on_open
             );
         }
     }

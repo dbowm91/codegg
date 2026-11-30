@@ -334,10 +334,7 @@ fn task_view_advertises_only_the_verbs_a_column_can_deliver() {
     // `H`/`J`/`K`/`L`, so the reorder modifier cannot fire from a column.
     hint_matches(
         &dialog.keymap_hint(),
-        &[
-            "j", "k", "^d", "^u", "Home", "End", "g", "G", "enter", "r", "d", "x", "u", "t", "T",
-            "X", "e",
-        ],
+        &["j", "k", "h", "l", "enter", "i", "d", "r", "x", "u"],
         "TaskViewDialog",
     );
 }

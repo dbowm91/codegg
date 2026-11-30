@@ -335,6 +335,68 @@ async fn v81_to_latest_preserves_queue_and_adds_network_intent() {
         .await
         .expect("failed to create v81 agent-run table");
 
+    // A real v81 database already holds these three tables, and the migrations
+    // above v81 reach them: v96 rebuilds `workspace` (its `INSERT … SELECT`
+    // names every column below) and the later additive passes alter `todo` and
+    // `workstream_claim`. The fixture keeps each shape minimal; its subject is
+    // the queue row and the network-intent column, not these tables.
+    sqlx::query(
+        r#"
+        CREATE TABLE workspace (
+            id TEXT PRIMARY KEY,
+            canonical_root TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_last_opened INTEGER NOT NULL,
+            time_archived INTEGER
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("failed to create v81 workspace table");
+    sqlx::query(
+        r#"
+        CREATE TABLE todo (
+            session_id TEXT NOT NULL,
+            content TEXT NOT NULL,
+            status TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            PRIMARY KEY (session_id, position)
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("failed to create v81 todo table");
+    sqlx::query(
+        r#"
+        CREATE TABLE workstream_claim (
+            claim_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            workspace_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            claim_kind TEXT NOT NULL,
+            target TEXT NOT NULL,
+            state TEXT NOT NULL,
+            owner_kind TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            lease_generation INTEGER NOT NULL,
+            lease_expires_at INTEGER,
+            idempotency_key TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("failed to create v81 workstream-claim table");
+
     // This v81 fixture predates the Linux M005 preference column but already
     // contains the preference table. Keep its schema minimal so the upgrade
     // proves the additive v84 migration runs after the queue v82 migration.

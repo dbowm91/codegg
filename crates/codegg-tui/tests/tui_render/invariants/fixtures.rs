@@ -558,6 +558,7 @@ fn seeded_agent(theme: &Arc<Theme>) -> Box<dyn Component> {
         .map(|n| Agent {
             name: format!("agent-{n:02}"),
             description: format!("agent {n:02}"),
+            selectable: true,
             ..Agent::default()
         })
         .collect();
