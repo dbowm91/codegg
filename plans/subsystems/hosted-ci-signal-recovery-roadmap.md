@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery Roadmap
 
-Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002, M003 and M004 implemented)
+Status: active (owner-directed 2026-11-30; all five milestones implemented; M001/M002 recommended closed, M003–M005 conditionally closed)
 
 Long-term references:
 
@@ -472,8 +472,8 @@ not verified.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 Windows build restoration | **implemented — hosted evidence obtained** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | — (M005 writes it) | none |
-| M002 Retire closed Windows research lanes | **implemented** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | — (M005 writes it) | M001 (satisfied: runs `46525977947`, `46525978165`) |
-| M003 Lane de-duplication and trigger hygiene | **implemented** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | — (M005 writes it) | M001 (satisfied) |
-| M004 Timing-dependent qualification hardening | **implemented — contained-PTY members escalated** | `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md` | — (M005 writes it) | none (soft: before M005) |
-| M005 Hosted evidence and closure | **ready for handoff** | `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md` | — (this milestone writes all five) | M001–M004 (implemented; settled-tree run pending) |
+| M001 Windows build restoration | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | `plans/closure/hosted-ci-signal-recovery/001-status.md` | none |
+| M002 Retire closed Windows research lanes | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | `plans/closure/hosted-ci-signal-recovery/002-status.md` | M001 (satisfied: runs `46525977947`, `46525978165`) |
+| M003 Lane de-duplication and trigger hygiene | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | `plans/closure/hosted-ci-signal-recovery/003-status.md` | M001 (satisfied); condition: surviving-lane pass pending |
+| M004 Timing-dependent qualification hardening | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md` | `plans/closure/hosted-ci-signal-recovery/004-status.md` | condition: hosted repeat-under-load; contained-PTY members escalated |
+| M005 Hosted evidence and closure | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md` | `plans/closure/hosted-ci-signal-recovery/005-status.md` | condition: settled-tree hosted durations |
