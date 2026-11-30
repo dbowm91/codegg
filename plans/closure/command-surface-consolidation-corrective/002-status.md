@@ -226,7 +226,9 @@ durable plan-mode state — `codegg-core` stores none, and every daemon-internal
 Since the daemon owns the effect, the turn it composes is a normal turn. A user who stopped a
 plan-mode turn and pressed `/start` now carries on acting rather than planning. The plan-mode
 flag would need a durable home of its own, which is a schema change and a separate decision
-from the one the owner took.
+from the one the owner took. **The owner confirmed this disposition on 2026-11-30:** keep
+`plan_mode: false` and leave the delta on the record. Carrying the flag is not wanted unless a
+durable plan-mode home is built first, which is a schema change and a separate piece of work.
 
 **A second, smaller delta, in the same direction: the composer's recall no longer gains the
 `/start` draft.** The recall bookkeeping lives inline in `send_prompt`
