@@ -207,6 +207,8 @@ pub enum CommandEffect {
     },
     /// Ensure the project's default chat channel and send within the daemon.
     ChatSend,
+    /// Resume a stopped session by submitting its persisted transcript plus the draft.
+    StartTurn,
 }
 
 /// The command's effect table.
@@ -567,6 +569,15 @@ pub fn build_inner_request(
                     "projection_version": 1,
                 }
             })
+        }
+        ("start_turn", "") => {
+            if session.is_none() {
+                return Some(CommandEffect::NeedsSession);
+            }
+            if argument.trim().is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            return Some(CommandEffect::StartTurn);
         }
         // The turn the user wants stopped. The session travels in the scope
         // and the turn id travels as the argument: the daemon refuses a
@@ -1148,6 +1159,93 @@ pub fn build_inner_request(
     json_request(shape).map(|request| CommandEffect::Ready(Box::new(request)))
 }
 
+fn compose_start_turn_messages(
+    history: &[codegg_core::session::message::Message],
+    draft: Vec<crate::protocol::dto::ProviderMessage>,
+) -> Vec<crate::protocol::dto::ProviderMessage> {
+    let mut messages = persisted_provider_messages(history);
+    messages.extend(draft);
+    messages
+}
+
+fn persisted_provider_messages(
+    history: &[codegg_core::session::message::Message],
+) -> Vec<crate::protocol::dto::ProviderMessage> {
+    use crate::protocol::dto::{ContentPart, ImageUrl, ProviderMessage, ToolCall};
+    use codegg_core::session::message::{MessageRole, PartData};
+
+    let mut messages = Vec::new();
+    for message in history {
+        let inferred_role = if message.data.parts.iter().any(|part| {
+            matches!(
+                &part.data,
+                PartData::Reasoning { .. } | PartData::ToolCall { .. }
+            )
+        }) {
+            MessageRole::Assistant
+        } else {
+            MessageRole::User
+        };
+        let role = message.data.role.unwrap_or(inferred_role);
+        let mut content = Vec::new();
+        let mut tool_calls = Vec::new();
+        let mut tool_results = Vec::new();
+        for part in &message.data.parts {
+            match &part.data {
+                PartData::Text { text } => content.push(ContentPart::Text { text: text.clone() }),
+                PartData::Reasoning { reasoning } => content.push(ContentPart::Text {
+                    text: format!("[Reasoning]\n{reasoning}"),
+                }),
+                PartData::ToolCall {
+                    id,
+                    name,
+                    input,
+                    output,
+                    ..
+                } => {
+                    tool_calls.push(ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: input.clone(),
+                    });
+                    tool_results.push(ProviderMessage::Tool {
+                        tool_call_id: id.clone(),
+                        content: output.clone().unwrap_or_default(),
+                    });
+                }
+                PartData::Image { url } => content.push(ContentPart::Image {
+                    image_url: ImageUrl { url: url.clone() },
+                }),
+                PartData::File {
+                    path,
+                    content: file_content,
+                } => {
+                    content.push(ContentPart::Text {
+                        text: format!("File: {path}\n{file_content}"),
+                    });
+                }
+            }
+        }
+        match role {
+            MessageRole::User => {
+                if !content.is_empty() {
+                    messages.push(ProviderMessage::User { content });
+                }
+            }
+            MessageRole::Assistant => {
+                if !content.is_empty() || !tool_calls.is_empty() {
+                    messages.push(ProviderMessage::Assistant {
+                        content,
+                        tool_calls,
+                    });
+                }
+                messages.extend(tool_results);
+            }
+        }
+    }
+    messages
+}
+
 /// Extract bounded chat mentions using the slash/composer token convention.
 fn command_chat_mentions(body: &str) -> Vec<String> {
     let mut mentions = Vec::new();
@@ -1492,7 +1590,10 @@ impl CoreDaemon {
                 ));
             }
             Some(
-                CommandEffect::Ready(_) | CommandEffect::Research { .. } | CommandEffect::ChatSend,
+                CommandEffect::Ready(_)
+                | CommandEffect::Research { .. }
+                | CommandEffect::ChatSend
+                | CommandEffect::StartTurn,
             ) => {}
         }
 
@@ -1688,6 +1789,73 @@ impl CoreDaemon {
         }
     }
 
+    async fn dispatch_start_turn_effect(
+        &self,
+        ctx: &CommandContext<'_>,
+        request_id: &str,
+        trusted_client_id: &str,
+    ) -> (CommandOutcome, Option<CoreResponse>) {
+        let Some(session_id) = ctx.session_id else {
+            let response = CoreResponse::Error {
+                code: REFUSAL_NO_SESSION.to_string(),
+                message: "this command needs a bound session".to_string(),
+            };
+            return (summarize(&response), Some(response));
+        };
+        let (model, agents, draft_messages) = match self
+            .resolve_prompt_submit_composition(session_id, ctx.argument)
+            .await
+        {
+            Ok(composed) => composed,
+            Err(error) => {
+                let response = error.into_core_response();
+                return (summarize(&response), Some(response));
+            }
+        };
+        let Some(pool) = self.pool.clone() else {
+            let response = CoreResponse::Error {
+                code: "session_storage_unavailable".to_string(),
+                message: "durable session storage is required to resume the transcript".to_string(),
+            };
+            return (summarize(&response), Some(response));
+        };
+        let history = match crate::session::MessageStore::new(pool)
+            .list(session_id)
+            .await
+        {
+            Ok(history) => history,
+            Err(error) => {
+                let response = CoreResponse::Error {
+                    code: "transcript_unavailable".to_string(),
+                    message: format!("the persisted session transcript could not be read: {error}"),
+                };
+                return (summarize(&response), Some(response));
+            }
+        };
+        let messages = compose_start_turn_messages(&history, draft_messages);
+        let inner = CoreRequest::TurnSubmit {
+            session_id: session_id.to_string(),
+            text: ctx.argument.to_string(),
+            plan_mode: false,
+            model,
+            agents,
+            current_agent_idx: 0,
+            messages,
+            reasoning: None,
+            // `/start` resumes only the persisted transcript; shell promotions stay explicit.
+            human_shell_promotion_ids: Vec::new(),
+        };
+        let envelope = crate::core::new_request(format!("{request_id}-start-turn"), inner);
+        let response = self
+            .handle_request_for_client(envelope, trusted_client_id)
+            .await
+            .unwrap_or_else(|error| CoreResponse::Error {
+                code: "command_effect_failed".to_string(),
+                message: format!("the command's turn could not be submitted: {error}"),
+            });
+        (summarize(&response), Some(response))
+    }
+
     async fn dispatch_chat_send_effect(
         &self,
         ctx: &CommandContext<'_>,
@@ -1812,6 +1980,11 @@ impl CoreDaemon {
     ) -> (CommandOutcome, Option<CoreResponse>) {
         let inner = match build_inner_request(command_id, form, ctx) {
             Some(CommandEffect::Ready(inner)) => *inner,
+            Some(CommandEffect::StartTurn) => {
+                return self
+                    .dispatch_start_turn_effect(ctx, request_id, trusted_client_id)
+                    .await;
+            }
             Some(CommandEffect::ChatSend) => {
                 return self
                     .dispatch_chat_send_effect(ctx, request_id, trusted_client_id)
@@ -2075,6 +2248,7 @@ mod tests {
     const EFFECT_TABLE: &[(&str, &str, &str)] = &[
         ("reload", "", ""),
         ("project_init", "", ""),
+        ("start_turn", "", "Continue where you left off."),
         ("policy", "", ""),
         ("approval", "", ""),
         ("reasoning", "", ""),
@@ -2335,10 +2509,112 @@ mod tests {
                     CommandEffect::Ready(_)
                         | CommandEffect::Research { .. }
                         | CommandEffect::ChatSend
+                        | CommandEffect::StartTurn
                 ),
                 "{command_id}/{form} must build its daemon effect for the argument it declares"
             );
         }
+    }
+
+    #[test]
+    fn start_turn_composes_persisted_history_before_the_draft() {
+        use crate::protocol::dto::{ContentPart, ProviderMessage};
+        use codegg_core::session::message::{
+            Message, MessageData, MessageRole, PartData, PartInfo, ToolStatus,
+        };
+
+        fn part(id: &str, message_id: &str, data: PartData) -> PartInfo {
+            PartInfo {
+                id: id.to_string(),
+                session_id: "session-1".to_string(),
+                message_id: message_id.to_string(),
+                data,
+            }
+        }
+        fn message(id: &str, role: Option<MessageRole>, parts: Vec<PartInfo>) -> Message {
+            Message {
+                id: id.to_string(),
+                session_id: "session-1".to_string(),
+                time_created: 0,
+                time_updated: 0,
+                data: MessageData {
+                    id: id.to_string(),
+                    session_id: "session-1".to_string(),
+                    message_id: id.to_string(),
+                    parts,
+                    role,
+                },
+            }
+        }
+
+        let history = vec![
+            message(
+                "user-1",
+                Some(MessageRole::User),
+                vec![part(
+                    "user-1-part-1",
+                    "user-1",
+                    PartData::Text {
+                        text: "prior request".to_string(),
+                    },
+                )],
+            ),
+            message(
+                "assistant-1",
+                None,
+                vec![
+                    part(
+                        "assistant-1-part-1",
+                        "assistant-1",
+                        PartData::Reasoning {
+                            reasoning: "thinking".to_string(),
+                        },
+                    ),
+                    part(
+                        "assistant-1-part-2",
+                        "assistant-1",
+                        PartData::ToolCall {
+                            id: "call-1".to_string(),
+                            name: "read".to_string(),
+                            input: serde_json::json!({"path": "src/lib.rs"}),
+                            output: Some("file contents".to_string()),
+                            status: ToolStatus::Completed,
+                        },
+                    ),
+                ],
+            ),
+        ];
+        let draft = vec![ProviderMessage::User {
+            content: vec![ContentPart::Text {
+                text: "continue the work".to_string(),
+            }],
+        }];
+        let messages = compose_start_turn_messages(&history, draft);
+
+        assert_eq!(messages.len(), 4);
+        assert!(matches!(
+            &messages[0],
+            ProviderMessage::User { content }
+                if matches!(&content[0], ContentPart::Text { text } if text == "prior request")
+        ));
+        assert!(matches!(
+            &messages[1],
+            ProviderMessage::Assistant { content, tool_calls }
+                if matches!(&content[0], ContentPart::Text { text } if text == "[Reasoning]\nthinking")
+                    && tool_calls.len() == 1
+                    && tool_calls[0].id == "call-1"
+                    && tool_calls[0].arguments == serde_json::json!({"path": "src/lib.rs"})
+        ));
+        assert!(matches!(
+            &messages[2],
+            ProviderMessage::Tool { tool_call_id, content }
+                if tool_call_id == "call-1" && content == "file contents"
+        ));
+        assert!(matches!(
+            &messages[3],
+            ProviderMessage::User { content }
+                if matches!(&content[0], ContentPart::Text { text } if text == "continue the work")
+        ));
     }
 
     #[test]

@@ -827,12 +827,16 @@ pub enum TuiCommand {
         generation: u64,
         outcome: crate::app::turn_submit::TurnSubmitOutcome,
     },
-    /// A `TurnCancel` request finished. Carries the addressed turn so a
-    /// completion for a turn that has already been superseded is dropped
-    /// rather than applied to whatever is running now.
+    /// A `TurnCancel` request finished; carries the addressed turn so a
+    /// completion for a superseded turn is dropped rather than applied.
     TurnCancelRequested {
         session_id: String,
         turn_id: String,
+        error: Option<String>,
+    },
+    /// A `/start` daemon effect finished; carries the session it ran for.
+    TurnStartRequested {
+        session_id: String,
         error: Option<String>,
     },
     ShellExpand {

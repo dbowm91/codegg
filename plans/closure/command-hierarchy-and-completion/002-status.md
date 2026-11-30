@@ -124,3 +124,10 @@ dialog again.
 `/agent`'s own empty form is **not** changed: it declares `argument_required: true`, and that is
 a different question (a command that takes a name) rather than this one. The agents surface is
 reachable from `/agents`.
+
+### 6.3 The hosted run
+
+The change landed as `45c1b865a`, and hosted CI run `46360207767` at that head reports **18001
+tests run, 18001 passed** (1 leaky, 13 skipped), with clippy and every guard green — the same
+18001 the previous green run `46353288206` reported at `4577b041f`, so the flip moved no test
+and broke none. Local `scripts/verify.sh quick` is green at the same head.

@@ -73,7 +73,7 @@ impl PromptCompositionError {
         }
     }
 
-    fn into_core_response(self) -> CoreResponse {
+    pub(crate) fn into_core_response(self) -> CoreResponse {
         CoreResponse::Error {
             code: self.code.to_owned(),
             message: self.message,

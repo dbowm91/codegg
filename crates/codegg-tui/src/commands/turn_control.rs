@@ -9,10 +9,8 @@
 //! Both directions are thin by design. `CoreRequest::TurnCancel` already
 //! exists and the daemon already honours it (it sets the turn's cancel
 //! channel); the only thing the TUI was missing was the turn id needed to
-//! address it. Conversely there is no protocol-level "resume a stopped turn",
-//! so [`start`] re-submits rather than pretending to revive a dead one —
-//! the cancelled turn cannot be resurrected, and a `/start` that claimed
-//! otherwise would silently run something the user did not ask for.
+//! address it. There is no protocol-level "resume a stopped turn", so
+//! [`start`] re-submits rather than reviving a dead one.
 //!
 //! The spelling is `/start` rather than `/resume` because `/sessions` owns
 //! the `resume` alias for session switching; see `BuiltinSlashAction::StartTurn`.
@@ -44,9 +42,8 @@ pub(crate) const STOP_KEY_LABEL: &str = "Ctrl+Alt+X";
 
 /// Stop the running turn.
 ///
-/// Refuses rather than guessing when there is nothing to stop: a `/stop`
-/// pressed on an idle session should say so, not claim success for a request
-/// it never made.
+/// Refuses rather than guessing when there is nothing to stop: a `/stop` on an
+/// idle session should say so, not claim success for a request it never made.
 pub(crate) fn stop(app: &mut App) {
     if !matches!(app.session_state.session_status, SessionStatus::Working) {
         app.messages_state
@@ -155,9 +152,9 @@ pub(crate) fn apply_cancel_result(
 /// Carry on after a stopped agent by starting a fresh turn.
 ///
 /// This is a new turn, not a resurrected one: the daemon has no
-/// resume-a-cancelled-turn request, and the cancelled turn's work is simply
-/// gone. The transcript carries the context, so re-submitting a short
-/// continuation prompt reproduces what the user means by "carry on".
+/// resume-a-cancelled-turn request, and the cancelled turn's work is gone.
+/// The daemon replays the stored transcript and appends the draft, so the
+/// context the user means by "carry on" is carried by the daemon.
 pub(crate) fn start(app: &mut App) {
     if !app.session_state.stopped_turn {
         app.messages_state
@@ -176,23 +173,77 @@ pub(crate) fn start(app: &mut App) {
     app.session_state.stopped_turn = false;
     clear_pending_stop_armed(app);
 
-    if app.session_state.session.is_none() {
-        // Reached by stopping a session that has since been closed. Creating
-        // one here is better than submitting into nothing.
+    // Reached by stopping a session that has since been closed. Creating
+    // one here is better than submitting into nothing.
+    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
         crate::commands::sessions::start_new_session(app);
         app.messages_state
             .toasts
             .info("Carrying on in a new session - send a prompt to continue");
         return;
-    }
-
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("Cannot carry on: the codegg core is unavailable.");
+        return;
+    };
     // A draft the user typed while the agent was stopped is what they meant to
-    // send, so it wins over the generic continuation prompt. `send_prompt`
-    // owns consuming the composer.
-    if app.prompt_state.prompt.get_text().trim().is_empty() {
-        app.prompt_state.prompt.set_text(START_PROMPT.to_string());
+    // send, so it wins over the generic continuation prompt.
+    let draft = {
+        let text = app.prompt_state.prompt.get_text();
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            START_PROMPT.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let scope = crate::command_route::scope_for(app);
+
+    // The daemon owns the durable transcript; this view owns its own copy.
+    app.messages_state
+        .messages
+        .add_user_message(draft.clone(), Some(app.agent_state.plan_mode));
+    app.prompt_state.prompt.clear();
+    app.prompt_state.show_completions = false;
+
+    // The daemon owns the effect: the draft travels as the command's argument.
+    spawn_registered_tui_task(
+        app.tui_cmd_tx.clone(),
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "turn_start",
+        async move {
+            let response =
+                crate::command_route::send_command(&core_client, scope, "start_turn", "", &draft)
+                    .await;
+            let error = match response {
+                Ok(CoreResponse::TurnAdmissionReceipt { .. }) => None,
+                Ok(CoreResponse::Error { code, message }) => Some(format!("{code}: {message}")),
+                Ok(CoreResponse::CommandExecute { result }) => Some(result.summary),
+                Ok(other) => Some(format!("unexpected core response: {other:?}")),
+                Err(error) => Some(error.to_string()),
+            };
+            Some(TuiCommand::TurnStartRequested { session_id, error })
+        },
+    );
+}
+
+/// Apply a `TurnStartRequested` completion: the daemon admitted the turn or refused it.
+pub(crate) fn apply_start_result(app: &mut App, session_id: &str, error: Option<String>) {
+    if app.session_state.session.as_ref().map(|s| s.id.as_str()) != Some(session_id) {
+        return;
     }
-    app.send_prompt();
+    match error {
+        None => app.set_session_status(SessionStatus::Working),
+        Some(error) => {
+            app.set_session_status(SessionStatus::Error);
+            app.messages_state
+                .toasts
+                .error(&format!("Could not carry on: {error}"));
+        }
+    }
 }
 
 /// Clear an armed stop confirmation.

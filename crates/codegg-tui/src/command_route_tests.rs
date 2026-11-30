@@ -8,17 +8,16 @@
 //!
 //! This file is the regression coverage for the commands the TUI has
 //! migrated, organised by command family. The family is the catalog's
-//! `CommandDomain`, and the family list is the closure artifact's family
-//! column: a family's coverage is one test, and a migrated command with no
-//! test fails the family it belongs to.
+//! `CommandDomain`: a family's coverage is one test, and a migrated command
+//! with no test fails the family it belongs to.
 //!
-//! The coverage has three parts, and each is a different claim:
+//! The coverage has three parts, each a different claim:
 //!
 //! 1. the command's **route** is a daemon effect the daemon serves;
 //! 2. the TUI issues a `CoreRequest::CommandExecute` carrying that
 //!    command's identity and its argument;
 //! 3. the response the TUI's presentation receives is the daemon's inner
-//!    response, verbatim — so the observable outcome does not change.
+//!    response, verbatim.
 
 use std::sync::{Arc, Mutex};
 
@@ -267,10 +266,8 @@ fn chat_channel(project_id: &str) -> ChatChannelDto {
 /// The command execution the recorder answers with, per command id.
 ///
 /// The daemon's executor returns the inner response verbatim, so the
-/// recorder answers the response the command's own effect would have
-/// produced. Only the commands whose *shape* the arm must reach are
-/// answered specially; every other command answers a generic JSON
-/// payload, which is enough for an arm that only has to issue it.
+/// recorder answers what the command's own effect would have produced.
+/// Only the commands whose *shape* an arm must reach answer specially.
 fn command_execute_response(command_id: &str) -> CoreResponse {
     let inner = match command_id {
         "schedules" => serde_json::json!({
@@ -288,6 +285,17 @@ fn command_execute_response(command_id: &str) -> CoreResponse {
                 "created_at_ms": 0,
                 "updated_at_ms": 0,
             }],
+        }),
+        "start_turn" => serde_json::json!({
+            "type": "turn_admission_receipt",
+            "receipt": {
+                "submission_id": "submission-1",
+                "session_id": "session-1",
+                "turn_id": "turn-1",
+                "status": "running",
+                "accepted_at_ms": 0,
+                "updated_at_ms": 0,
+            },
         }),
         "approval" => serde_json::json!({
             "type": "approval_preference",
@@ -382,8 +390,7 @@ fn app_with_recorder(recorder: Arc<RecordingClient>) -> App {
 
 /// Every migrated command's route is a daemon effect the daemon serves.
 ///
-/// A migrated command whose route is not a daemon effect would be executed
-/// locally, and the milestone's rule is that it is not.
+/// A migrated command whose route is not a daemon effect would run locally.
 #[test]
 fn every_migrated_command_routes_to_the_daemon() {
     for (command_id, form, _) in MIGRATED {
@@ -601,6 +608,72 @@ async fn the_session_family_is_executed_by_the_daemon() {
         recorded_for(&recorder, "edit_reapply"),
         Some(("edit_reapply".to_string(), String::new(), String::new())),
         "the checkpoint reapply must be executed as the catalog's edit_reapply command"
+    );
+}
+
+/// `/start` is a daemon effect: the draft travels as the command's argument.
+///
+/// The daemon owns the transcript, so the view sends the draft and keeps its
+/// own copy of the user's message; the daemon composes the turn from both.
+#[tokio::test]
+async fn the_start_command_carries_the_draft_as_its_argument() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+
+    let session = codegg::session::Session {
+        id: "session-1".to_string(),
+        project_id: "project-1".to_string(),
+        ..Default::default()
+    };
+    app.session_state.session = Some(session);
+    app.session_state.stopped_turn = true;
+    app.prompt_state
+        .prompt
+        .set_text("carry on with the tests".to_string());
+
+    crate::commands::turn_control::start(&mut app);
+    wait_for_command(&recorder, "start_turn").await;
+    assert_eq!(
+        recorded_for(&recorder, "start_turn"),
+        Some((
+            "start_turn".to_string(),
+            String::new(),
+            "carry on with the tests".to_string()
+        )),
+        "the start command must carry the draft as its argument"
+    );
+    assert!(
+        app.messages_state.messages.messages.iter().any(|message| {
+            message.role == crate::components::messages::MessageRole::User
+                && message.text_content() == "carry on with the tests"
+        }),
+        "the view keeps its own copy of the user's message"
+    );
+    assert!(
+        app.prompt_state.prompt.get_text().is_empty(),
+        "the composer is consumed by the command that carries the draft"
+    );
+}
+
+/// `/start` keeps its local guard: nothing is sent when no turn is stopped.
+#[tokio::test]
+async fn the_start_command_refuses_a_session_that_is_not_stopped() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+
+    let session = codegg::session::Session {
+        id: "session-1".to_string(),
+        project_id: "project-1".to_string(),
+        ..Default::default()
+    };
+    app.session_state.session = Some(session);
+    app.session_state.stopped_turn = false;
+
+    crate::commands::turn_control::start(&mut app);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(
+        recorded_for(&recorder, "start_turn").is_none(),
+        "a start with nothing stopped must not reach the daemon"
     );
 }
 

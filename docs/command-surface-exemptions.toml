@@ -1,9 +1,5 @@
 # M005 removes out_of_guard: all five CommandAction arms are parsed and each composer row's name must resolve to exactly one catalog identity.
-
-[[exemption]]
-id = "start_turn"
-form = ""
-defect = "unserved_form"
-owner_milestone = "M002"
-reason = "No daemon effect-table row serves this declared form; current route is turn_control::start."
-route = "TUI built-in handler turn_control::start"
+#
+# The manifest is empty: every daemon-effect form in the catalog has an
+# effect-table row. `start_turn` was the last one and is served by the
+# daemon's own `CommandEffect::StartTurn`.

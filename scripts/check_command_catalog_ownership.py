@@ -1466,23 +1466,9 @@ def _self_test(base: Path) -> int:
         )
         path.write_text(text, encoding="utf-8")
 
-    def remove_first_unserved_route(tree: Path) -> None:
-        path = tree / EXEMPTION_PATH
-        text = path.read_text(encoding="utf-8")
-        starts = [match.start() for match in re.finditer(r"(?m)^\[\[exemption\]\]\s*$", text)]
-        for index, start in enumerate(starts):
-            end = starts[index + 1] if index + 1 < len(starts) else len(text)
-            block = text[start:end]
-            if 'defect = "unserved_form"' not in block:
-                continue
-            route = re.search(r"(?m)^route\s*=\s*\"[^\"]*\"\s*\n", block)
-            if route is None:
-                return
-            path.write_text(text[:start] + block[:route.start()] + block[route.end():] + text[end:], encoding="utf-8")
-            return
-        raise AssertionError("no unserved-form route entry in manifest")
-
-    def remove_one_served_effect(tree: Path) -> None:
+    def remove_one_served_effect(
+        tree: Path, *, only_without_route: bool = False
+    ) -> tuple[str, str]:
         path = tree / DAEMON_COMMANDS_PATH
         text = path.read_text(encoding="utf-8")
         effect_keys = parse_effect_table(text)
@@ -1493,7 +1479,15 @@ def _self_test(base: Path) -> int:
             for form in command.forms
             if form.kind == "DaemonEffect"
         }
-        command_id, form = next(key for key in effect_keys if key in daemon_forms)
+        routed = parse_send_command_routes(command_route_sources(tree))
+        candidates = [
+            key
+            for key in effect_keys
+            if key in daemon_forms and not (only_without_route and key in routed)
+        ]
+        if not candidates:
+            raise AssertionError("no served effect row to remove")
+        command_id, form = candidates[0]
         pattern = re.compile(
             r'\(\s*"' + re.escape(command_id) + r'"\s*,\s*"' + re.escape(form) + r'"\s*\)'
         )
@@ -1501,6 +1495,31 @@ def _self_test(base: Path) -> int:
         if count != 1:
             raise AssertionError(f"could not remove served effect {command_id}/{form}")
         path.write_text(changed, encoding="utf-8")
+        return command_id, form
+
+    def inject_unserved_form_without_route(tree: Path) -> None:
+        """Make one served form unserved and exempt it with no named route.
+
+        The B2 rule needs three things at once: a form that is unserved, an
+        exemption that covers it, and no named route on that exemption.
+        Injecting all three keeps the case independent of what the live
+        manifest happens to hold. A self-test that needs the repository to be
+        in one particular state stops biting the moment the repository moves
+        on, and the last unserved form was served here — so a self-test that
+        edited the live entry would have failed rather than proved anything.
+        """
+        command_id, form = remove_one_served_effect(tree, only_without_route=True)
+        path = tree / EXEMPTION_PATH
+        text = path.read_text(encoding="utf-8")
+        block = (
+            "\n[[exemption]]\n"
+            f'id = "{command_id}"\n'
+            f'form = "{form}"\n'
+            'defect = "unserved_form"\n'
+            'owner_milestone = "M002"\n'
+            'reason = "injected defect: the exemption names no route"\n'
+        )
+        path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
 
     def inject_duplicate_builtin_row(tree: Path) -> None:
         path = tree / TUI_COMMAND_PATH
@@ -1545,17 +1564,25 @@ def _self_test(base: Path) -> int:
         path.write_text(text.replace(old, 'Command::new("/unlisted-help",', 1), encoding="utf-8")
 
     def inject_unknown_milestone(tree: Path) -> None:
+        """Exempt one now-unserved form under a milestone that does not exist.
+
+        The rule reads the owner of every entry, so the case has to have an
+        entry to misattribute. The live manifest may hold none, so the case
+        injects the exemption it needs rather than editing one that happens
+        to be there.
+        """
+        command_id, form = remove_one_served_effect(tree, only_without_route=True)
         path = tree / EXEMPTION_PATH
         text = path.read_text(encoding="utf-8")
-        changed, count = re.subn(
-            r'(?m)^owner_milestone\s*=\s*"M002"$',
-            'owner_milestone = "M999"',
-            text,
-            count=1,
+        block = (
+            "\n[[exemption]]\n"
+            f'id = "{command_id}"\n'
+            f'form = "{form}"\n'
+            'defect = "unserved_form"\n'
+            'owner_milestone = "M999"\n'
+            'reason = "injected defect: the owner milestone does not exist"\n'
         )
-        if count != 1:
-            raise AssertionError("could not locate M002 owner entry")
-        path.write_text(changed, encoding="utf-8")
+        path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
 
     def append_catalog_form(text: str, command_id: str, form: str, required: bool) -> str:
         marker = f'command_id: "{command_id}",'
@@ -1695,7 +1722,7 @@ def _self_test(base: Path) -> int:
     )
     case(
         "B2 an unserved form with no named execution route",
-        remove_first_unserved_route,
+        inject_unserved_form_without_route,
         "B2 execution path",
     )
     case(

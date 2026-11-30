@@ -203,12 +203,52 @@ The two facts that made the form look unserveable are both true and neither bloc
 
 | Criterion | State |
 |---|---|
-| The `("start_turn", "")` row builds the effect and the effect table stays closed in both directions | **not met — implementation in flight** |
-| The daemon's composed turn carries the stored transcript plus the draft as its last user message | **not met — implementation in flight** |
-| The TUI's `/start` sends `command.execute` for `start_turn` with the draft as the argument, keeping its local guards | **not met — implementation in flight** |
-| The `start_turn` exemption is gone and the census reports no unserved daemon effect form | **not met — implementation in flight** |
-| `scripts/check_command_catalog_ownership.py` and its `--self-test` pass | **not met — implementation in flight** |
-| Hosted CI is green | **met, and it is the only criterion this milestone can already claim** — run `46353288206` at head `4577b041f`: 18001 tests run, 18001 passed (1 leaky, 13 skipped), clippy and every guard green |
+| The `("start_turn", "")` row builds the effect and the effect table stays closed in both directions | **met** — `build_inner_request` answers `("start_turn", "")` with the new `CommandEffect::StartTurn`, refusing a missing session (`NeedsSession`) and an empty draft (`UnreadableArgument`) first; the effect table gained the row, and `every_row_builds` and `the_effect_table_is_closed` cover it in both directions. |
+| The daemon's composed turn carries the stored transcript plus the draft as its last user message | **met** — `dispatch_start_turn_effect` reads the durable transcript through `MessageStore::list` and composes the replayed history followed by the draft. The draft is the **last** user message, which is what `AgentLoop::latest_user_prompt` reads, and the durable write covers only this turn's prompt and events, so the replayed history is context and is never stored twice. `start_turn_composes_persisted_history_before_the_draft` pins the order and the shape. |
+| The TUI's `/start` sends `command.execute` for `start_turn` with the draft as the argument, keeping its local guards | **met** — `turn_control::start` keeps the `stopped_turn`, `SessionStatus::Working` and no-session guards, sends the draft as the command's argument through `send_command` (the `/stop` pattern), and still adds the user's message to the view's own transcript. `the_start_command_carries_the_draft_as_its_argument` and `the_start_command_refuses_a_session_that_is_not_stopped` pin both halves. |
+| The `start_turn` exemption is gone and the census reports no unserved daemon effect form | **met** — `docs/command-surface-exemptions.toml` carries no entry, and the census reports `unserved_daemon_effect_forms=0` (was 1), with effect rows 85 → 86 over 45 ids. Catalog ids, composer rows and catalog version are unchanged. |
+| `scripts/check_command_catalog_ownership.py` and its `--self-test` pass | **met** — the guard reports "command catalog ownership: clean" on the tree, and its `--self-test` still rejects an injected defect. |
+| Hosted CI is green | **met** — run `46353288206` at head `4577b041f`: 18001 tests run, 18001 passed (1 leaky, 13 skipped), clippy and every guard green. |
+
+### 6.3 What the implementation changed, and one delta it could not carry
+
+The route is now the daemon's, on the `Research` / `ChatSend` precedent: a daemon-internal
+`CommandEffect` variant, no new protocol variant and no new `CoreRequest` family. The TUI's
+`/start` keeps its local guards and its own copy of the transcript; the daemon composes the
+turn from the **durable** selection (model and agents) and the **stored** transcript plus the
+draft. The draft travels as `CommandContext.argument` — the payload channel the effect table
+already uses, and the one `stop`'s turn id travels on.
+
+**One behaviour delta, and it is a consequence of the decision rather than an accident of the
+implementation: `/start` no longer carries the TUI's plan-mode flag.** The daemon has no
+durable plan-mode state — `codegg-core` stores none, and every daemon-internal turn
+(continuation, restart, the queue's own deliveries) already submits with `plan_mode: false`.
+Since the daemon owns the effect, the turn it composes is a normal turn. A user who stopped a
+plan-mode turn and pressed `/start` now carries on acting rather than planning. The plan-mode
+flag would need a durable home of its own, which is a schema change and a separate decision
+from the one the owner took.
+
+**A second, smaller delta, in the same direction: the composer's recall no longer gains the
+`/start` draft.** The recall bookkeeping lives inline in `send_prompt`
+(`crates/codegg-tui/src/app/prompt_turn.rs:300-321`) and the daemon-effect route does not go
+through it. For the common case this is an improvement rather than a loss — the default
+continuation prompt ("Continue where you left off.") no longer lands in the Up/Down recall
+list — and for the rarer case, a draft the user typed while the agent was stopped, the entry is
+missing. Extracting the bookkeeping into a shared helper would keep both, at the cost of
+touching the main prompt path for a recall entry; it is left as a recorded delta rather than
+changed silently.
+
+**One guard had to be repaired, and the repair is the point of the guard.** Serving the last
+unserved form left `docs/command-surface-exemptions.toml` empty, and two of
+`scripts/check_command_catalog_ownership.py`'s twenty injected-defect classes had been written
+against the manifest's live contents: the B2 case edited the `route` line out of an existing
+unserved-form entry, and the unknown-milestone case rewrote an existing `owner_milestone =
+"M002"`. With the manifest empty, both raised `AssertionError` instead of injecting a defect —
+the self-test had stopped biting and failed loudly only by accident. Both cases now **inject the
+whole defect they need**: make one served form unserved, and exempt it with an entry that has
+no `route` (B2) or a milestone that does not exist. A self-test that needs the repository to be
+in one particular state stops proving anything the moment the repository moves on, which is
+exactly what serving `/start` did.
 
 Until the five implementation rows are met, `chat_send` stays owned by M007 and this milestone
 remains open. The hosted CI run above qualifies the tree the decision was taken on; it does not
