@@ -122,11 +122,19 @@ fn completion_tab_completes_without_dispatch_and_only_when_popup_is_open() {
 
 #[test]
 fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments() {
-    let mut parent = app_with_query("/agents");
+    let mut parent = app_with_query("/lsp");
     press(&mut parent, KeyCode::Enter);
-    assert_eq!(parent.prompt_state.prompt.get_text(), "/agents ");
+    assert_eq!(parent.prompt_state.prompt.get_text(), "/lsp ");
     assert!(parent.prompt_state.show_completions);
     assert!(parent.ui_state.command_mode);
+
+    let mut declared = app_with_query("/agents");
+    press(&mut declared, KeyCode::Enter);
+    assert!(
+        declared.prompt_state.prompt.get_text().is_empty(),
+        "a command that declares its own form runs on the bare spelling"
+    );
+    assert!(!declared.ui_state.command_mode);
 
     let mut leaf = app_with_query("/help");
     press(&mut leaf, KeyCode::Enter);

@@ -9413,10 +9413,8 @@ impl App {
 
     /// Resolve the current slash query to its deepest valid command-tree level.
     ///
-    /// The final typed token filters the current level; completed tokens are
-    /// resolved through the shared tree. If a completed token is unknown, keep
-    /// the last valid level visible rather than replacing the popup with an
-    /// empty list.
+    /// The final typed token filters the current level; completed tokens resolve
+    /// through the shared tree, and an unknown one keeps the last valid level.
     fn slash_level(&self) -> SlashCompletionLevel {
         use codegg_core::command_tree::{top_level, Node};
 
@@ -9641,10 +9639,15 @@ impl App {
         else {
             return;
         };
-        self.complete_slash_candidate(node);
+        self.complete_slash_candidate(node, true);
     }
 
-    fn complete_slash_candidate(&mut self, node: &'static codegg_core::command_tree::Node) {
+    /// Complete the highlighted segment into the composer.
+    fn complete_slash_candidate(
+        &mut self,
+        node: &'static codegg_core::command_tree::Node,
+        open_level: bool,
+    ) {
         let level = self.slash_level();
         let text = self.prompt_state.prompt.get_text();
         let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
@@ -9654,8 +9657,9 @@ impl App {
         } else {
             node.segment
         };
-        let add_space =
-            !node.children.is_empty() && !suffix.chars().next().is_some_and(char::is_whitespace);
+        let add_space = open_level
+            && !node.children.is_empty()
+            && !suffix.chars().next().is_some_and(char::is_whitespace);
         let insertion_end = level.replace_start + segment.len() + usize::from(add_space);
         let new_text = format!(
             "{}{}{}{}",
@@ -9685,15 +9689,16 @@ impl App {
             return;
         };
 
-        // A parent is a navigation step, not an executable choice.
-        if !node.children.is_empty() {
-            self.complete_slash_candidate(node);
+        // A node that declares a form of its own is executable by name; a node
+        // that only groups children is a level, and its bare spelling narrows.
+        if !node.children.is_empty() && !node.declares_form() {
+            self.complete_slash_candidate(node, true);
             return;
         }
 
         // Complete a unique partial match (or the highlighted row at an
-        // unfiltered level) before resolving and dispatching its leaf form.
-        self.complete_slash_candidate(node);
+        // unfiltered level) before resolving and dispatching its form.
+        self.complete_slash_candidate(node, false);
         if !self.ui_state.command_mode {
             self.prompt_state.show_completions = false;
             return;

@@ -39,7 +39,7 @@ supplied by slash_level and drawn by render_completions
 | WP B / §13.2–3: child rows are alphabetical; prefix matches precede substring matches; a one-character segment narrows; bare / has only top-level rows | **met** | slash_candidate_nodes sorts prefix and substring matches alphabetically; the M002 unit and TestBackend render tests assert ordering and that / does not show the --all child. |
 | WP C / §13.5: one movement helper wraps both ends and handles one row | **met** | move_completion uses modular arithmetic; completion_movement_wraps_at_both_ends_and_for_one_row covers both boundaries and a single row. |
 | WP D / §13.4: Tab completes the highlighted segment, executes nothing, and is bound only for an open slash popup | **met** | The key branch checks show_completions and CompletionType::Slash before calling complete_slash_segment. The M002 test checks inserted text, no dispatch, and closed-popup behavior. |
-| WP E / §13.6: Enter narrows parents, runs leaves, resolves a unique partial match, leaves an ambiguous match open, and reports required arguments | **met** | handle_slash_enter/finish_slash_resolution implement these cases; completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments tests them. |
+| WP E / §13.6: Enter narrows parents, runs leaves, resolves a unique partial match, leaves an ambiguous match open, and reports required arguments | **met, and stated more precisely since** | handle_slash_enter/finish_slash_resolution implement these cases; completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments tests them. §6 records the owner's 2026-11-30 decision that a node which declares a form of its own **runs** it, and only a node that merely groups children narrows — the test now names `/lsp` as the pure parent it narrows and `/agents` as the command that declares a form it runs. |
 | WP F / §13.7: segment labels, form summary, breadcrumb, and required-argument hint render; popup remains at most eight rows with selection visible | **partly met** | completion_rows maps the segment and summary; render_completions renders the breadcrumb/hint and caps the height at eight while scrolling to the selection. TestBackend render tests cover the root/child breadcrumb and argument hint, but no non-empty summary assertion or local run of the render family was collected here. |
 | §13.8 / closure evidence: recorded frames for criteria 1, 2, 4, and 5 | **partly met** | M002 added TestBackend buffer-render assertions for root/child menus and a Tab row-selection case. No wrap-specific recorded frame or interactive tui-test receipt is present in the implementation commit/evidence inspected. No later implementation milestone owns that missing M002 receipt. |
 
@@ -64,47 +64,63 @@ The tui_render family, tui-test receipt, scripts/verify.sh quick, and hosted CI 
 - The plan's /lsp preview examples are not present at the M002 baseline: it had separate /lsp-preview command IDs; M004 later grouped LSP forms under /lsp but did not add a preview form.
 - The plan calls the Tab method complete_segment; the implementation names it complete_slash_segment. The behavior is present.
 
-## 6. Open question for the owner: a parent's own bare form
+## 6. A parent's own bare form (decided 2026-11-30)
 
-Found while closing out the tui_render family (2026-11-29). **Not a defect claim — a decision
-that has not been taken, recorded so it is not lost.**
+**The owner's decision: the bare form of a parent that declares one is runnable.**
 
-The popup rule M002 owns is "Enter on a parent completes and narrows; Enter on a leaf runs". The
-catalog uses the **empty form** to mark a command that is both a command and a parent: eleven
-commands declare an empty form *and* child forms (`/skill`, `/agents`, `/memory`, `/habit`,
-`/research`, `/review`, `/security_review`, `/terminal`, `/plugin`, `/collaborators`, `/chat`),
-while `/lsp` declares no empty form and is therefore a pure parent. Under the popup rule, the
-bare spelling of those eleven narrows to the child menu and never runs the empty form, so:
+Found while closing out the tui_render family (2026-11-29) and decided by the owner on
+2026-11-30. This section replaces the deferral it started as.
+
+The catalog uses the **empty form** to mark a command that is both a command and a parent:
+eleven commands declare an empty form *and* child forms (`/skill`, `/agents`, `/memory`,
+`/habit`, `/research`, `/review`, `/security_review`, `/terminal`, `/plugin`, `/collaborators`,
+`/chat`), while `/lsp` declares no empty form and is therefore a pure parent. The popup used to
+treat "has children" as navigation, so the bare spelling of those eleven narrowed to the child
+menu and never ran the empty form:
 
 - `FrontendAction::OpenAgentsDialog` declares the form `("agents", "")`
   (crates/codegg-core/src/frontend_action.rs:249-257) and `dispatch_agents` opens `Dialog::Agent`
-  for an empty argument (crates/codegg-tui/src/commands/agents.rs:761-763) — but the typed
-  spelling never reaches it. `TuiMsg::OpenAgentDialog` has no producer
-  (crates/codegg-tui/src/app/types.rs:170 declares it, crates/codegg-tui/src/app/input.rs:19
-  handles it, nothing sends it), and `/agent` bare is refused by `argument_required: true` on the
-  `agent_select` empty form, so the agent editor has no typed route at all.
+  for an empty argument (crates/codegg-tui/src/commands/agents.rs:761-763), so with the bare
+  spelling narrowed the agent editor had no typed route at all — `TuiMsg::OpenAgentDialog` has
+  no producer (crates/codegg-tui/src/app/types.rs:170 declares it,
+  crates/codegg-tui/src/app/input.rs:19 handles it, nothing sends it), and `/agent` bare is
+  refused by `argument_required: true` on the `agent_select` empty form.
 - Seven of the eleven have a **served daemon effect row** for the empty form — `("memory","")`,
   `("habit","")`, `("research","")`, `("review","")`, `("security_review","")`,
-  `("collaborators","")` and `("plugin","")` — so those rows are reachable from the daemon
+  `("collaborators","")` and `("plugin","")` — so those rows were reachable from the daemon
   and from the desktop, but not from the TUI composer.
-- The shared resolver disagrees with the popup: `codegg_core::command_tree::resolve` answers a
-  bare parent that declares a form with `Resolution::Exact` for that form, and reserves
+- The shared resolver already disagreed with the popup: `codegg_core::command_tree::resolve`
+  answers a bare parent that declares a form with `Resolution::Exact` for that form, and reserves
   `Resolution::Prefix` for a trailing space
-  (crates/codegg-core/src/command_tree.rs:281-298). The M002 plan's own deliverable sentence
-  says "a space lists that command's children".
+  (crates/codegg-core/src/command_tree.rs:281-298). The M002 plan's own deliverable sentence says
+  "a space lists that command's children".
 
-**Disposition taken here:** the plan's WP E and its acceptance test
-(`completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments`) are the design
-authority for this surface, so the product was left alone and the stale integration test
-(`bare_agents_opens_the_agent_dialog`) was rewritten to the designed behaviour — Enter on bare
-`/agents` completes the level, narrows to the children and opens no dialog. The alternative
-reading — that the popup should mirror the resolver and run the parent's own form when the
-spelling has no trailing space — would change the bare behaviour of all eleven commands and
-would break that acceptance test, which is a product decision rather than a closeout fix.
+### 6.1 What changed
 
-**What the owner has to decide:** whether a parent that declares its own empty form is runnable by
-its bare spelling. If it is, the popup rule needs to distinguish "declares a form of its own" from
-"pure parent" (the tree already carries that fact in `Node::declared_form`, which is private to
-`codegg-core`), and the eleven bare forms become reachable again. If it is not, the empty forms of
-those eleven commands are declarations with no typed route, and the catalog and the frontend action
-declarations should stop claiming them.
+- `codegg_core::command_tree::Node` grew `declares_form()`, exposing the fact the resolver
+  already reads rather than a second opinion. The distinction the popup needs is **not**
+  `form.is_empty()`: a root node without an empty form (`/lsp`) also has an empty `form` string,
+  and only `declared_form` separates the two.
+- `handle_slash_enter` (crates/codegg-tui/src/app/mod.rs) now narrows only when the node has
+  children **and** declares no form of its own. A node that declares one runs it.
+- `complete_slash_candidate` takes `open_level`: the trailing space is what asks for the child
+  menu, so a node being **run** must not gain one — `resolve` reads a trailing space as a
+  request for the level and answers `Prefix`, which never dispatches. `Tab` still opens the
+  level, so `/agents` + `Tab` is still `/agents `.
+
+The child menu is now reached by the trailing space: `/agents ` lists `--all`, `show`, `diff`,
+`validate` and `reload`, and the bare `/agents` opens the agents surface.
+
+### 6.2 What the milestone's acceptance row now says
+
+WP E (§13.6) reads "Enter narrows parents, runs leaves". The rule is unchanged for a pure
+parent and is now explicit about the other kind: a node that declares a form of its own runs it,
+and only a node that merely groups children narrows. The acceptance test
+`completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments` was rewritten to
+say so — `/lsp` is the pure parent it narrows, `/agents` is the command that declares a form it
+runs — and the `tui_render` family's `bare_agents_opens_the_agent_dialog` asserts the agent
+dialog again.
+
+`/agent`'s own empty form is **not** changed: it declares `argument_required: true`, and that is
+a different question (a command that takes a name) rather than this one. The agents surface is
+reachable from `/agents`.

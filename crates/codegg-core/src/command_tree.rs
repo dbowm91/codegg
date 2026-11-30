@@ -34,6 +34,13 @@ pub struct Node {
     declared_form: bool,
 }
 
+impl Node {
+    /// Whether this node is a declared form of its own command.
+    pub fn declares_form(&self) -> bool {
+        self.declared_form
+    }
+}
+
 /// The result of resolving a typed slash-command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
@@ -70,8 +77,7 @@ pub fn top_level() -> &'static [Node] {
 }
 
 /// Return the next level below path for a command, or an empty slice when the
-/// command or path is not in the catalog. An empty path returns the command's
-/// first form level.
+/// command or path is not in the catalog; an empty path returns the first form.
 pub fn children_of(command_id: &str, path: &str) -> &'static [Node] {
     static EMPTY: [Node; 0] = [];
     let Some(mut node) = tree().iter().find(|node| node.command_id == command_id) else {

@@ -40,8 +40,9 @@ that path rather than additional command identities.
 **Desktop parity obligation (2026-11-29).** Before the desktop exposes this command
 hierarchy, it must read the daemon-owned `command_tree`, hold no command list of its
 own, and preserve the command/form structure, including multi-segment form paths and
-navigation-only groups. This milestone records the obligation only; it does not change
-the desktop.
+navigation-only groups. A node that declares a form of its own is a command and runs on
+its bare spelling; a navigation-only group opens its level. This milestone records the
+obligation only; it does not change the desktop.
 
 ## Command-surface census and guard
 
