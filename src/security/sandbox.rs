@@ -15,11 +15,14 @@ pub use codegg_sandbox::{
     CapabilityFact, Refusal, RequestedGuarantees, SandboxCapability, SandboxConfig, SandboxError,
     SandboxExecutionPath, SandboxLaunchOutcome, SandboxLaunchSpec, SandboxMode,
     SandboxPathIdentity, SandboxStatusFrame, SatisfiedContract, BACKENDS, MAX_SANDBOX_SPEC_BYTES,
-    MAX_SANDBOX_STATUS_BYTES, PROCESS_SCOPE_ABI_RECORD, SANDBOX_ACK_FD, SANDBOX_STATUS_FD,
-    SANDBOX_STATUS_VERSION, UNCONTAINED,
+    MAX_SANDBOX_STATUS_BYTES, PROCESS_SCOPE_ABI_RECORD, SANDBOX_STATUS_VERSION, UNCONTAINED,
 };
 #[cfg(target_os = "linux")]
 pub use codegg_sandbox::{linux_launch, linux_mount_view, linux_seccomp};
+// The helper protocol's fixed descriptor numbers are Unix-only, so the re-export is gated to
+// match their definition instead of publishing a Windows contract that does not exist.
+#[cfg(unix)]
+pub use codegg_sandbox::{SANDBOX_ACK_FD, SANDBOX_STATUS_FD};
 
 pub(crate) fn map_sandbox_error(error: SandboxError) -> ToolError {
     match error {
