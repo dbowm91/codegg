@@ -1,5 +1,5 @@
 pub fn extension_to_language_id(ext: &str) -> Option<&'static str> {
-    match ext {
+    match ext.to_ascii_lowercase().as_str() {
         "rs" => Some("rust"),
         "go" => Some("go"),
         "py" => Some("python"),
@@ -71,7 +71,6 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str> {
         "dockerfile" => Some("dockerfile"),
         "md" => Some("markdown"),
         "r" => Some("r"),
-        "R" => Some("r"),
         "zig" => Some("zig"),
         "nim" => Some("nim"),
         "v" => Some("v"),
@@ -83,68 +82,24 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str> {
 }
 
 pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str> {
-    match lang_id {
-        "rust" => Some("rust-analyzer"),
-        "go" => Some("gopls"),
-        "python" => Some("pyright"),
-        "javascript" | "javascriptreact" => Some("typescript-language-server"),
-        "typescript" | "typescriptreact" => Some("typescript-language-server"),
-        "java" => Some("jdtls"),
-        "kotlin" => Some("kotlin-language-server"),
-        "c" | "cpp" => Some("clangd"),
-        "csharp" => Some("omnisharp"),
-        "php" => Some("php-language-server"),
-        "ruby" => Some("ruby-lsp"),
-        "swift" => Some("sourcekit-lsp"),
-        "objective-c" | "objective-cpp" => Some("clangd"),
-        "lua" => Some("lua-language-server"),
-        "perl" | "raku" => Some("perl-language-server"),
-        "haskell" => Some("haskell-language-server"),
-        "scala" => Some("metals"),
-        "dart" => Some("dart-analysis-server"),
-        "elixir" => Some("elixir-ls"),
-        "erlang" => Some("erlang-ls"),
-        "clojure" => Some("clojure-lsp"),
-        "vue" => Some("vue-language-server"),
-        "svelte" => Some("svelte-language-server"),
-        "html" => Some("html-language-server"),
-        "css" | "scss" | "sass" | "less" => Some("css-language-server"),
-        "json" | "jsonc" => Some("json-language-server"),
-        "yaml" => Some("yaml-language-server"),
-        "toml" => Some("taplo"),
-        "xml" => Some("lemminx"),
-        "shellscript" => Some("bash-language-server"),
-        "powershell" => Some("powershell-editor-services"),
-        "sql" => Some("sql-language-server"),
-        "graphql" => Some("graphql-language-server"),
-        "proto" => Some("buf-language-server"),
-        "terraform" => Some("terraform-ls"),
-        "dockerfile" => Some("dockerfile-language-server"),
-        "markdown" => Some("marksman"),
-        "r" => Some("r-languageserver"),
-        "zig" => Some("zls"),
-        "nim" => Some("nimlsp"),
-        "v" => Some("vls"),
-        "solidity" => Some("solidity-language-server"),
-        "makefile" => Some("makefile-language-server"),
-        "cmake" => Some("cmake-language-server"),
-        _ => None,
-    }
+    crate::server::find_server_for_language(lang_id).map(|def| def.id)
 }
+
+const SPECIAL_FILENAMES: &[(&str, &str)] =
+    &[("Dockerfile", "dockerfile"), ("Makefile", "makefile")];
 
 pub fn detect_language(path: &str) -> Option<&'static str> {
     let filename = path.rsplit('/').next().unwrap_or(path);
     let filename = filename.rsplit('\\').next().unwrap_or(filename);
 
-    let ext = if let Some(idx) = filename.rfind('.') {
-        &filename[idx + 1..]
-    } else {
-        match filename.to_lowercase().as_str() {
-            "dockerfile" => return extension_to_language_id("dockerfile"),
-            "makefile" => return extension_to_language_id("makefile"),
-            _ => return None,
-        }
-    };
+    if let Some((_, language_id)) = SPECIAL_FILENAMES
+        .iter()
+        .find(|(special, _)| filename.eq_ignore_ascii_case(special))
+    {
+        return Some(language_id);
+    }
+
+    let (_, ext) = filename.rsplit_once('.')?;
     extension_to_language_id(ext)
 }
 
@@ -180,7 +135,44 @@ mod tests {
     }
 
     #[test]
-    fn detect_language_dockerfile() {
-        assert_eq!(detect_language("Dockerfile"), Some("dockerfile"));
+    fn detect_language_special_filenames_are_ascii_case_insensitive_and_authoritative() {
+        for (filename, language, server) in [
+            ("Dockerfile", "dockerfile", "dockerfile-language-server"),
+            ("Makefile", "makefile", "makefile-language-server"),
+        ] {
+            assert_eq!(detect_language(filename), Some(language));
+            assert_eq!(
+                language_id_to_server_id(language),
+                Some(server),
+                "special filename must route through the canonical server mapping"
+            );
+            assert_eq!(
+                detect_language(&filename.to_ascii_uppercase()),
+                Some(language)
+            );
+            assert_eq!(
+                detect_language(&filename.to_ascii_lowercase()),
+                Some(language)
+            );
+        }
+        assert_eq!(detect_language("/repo/DoCkErFiLe"), Some("dockerfile"));
+        assert_eq!(detect_language(r"C:\repo\mAkEfIlE"), Some("makefile"));
+        assert_eq!(detect_language("GNUmakefile"), None);
+    }
+
+    #[test]
+    fn detect_language_extensions_are_ascii_case_insensitive() {
+        assert_eq!(detect_language("src/Main.RS"), Some("rust"));
+        assert_eq!(detect_language("src/module.Py"), Some("python"));
+        assert_eq!(
+            detect_language(r"C:\repo\thing.TSX"),
+            Some("typescriptreact")
+        );
+        assert_eq!(
+            language_id_to_server_id("typescriptreact"),
+            Some("typescript-language-server")
+        );
+        assert_eq!(detect_language("src/source.R"), Some("r"));
+        assert_eq!(detect_language("src/unknown.EXT"), None);
     }
 }

@@ -265,6 +265,7 @@ fn request(run_id: AgentRunId, prompt: &str) -> SubAgentRequest {
         description: "a delegated task".to_string(),
         depth: 0,
         max_tool_calls: None,
+        max_wall_clock_secs: None,
         parent_model: None,
         workspace_root: Some(std::env::current_dir().expect("workspace root")),
         default_working_directory: None,
@@ -656,14 +657,34 @@ async fn a_delegated_run_records_the_tool_result_its_child_executed() {
     // `the_transcript_records_a_call_and_its_result_in_ordinal_order_with_one_row_per_call`.
 }
 
-#[tokio::test]
-async fn a_delegated_run_records_a_bounded_tool_result_with_truncation_marked() {
+#[test]
+fn a_delegated_run_records_a_bounded_tool_result_with_truncation_marked() {
+    // A debug build polls this turn's inline future graph at just under the 2 MiB
+    // a spawned thread gets by default, so the turn states its own stack.
+    let turn = std::thread::Builder::new()
+        .name("delegated-bounded-row".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the delegated turn's runtime")
+                .block_on(record_a_bounded_tool_result_row())
+        })
+        .expect("the delegated turn's thread");
+    if let Err(panic) = turn.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn record_a_bounded_tool_result_row() {
     let pool = crate::common::pool::isolated_pool().await;
-    // `read` now caps inline output below the loop retention / transcript
-    // row bounds (INLINE_BYTE_BUDGET). Use `grep` against a many-line file
-    // so the tool can still emit more than those bounds and this test keeps
-    // covering the layered truncation markers it owns.
-    let oversized = "match-line\n".repeat(MAX_TRANSCRIPT_ROW_BYTES);
+    // `read` caps inline output below the loop retention / transcript row bounds
+    // (INLINE_BYTE_BUDGET), so this drives `grep` against a many-line file to
+    // exceed both and engage the layered truncation markers. The lines must stay
+    // long after path redaction: a bare "match-line" line is mostly workspace
+    // path, and redacting it drops back under the row bound.
+    let oversized = format!("match-line {}\n", "x".repeat(160)).repeat(MAX_TRANSCRIPT_ROW_BYTES);
     let workspace = ChildWorkspace::new("big.txt", &oversized);
     let mut registry = ProviderRegistry::new();
     registry.register(ScriptedProvider::new(

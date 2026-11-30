@@ -15,9 +15,9 @@ re-discovering them each session.
 - **Core types & store**: `crates/codegg-core/src/memory/mod.rs`
 - **Habit observation & candidate store**: `crates/codegg-core/src/memory/habit.rs`
 - **Pattern detection**: `crates/codegg-core/src/memory/patterns.rs`
-- **TUI commands**: registered in `src/tui/command.rs` (the `/memory`,
-  `/memory-search`, `/memory-list`, `/memory-remember`, `/memory-forget`,
-  `/memory-consolidate` entries) and implemented in `src/tui/commands/memory.rs`
+- **TUI commands**: registered in `crates/codegg-tui/src/command.rs` (the `/memory`
+  family: `search`, `list`, `remember`, `forget`, and `consolidate`) and
+  implemented in `crates/codegg-tui/src/commands/memory.rs`
 
 This is a **core crate** module — no UI, server, or plugin
 dependencies.
@@ -26,12 +26,21 @@ dependencies.
 
 ### Storage
 
-Memories are stored as Markdown files with YAML frontmatter under
-`~/.config/codegg/memory/`. File operations use `flock()` advisory
-locking for cross-process safety. Auto-save is enabled by default.
+Persistent memories are stored under
+`DaemonPaths::config_root().join("memory")`. `MemoryStore::new()` uses the
+platform-default config root; `MemoryStore::from_paths()` follows an explicit
+config-root override. A data-root override alone does not change this memory
+root. The constructor rejects relative or non-directory roots.
+
+A store takes a nonblocking exclusive `.writer` lease on its first write and
+holds it for its lifetime. A competing writer receives the typed
+`MemoryError::RootOwnedElsewhere` error and does not write; reads remain
+available. Each save also retains the per-save `.lock` while writing and
+renaming the synced temporary file. Auto-save is enabled by default for the
+production constructor.
 
 ```
-~/.config/codegg/memory/
+<config_root>/memory/
 ├── user/
 │   └── preferences/
 │       └── MEMORY.md
@@ -40,33 +49,76 @@ locking for cross-process safety. Auto-save is enabled by default.
         └── MEMORY.md
 ```
 
+### Record format and durability
+
+Each record is Markdown with YAML frontmatter. `format_version: 1` identifies the format, and
+`content_bytes` is the exact UTF-8 byte length of the raw content that follows the closing
+frontmatter delimiter. Titles and URIs are quoted and escape backslashes, quotes, newlines,
+carriage returns, and other control characters. The body remains human-readable Markdown;
+record boundaries are taken from the declared byte length, so content may contain blank lines
+and `---` without being truncated.
+
+Versionless records use a defensive legacy delimiter scan and are rewritten with the current
+header on the next save. Memory files larger than 4 MiB are skipped with a path-bearing
+warning while other namespace files continue loading. Saves write and `sync_all` the
+same-directory temporary file, rename it over `MEMORY.md`, then open and `sync_all` the
+namespace directory to persist the rename.
+
 ### Namespace System
 
 - `user/preferences` — user-specific preferences
 - `project/{sha256_hash}` — project-specific conventions
 
-Project namespaces use domain-separated full SHA-256 digest (not
-truncated). The domain separator is
-`b"codegg-memory-namespace-v1\0"` (`:17`). Legacy MD5-derived
-namespaces are migrated idempotently via
-`migrate_project_namespace()`.
+Project namespaces use domain-separated full SHA-256 digests (not truncated),
+with the separator `b"codegg-memory-namespace-v1\0"`. The model-facing
+`MemoryReadScope` resolves namespaces from the durable `ProjectId` and the
+executor-bound workspace root. It admits the `ProjectId` namespace plus read-only
+compatibility namespaces for the resolved path and the legacy MD5 form of each identity.
+With no workspace root, the path-derived entries are absent; the durable project and
+user scopes remain available. The model selects only `user`, `current_project`,
+or `both`; it cannot supply a namespace or path. Read results identify which
+resolved source answered.
+
+Compatibility namespaces are read-only. Consolidation writes only to the namespace
+for the daemon-resolved durable `ProjectId`; legacy namespace migration remains an
+explicit, idempotent utility via `migrate_project_namespace()` and is not run by TUI
+memory commands.
 
 ### Consolidation Flow
 
-1. `consolidate_session()` receives session messages
-2. `PatternDetector` scans only `PartData::Text` parts (not tool
-   outputs or binary data)
-3. Matches are scored; final = base + frequency_bonus
-4. Top 20 candidates (score >= 8.0) are stored
-5. Existing memories on the same topic are superseded (linked, not
-   deleted) if the new memory has higher importance
+The daemon's manual `/memory consolidate` command and successful post-turn
+auto-consolidation call the same `consolidate_session()` routine. The daemon
+resolves the session's durable `ProjectId` and reads its persisted transcript;
+TUI clients supply only the session identity. Auto-consolidation runs in a
+background task after publishing `TurnCompleted`, when enabled.
+
+1. `PatternDetector` scans only `PartData::Text` parts (not tool outputs or
+   binary data).
+2. Matches are grouped and scored with a frequency bonus.
+3. At most `min(message_count, 20)` scored candidates are considered; only
+   candidates scoring at least 8.0 are stored.
+4. Topic matching decodes generated title prefixes (for example, `Preference:`)
+   and falls back to the whole normalized title for older or custom titles.
+   Identical active content is a no-op; a less-important replacement is skipped.
+5. A replacement links each superseded memory to the new memory. Superseded
+   records persist and are filtered from reads; each replacement prunes the oldest
+   records until at most three superseded versions remain for that topic.
 
 ### Retrieval
 
-`get_memory_summary(namespace, max_memories)` returns a Markdown
-summary of the top N non-superseded memories sorted by importance,
-formatted as `- [id] title`. This is injected into the system prompt
-at session start.
+The turn resolves one MemoryReadScope from its durable ProjectId and
+executor-bound workspace root. The prompt selector reads only the scope's user and
+current-project sources (including read-only path compatibility namespaces), and
+excludes superseded records. It orders records by importance descending, update
+time descending, then id ascending; ids are an ordering key and are not rendered.
+
+The selector emits one heading per non-empty group and one line per memory:
+`- <title> — <bounded snippet>`. Control characters and whitespace runs are
+flattened, --- delimiters are replaced, and title/snippet fields are bounded
+at UTF-8 character boundaries. The rendered block is capped at 10 entries and
+2 KiB, including headings and line breaks. The optional prompt block uses the
+constant label `memory:user-and-current-project`, independent of the selected
+records, so unchanged memory state produces byte-identical prompt content.
 
 ## Key Types & APIs
 
@@ -87,38 +139,46 @@ pub struct Memory {
 }
 ```
 
-### MemoryStore (`:84`)
+### MemoryStore
 
 ```rust
 pub struct MemoryStore {
     root: PathBuf,
-    memories: Mutex<HashMap<String, Memory>>,  // parking_lot::Mutex
+    memories: Mutex<HashMap<String, Memory>>,
     auto_save: Mutex<bool>,
+    writer_lease: Mutex<Option<fs::File>>,
 }
 ```
 
 Key methods:
 
-| Method | Line | Description |
-|--------|------|-------------|
-| `new()` | :157 | Create with auto_save=true |
-| `with_auto_save(bool)` | :161 | Create with configurable auto_save |
-| `set_auto_save(bool)` | :182 | Toggle auto_save at runtime |
-| `add(Memory)` | :238 | Insert, auto-saves if enabled |
-| `get(id)` | :254 | Retrieve by ID, increments access_count |
-| `list(namespace)` | :264 | List all memories in a namespace |
-| `search(query)` | :317 | Case-insensitive content search |
-| `search_scoped(...)` | :329 | Host-scope-limited search (`MemoryReadScope`) |
-| `get_scoped(...)` | :373 | Host-scope-limited fetch by ID |
-| `delete(id)` | :394 | Remove by ID, auto-saves if enabled |
-| `save()` | :511 | Persist to disk with flock |
-| `migrate_project_namespace(identity)` | :278 | Migrate legacy MD5 namespace |
-| `consolidate_session(messages, identity)` | :404 | Extract patterns from session |
-| `get_memory_summary(ns, max)` | :480 | Markdown summary for prompt injection |
+| Method | Description |
+|--------|-------------|
+| `new() -> Result<Self, MemoryError>` | Use default `DaemonPaths` with auto-save enabled |
+| `from_paths(paths, auto_save)` | Use `paths.config_root().join("memory")` |
+| `with_root(root, auto_save)` | Inject an absolute directory; reject relative and non-directory roots |
+| `set_auto_save(bool)` | Toggle auto-save at runtime |
+| `add(Memory) -> Result<Option<Memory>, MemoryError>` | Insert and surface persistence errors |
+| `get(id)` | Retrieve by ID, incrementing access count |
+| `list(namespace)` | List memories in a namespace |
+| `search(query)` | Case-insensitive content search |
+| `search_scoped(...)` | Host-scope-limited search (`MemoryReadScope`) |
+| `get_scoped(...)` | Host-scope-limited fetch by ID |
+| `delete(id) -> Result<Option<Memory>, MemoryError>` | Remove and surface persistence errors |
+| `save() -> Result<(), MemoryError>` | Persist under the held root lease and per-save lock |
+| `migrate_project_namespace(identity)` | Migrate legacy MD5 namespace under the root lease |
+| `consolidate_session(messages, &ProjectId) -> Result<Vec<Memory>, MemoryError>` | Extract patterns and surface persistence errors |
+| `select_prompt_memories(store, scope, budget)` | Deterministic, bounded user/project prompt selection |
 
-`MemoryReadScope` (`:101`) and `MemoryScopeKind` (`:94`) are the host-derived
-namespace scope the model may select from; the model can never supply a
-namespace or path itself.
+Memory writes surface `MemoryError` to their caller. Memory request handlers return the
+existing `CoreResponse::Error` shape on persistence failure; detached post-turn
+consolidation publishes `CoreEvent::Error` with code `memory_write_failed` without
+changing the successful turn's lifecycle event. Tests use explicit temporary roots;
+`scripts/check_memory_test_isolation.py` prevents production-root construction in
+test paths and `cfg(test)` bodies.
+
+`MemoryReadScope` and `MemoryScopeKind` are the host-derived namespace scope the model
+may select from; the model can never supply a namespace or path itself.
 
 ### PatternDetector (`patterns.rs:76`)
 
@@ -167,7 +227,9 @@ base score, not used as a replacement. "don't use eval" → 8 + (-3) = 5.
 }
 ```
 
-Auto-consolidation runs on `AgentFinished` when enabled.
+Auto-consolidation is disabled by default. When enabled, the daemon consolidates
+successful turns after the `TurnCompleted` event has been published. The manual
+`/memory consolidate` command uses the same daemon routine and session binding.
 
 ## Workflow habit candidates
 
@@ -202,7 +264,7 @@ for later promotion milestones.
 
 Habit candidates are not merged into `Memory`, included in text-memory
 consolidation, or injected into the system prompt. They are inspectable through
-`/habits` and `/habits ready`; `/habit-dismiss <id>` suppresses a candidate
+`/habit` and `/habit ready`; `/habit dismiss <id>` suppresses a candidate
 explicitly. Ready state means only “eligible for a later skill proposal”; M001
 does not draft or write skills and does not refresh runtime assets.
 
@@ -211,7 +273,7 @@ does not draft or write skills and does not refresh runtime assets.
 M002 adds a user-triggered, pre-publication proposal layer beside the habit
 store. It does not write skill roots and does not refresh runtime assets.
 
-- Initiation is explicit: `/skill-promote <habit-id>` loads the `Ready`
+- Initiation is explicit: `/skill promote <habit-id>` loads the `Ready`
   candidate, captures its fingerprint/revision, creates a short-lived
   session-scoped `PromotionDraftRequest` (15-minute TTL, single-use), and
   injects a bounded drafting prompt into the current agent turn. No
@@ -227,9 +289,9 @@ store. It does not write skill roots and does not refresh runtime assets.
   `allowed-tools`, no scripts/resources sidecars, no plugin/MCP payloads).
 - Proposals persist in `~/.config/codegg/memory/skill-promotions/` with
   advisory locking, temp-file rename, digest/revision tracking, and bounded
-  counts. Preview via `/skill-proposals` and `/skill-proposal <id>`;
-  reject via `/skill-proposal reject <id>`; a new draft is a new
-  `/skill-promote` request. Rejecting never dismisses the habit, and the
+  counts. Preview via `/skill proposals` and `/skill proposal <id>`;
+  reject via `/skill proposal reject <id>`; a new draft is a new
+  `/skill promote` request. Rejecting never dismisses the habit, and the
   habit stays `Ready` (never `Promoted`) until explicit M003 publication.
 - Collision diagnostics are advisory: same-name effective skills are
   reported with source provenance; no file is overwritten or shadowed.
@@ -237,7 +299,7 @@ store. It does not write skill roots and does not refresh runtime assets.
 ## Approved publication and refresh (M003)
 
 M003 is the separate host-controlled write boundary. A user publishes a
-validated proposal with `/skill-proposal publish <proposal-id> project|global`.
+validated proposal with `/skill proposal publish <proposal-id> project|global`.
 The command captures the exact proposal revision and content digest, and the
 host derives the destination from the selected scope. The model-facing
 `skill_proposal` tool remains unable to approve or publish.
@@ -269,18 +331,18 @@ publication reports when the CodeGG skill is shadowed.
 | Command | Description |
 |---------|-------------|
 | `/memory` | Dashboard with counts and recent memories |
-| `/memory-search <query>` | Search stored memories |
-| `/memory-list [namespace]` | List by namespace (both if omitted) |
-| `/memory-remember <text>` | Remember something mid-session |
-| `/memory-forget <id>` | Delete a specific memory |
-| `/memory-consolidate` | Extract patterns from current session |
-| `/habits [ready]` | Inspect bounded workflow habit candidates |
-| `/habit-dismiss <id>` | Dismiss a habit candidate |
-| `/skill-promote <habit-id>` | Start one user-authorized skill draft from a ready habit |
-| `/skill-proposals` | List skill proposals (non-effective previews) |
-| `/skill-proposal <id>` | Preview one proposal with diagnostics and digest |
-| `/skill-proposal reject <id>` | Reject a proposal without dismissing the habit |
-| `/skill-proposal publish <id> project\|global` | Explicitly publish one validated proposal into a CodeGG-owned root |
+| `/memory search <query>` | Search stored memories |
+| `/memory list [namespace]` | List by namespace (both if omitted) |
+| `/memory remember <text>` | Remember something mid-session |
+| `/memory forget <id>` | Delete a specific memory |
+| `/memory consolidate` | Extract patterns from current session |
+| `/habit [ready]` | Inspect bounded workflow habit candidates |
+| `/habit dismiss <id>` | Dismiss a habit candidate |
+| `/skill promote <habit-id>` | Start one user-authorized skill draft from a ready habit |
+| `/skill proposals` | List skill proposals (non-effective previews) |
+| `/skill proposal <id>` | Preview one proposal with diagnostics and digest |
+| `/skill proposal reject <id>` | Reject a proposal without dismissing the habit |
+| `/skill proposal publish <id> project\|global` | Explicitly publish one validated proposal into a CodeGG-owned root |
 
 ## Invariants & Gotchas
 
@@ -290,8 +352,9 @@ publication reports when the CodeGG skill is shadowed.
   auto_save being enabled.
 - The 20-memory limit is a per-consolidation soft cap (`.take(20)`),
   not a hard namespace limit. Individual `add()` calls can exceed 20.
-- Superseded memories are not deleted — they are linked via
-  `superseded_by`. Use `/memory-forget` to clean up.
+- Superseded memories are linked via `superseded_by` and excluded from reads.
+  When a topic is replaced, consolidation keeps at most three superseded versions
+  and prunes the oldest first; `/memory forget` can remove any remaining record.
 - `is_safe_namespace()` rejects `..`, empty components, and backslash
   paths to prevent directory traversal.
 - `Memory::new()` defaults `importance` to 0.5; pattern-detected
@@ -340,8 +403,8 @@ importance default `0.5`, and the habit bounds
 
 Re-verified 2026-10-23 against source. Corrected the command-location
 reference: the `/memory*` slash commands are **registered** in
-`src/tui/command.rs` (`:674`-`:684`), not in `src/tui/commands/`; that
-directory holds the *implementations* (`src/tui/commands/memory.rs`).
+`crates/codegg-tui/src/command.rs` (`:674`-`:684`), not in `crates/codegg-tui/src/commands/`; that
+directory holds the *implementations* (`crates/codegg-tui/src/commands/memory.rs`).
 
 Confirmed unchanged: the three core modules (`mod.rs`, `habit.rs`,
 `patterns.rs`); the storage root built from
@@ -350,3 +413,15 @@ Confirmed unchanged: the three core modules (`mod.rs`, `habit.rs`,
 locking around save (`mod.rs:518`, with `flock_lock`/`flock_unlock` at
 `:712`/`:723`); the YAML frontmatter format (`mod.rs:564`); and the
 `namespace_to_path` split on `/` (`:152`).
+
+Updated 2026-11-28 for daemon-owned M002 consolidation against
+`crates/codegg-core/src/memory/{mod,patterns}.rs`,
+`src/agent/turn_runtime.rs`, `src/core/daemon_ops.rs`, and
+`src/core/daemon_commands.rs`: both the manual command and successful post-turn
+path resolve durable `ProjectId` before using the shared consolidation routine.
+
+Re-verified 2026-11-29 for M003 command-family migration against
+`crates/codegg-core/src/command_catalog.rs` and `crates/codegg-tui/src/commands/memory.rs`:
+`/memory` owns the `list`, `forget`, `consolidate`, `search`, and `remember` forms;
+`/habit dismiss` and `/skill promote|proposal|proposals` are catalog forms too. The
+current slash examples use those parent/form spellings.

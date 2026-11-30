@@ -201,6 +201,11 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::FileModify),
         ),
+        R::EditorInlineGenerate { .. } => OperationDescriptor::new(
+            "editor_inline_generate",
+            ScopeKind::DirectProject,
+            Some(Capability::FileRead),
+        ),
         // Creating a file is a write: it materializes bytes inside the
         // workspace, so it carries `FileModify` rather than the read
         // capability `DocumentOpen` uses. Grading it as a read would let a
@@ -617,6 +622,21 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::MemoryForget { .. } => {
             OperationDescriptor::new("memory_forget", ScopeKind::Global, None)
         }
+        R::MemoryConsolidate { .. } => OperationDescriptor::new(
+            "memory_consolidate",
+            ScopeKind::ViaSession,
+            Some(Capability::SessionRead),
+        ),
+        R::HabitCandidateList { .. } => OperationDescriptor::new(
+            "habit_candidate_list",
+            ScopeKind::ViaSession,
+            Some(Capability::CommandExecute),
+        ),
+        R::HabitCandidateDismiss { .. } => OperationDescriptor::new(
+            "habit_candidate_dismiss",
+            ScopeKind::ViaSession,
+            Some(Capability::CommandExecute),
+        ),
         // Legacy task queue: explicitly rejected downstream; no project data.
         R::TaskList => OperationDescriptor::new("task_list", ScopeKind::Global, None),
         R::TaskSchedule { .. } => {
@@ -1662,6 +1682,19 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
     use codegg_protocol::core::CoreRequest as R;
     vec![
         R::Initialize,
+        R::EditorInlineGenerate {
+            request_id: String::new(),
+            project_id: String::new(),
+            workspace_id: String::new(),
+            document_id: String::new(),
+            document_revision: 0,
+            anchor: 0,
+            context_before: 0,
+            context_after: 0,
+            instruction: String::new(),
+            model: None,
+            reasoning: None,
+        },
         R::AssetRefresh {
             request: codegg_protocol::core::AssetRefreshRequestDto {
                 scope: codegg_protocol::core::AssetRefreshScopeDto {
@@ -1870,6 +1903,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::ModelSelect {
             session_id: String::new(),
             model: String::new(),
+            reasoning: None,
+            expected_revision: None,
         },
         R::SessionSelectionGet {
             session_id: String::new(),
@@ -1907,6 +1942,17 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             namespace: None,
         },
         R::MemoryForget { id: String::new() },
+        R::MemoryConsolidate {
+            session_id: String::new(),
+        },
+        R::HabitCandidateList {
+            session_id: String::new(),
+            ready_only: false,
+        },
+        R::HabitCandidateDismiss {
+            session_id: String::new(),
+            habit_id: String::new(),
+        },
         R::TaskList,
         R::TaskSchedule {
             session_id: String::new(),
@@ -2974,6 +3020,7 @@ fn dummy_lsp_read_get() -> codegg_protocol::lsp::LspReadRequestDto {
         query: None,
         server_id: None,
         new_name: None,
+        range: None,
     }
 }
 

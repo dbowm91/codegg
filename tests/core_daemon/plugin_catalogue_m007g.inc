@@ -73,6 +73,7 @@ fn scope() -> CommandCatalogScopeDto {
 async fn execute(
     daemon: &CoreDaemon,
     command_id: &str,
+    form: &str,
     argument: &str,
 ) -> codegg_protocol::core::CommandExecuteResultDto {
     let version = codegg_core::command_catalog::catalog_version();
@@ -84,7 +85,7 @@ async fn execute(
                 request: CommandExecuteRequestDto {
                     scope: scope(),
                     command_id: command_id.to_string(),
-                    form: String::new(),
+                    form: form.to_string(),
                     argument: argument.to_string(),
                     catalog_version: version,
                 },
@@ -110,16 +111,13 @@ async fn the_four_mutating_plugin_forms_are_served_and_audited_as_runs() {
     let run_root = std::env::temp_dir().join("m007g-plugin-run");
     let daemon = daemon_with_plugin_run_store(pool, run_root.clone());
 
-    for command_id in [
-        "plugin_enable",
-        "plugin_disable",
-        "plugin_remove",
-        "plugin_install",
-    ] {
-        let result = execute(&daemon, command_id, "probe-plugin").await;
+    // The four forms live under the `/plugin` identity, so the pair is
+    // (`plugin`, form): sending the retired `plugin_enable` id is `unknown_command`.
+    for form in ["enable", "disable", "remove", "install"] {
+        let result = execute(&daemon, "plugin", form, "probe-plugin").await;
         assert!(
             !result.run_id.is_empty(),
-            "{command_id} must be served and audited as a run, got {result:?}"
+            "plugin {form} must be served and audited as a run, got {result:?}"
         );
         let store = codegg_core::run_store::FsRunStore::new(run_root.clone());
         let run_id = codegg_core::run_store::RunId::new_unchecked(result.run_id.clone());
@@ -131,7 +129,7 @@ async fn the_four_mutating_plugin_forms_are_served_and_audited_as_runs() {
         assert_eq!(
             manifest.kind,
             codegg_core::run_store::RunKind::Command,
-            "{command_id} must be recorded as a command run"
+            "plugin {form} must be recorded as a command run"
         );
     }
 }

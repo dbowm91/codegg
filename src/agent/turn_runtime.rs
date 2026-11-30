@@ -7,6 +7,27 @@ use crate::core::session_tool_contracts::SessionToolContractStore;
 use crate::error::AppError;
 use crate::provider::{ChatRequest, ProviderRequestContext, ResponseFormat};
 
+const MEMORY_PROMPT_BLOCK_LABEL: &str = "memory:user-and-current-project";
+
+fn build_memory_prompt_block(
+    store: &codegg_core::memory::MemoryStore,
+    scope: &codegg_core::memory::MemoryReadScope,
+) -> Option<crate::agent::prompt::PromptBlock> {
+    let selection = codegg_core::memory::select_prompt_memories(
+        store,
+        scope,
+        codegg_core::memory::DEFAULT_PROMPT_MEMORY_BUDGET,
+    );
+    if selection.rendered.is_empty() {
+        return None;
+    }
+    Some(crate::agent::prompt::PromptBlock::optional(
+        crate::agent::prompt::PromptBlockKind::MemorySummary,
+        MEMORY_PROMPT_BLOCK_LABEL,
+        &selection.rendered,
+    ))
+}
+
 /// Task-aware metadata for assembling LSP context for a single turn.
 ///
 /// Pass-through of workflow metadata that the LSP context pipeline
@@ -112,6 +133,8 @@ pub struct TurnRunInput {
     pub subagent_pool: Option<Arc<crate::agent::worker::SubAgentPool>>,
     /// Memory store for user preferences / learned context.
     pub memory_store: Option<Arc<crate::memory::MemoryStore>>,
+    /// Whether this daemon consolidates memories after successful turns.
+    pub memory_auto_consolidate: bool,
     /// Event log for publishing turn lifecycle events to remote clients.
     pub event_log: Arc<super::super::core::event_log::EventLog>,
     /// Daemon-owned store of the session's own tool contracts.
@@ -235,6 +258,7 @@ pub fn classify_turn_failure(error: &AppError) -> codegg_protocol::core::TurnFai
         AppError::Provider(provider_error) => match provider_error.error_class() {
             "auth" => TurnFailureCategory::ProviderAuth,
             "rate_limit" => TurnFailureCategory::ProviderRateLimit,
+            "request_budget" => TurnFailureCategory::ProviderRequestBudget,
             "timeout" => TurnFailureCategory::ProviderTimeout,
             "connect" | "tls" | "io" | "transport" | "stream_interrupted" | "circuit_open" => {
                 TurnFailureCategory::ProviderTransport
@@ -410,6 +434,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             pool,
             subagent_pool,
             memory_store,
+            memory_auto_consolidate,
             event_log,
             session_tool_contracts,
             turn_id,
@@ -438,6 +463,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             credential_locator,
             process_admission,
         } = input;
+        let memory_pool_for_spawn = pool.clone();
+        let project_id_for_spawn = project_id.clone();
 
         let canonical_session_id = codegg_core::context::SessionId::parse(&session_id)
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
@@ -650,6 +677,11 @@ impl TurnRuntime for DefaultTurnRuntime {
         let task_tool_runtime = subagent_pool
             .as_ref()
             .map(crate::agent::task_tool_runtime::TaskToolRuntime::from_subagent_pool);
+        let memory_prompt_scope = codegg_core::memory::MemoryReadScope::resolve(
+            project_id.as_ref(),
+            Some(&execution.workspace_root),
+        )
+        .with_session_id(session_id.clone());
         let memory_project_identity = project_id
             .as_ref()
             .map(|project| project.as_str().to_owned())
@@ -736,30 +768,10 @@ impl TurnRuntime for DefaultTurnRuntime {
             )
             .await;
 
-        // ── Memory context ───────────────────────────────────────────
-        let memory_context = memory_store
+        // ── Memory prompt block ───────────────────────────────────────
+        let memory_prompt_block = memory_store
             .as_ref()
-            .map(|store| {
-                let all_memories = store.list("user/preferences");
-                if all_memories.is_empty() {
-                    String::new()
-                } else {
-                    let summary: String = all_memories
-                        .iter()
-                        .take(10)
-                        .map(|m| {
-                            format!(
-                                "- [{}] {}",
-                                m.id,
-                                m.title.as_deref().unwrap_or("(untitled)")
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    format!("\n\n## Learned Preferences\n{}\n", summary)
-                }
-            })
-            .unwrap_or_default();
+            .and_then(|store| build_memory_prompt_block(store, &memory_prompt_scope));
 
         // ── System prompt assembly ───────────────────────────────────
         let agents = crate::protocol_conversions::dtos_to_agents(agents_dto.clone())?;
@@ -906,12 +918,8 @@ impl TurnRuntime for DefaultTurnRuntime {
                 session_scratch.display()
             ),
         ));
-        if !memory_context.trim().is_empty() {
-            runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
-                crate::agent::prompt::PromptBlockKind::MemorySummary,
-                "memory:user-preferences",
-                &memory_context,
-            ));
+        if let Some(memory_block) = memory_prompt_block {
+            runtime_blocks.push(memory_block);
         }
         if let Some(bundle) = security_bundle.as_ref() {
             runtime_blocks.push(crate::agent::prompt::PromptBlock::required(
@@ -1111,6 +1119,12 @@ impl TurnRuntime for DefaultTurnRuntime {
             agent_loop.enter_plan_mode(None);
         }
         agent_loop.set_prompt_compiler_fingerprint(compiled_prompt.fingerprint.clone());
+        // The ledger records this prompt's section identity. Computing it here,
+        // from the blocks whose text became `request.system`, is the only place
+        // the sections still exist; the seam must not recompile to recover them.
+        agent_loop.set_prompt_section_digests(crate::agent::prompt::section_digests(
+            &compiled_prompt.blocks,
+        ));
         agent_loop.set_reasoning_override(reasoning_override);
         agent_loop.set_runtime_asset_pin(asset_pin);
         agent_loop.load_persisted_todos().await;
@@ -1179,6 +1193,8 @@ impl TurnRuntime for DefaultTurnRuntime {
         // ── Spawn agent loop ─────────────────────────────────────────
         let session_id_for_spawn = session_id.clone();
         let turn_id_for_spawn = turn_id.clone();
+        let memory_store_for_spawn = memory_store.clone();
+        let auto_consolidate_for_spawn = memory_auto_consolidate;
         let event_log_for_spawn = event_log;
         let specialized_prepared_for_spawn = specialized_prepared;
         let run_control_for_spawn = run_control;
@@ -1235,6 +1251,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                         .await;
                     crate::bus::global::GlobalEventBus::publish(
                         crate::bus::events::AppEvent::Error {
+                            session_id: Some(session_id_for_spawn.clone()),
                             message: format!("Agent error: {}", e),
                         },
                     );
@@ -1243,7 +1260,10 @@ impl TurnRuntime for DefaultTurnRuntime {
                     // Usage rides along on the completion event: the TUI footer
                     // is the only consumer that crosses the process boundary.
                     let (stop_reason, input_tokens, output_tokens, cached_tokens, reasoning_tokens) =
-                        crate::agent::turn_completion::turn_usage(&events);
+                        crate::agent::turn_completion::turn_usage(
+                            &events,
+                            agent_loop.turn_stop_reason().as_deref(),
+                        );
                     let provider_allowance_micros =
                         agent_loop.run_usage().provider_allowance_micros;
                     // The resolved context window travels with the usage.
@@ -1265,6 +1285,53 @@ impl TurnRuntime for DefaultTurnRuntime {
                             },
                         )
                         .await;
+                    if auto_consolidate_for_spawn {
+                        if let (Some(memory_store), Some(pool), Some(project_id)) = (
+                            memory_store_for_spawn,
+                            memory_pool_for_spawn,
+                            project_id_for_spawn,
+                        ) {
+                            let session_id = session_id_for_spawn.clone();
+                            let turn_id = turn_id_for_spawn.clone();
+                            let event_log = event_log_for_spawn.clone();
+                            tokio::spawn(async move {
+                                let message_store = crate::session::MessageStore::new(pool);
+                                match message_store.list(&session_id).await {
+                                    Ok(messages) if !messages.is_empty() => {
+                                        match memory_store
+                                            .consolidate_session(&messages, &project_id)
+                                        {
+                                            Ok(added) => tracing::debug!(
+                                                session_id,
+                                                added = added.len(),
+                                                "post-turn memory consolidation completed"
+                                            ),
+                                            Err(error) => {
+                                                event_log
+                                                    .publish(
+                                                        Some(session_id.clone()),
+                                                        Some(turn_id),
+                                                        crate::protocol::core::CoreEvent::Error {
+                                                            code: "memory_write_failed".to_string(),
+                                                            message: format!(
+                                                                "post-turn memory consolidation could not be persisted: {error}"
+                                                            ),
+                                                        },
+                                                    )
+                                                    .await;
+                                            }
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => tracing::warn!(
+                                        %error,
+                                        session_id,
+                                        "post-turn memory consolidation could not load messages"
+                                    ),
+                                }
+                            });
+                        }
+                    }
                     // Title-agent auto-naming retry: best-effort background
                     // title when the session still carries the creation default.
                     // It never fails the turn, and a manual rename still wins.
@@ -1635,6 +1702,13 @@ mod failure_classification_tests {
                 TurnFailureCategory::ProviderApi,
             ),
             (
+                ProviderError::api(
+                    "harness_request_budget_exhausted",
+                    "provider request budget exhausted",
+                ),
+                TurnFailureCategory::ProviderRequestBudget,
+            ),
+            (
                 ProviderError::api("500", "boom"),
                 TurnFailureCategory::ProviderApi,
             ),
@@ -1854,6 +1928,31 @@ mod tier_resolution_tests {
             infer_workflow_from_input(&input),
             egglsp::workflow_recipes::LspWorkflowRecipe::ReviewDiff
         );
+    }
+
+    #[test]
+    fn memory_prompt_block_is_byte_identical_for_unchanged_state_across_turns() {
+        let memory_root = tempfile::tempdir().unwrap();
+        let store =
+            codegg_core::memory::MemoryStore::with_root(memory_root.path().join("memory"), false)
+                .unwrap();
+        let mut memory =
+            codegg_core::memory::Memory::new("user/preferences", "prefers stable prompt assembly");
+        memory.id = "stable-memory".to_string();
+        memory.title = Some("Prompt stability".to_string());
+        memory.importance = 0.9;
+        memory.updated_at = 42;
+        store.add(memory).unwrap();
+        let scope = codegg_core::memory::MemoryReadScope::user_only();
+
+        let first_turn_block = super::build_memory_prompt_block(&store, &scope).unwrap();
+        let second_turn_block = super::build_memory_prompt_block(&store, &scope).unwrap();
+        assert_eq!(first_turn_block.source_id, super::MEMORY_PROMPT_BLOCK_LABEL);
+        assert_eq!(
+            first_turn_block.content.as_bytes(),
+            second_turn_block.content.as_bytes()
+        );
+        assert_eq!(first_turn_block, second_turn_block);
     }
 
     #[test]

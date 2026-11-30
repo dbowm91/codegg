@@ -13,6 +13,12 @@ capability-gated requests. Keep the TUI and other frontends as consumers of
 typed CodeGG operations rather than adding direct language-server processes
 or transport-specific parsing to a renderer.
 
+Language-to-server resolution is derived from the server definitions' declared
+languages; add support in that registry rather than maintaining a parallel map.
+For files with extensions, the daemon uses server extension claims and preserves
+ambiguity when several warm servers claim one. For extension-less recognized
+names such as `Dockerfile`, it uses the shared language detector and mapping.
+
 Before changing behavior, read `architecture/lsp.md`,
 `architecture/tui.md`, and `architecture/client.md`. Check the active LSP
 capability and workspace-root contracts before adding an operation. Results

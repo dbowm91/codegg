@@ -582,11 +582,11 @@ fn infer_workflow_from_input(
 fn suggest_next_workflow_action(outcome: &egglsp::RecipeOutcome) -> Option<String> {
     if !outcome.preview_ids.is_empty() {
         Some(format!(
-            "Preview available: /lsp-preview {}",
+            "Preview available: review it with /review-change {}",
             outcome.preview_ids[0]
         ))
     } else if outcome.fallback_used {
-        Some("Try /lsp-doctor for server health info".to_string())
+        Some("Try /lsp servers for server health info".to_string())
     } else {
         None
     }
@@ -740,10 +740,10 @@ impl LspTool {
     /// Test-only: stage a pending candidate so a TUI test can exercise the
     /// real `preview_apply_request` export instead of a hand-built DTO.
     ///
-    /// `#[cfg(test)]` keeps this out of every downstream build — it is not a
-    /// second way for production code to populate the registry, only a way for
-    /// in-crate tests to reach the private registrar.
-    #[cfg(test)]
+    /// Available only in unit tests or the extracted TUI's opt-in test-support
+    /// build; it is not a production route for populating the registry.
+    #[cfg(any(test, feature = "tui-test-support"))]
+    #[doc(hidden)]
     pub fn register_preview_artifact_for_test(
         &self,
         artifact: egglsp::context::LspPreviewArtifact,

@@ -260,3 +260,13 @@ Deferred pending separate evidence:
 - MCP resource subscriptions and change streaming beyond compatibility needs;
 - automatic promotion of MCP content into persistent memory;
 - remote/coordinator replication of memory search.
+
+## 14. Corrective follow-up
+
+The 2026-11-28 persistent-memory audit found that M002's read scope and the shipped
+consolidation writer derive the project namespace from different identities, so the capability
+this roadmap claimed does not hold end to end. The corrective is
+`plans/subsystems/agent-context-discovery-surface-corrective-addendum.md` (status: proposed),
+with milestones M001–M006 under
+`plans/implementation/agent-context-discovery-surface-corrective/`. No milestone status in this
+roadmap changes; M001 and M002 remain closed.

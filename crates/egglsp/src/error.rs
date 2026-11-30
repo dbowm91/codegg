@@ -169,7 +169,24 @@ impl From<&LspError> for SharedInitError {
                 kind: SharedInitErrorKind::LiveProcessBudgetExhausted { limit: *limit },
                 message: format!("live LSP process budget exhausted (limit={limit})"),
             },
-            _ => Self {
+            LspError::UnsupportedLanguage(_)
+            | LspError::Io(_)
+            | LspError::Json(_)
+            | LspError::UnsupportedEdit(_)
+            | LspError::PathOutsideRoot(_)
+            | LspError::Utf16Position(_)
+            | LspError::OverlappingEdits
+            | LspError::UnsupportedSourceAction(_)
+            | LspError::CommandOnlySourceAction(_)
+            | LspError::NoEditForSourceAction(_)
+            | LspError::AmbiguousSourceAction(_, _)
+            | LspError::CommandOnlyCodeAction(_)
+            | LspError::WriterClosed(_)
+            | LspError::ServerRestarted { .. }
+            | LspError::ServerUnavailable(_)
+            | LspError::ServerDegraded(_)
+            | LspError::InvalidConfig(_)
+            | LspError::Unavailable(_) => Self {
                 kind: SharedInitErrorKind::Other,
                 message: format!("{e}"),
             },
@@ -272,6 +289,14 @@ mod tests {
 
     #[test]
     fn shared_init_error_from_all_lsp_variants() {
+        let unavailable = crate::capability::LspUnavailable {
+            operation: "hover".into(),
+            reason: "not advertised".into(),
+            server: None,
+            language_id: None,
+        };
+        let json_error = serde_json::from_str::<serde_json::Value>("!")
+            .expect_err("invalid JSON produces a JSON error");
         let cases: Vec<(LspError, SharedInitErrorKind)> = vec![
             (
                 LspError::ServerNotFound("x".into()),
@@ -286,6 +311,10 @@ mod tests {
                 SharedInitErrorKind::LaunchFailed,
             ),
             (
+                LspError::LiveProcessBudgetExhausted { limit: 4 },
+                SharedInitErrorKind::LiveProcessBudgetExhausted { limit: 4 },
+            ),
+            (
                 LspError::NotInitialized("x".into()),
                 SharedInitErrorKind::InitializeFailed,
             ),
@@ -298,21 +327,88 @@ mod tests {
                 SharedInitErrorKind::Timeout,
             ),
             (
-                LspError::InitializationCancelled("x".into()),
-                SharedInitErrorKind::Cancelled,
+                LspError::UnsupportedLanguage("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::Io(std::io::Error::other("x")),
+                SharedInitErrorKind::Other,
+            ),
+            (LspError::Json(json_error), SharedInitErrorKind::Other),
+            (
+                LspError::UnsupportedEdit("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::PathOutsideRoot("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::Utf16Position("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (LspError::OverlappingEdits, SharedInitErrorKind::Other),
+            (
+                LspError::UnsupportedSourceAction("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::CommandOnlySourceAction("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::NoEditForSourceAction("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::AmbiguousSourceAction("x".into(), "y".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::CommandOnlyCodeAction("x".into()),
+                SharedInitErrorKind::Other,
             ),
             (
                 LspError::Protocol("x".into()),
                 SharedInitErrorKind::Protocol,
             ),
             (
-                LspError::UnsupportedLanguage("x".into()),
+                LspError::WriterClosed("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::InitializationCancelled("x".into()),
+                SharedInitErrorKind::Cancelled,
+            ),
+            (
+                LspError::ServerRestarted {
+                    server_id: "x".into(),
+                    old_generation: 1,
+                    new_generation: Some(2),
+                },
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::ServerUnavailable("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::ServerDegraded("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::InvalidConfig("x".into()),
+                SharedInitErrorKind::Other,
+            ),
+            (
+                LspError::Unavailable(unavailable),
                 SharedInitErrorKind::Other,
             ),
         ];
         for (lsp_err, expected_kind) in cases {
             let shared: SharedInitError = (&lsp_err).into();
             assert_eq!(shared.kind, expected_kind, "for {:?}", lsp_err);
+            assert!(!shared.message.is_empty(), "message for {:?}", lsp_err);
         }
     }
 }

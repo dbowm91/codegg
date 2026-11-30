@@ -12,6 +12,7 @@ pub mod bus;
 pub mod checkout_reservation;
 pub mod collaboration;
 pub mod command_catalog;
+pub mod command_tree;
 pub mod context;
 pub mod decision;
 pub mod error;

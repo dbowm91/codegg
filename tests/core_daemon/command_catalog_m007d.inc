@@ -160,8 +160,8 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// The catalog's classification is the reviewed one: 161 commands, 167 forms,
-/// 125 daemon-effect forms and 42 frontend-effect forms (C002 moved `compact`).
+/// Reviewed classification: 88 commands, 147 forms, 86 daemon-effect and 61
+/// frontend-effect forms after the two-level family migration.
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
     let pool = migrated_pool().await;
@@ -184,16 +184,20 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        161,
-        "the catalog holds 161 commands"
+        // 134 until M003 folded `diff`, `security_review_show` and
+        // `security_review_cancel` into forms of `review` and `security_review`;
+        // 88: M003 folded twenty leaf commands into their eight parent families.
+        88,
+        "the catalog holds 88 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        167,
-        "the catalog holds 167 command forms"
+        // 156 until M003 fused `diff`/`review` and added `review files`;
+        147,
+        "the catalog holds 147 command forms"
     );
-    assert_eq!(daemon_effect, 125, "125 forms are daemon effects");
-    assert_eq!(frontend_effect, 42, "42 forms are frontend effects");
+    assert_eq!(daemon_effect, 86, "86 forms are daemon effects");
+    assert_eq!(frontend_effect, 61, "61 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -227,7 +231,7 @@ async fn command_execute_refuses_a_frontend_effect() {
     let pool = migrated_pool().await;
     let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007d-frontend"));
     let version = codegg_core::command_catalog::catalog_version();
-    let result = execute(&daemon, "projects", "", "", version).await;
+    let result = execute(&daemon, "agent_select", "", "", version).await;
 
     assert_eq!(
         result.status,
@@ -559,7 +563,8 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    assert_eq!(frontend, 42, "42 forms are frontend effects");
+    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
+    assert_eq!(frontend, 61, "61 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -607,5 +612,6 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    assert_eq!(frontend, 42, "42 forms are frontend effects");
+    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
+    assert_eq!(frontend, 61, "61 forms are frontend effects");
 }

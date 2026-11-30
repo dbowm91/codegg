@@ -2794,18 +2794,8 @@ pub fn plan_effect_path(
     )
 }
 
-/// Registry backing effect-catalog bindings: the explicit historical
-/// FullHost registry plus the session-gated pilot tools (`goal_get`,
-/// `goal_update_progress`,
-/// `work_plan_get`, `work_plan_update_item`, `context_read`,
-/// `lsp_preview_apply`) constructed over lazy handles, mirroring the M001
-/// seam test. Construction performs no I/O: the pool is lazy, the
-/// artifact store is in-memory, and the LSP service is unconnected. FullHost
-/// pins the same model-visible LSP implementation/schema surface that the
-/// frozen M003 receipt used; constrained registries now replace LSP entries
-/// with hidden `DisabledTool` placeholders and must not redefine that
-/// historical baseline. Contract metadata is static (no session dependence),
-/// so bindings are deterministic for a fixed binary.
+/// Builds the deterministic effect-catalog registry without performing I/O.
+/// FullHost keeps the LSP surface; constrained registries use hidden `DisabledTool` placeholders.
 fn effect_binding_registry() -> crate::tool::ToolRegistry {
     // `SqlitePool::connect_lazy` requires a Tokio context even though it
     // performs no I/O. Async callers already provide one; sync callers
@@ -2825,9 +2815,13 @@ fn effect_binding_registry() -> crate::tool::ToolRegistry {
     let _context_guard = owned_runtime.as_ref().map(|runtime| runtime.enter());
     // W001: a registry built with `workspace_root: None` registers
     // fail-closed stubs, so contract snapshots need a real root.
+    let lsp_service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
+        crate::config::schema::LspConfig::default(),
+    ));
     let mut registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
         workspace_root: Some(std::env::temp_dir()),
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(lsp_service.clone()),
         ..crate::tool::ToolRegistryOptions::default()
     });
     let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:")
@@ -2855,9 +2849,6 @@ fn effect_binding_registry() -> crate::tool::ToolRegistry {
     let preview_registry: crate::tool::LspPreviewRegistryHandle = std::sync::Arc::new(
         parking_lot::Mutex::new(egglsp::preview_registry::PreviewArtifactRegistry::new()),
     );
-    let lsp_service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
-        crate::config::schema::LspConfig::default(),
-    ));
     registry.register(crate::tool::lsp_preview_apply::LspPreviewApplyTool::new(
         pool,
         std::path::PathBuf::from("/tmp"),
@@ -4570,10 +4561,14 @@ mod tests {
         // Every tool in the default registry agrees with the native table:
         // overrides cannot silently disagree with the frozen catalog.
         // W001: a registry built with `workspace_root: None` registers
-        // fail-closed stubs, so contract snapshots need a real root.
+        // fail-closed stubs, so snapshots need a real root and an LSP service.
+        let lsp_service = crate::lsp::service::LspService::new_arc(
+            crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
+        );
         let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
             sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+            lsp_service: Some(lsp_service),
             ..crate::tool::ToolRegistryOptions::default()
         });
         for tool in registry.list() {
@@ -5866,10 +5861,7 @@ mod tests {
         task_properties.remove("scratch_alias");
         task_properties.remove("scratch_id");
         task_properties.remove("shared_scratch");
-        // M005 C006 added the shared-checkout placement parameter after the
-        // M003 receipt was frozen. It is a post-M003 change like the rest, so
-        // it is removed here: the receipt stays immutable and the live schema
-        // keeps the opt-in placement.
+        // Remove the post-M003 shared-checkout fields from this frozen schema.
         assert!(
             task_properties.remove("placement").is_some(),
             "expected post-M003 task input field placement"
@@ -5881,10 +5873,7 @@ mod tests {
         let task_action = task_properties
             .get_mut("action")
             .expect("task action schema");
-        // C004 added the `continue` action after the M003 receipt was frozen.
-        // It is a post-M003 change like the rest, so it is removed here: the
-        // receipt stays immutable and the live schema keeps the continuation
-        // action.
+        // Remove the post-M003 `continue` action from this frozen enum.
         let task_action_enum = task_action["enum"]
             .as_array_mut()
             .expect("task action enum array");
@@ -5921,10 +5910,7 @@ mod tests {
             ]),
             "unexpected post-M003 task action schema"
         );
-        // C004 also extended the action description with the `continue`
-        // sentence. It is a post-M003 edit like the rest, so it is removed
-        // here: the receipt stays immutable and the live schema keeps the
-        // continuation wording.
+        // Remove the post-M003 continuation wording from this frozen description.
         const CONTINUE_SENTENCE: &str =
             "; continue starts one new attempt of a failed durable child through run_id";
         let live_action_description = task_action["description"]
@@ -6500,7 +6486,7 @@ mod tests {
                 .expect("test.command remains declared");
             assert_eq!(
                 entry.get("description").and_then(|d| d.as_str()),
-                Some("Custom test command (required when scope is custom, ignored otherwise). Must pass test command safety checks. Example: {\"scope\":\"custom\",\"command\":\"cargo test -p mycrate\"}."),
+                Some("Custom supervised test or quality command (required when scope is custom, ignored otherwise). Must pass command safety checks. Allowed prefixes include cargo test, cargo clippy, cargo nextest, pytest, go test, and make check. Example: {\"scope\":\"custom\",\"command\":\"cargo test -p mycrate\"}."),
                 "unexpected post-M003 test.command description"
             );
             entry.insert(

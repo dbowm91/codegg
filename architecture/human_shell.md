@@ -141,13 +141,13 @@ double-compression prevention.
 | `!command` | Ephemeral shell execution |
 | `!!command` | Auto-promoted shell execution |
 | `\!command` | Literal `!command` chat message |
-| `/shell-list` | List recent commands |
-| `/shell-show <id>` | Full detail in scrollable dialog |
-| `/shell-expand <id> stdout\|stderr [start..end]` | Expand raw output |
+| `/shell list` | List recent commands |
+| `/shell show <id>` | Full detail in scrollable dialog |
+| `/shell expand <id> stdout\|stderr [start..end]` | Expand raw output |
 | `/shell-include <id> [stdout\|stderr\|all]` | Promote output to context |
 | `/shell-ask <id>` | Ask agent about output |
-| `/shell-rerun <id>` | Re-execute command |
-| `/shell-kill <id>` | Abort running command |
+| `/shell rerun <id>` | Re-execute command |
+| `/shell kill <id>` | Abort running command |
 
 ## Key Types & APIs
 
@@ -347,9 +347,9 @@ struct declaration and the same trailing `auto_promote_bangbang` default, so the
 range still spans exactly the same members. No `src/shell/` reference in this
 document was affected by that commit.
 
-Re-verified 2026-10-10 against `src/tui/app/mod.rs`,
-`src/tui/commands/shell.rs`, `src/tui/app/prompt_turn.rs`,
-`src/tui/runtime/event_loop.rs`, and `crates/codegg-config/src/schema.rs`:
+Re-verified 2026-10-10 against `crates/codegg-tui/src/app/mod.rs`,
+`crates/codegg-tui/src/commands/shell.rs`, `crates/codegg-tui/src/app/prompt_turn.rs`,
+`crates/codegg-tui/src/runtime/event_loop.rs`, and `crates/codegg-config/src/schema.rs`:
 shell cells are omitted from provider context; explicit shell evidence is
 ANSI-stripped, redacted, bounded, and included only after user promotion;
 submission acknowledgement controls the promoted marker; config enablement,
@@ -402,3 +402,10 @@ bytes, `show_projection_metadata` true, `prefer_native_projectors` true); the
 daemon run registry caps (8 runs per principal, 512 total, `RUN_TTL_MS` =
 10 minutes); and the claim that `ShellOrigin::AgentTool` is declared but never
 constructed.
+
+Re-verified 2026-11-29 for M003 against
+`crates/codegg-core/src/command_catalog.rs` and
+`crates/codegg-tui/src/commands/shell.rs`: the `/shell` catalog forms are
+`list`, `show`, `expand`, `kill`, and `rerun`; the TUI retains the corresponding
+list/show and rerun/kill handlers. Updated command examples now use parent/form
+spelling rather than retired leaf command identities.

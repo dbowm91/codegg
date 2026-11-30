@@ -50,7 +50,12 @@ impl CoreDaemon {
                 };
                 let ns = namespace.unwrap_or_else(|| "user/preferences".to_string());
                 let memory = crate::memory::Memory::new(ns, text);
-                memory_store.add(memory.clone());
+                if let Err(error) = memory_store.add(memory.clone()) {
+                    return Ok(CoreResponse::Error {
+                        code: "memory_write_failed".to_string(),
+                        message: error.to_string(),
+                    });
+                }
                 Ok(CoreResponse::Json {
                     data: serde_json::json!({ "memory": memory }),
                 })
@@ -62,9 +67,82 @@ impl CoreDaemon {
                         message: "Core client missing memory store".to_string(),
                     });
                 };
-                let deleted = memory_store.delete(&id).is_some();
+                let deleted = match memory_store.delete(&id) {
+                    Ok(deleted) => deleted.is_some(),
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_write_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
                 Ok(CoreResponse::Json {
                     data: serde_json::json!({ "deleted": deleted }),
+                })
+            }
+            CoreRequest::MemoryConsolidate { session_id } => {
+                let Some(memory_store) = self.deps.memory_store.clone() else {
+                    return Ok(CoreResponse::Error {
+                        code: "missing_memory_store".to_string(),
+                        message: "Core client missing memory store".to_string(),
+                    });
+                };
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(CoreResponse::Error {
+                        code: "missing_pool".to_string(),
+                        message: "Memory consolidation requires durable session storage"
+                            .to_string(),
+                    });
+                };
+                let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
+                let binding = match storage.session_binding(&session_id).await {
+                    Ok(Some(binding))
+                        if binding.status
+                            == codegg_core::project_storage::BindingStatus::Resolved =>
+                    {
+                        binding
+                    }
+                    Ok(_) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_project_unbound".to_string(),
+                            message: "The session has no resolved durable project binding"
+                                .to_string(),
+                        });
+                    }
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_project_binding_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                let Some(project_id) = binding.project_id else {
+                    return Ok(CoreResponse::Error {
+                        code: "memory_project_unbound".to_string(),
+                        message: "The session has no durable ProjectId binding".to_string(),
+                    });
+                };
+                let message_store = crate::session::MessageStore::new(pool);
+                let messages = match message_store.list(&session_id).await {
+                    Ok(messages) => messages,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_messages_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                let memories = match memory_store.consolidate_session(&messages, &project_id) {
+                    Ok(memories) => memories,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "memory_write_failed".to_string(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                Ok(CoreResponse::Json {
+                    data: serde_json::json!({ "memories": memories, "count": memories.len() }),
                 })
             }
             CoreRequest::AuditCapabilities => Ok(CoreResponse::AuditCapabilities {
@@ -777,7 +855,7 @@ fn default_preference_dto(principal_id: String) -> crate::protocol::core::Runtim
     }
 }
 
-fn approval_preference_to_dto(
+pub(crate) fn approval_preference_to_dto(
     pref: &codegg_core::approval::RuntimePreference,
 ) -> crate::protocol::core::RuntimePreferenceDto {
     crate::protocol::core::RuntimePreferenceDto {

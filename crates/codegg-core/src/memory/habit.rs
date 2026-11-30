@@ -883,6 +883,33 @@ mod tests {
     }
 
     #[test]
+    fn dismiss_is_idempotent_for_the_raw_workspace_identity() {
+        let dir = tempdir().unwrap();
+        let store = HabitStore::with_root(dir.path()).unwrap();
+        let identity = dir.path().join("workspace").to_string_lossy().to_string();
+        let namespace = project_namespace(&identity);
+        let candidate = store
+            .observe(occurrence(
+                &namespace,
+                "session-1",
+                "turn-1",
+                vec![
+                    action(WorkflowActionKind::FileRead),
+                    action(WorkflowActionKind::Edit),
+                ],
+            ))
+            .unwrap()
+            .expect("the observation creates a candidate");
+
+        assert!(store.dismiss(&identity, &candidate.id).unwrap());
+        assert!(!store.dismiss(&identity, &candidate.id).unwrap());
+        let stored = store.load(&identity).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].status, HabitCandidateStatus::Dismissed);
+        assert!(store.load(&namespace).unwrap().is_empty());
+    }
+
+    #[test]
     fn malformed_and_oversized_files_fail_bounded() {
         let dir = tempdir().unwrap();
         let store = HabitStore::with_root(dir.path()).unwrap();

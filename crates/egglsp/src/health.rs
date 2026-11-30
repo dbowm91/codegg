@@ -286,8 +286,8 @@ impl LspOperationalHealthSnapshot {
 /// High-level observability snapshot for LSP subsystem health.
 ///
 /// Combines operational state, transport, cache, and preview metrics
-/// into a single read-only DTO suitable for rendering in `/lsp-doctor`
-/// or `/lsp-status --detail`.
+/// into a single read-only DTO suitable for rendering in `/lsp status`
+/// or the LSP diagnostics view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LspObservabilitySnapshot {
     /// Number of active client keys.

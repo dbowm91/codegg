@@ -1,4 +1,4 @@
-//! `/lsp-doctor` diagnostic report.
+//! LSP diagnostic report.
 //!
 //! Composes root diagnosis, server status, capability summary, cache
 //! status, and preview status into a single read-only diagnostic
@@ -161,7 +161,7 @@ pub async fn build_doctor_report(
         .unwrap_or(false)
     {
         remediation
-            .push("Restart the server with /lsp-restart or check stderr for errors".to_string());
+            .push("Restart the server with /lsp restart or check stderr for errors".to_string());
     }
     if cache_mode == "disabled" {
         remediation

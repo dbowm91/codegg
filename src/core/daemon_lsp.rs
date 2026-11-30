@@ -71,6 +71,12 @@ pub enum LspReadDenial {
     /// M003: the document attachment id is unknown, or the attachment does
     /// not live under the session's workspace.
     AttachmentNotFound,
+    /// The request's server generation was superseded by a restart.
+    ServerRestarted,
+    /// The warm server did not answer before the request deadline.
+    ServerTimedOut,
+    /// The daemon's bounded live-server process budget refused a start.
+    ServerCapacityExhausted,
     /// M003: the language server request failed after all preconditions
     /// passed. Distinct from `NotReady`: the server was warm, but the query
     /// itself errored.
@@ -82,8 +88,9 @@ impl LspReadDenial {
     ///
     /// Non-enumerability is a hard contract: a denial must be
     /// indistinguishable from an absent resource, or it becomes an oracle for
-    /// which sessions and workspaces exist. `OutsideWorkspace` and
-    /// `SessionNotFound` therefore share one message *and* one code.
+    /// which sessions and workspaces exist. `OutsideWorkspace`,
+    /// `SessionNotFound`, and `AttachmentNotFound` therefore share one message
+    /// *and* one code.
     pub fn message(self) -> &'static str {
         match self {
             Self::IncoherentRequest => "the read request is not valid for this operation",
@@ -92,6 +99,9 @@ impl LspReadDenial {
                 "the requested path is not available"
             }
             Self::ServiceUnavailable => "LSP is unavailable for this request",
+            Self::ServerRestarted => "the language server restarted during the request",
+            Self::ServerTimedOut => "the language server request timed out",
+            Self::ServerCapacityExhausted => "the language server process capacity is exhausted",
             Self::ServerFailed => "the language server request failed",
         }
     }
@@ -103,6 +113,9 @@ impl LspReadDenial {
                 "lsp_read_not_found"
             }
             Self::ServiceUnavailable => "lsp_unavailable",
+            Self::ServerRestarted => "lsp_server_restarted",
+            Self::ServerTimedOut => "lsp_server_timeout",
+            Self::ServerCapacityExhausted => "lsp_server_capacity_exhausted",
             Self::ServerFailed => "lsp_server_failed",
         }
     }
@@ -121,8 +134,8 @@ pub(crate) enum WarmClient {
     /// No client is running for this root. `NotReady`, and never a create
     /// (ADR-0012 §3).
     Cold,
-    /// Exactly one client, or one selected by an explicit id or by an
-    /// unambiguous extension match.
+    /// Exactly one client, selected by an explicit id, extension claim, or a
+    /// recognized extension-less filename.
     Resolved { key: String },
     /// More than one warm client and nothing selected one of them.
     ///
@@ -155,8 +168,10 @@ fn server_id_from_key(key: &str, root: &Path) -> String {
 ///    target's extension. Two claimants is a polyglot answer, not a pick —
 ///    [`egglsp::server::servers_for_extension`] returns every claimant rather
 ///    than the first, precisely so this step can see the second.
-/// 3. **Exactly one warm client.** The common case.
-/// 4. **Otherwise ambiguous**, naming the candidates.
+/// 3. **Extension-less filename detection** through `egglsp`'s shared language
+///    authority, for recognized names such as `Dockerfile`.
+/// 4. **Exactly one warm client.** The common case.
+/// 5. **Otherwise ambiguous**, naming the candidates.
 ///
 /// Steps 2 and 3 are skipped entirely when an explicit id was given, so a
 /// caller can always resolve an ambiguity the extension cannot.
@@ -167,6 +182,15 @@ pub(crate) async fn resolve_warm_client(
     server_id: Option<&str>,
 ) -> WarmClient {
     let candidates = service.existing_client_keys_for_root(root).await;
+    resolve_warm_client_from_candidates(root, target, server_id, candidates)
+}
+
+fn resolve_warm_client_from_candidates(
+    root: &Path,
+    target: Option<&Path>,
+    server_id: Option<&str>,
+    candidates: Vec<String>,
+) -> WarmClient {
     if candidates.is_empty() {
         return WarmClient::Cold;
     }
@@ -200,6 +224,17 @@ pub(crate) async fn resolve_warm_client(
                     key: claiming.into_iter().next().unwrap(),
                 };
             }
+        } else {
+            // Extension-less names such as Dockerfile are detected by the
+            // shared language authority rather than by a resolver-local list.
+            let target_text = target.to_string_lossy();
+            if let Some(language) = egglsp::language::detect_language(&target_text) {
+                if let Some(server_id) = egglsp::language::language_id_to_server_id(language) {
+                    if let Some(key) = warm(&format!("{}:{}", root.display(), server_id)) {
+                        return WarmClient::Resolved { key };
+                    }
+                }
+            }
         }
     }
 
@@ -213,6 +248,144 @@ pub(crate) async fn resolve_warm_client(
                 .map(|key| server_id_from_key(&key, root))
                 .collect(),
         },
+    }
+}
+
+#[cfg(test)]
+mod lsp_read_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn denial_codes_and_messages_cover_every_variant() {
+        let cases = [
+            (
+                LspReadDenial::IncoherentRequest,
+                "invalid_lsp_read",
+                "the read request is not valid for this operation",
+            ),
+            (
+                LspReadDenial::InvalidPath,
+                "invalid_lsp_read",
+                "the requested path is not a valid workspace-relative path",
+            ),
+            (
+                LspReadDenial::OutsideWorkspace,
+                "lsp_read_not_found",
+                "the requested path is not available",
+            ),
+            (
+                LspReadDenial::SessionNotFound,
+                "lsp_read_not_found",
+                "the requested path is not available",
+            ),
+            (
+                LspReadDenial::ServiceUnavailable,
+                "lsp_unavailable",
+                "LSP is unavailable for this request",
+            ),
+            (
+                LspReadDenial::AttachmentNotFound,
+                "lsp_read_not_found",
+                "the requested path is not available",
+            ),
+            (
+                LspReadDenial::ServerRestarted,
+                "lsp_server_restarted",
+                "the language server restarted during the request",
+            ),
+            (
+                LspReadDenial::ServerTimedOut,
+                "lsp_server_timeout",
+                "the language server request timed out",
+            ),
+            (
+                LspReadDenial::ServerCapacityExhausted,
+                "lsp_server_capacity_exhausted",
+                "the language server process capacity is exhausted",
+            ),
+            (
+                LspReadDenial::ServerFailed,
+                "lsp_server_failed",
+                "the language server request failed",
+            ),
+        ];
+
+        for (denial, expected_code, expected_message) in cases {
+            assert_eq!(denial.code(), expected_code, "{denial:?}");
+            assert_eq!(denial.message(), expected_message, "{denial:?}");
+        }
+    }
+
+    #[test]
+    fn absent_and_forbidden_resources_are_non_enumerable() {
+        let absent = LspReadDenial::SessionNotFound;
+        for denial in [
+            LspReadDenial::OutsideWorkspace,
+            LspReadDenial::AttachmentNotFound,
+        ] {
+            assert_eq!(denial.code(), absent.code());
+            assert_eq!(denial.message(), absent.message());
+        }
+    }
+
+    #[test]
+    fn extensionless_dockerfile_selects_its_warm_server() {
+        let root = Path::new("/workspace");
+        let target = root.join("Dockerfile");
+        assert!(target.extension().is_none());
+        let docker_key = format!("{}:dockerfile-language-server", root.display());
+        let candidates = vec![
+            format!("{}:rust-analyzer", root.display()),
+            docker_key.clone(),
+        ];
+
+        assert_eq!(
+            resolve_warm_client_from_candidates(root, Some(&target), None, candidates),
+            WarmClient::Resolved { key: docker_key }
+        );
+    }
+
+    #[test]
+    fn read_operation_errors_keep_restart_timeout_and_capacity_distinct() {
+        let cases = [
+            (
+                crate::lsp::LspError::ServerRestarted {
+                    server_id: "test".into(),
+                    old_generation: 1,
+                    new_generation: Some(2),
+                },
+                LspReadDenial::ServerRestarted,
+            ),
+            (
+                crate::lsp::LspError::RequestTimeout("deadline".into()),
+                LspReadDenial::ServerTimedOut,
+            ),
+            (
+                crate::lsp::LspError::LiveProcessBudgetExhausted { limit: 4 },
+                LspReadDenial::ServerCapacityExhausted,
+            ),
+            (
+                crate::lsp::LspError::RequestFailed("generic failure".into()),
+                LspReadDenial::ServerFailed,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(
+                CoreDaemon::read_operation_error(LspReadOperation::Hover, &error).unwrap_err(),
+                expected
+            );
+        }
+
+        let unsupported = crate::lsp::LspError::Unavailable(egglsp::capability::LspUnavailable {
+            operation: "hover".into(),
+            reason: "not advertised".into(),
+            server: None,
+            language_id: None,
+        });
+        assert!(matches!(
+            CoreDaemon::read_operation_error(LspReadOperation::Hover, &unsupported),
+            Ok(result) if result.status == codegg_protocol::lsp::LspReadStatus::Unsupported
+        ));
     }
 }
 
@@ -954,7 +1127,34 @@ impl CoreDaemon {
     ) -> Result<LspReadResultDto, LspReadDenial> {
         match err {
             crate::lsp::LspError::Unavailable(_) => Ok(LspReadResultDto::unsupported(operation)),
-            _ => Err(LspReadDenial::ServerFailed),
+            crate::lsp::LspError::ServerRestarted { .. } => Err(LspReadDenial::ServerRestarted),
+            crate::lsp::LspError::RequestTimeout(_) => Err(LspReadDenial::ServerTimedOut),
+            crate::lsp::LspError::LiveProcessBudgetExhausted { .. } => {
+                Err(LspReadDenial::ServerCapacityExhausted)
+            }
+            crate::lsp::LspError::ServerNotFound(_)
+            | crate::lsp::LspError::DownloadFailed(_)
+            | crate::lsp::LspError::LaunchFailed(_)
+            | crate::lsp::LspError::NotInitialized(_)
+            | crate::lsp::LspError::RequestFailed(_)
+            | crate::lsp::LspError::UnsupportedLanguage(_)
+            | crate::lsp::LspError::Io(_)
+            | crate::lsp::LspError::Json(_)
+            | crate::lsp::LspError::UnsupportedEdit(_)
+            | crate::lsp::LspError::PathOutsideRoot(_)
+            | crate::lsp::LspError::Utf16Position(_)
+            | crate::lsp::LspError::OverlappingEdits
+            | crate::lsp::LspError::UnsupportedSourceAction(_)
+            | crate::lsp::LspError::CommandOnlySourceAction(_)
+            | crate::lsp::LspError::NoEditForSourceAction(_)
+            | crate::lsp::LspError::AmbiguousSourceAction(_, _)
+            | crate::lsp::LspError::CommandOnlyCodeAction(_)
+            | crate::lsp::LspError::Protocol(_)
+            | crate::lsp::LspError::WriterClosed(_)
+            | crate::lsp::LspError::InitializationCancelled(_)
+            | crate::lsp::LspError::ServerUnavailable(_)
+            | crate::lsp::LspError::ServerDegraded(_)
+            | crate::lsp::LspError::InvalidConfig(_) => Err(LspReadDenial::ServerFailed),
         }
     }
 
@@ -1266,17 +1466,32 @@ impl CoreDaemon {
             }
             LspReadOperation::SemanticTokens => {
                 let cap = codegg_protocol::lsp::MAX_LSP_SEMANTIC_TOKENS;
-                match operations
-                    .semantic_tokens_for_warm_client(key, target, cap + 1)
-                    .await
-                {
-                    Ok(tokens) => {
-                        // Ask for one extra so `truncated` is a measured fact
-                        // rather than a guess at the cap.
-                        let truncated = tokens.len() > cap;
-                        let tokens = tokens
+                let range = request.range.map(|range| crate::lsp::lsp_types::Range {
+                    start: crate::lsp::lsp_types::Position {
+                        line: range.start_line,
+                        character: 0,
+                    },
+                    end: crate::lsp::lsp_types::Position {
+                        line: range.end_line,
+                        character: 0,
+                    },
+                });
+                let result = match range {
+                    Some(range) => {
+                        operations
+                            .semantic_tokens_for_warm_client_in_range(key, target, range, cap + 1)
+                            .await
+                    }
+                    None => {
+                        operations
+                            .semantic_tokens_for_warm_client(key, target, cap + 1)
+                            .await
+                    }
+                };
+                match result {
+                    Ok(tokens) => LspReadPayloadDto::semantic_tokens(
+                        tokens
                             .into_iter()
-                            .take(cap)
                             .map(|token| codegg_protocol::lsp::LspSemanticTokenDto {
                                 line: token.line,
                                 character: token.start,
@@ -1284,9 +1499,8 @@ impl CoreDaemon {
                                 token_type: token.token_type,
                                 modifiers: token.modifiers,
                             })
-                            .collect();
-                        LspReadPayloadDto::SemanticTokens { tokens, truncated }
-                    }
+                            .collect(),
+                    ),
                     Err(err) => return Self::read_operation_error(operation, &err),
                 }
             }

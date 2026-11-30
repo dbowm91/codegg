@@ -42,6 +42,7 @@ pub mod memory;
 pub mod patch_util;
 pub mod plan;
 pub mod plugin;
+pub mod present;
 pub mod process_admission;
 pub mod process_capability;
 pub mod program_cache;
@@ -392,8 +393,8 @@ pub struct ToolRegistryOptions {
     /// Optional session id, used together with `pool` to enable
     /// session-todo persistence.
     pub session_id: Option<String>,
-    /// Optional pre-built LSP service. When `None`, a default
-    /// `Arc<LspService>` is constructed from `LspConfig::default()`.
+    /// Optional pre-built LSP service. When `None`, both LSP tools are
+    /// refused rather than creating a service outside the runtime owner.
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     /// Daemon-owned editor document authority for dirty-preview rejection.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
@@ -449,11 +450,8 @@ pub struct ToolRegistryOptions {
     /// Explicit Windows shell selection for raw shell commands. `None`
     /// selects the platform default; structured argv bypasses shell parsing.
     pub windows_shell: Option<crate::config::schema::WindowsShellKind>,
-    /// Phase 2: canonical workspace root for filesystem tools. When
-    /// `Some`, tools that previously inferred their `allowed_root` from
-    /// `std::env::current_dir()` should prefer this value. New code
-    /// should always set this; older call sites that omit it are
-    /// tracked by the `check_daemon_cwd_usage` static guard.
+    /// Canonical workspace root for filesystem tools; path authority must not derive
+    /// from process-global cwd. A missing root is represented explicitly and refused.
     pub workspace_root: Option<std::path::PathBuf>,
     /// Canonical per-turn session default directory. This is a default only;
     /// `workspace_root` remains the path authorization and sandbox ceiling.
@@ -513,8 +511,10 @@ pub struct ToolRegistryOptions {
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     /// Daemon-owned curated memory store used by the bounded read tools.
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
-    /// Stable host-derived project identity used for memory scope.
-    pub project_identity: Option<String>,
+    /// Host-resolved namespace set for bounded memory reads. Production
+    /// session construction supplies this from the durable project id and
+    /// execution workspace root; unscoped constructors remain user-only.
+    pub memory_read_scope: Option<codegg_core::memory::MemoryReadScope>,
     /// Host-owned resolved extension catalog used by read-only discovery.
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
     /// M005 C005: the process admission policy for this execution scope.
@@ -848,9 +848,10 @@ impl ToolRegistry {
             search_runtime.clone(),
         ));
         if let Some(store) = options.memory_store.clone() {
-            let scope = codegg_core::memory::MemoryReadScope::for_project(
-                options.project_identity.as_deref(),
-            );
+            let scope = options
+                .memory_read_scope
+                .clone()
+                .unwrap_or_else(codegg_core::memory::MemoryReadScope::user_only);
             registry.register(crate::tool::memory::MemorySearchTool::new(
                 store.clone(),
                 scope.clone(),
@@ -1119,11 +1120,20 @@ impl ToolRegistry {
                 crate::lsp::m004::service_is_scoped_for(service, sandbox_profile, root)
             })
         });
-        if sandbox_profile.requires_filesystem_containment() && scoped_m004_lsp.is_none() {
-            // Never attach the daemon-wide FullHost client map to a
-            // constrained turn. Only the daemon-created scope for this exact
-            // profile and canonical workspace can enable LSP.
-            let reason = "LSP process isolation is unavailable for constrained profiles";
+        let lsp_service_refusal =
+            if sandbox_profile.requires_filesystem_containment() && scoped_m004_lsp.is_none() {
+                // Never attach the daemon-wide FullHost client map to a
+                // constrained turn. Only the daemon-created scope for this exact
+                // profile and canonical workspace can enable LSP.
+                Some("LSP process isolation is unavailable for constrained profiles")
+            } else if options.lsp_service.is_none() {
+                Some("LSP service is not attached to this turn")
+            } else {
+                None
+            };
+        if let Some(reason) = lsp_service_refusal {
+            // Both adapters refuse together: a turn either gets the verified
+            // service identity shared by lsp and lsp_read, or neither tool.
             registry.register(crate::tool::disabled::DisabledTool::new(
                 "lsp",
                 "Query a language server for code intelligence.",
@@ -1153,11 +1163,9 @@ impl ToolRegistry {
                     .expect("constrained branch checked M004 LSP scope")
                     .clone()
             } else {
-                options.lsp_service.unwrap_or_else(|| {
-                    crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
-                        crate::config::schema::LspConfig::default(),
-                    ))
-                })
+                options
+                    .lsp_service
+                    .expect("unconstrained branch checked attached LSP service")
             };
             let lsp_preview_registry = options.lsp_preview_registry.unwrap_or_else(|| {
                 Arc::new(parking_lot::Mutex::new(
@@ -1673,7 +1681,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })
@@ -1731,7 +1739,7 @@ impl ToolRegistry {
             research_model: None,
             sandbox_profile: None,
             memory_store: None,
-            project_identity: None,
+            memory_read_scope: None,
             extension_catalog: None,
             process_admission: None,
         })
@@ -2122,6 +2130,32 @@ mod lsp_profile_isolation_tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn full_host_profile_refuses_unattached_lsp_service() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+            ..ToolRegistryOptions::default()
+        });
+        let reason = "LSP service is not attached to this turn";
+
+        assert!(registry.contains("lsp"));
+        assert!(registry.contains("lsp_read"));
+        assert!(registry.lsp_service_identity().is_none());
+        assert!(registry.lsp_preview_registry().is_none());
+        for name in ["lsp", "lsp_read"] {
+            let tool = registry.get(name).expect("unattached LSP refusal");
+            assert!(!tool.expose_in_definitions(), "{name} refusal stays hidden");
+            let error = tool
+                .execute(serde_json::json!({}))
+                .await
+                .expect_err("unattached LSP tool must refuse");
+            assert!(
+                format!("{error:?}").contains(reason),
+                "{name} refusal should name the missing service, got {error:?}"
+            );
+        }
+    }
+
     #[test]
     fn full_host_profile_preserves_shared_lsp_service() {
         let service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
@@ -2270,21 +2304,15 @@ mod python_submission_wiring_tests {
         )
     }
 
-    /// `python_script` is advertised in the tool schema and documented as a
-    /// real capability, but it used to be constructed *without* the
-    /// submission service, so `execute` always failed closed with
-    /// `ToolError::Disabled` in the daemon runtime. Every existing test
-    /// constructed the tool directly and so never exercised the production
-    /// registration path — the two `Disabled` tests actually pinned the
-    /// defect rather than catching it.
-    ///
-    /// `ToolRegistryOptions::default()` legitimately carries no submission
-    /// service (subagents and tool-program sandboxes do not get one), so the
-    /// negative control below is the *unwired* shape and this test builds the
-    /// registry the way the daemon does (`src/core/daemon_turns.rs` threads
-    /// `deps.submission` into `ToolRegistryOptions`).
+    /// The daemon threads `deps.submission` into `ToolRegistryOptions`.
+    /// Without that service, `execute` fails closed as `Disabled`. This
+    /// harness starts no worker, so waiting for completion always sits on
+    /// the tool's `timeout + 30s` bound. A queued Python job is the wiring
+    /// proof; that wait is not.
     #[tokio::test]
     async fn python_tool_is_constructed_with_submission_service() {
+        use codegg_core::jobs::{JobKind, JobState, JobStoreQuery};
+
         // Both halves share a workspace root so the submission service stays
         // the only variable: the tool refuses an omitted `workdir` when it has
         // no workspace authority, and that refusal would otherwise pre-empt
@@ -2292,9 +2320,6 @@ mod python_submission_wiring_tests {
         let root = tempfile::tempdir().expect("workspace fixture");
         let workspace_root = Some(root.path().to_path_buf());
 
-        // Negative control: without a service the tool fails closed with the
-        // scheduler-admission message. This is the exact state production was
-        // stuck in, so it pins the signature of the defect.
         let unwired = ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             workspace_root: workspace_root.clone(),
@@ -2308,39 +2333,76 @@ mod python_submission_wiring_tests {
                 "mode": "analyze"
             }))
             .await;
-        let disabled_without_scheduler = matches!(
-            &unwired_result,
-            Err(ToolError::Disabled(msg)) if msg.contains("scheduler admission")
-        );
         assert!(
-            disabled_without_scheduler,
+            matches!(
+                &unwired_result,
+                Err(ToolError::Disabled(msg)) if msg.contains("scheduler admission")
+            ),
             "negative control: an unscheduled registry must still fail closed, got {unwired_result:?}"
         );
 
         let submission = submission_service_for_test().await;
+        let store = Arc::clone(submission.scheduler().store());
         let registry = ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             workspace_root,
             submission: Some(submission),
             ..ToolRegistryOptions::default()
         });
-        let result = registry
+        let mut probe = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let jobs = store
+                    .list_jobs(JobStoreQuery {
+                        kinds: vec![JobKind::Python],
+                        limit: Some(4),
+                        ..JobStoreQuery::default()
+                    })
+                    .await
+                    .expect("list jobs");
+                if !jobs.is_empty() {
+                    return jobs;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    panic!("wired python_script admitted no Python job within 2s");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        let execute = registry
             .get("python_script")
             .expect("python_script must be registered")
             .execute(serde_json::json!({
                 "code": "print('hello-python')",
-                "mode": "analyze",
-                // Bounded so the test proves reachability quickly rather
-                // than running a real analysis to completion.
-                "timeout": 2
-            }))
-            .await;
-
-        if let Err(ToolError::Disabled(msg)) = result {
-            panic!(
-                "python_script must not fail closed on scheduler admission when a \
-                 submission service is configured: {msg}"
-            );
+                "mode": "analyze"
+            }));
+        tokio::select! {
+            result = execute => {
+                probe.abort();
+                if let Err(ToolError::Disabled(msg)) = result {
+                    panic!(
+                        "python_script must not fail closed on scheduler admission when a \
+                         submission service is configured: {msg}"
+                    );
+                }
+                panic!(
+                    "execute finished without an observable Python job, so admission was not proven: {result:?}"
+                );
+            }
+            joined = &mut probe => {
+                let jobs = joined.expect("admission probe");
+                assert_eq!(
+                    jobs.len(),
+                    1,
+                    "wired python_script must admit exactly one Python job, got {jobs:?}"
+                );
+                assert_eq!(jobs[0].kind, JobKind::Python);
+                assert_eq!(
+                    jobs[0].state,
+                    JobState::Queued,
+                    "admission must queue the job, not finish it in this workerless harness"
+                );
+            }
         }
     }
 
@@ -2662,10 +2724,17 @@ mod backend_report_tests {
         ExternalToolBackendConfig, ToolBackendConfig, ToolImplementationBackend,
     };
 
+    fn attached_test_lsp_service() -> std::sync::Arc<crate::lsp::service::LspService> {
+        crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
+            crate::config::schema::LspConfig::default(),
+        ))
+    }
+
     fn build_with_backends(backends: ToolBackendConfig) -> ToolRegistry {
         ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             tool_backends: backends,
+            lsp_service: Some(attached_test_lsp_service()),
             sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
             ..ToolRegistryOptions::default()
         })
@@ -2674,6 +2743,7 @@ mod backend_report_tests {
     #[test]
     fn all_native_with_default_registry_reports_active_for_registered_domains() {
         let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            lsp_service: Some(attached_test_lsp_service()),
             sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
             ..ToolRegistryOptions::default()
         });
