@@ -123,6 +123,46 @@ The delta against the pre-merge measurement is the load-bearing part:
 
 None of the 26 is this milestone's surface; §10 decomposes each group and names its owner.
 
+**The 36 were then worked, and 35 of them are fixed** (`1fd9307cd`). The measurement above is left
+as it was taken; this paragraph is the correction to its outstanding set.
+
+- **Host and CLI (10).** The fixture named an agent the default path never uses.
+  `assets/agents/build.toml` declares `selectable = false` from `dbc8e2512` and
+  `plans/closure/agent-roster/001-status.md` records that as intended, so the harness now omits the
+  `agent` field and asserts the resolved default, and the CLI fixture uses the selectable
+  `general` (ADR-0068). The question §10 raised — whether `--agent build` should be admissible —
+  is answered by exercising the default path rather than by widening the roster.
+- **`storage_migrations::v81_to_latest…` (1).** The fixture was incomplete, not the migration: a
+  real v81 database always holds `workspace`, `todo` and `workstream_claim`, which v96's
+  `INSERT … SELECT` names, so the fixture stages them.
+- **`tui_render` (24).** Three causes, and only one was a stale expectation. (1) An incomplete
+  removal pass: two queue refusal arms were left empty beside an unused sentence helper, and both
+  composer undo branches called the text model with no report, while the tests encode the rule that
+  a verb is never silent — the reports are restored and `docs/toast-disposition.toml` records why
+  the removal was reverted. (2) A surface with no signal left: the composer's copy route could no
+  longer be told apart from the routes that must not copy, so `src/util/clipboard.rs` gained a
+  `tui-test-support`-gated thread-local recorder and each test asserts the exact text its route
+  wrote, including that the non-copying routes wrote nothing. (3) Two product paths contradicted
+  their own documented contract: `materialize_hosted_panel` says `StillLoading` and `OpenedAs` must
+  not select the column and answered `true` for both, and `dock_open_box` swapped a panel without
+  naming the edge it vacated. Where the product was right the recorded expectation was corrected
+  instead — the TaskView hint deliberately lists a subset of handled keys (both merge parents carry
+  the short hint), and the side-panel walk needs five steps because `Workspace` is registered
+  between `Terminal` and `Help`.
+
+Verified on the merged tree after the repair: `codegg-tui --lib` 3,357 passed / 0 failed,
+`tui_render` 1,257 passed / 0 failed, `host::tests` 13, `exec_workspace_path_policy` 2,
+`core_daemon storage_migrations` 5, and `scripts/verify.sh quick` passed.
+
+**One red remains, and it is diagnosed rather than fixed.**
+`delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` aborts
+with a stack overflow inside `regex-automata`'s Thompson compiler (`c_at_least`). The faulting
+stack under `lldb` runs `capture_transcript` → `prepare_transcript_row` → `redact_transcript_body`
+→ `ProjectionFieldRedactor::redact_text` → `compiled_for` → `Regex::new`, so the pattern is a
+redactor rule and not the `grep` tool's own pattern. It is not payload-dependent (a 1/16 payload
+overflows identically), and the `include_ignored` hypothesis was tried and disproved. No test was
+weakened, ignored, or given a larger stack; `RUST_MIN_STACK` was a diagnostic only.
+
 Hosted evidence is partial, and the earlier statement that no hosted run covers these commits needs
 that qualification. `.github/workflows/ci.yml` triggers on `push` only for `main`, so the routine CI
 job has **not** run on this branch. The five qualification workflows do trigger on a push to this
@@ -207,6 +247,12 @@ its exact text was updated with it rather than loosened.
 - Operators are no longer told to run `git init` out of band, which the previous reason text said.
 
 ## 10. Unresolved findings
+
+**Correction — the merged-tree sweep group below is 35/36 repaired.** The findings are kept as they
+were recorded; §4 carries the repair (`1fd9307cd`) and the measurement that confirms it. Only the
+`delegated_transcript` stack overflow is still outstanding, with its diagnosis rather than a fix:
+the pattern that exhausts the compiler stack is a `codegg_core::projection_replay::redactor` rule
+compiled from `capture_transcript`, not the `grep` tool's pattern, and it is not payload-dependent.
 
 **Low — an early `egggit` batch reported failures I could not name.** While verifying, one background
 batch of ten `cargo test -p egggit --lib` runs reported 3 of 7 completed runs failing with exactly one
