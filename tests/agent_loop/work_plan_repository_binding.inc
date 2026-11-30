@@ -211,6 +211,7 @@ async fn fixture() -> Fixture {
         .reconcile_workspace(
             &WorkspaceRecord {
                 id: record.id.clone(),
+                target: codegg_core::workspace::WorkspaceTarget::Local,
                 canonical_root: record.canonical_root.clone(),
                 display_name: record.display_name.clone(),
                 created_at: now,

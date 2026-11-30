@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::agent::asset_context::AssetContext;
 use crate::config::schema::{AgentConfig, Config};
@@ -9,7 +9,7 @@ use super::definition::{
     agent_from_config, builtin_agents, merge_agent_config, parse_mode, Agent, AgentMode,
     AgentRuntimeKind,
 };
-use super::file_agents::load_agents_from_dir;
+use super::file_agents::{load_agents_from_dir_with_diagnostics, FileAgent};
 
 /// Declarative agent source representation for future TOML/MD agents.
 ///
@@ -33,6 +33,9 @@ pub struct AgentSpec {
     pub color: Option<String>,
     pub steps: Option<u32>,
     pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub subagent: Option<bool>,
+    pub default: Option<bool>,
     pub disable: Option<bool>,
     pub thinking_budget: Option<usize>,
     pub reasoning_effort: Option<String>,
@@ -86,6 +89,9 @@ impl AgentSpec {
             color: cfg.color.clone(),
             steps: cfg.steps,
             hidden: cfg.hidden,
+            selectable: cfg.selectable,
+            subagent: cfg.subagent,
+            default: cfg.default,
             disable: cfg.disable,
             thinking_budget: None,
             reasoning_effort: None,
@@ -114,6 +120,9 @@ impl AgentSpec {
             color: agent.color.clone(),
             steps: agent.steps.map(|s| s as u32),
             hidden: Some(agent.hidden),
+            selectable: Some(agent.selectable),
+            subagent: Some(agent.subagent),
+            default: Some(agent.default),
             disable: None,
             thinking_budget: agent.thinking_budget,
             reasoning_effort: agent.reasoning_effort.clone(),
@@ -130,6 +139,7 @@ impl AgentSpec {
         if replace {
             return overlay.clone();
         }
+        let overlay_declares_axis = overlay.selectable.is_some() || overlay.subagent.is_some();
 
         AgentSpec {
             extends: overlay.extends.clone().or_else(|| self.extends.clone()),
@@ -156,6 +166,21 @@ impl AgentSpec {
             color: overlay.color.clone().or_else(|| self.color.clone()),
             steps: overlay.steps.or(self.steps),
             hidden: overlay.hidden.or(self.hidden),
+            selectable: overlay.selectable.or_else(|| {
+                if overlay.mode.is_some() && !overlay_declares_axis {
+                    None
+                } else {
+                    self.selectable
+                }
+            }),
+            subagent: overlay.subagent.or_else(|| {
+                if overlay.mode.is_some() && !overlay_declares_axis {
+                    None
+                } else {
+                    self.subagent
+                }
+            }),
+            default: overlay.default.or(self.default),
             disable: overlay.disable.or(self.disable),
             thinking_budget: overlay.thinking_budget.or(self.thinking_budget),
             reasoning_effort: overlay
@@ -186,10 +211,24 @@ impl AgentSpec {
     /// Each field uses the spec value if set, otherwise the base value.
     pub fn resolve(&self, base: &Agent) -> Result<Agent, AgentError> {
         let name = self.name.clone().unwrap_or_else(|| base.name.clone());
+        let mode_was_declared = self.mode.is_some();
         let mode = self.mode.clone().unwrap_or_else(|| base.mode.clone());
+        let projected_axes = mode.projected_axes();
+        let selectable = self.selectable.unwrap_or(if mode_was_declared {
+            projected_axes.0
+        } else {
+            base.selectable
+        });
+        let subagent = self.subagent.unwrap_or(if mode_was_declared {
+            projected_axes.1
+        } else {
+            base.subagent
+        });
+        let default = self.default.unwrap_or(base.default);
 
         Ok(Agent {
             git_read_only: false,
+            capability: base.capability,
             name: name.clone(),
             role: self.role.clone().or_else(|| base.role.clone()),
             description: self
@@ -214,6 +253,9 @@ impl AgentSpec {
                 .clone()
                 .unwrap_or_else(|| base.permissions.clone()),
             hidden: self.hidden.unwrap_or(base.hidden),
+            selectable,
+            subagent,
+            default,
             thinking_budget: self.thinking_budget.or(base.thinking_budget),
             reasoning_effort: self
                 .reasoning_effort
@@ -227,12 +269,258 @@ impl AgentSpec {
     }
 }
 
-/// Tracks where a resolved agent came from.
+/// A roster axis whose winning declaration is recorded in the source stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentAxis {
+    Selectable,
+    Subagent,
+    Default,
+}
+
+impl AgentAxis {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Selectable => "selectable",
+            Self::Subagent => "subagent",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// Tracks where a resolved agent came from and which roster axes it declares.
 #[derive(Debug, Clone)]
 pub struct AgentSource {
     pub kind: AgentSourceKind,
     pub path: Option<PathBuf>,
     pub name: String,
+    /// Axes explicitly declared by this layer (or projected from its legacy mode).
+    pub axes: Vec<AgentAxis>,
+}
+
+fn file_agent_axis_declarations(spec: &AgentSpec, is_new: bool) -> Vec<AgentAxis> {
+    if is_new {
+        return vec![
+            AgentAxis::Selectable,
+            AgentAxis::Subagent,
+            AgentAxis::Default,
+        ];
+    }
+    let has_explicit_roster_axis = spec.selectable.is_some() || spec.subagent.is_some();
+    let mode_projects_axes = spec.mode.is_some() && !has_explicit_roster_axis;
+    let mut axes = Vec::new();
+    if spec.selectable.is_some() || mode_projects_axes {
+        axes.push(AgentAxis::Selectable);
+    }
+    if spec.subagent.is_some() || mode_projects_axes {
+        axes.push(AgentAxis::Subagent);
+    }
+    if spec.default.is_some() {
+        axes.push(AgentAxis::Default);
+    }
+    axes
+}
+
+fn config_agent_axis_declarations(config: &AgentConfig, is_new: bool) -> Vec<AgentAxis> {
+    if is_new {
+        return vec![
+            AgentAxis::Selectable,
+            AgentAxis::Subagent,
+            AgentAxis::Default,
+        ];
+    }
+    let has_explicit_roster_axis = config.selectable.is_some() || config.subagent.is_some();
+    let mode_projects_axes = config.mode.is_some() && !has_explicit_roster_axis;
+    let mut axes = Vec::new();
+    if config.selectable.is_some() || mode_projects_axes {
+        axes.push(AgentAxis::Selectable);
+    }
+    if config.subagent.is_some() || mode_projects_axes {
+        axes.push(AgentAxis::Subagent);
+    }
+    if config.default.is_some() {
+        axes.push(AgentAxis::Default);
+    }
+    axes
+}
+
+fn append_file_diagnostics(
+    target: &mut Vec<AgentDiagnostic>,
+    file_agent: &FileAgent,
+    source: &AgentSourceKind,
+) -> bool {
+    let mut rejected = false;
+    for diagnostic in &file_agent.diagnostics {
+        rejected |= diagnostic.severity == AgentDiagnosticSeverity::Error;
+        let mut diagnostic = diagnostic.clone();
+        diagnostic.source = Some(source.clone());
+        diagnostic.message = format!("{} (file {})", diagnostic.message, file_agent.source);
+        target.push(diagnostic);
+    }
+    rejected
+}
+
+fn append_file_load_diagnostics(
+    resolved: &mut BTreeMap<String, ResolvedAgent>,
+    file_agents: Vec<FileAgent>,
+    mut load_diagnostics: Vec<AgentDiagnostic>,
+    source: AgentSourceKind,
+    diagnostics: &mut Vec<AgentDiagnostic>,
+) {
+    diagnostics.append(&mut load_diagnostics);
+    let layer = match &source {
+        AgentSourceKind::GlobalFile => "global",
+        AgentSourceKind::ProjectFile => "project",
+        _ => "agent",
+    };
+
+    for file_agent in file_agents {
+        let name = file_agent.agent.name.clone();
+        if append_file_diagnostics(diagnostics, &file_agent, &source) {
+            continue;
+        }
+        let replace = file_agent.overlay.replace.unwrap_or(false);
+        let disable = file_agent.overlay.disable.unwrap_or(false);
+        if disable {
+            resolved.remove(&name);
+            diagnostics.push(
+                AgentDiagnostic::new(
+                    AgentDiagnosticSeverity::Info,
+                    name.clone(),
+                    format!("agent '{name}' disabled by {layer} file overlay"),
+                )
+                .with_source(source.clone()),
+            );
+            continue;
+        }
+
+        let inherited = match file_agent.spec.extends.as_deref() {
+            Some(base_name) if base_name == name => Err(AgentError::Invalid(format!(
+                "agent '{name}' cannot extend itself"
+            ))),
+            Some(base_name) => resolved
+                .get(base_name)
+                .cloned()
+                .ok_or_else(|| {
+                    AgentError::Invalid(format!(
+                        "agent '{name}' extends missing base '{base_name}'"
+                    ))
+                })
+                .map(Some),
+            None => Ok(None),
+        };
+        let inherited = match inherited {
+            Ok(inherited) => inherited,
+            Err(error) => {
+                diagnostics.push(
+                    AgentDiagnostic::new(
+                        AgentDiagnosticSeverity::Error,
+                        name.clone(),
+                        format!("agent file '{}' rejected: {error}", file_agent.source),
+                    )
+                    .with_source(source.clone())
+                    .with_field("extends"),
+                );
+                continue;
+            }
+        };
+
+        let existing = resolved.get(&name);
+        let base_agent = inherited
+            .as_ref()
+            .map(|base| &base.agent)
+            .or_else(|| existing.map(|base| &base.agent));
+        let candidate = match base_agent {
+            Some(base) => AgentSpec::from_agent(base)
+                .merge_overlay(&file_agent.spec, replace)
+                .resolve(base),
+            None => Ok(file_agent.agent.clone()),
+        };
+        let candidate = match candidate {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                diagnostics.push(
+                    AgentDiagnostic::new(
+                        AgentDiagnosticSeverity::Error,
+                        name.clone(),
+                        format!("agent file '{}' rejected: {error}", file_agent.source),
+                    )
+                    .with_source(source.clone()),
+                );
+                continue;
+            }
+        };
+
+        let (selectable, _, is_default) = candidate.resolved_axes();
+        let invalid_default = file_agent.spec.default == Some(true) && !selectable;
+        let duplicate_default = is_default
+            && resolved
+                .iter()
+                .any(|(other_name, other)| other_name != &name && other.agent.resolved_axes().2);
+        if invalid_default || duplicate_default {
+            let message = if invalid_default {
+                "default = true requires selectable = true"
+            } else {
+                "another agent already declares default = true"
+            };
+            diagnostics.push(
+                AgentDiagnostic::new(
+                    AgentDiagnosticSeverity::Error,
+                    name.clone(),
+                    format!("agent file '{}' rejected: {message}", file_agent.source),
+                )
+                .with_source(source.clone())
+                .with_field("default"),
+            );
+            continue;
+        }
+
+        let mut inherited_axis_sources = inherited
+            .as_ref()
+            .map(|base| {
+                base.sources
+                    .iter()
+                    .filter(|entry| !entry.axes.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let source_entry = AgentSource {
+            kind: source.clone(),
+            path: Some(PathBuf::from(file_agent.source.clone())),
+            name: name.clone(),
+            axes: file_agent_axis_declarations(&file_agent.spec, base_agent.is_none()),
+        };
+
+        if let Some(existing) = resolved.get_mut(&name) {
+            let action = if replace { "replaces" } else { "merged into" };
+            let severity = if replace {
+                AgentDiagnosticSeverity::Warning
+            } else {
+                AgentDiagnosticSeverity::Info
+            };
+            diagnostics.push(
+                AgentDiagnostic::new(
+                    severity,
+                    name.clone(),
+                    format!("{layer} file overlay {action} existing agent {name}"),
+                )
+                .with_source(source.clone()),
+            );
+            existing.agent = candidate;
+            existing.sources.append(&mut inherited_axis_sources);
+            existing.sources.push(source_entry);
+        } else {
+            inherited_axis_sources.push(source_entry);
+            resolved.insert(
+                name.clone(),
+                ResolvedAgent {
+                    agent: candidate,
+                    sources: inherited_axis_sources,
+                    diagnostics: Vec::new(),
+                },
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,6 +661,27 @@ impl ResolvedAgent {
     }
 }
 
+fn append_default_agent_diagnostic(
+    resolved: &BTreeMap<String, ResolvedAgent>,
+    diagnostics: &mut Vec<AgentDiagnostic>,
+) {
+    let defaults: Vec<&str> = resolved
+        .iter()
+        .filter_map(|(name, agent)| agent.agent.resolved_axes().2.then_some(name.as_str()))
+        .collect();
+    if defaults.len() > 1 {
+        let winner = defaults[0];
+        diagnostics.push(AgentDiagnostic::new(
+            AgentDiagnosticSeverity::Warning,
+            winner,
+            format!(
+                "multiple agents declare default = true: {}; selecting '{winner}' by name order",
+                defaults.join(", ")
+            ),
+        ));
+    }
+}
+
 /// Central registry that resolves and indexes agents with source provenance.
 #[derive(Debug)]
 pub struct AgentRegistry {
@@ -413,7 +722,16 @@ impl AgentRegistry {
     /// Pass `None` to skip project-file discovery entirely.
     fn load_with_project_root(
         config: &Config,
-        project_root: Option<&std::path::Path>,
+        project_root: Option<&Path>,
+    ) -> Result<Self, AgentError> {
+        let global_agents_dir = dirs::config_dir().map(|dir| dir.join("codegg").join("agents"));
+        Self::load_with_agent_dirs(config, global_agents_dir.as_deref(), project_root)
+    }
+
+    fn load_with_agent_dirs(
+        config: &Config,
+        global_agents_dir: Option<&Path>,
+        project_root: Option<&Path>,
     ) -> Result<Self, AgentError> {
         let mut resolved: BTreeMap<String, ResolvedAgent> = BTreeMap::new();
         let mut diagnostics: Vec<AgentDiagnostic> = Vec::new();
@@ -427,6 +745,11 @@ impl AgentRegistry {
                     kind: AgentSourceKind::Builtin,
                     path: None,
                     name: name.clone(),
+                    axes: vec![
+                        AgentAxis::Selectable,
+                        AgentAxis::Subagent,
+                        AgentAxis::Default,
+                    ],
                 }],
                 diagnostics: Vec::new(),
             };
@@ -435,97 +758,17 @@ impl AgentRegistry {
 
         // Layer 2: Global user agent files (~/.config/codegg/agents/*.toml)
         // Overlay merge by default; replace=true replaces the entire definition.
-        if let Some(config_dir) = dirs::config_dir() {
-            let agents_dir = config_dir.join("codegg").join("agents");
-            if let Ok(file_agents) = load_agents_from_dir(&agents_dir) {
-                for file_agent in file_agents {
-                    let name = file_agent.agent.name.clone();
-                    let path = PathBuf::from(file_agent.source.clone());
-                    let replace = file_agent.overlay.replace.unwrap_or(false);
-                    let disable = file_agent.overlay.disable.unwrap_or(false);
-                    let inherited = file_agent
-                        .spec
-                        .extends
-                        .as_deref()
-                        .map(|base_name| {
-                            if base_name == name {
-                                return Err(AgentError::Invalid(format!(
-                                    "agent '{name}' cannot extend itself"
-                                )));
-                            }
-                            resolved
-                                .get(base_name)
-                                .map(|base| base.agent.clone())
-                                .ok_or_else(|| {
-                                    AgentError::Invalid(format!(
-                                        "agent '{name}' extends missing base '{base_name}'"
-                                    ))
-                                })
-                        })
-                        .transpose()?;
-
-                    if disable {
-                        // Remove agent from resolution
-                        resolved.remove(&name);
-                        diagnostics.push(AgentDiagnostic {
-                            severity: AgentDiagnosticSeverity::Info,
-                            agent_name: name.clone(),
-                            message: format!("agent '{name}' disabled by global file overlay"),
-                            source: Some(AgentSourceKind::GlobalFile),
-                            field: None,
-                            suggestion: None,
-                        });
-                        continue;
-                    }
-
-                    if let Some(existing) = resolved.get_mut(&name) {
-                        let base_agent = inherited.as_ref().unwrap_or(&existing.agent);
-                        let base_spec = super::registry::AgentSpec::from_agent(base_agent);
-                        let merged_spec = base_spec.merge_overlay(&file_agent.spec, replace);
-                        let merged_agent = merged_spec.resolve(base_agent)?;
-                        let diag_severity = if replace {
-                            AgentDiagnosticSeverity::Warning
-                        } else {
-                            AgentDiagnosticSeverity::Info
-                        };
-                        let action = if replace { "replaces" } else { "merged into" };
-                        diagnostics.push(AgentDiagnostic {
-                            severity: diag_severity,
-                            agent_name: name.clone(),
-                            message: format!("global file overlay {action} built-in {name}"),
-                            source: Some(AgentSourceKind::GlobalFile),
-                            field: None,
-                            suggestion: None,
-                        });
-                        existing.agent = merged_agent;
-                        existing.sources.push(AgentSource {
-                            kind: AgentSourceKind::GlobalFile,
-                            path: Some(path),
-                            name: name.clone(),
-                        });
-                    } else {
-                        resolved.insert(
-                            name.clone(),
-                            ResolvedAgent {
-                                agent: inherited
-                                    .as_ref()
-                                    .map(|base| {
-                                        super::registry::AgentSpec::from_agent(base)
-                                            .merge_overlay(&file_agent.spec, replace)
-                                            .resolve(base)
-                                    })
-                                    .transpose()?
-                                    .unwrap_or(file_agent.agent),
-                                sources: vec![AgentSource {
-                                    kind: AgentSourceKind::GlobalFile,
-                                    path: Some(path),
-                                    name,
-                                }],
-                                diagnostics: Vec::new(),
-                            },
-                        );
-                    }
-                }
+        if let Some(agents_dir) = global_agents_dir {
+            if let Ok(loaded) =
+                load_agents_from_dir_with_diagnostics(agents_dir, AgentSourceKind::GlobalFile)
+            {
+                append_file_load_diagnostics(
+                    &mut resolved,
+                    loaded.agents,
+                    loaded.diagnostics,
+                    AgentSourceKind::GlobalFile,
+                    &mut diagnostics,
+                );
             }
         }
 
@@ -535,94 +778,17 @@ impl AgentRegistry {
         // process-global cwd.
         if let Some(project_root) = project_root {
             let project_agents_dir = project_root.join(".codegg").join("agents");
-            if let Ok(file_agents) = load_agents_from_dir(&project_agents_dir) {
-                for file_agent in file_agents {
-                    let name = file_agent.agent.name.clone();
-                    let path = PathBuf::from(file_agent.source.clone());
-                    let replace = file_agent.overlay.replace.unwrap_or(false);
-                    let disable = file_agent.overlay.disable.unwrap_or(false);
-                    let inherited = file_agent
-                        .spec
-                        .extends
-                        .as_deref()
-                        .map(|base_name| {
-                            if base_name == name {
-                                return Err(AgentError::Invalid(format!(
-                                    "agent '{name}' cannot extend itself"
-                                )));
-                            }
-                            resolved
-                                .get(base_name)
-                                .map(|base| base.agent.clone())
-                                .ok_or_else(|| {
-                                    AgentError::Invalid(format!(
-                                        "agent '{name}' extends missing base '{base_name}'"
-                                    ))
-                                })
-                        })
-                        .transpose()?;
-
-                    if disable {
-                        resolved.remove(&name);
-                        diagnostics.push(AgentDiagnostic {
-                            severity: AgentDiagnosticSeverity::Info,
-                            agent_name: name.clone(),
-                            message: format!("agent '{name}' disabled by project file overlay"),
-                            source: Some(AgentSourceKind::ProjectFile),
-                            field: None,
-                            suggestion: None,
-                        });
-                        continue;
-                    }
-
-                    if let Some(existing) = resolved.get_mut(&name) {
-                        let base_agent = inherited.as_ref().unwrap_or(&existing.agent);
-                        let base_spec = super::registry::AgentSpec::from_agent(base_agent);
-                        let merged_spec = base_spec.merge_overlay(&file_agent.spec, replace);
-                        let merged_agent = merged_spec.resolve(base_agent)?;
-                        let diag_severity = if replace {
-                            AgentDiagnosticSeverity::Warning
-                        } else {
-                            AgentDiagnosticSeverity::Info
-                        };
-                        let action = if replace { "replaces" } else { "merged into" };
-                        diagnostics.push(AgentDiagnostic {
-                            severity: diag_severity,
-                            agent_name: name.clone(),
-                            message: format!("project file overlay {action} existing agent {name}"),
-                            source: Some(AgentSourceKind::ProjectFile),
-                            field: None,
-                            suggestion: None,
-                        });
-                        existing.agent = merged_agent;
-                        existing.sources.push(AgentSource {
-                            kind: AgentSourceKind::ProjectFile,
-                            path: Some(path),
-                            name: name.clone(),
-                        });
-                    } else {
-                        resolved.insert(
-                            name.clone(),
-                            ResolvedAgent {
-                                agent: inherited
-                                    .as_ref()
-                                    .map(|base| {
-                                        super::registry::AgentSpec::from_agent(base)
-                                            .merge_overlay(&file_agent.spec, replace)
-                                            .resolve(base)
-                                    })
-                                    .transpose()?
-                                    .unwrap_or(file_agent.agent),
-                                sources: vec![AgentSource {
-                                    kind: AgentSourceKind::ProjectFile,
-                                    path: Some(path),
-                                    name,
-                                }],
-                                diagnostics: Vec::new(),
-                            },
-                        );
-                    }
-                }
+            if let Ok(loaded) = load_agents_from_dir_with_diagnostics(
+                &project_agents_dir,
+                AgentSourceKind::ProjectFile,
+            ) {
+                append_file_load_diagnostics(
+                    &mut resolved,
+                    loaded.agents,
+                    loaded.diagnostics,
+                    AgentSourceKind::ProjectFile,
+                    &mut diagnostics,
+                );
             }
         }
 
@@ -723,6 +889,7 @@ impl AgentRegistry {
                         kind: AgentSourceKind::ConfigAgent,
                         path: None,
                         name: key.clone(),
+                        axes: config_agent_axis_declarations(agent_cfg, false),
                     });
                     if let Some(diag) = mode_diagnostic {
                         existing.diagnostics.push(diag.clone());
@@ -836,6 +1003,7 @@ impl AgentRegistry {
                                         kind: AgentSourceKind::ConfigAgent,
                                         path: None,
                                         name: agent_name,
+                                        axes: config_agent_axis_declarations(agent_cfg, true),
                                     }],
                                     diagnostics: agent_diags,
                                 },
@@ -872,11 +1040,13 @@ impl AgentRegistry {
                             kind: AgentSourceKind::ConfigMode,
                             path: None,
                             name: key.clone(),
+                            axes: Vec::new(),
                         });
                     } else {
                         // inherit=true but agent doesn't exist yet: create it
                         let mut agent = Agent {
                             git_read_only: false,
+                            capability: crate::agent::AgentCapability::Full,
                             name: key.clone(),
                             role: None,
                             description: mode_cfg.description.clone().unwrap_or_default(),
@@ -895,6 +1065,9 @@ impl AgentRegistry {
                             )),
                             permissions: HashMap::new(),
                             hidden: false,
+                            selectable: true,
+                            subagent: false,
+                            default: false,
                             thinking_budget: None,
                             fallback_model: None,
                             reasoning_effort: None,
@@ -909,6 +1082,7 @@ impl AgentRegistry {
                                     kind: AgentSourceKind::ConfigMode,
                                     path: None,
                                     name: key.clone(),
+                                    axes: Vec::new(),
                                 }],
                                 diagnostics: Vec::new(),
                             },
@@ -920,10 +1094,12 @@ impl AgentRegistry {
                         kind: AgentSourceKind::ConfigMode,
                         path: None,
                         name: key.clone(),
+                        axes: Vec::new(),
                     });
                 } else {
                     let mut agent = Agent {
                         git_read_only: false,
+                        capability: crate::agent::AgentCapability::Full,
                         name: key.clone(),
                         role: None,
                         description: mode_cfg.description.clone().unwrap_or_default(),
@@ -942,6 +1118,9 @@ impl AgentRegistry {
                         )),
                         permissions: HashMap::new(),
                         hidden: false,
+                        selectable: true,
+                        subagent: false,
+                        default: false,
                         thinking_budget: None,
                         fallback_model: None,
                         reasoning_effort: None,
@@ -956,6 +1135,7 @@ impl AgentRegistry {
                                 kind: AgentSourceKind::ConfigMode,
                                 path: None,
                                 name: key.clone(),
+                                axes: Vec::new(),
                             }],
                             diagnostics: Vec::new(),
                         },
@@ -964,6 +1144,7 @@ impl AgentRegistry {
             }
         }
 
+        append_default_agent_diagnostic(&resolved, &mut diagnostics);
         Ok(AgentRegistry {
             resolved,
             diagnostics,
@@ -988,19 +1169,19 @@ impl AgentRegistry {
             .collect()
     }
 
-    /// Return agents with Primary or All mode.
+    /// Return agents selectable by a user as the session agent.
     pub fn list_primary(&self) -> Vec<&ResolvedAgent> {
         self.resolved
             .values()
-            .filter(|ra| matches!(ra.agent.mode, AgentMode::Primary | AgentMode::All))
+            .filter(|ra| ra.agent.resolved_axes().0)
             .collect()
     }
 
-    /// Return agents with Subagent or All mode (spawnable via `task`).
+    /// Return agents the model may spawn through `task`.
     pub fn list_spawnable(&self) -> Vec<&ResolvedAgent> {
         self.resolved
             .values()
-            .filter(|ra| matches!(ra.agent.mode, AgentMode::Subagent | AgentMode::All))
+            .filter(|ra| ra.agent.resolved_axes().1)
             .collect()
     }
 
@@ -1014,6 +1195,16 @@ impl AgentRegistry {
         self.resolved.get(name).map(|ra| ra.sources.as_slice())
     }
 
+    /// Return the last source-stack entry that declared this roster axis.
+    pub fn axis_source(&self, name: &str, axis: AgentAxis) -> Option<&AgentSource> {
+        self.resolved
+            .get(name)?
+            .sources
+            .iter()
+            .rev()
+            .find(|source| source.axes.contains(&axis))
+    }
+
     /// Convert into a plain Vec<Agent> for backward compatibility.
     pub fn into_agents(self) -> Vec<Agent> {
         self.resolved.into_values().map(|ra| ra.agent).collect()
@@ -1025,6 +1216,16 @@ impl AgentRegistry {
 mod tests {
     use super::*;
     use crate::config::schema::Config;
+
+    fn write_project_agent(root: &std::path::Path, filename: &str, contents: &str) {
+        let agents_dir = root.join(".codegg/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(agents_dir.join(filename), contents).unwrap();
+    }
+
+    fn load_project_registry(root: &std::path::Path) -> AgentRegistry {
+        AgentRegistry::load_with_agent_dirs(&Config::default(), None, Some(root)).unwrap()
+    }
 
     #[test]
     fn test_registry_loads_builtins() {
@@ -1047,9 +1248,10 @@ mod tests {
         let config = Config::default();
         let registry = AgentRegistry::load(&config).unwrap();
         let primary = registry.list_primary();
-        assert!(primary
-            .iter()
-            .all(|ra| ra.agent.mode == AgentMode::Primary || ra.agent.mode == AgentMode::All));
+        assert!(primary.iter().all(|ra| ra.agent.resolved_axes().0));
+        let names: Vec<&str> = primary.iter().map(|ra| ra.agent.name.as_str()).collect();
+        assert!(names.contains(&"plan"));
+        assert!(!names.contains(&"build"));
     }
 
     #[test]
@@ -1057,9 +1259,10 @@ mod tests {
         let config = Config::default();
         let registry = AgentRegistry::load(&config).unwrap();
         let spawnable = registry.list_spawnable();
-        assert!(spawnable
-            .iter()
-            .all(|ra| ra.agent.mode == AgentMode::Subagent || ra.agent.mode == AgentMode::All));
+        assert!(spawnable.iter().all(|ra| ra.agent.resolved_axes().1));
+        let names: Vec<&str> = spawnable.iter().map(|ra| ra.agent.name.as_str()).collect();
+        assert!(names.contains(&"explore"));
+        assert!(!names.contains(&"build"));
     }
 
     #[test]
@@ -1077,6 +1280,31 @@ mod tests {
         let registry = AgentRegistry::load(&config).unwrap();
         let agents = registry.into_agents();
         assert_eq!(agents.len(), 10);
+    }
+
+    #[test]
+    fn test_duplicate_default_diagnostic_names_agents_and_selects_sorted_winner() {
+        let mut resolved = BTreeMap::new();
+        for name in ["zeta", "alpha"] {
+            resolved.insert(
+                name.to_string(),
+                ResolvedAgent {
+                    agent: Agent {
+                        name: name.to_string(),
+                        default: true,
+                        ..Agent::default()
+                    },
+                    sources: Vec::new(),
+                    diagnostics: Vec::new(),
+                },
+            );
+        }
+        let mut diagnostics = Vec::new();
+        append_default_agent_diagnostic(&resolved, &mut diagnostics);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].agent_name, "alpha");
+        assert!(diagnostics[0].message.contains("alpha, zeta"));
+        assert!(diagnostics[0].message.contains("selecting 'alpha'"));
     }
 
     #[test]
@@ -1171,10 +1399,7 @@ mod tests {
         let registry = AgentRegistry::load(&config).unwrap();
         // Disabled agent still exists (builtin stays), but config override was skipped
         let build = registry.get("build").unwrap();
-        assert_eq!(
-            build.agent.description,
-            "Default agent with full permissions"
-        );
+        assert_eq!(build.agent.description, "Default session agent");
         // But diagnostics should record the disabled info
         assert!(registry
             .diagnostics()
@@ -1351,6 +1576,28 @@ mod tests {
     }
 
     #[test]
+    fn test_extends_axis_override_preserves_other_base_axis_with_mode() {
+        let base_agent = Agent {
+            name: "base".into(),
+            mode: AgentMode::All,
+            selectable: true,
+            subagent: true,
+            ..Agent::default()
+        };
+        let base = AgentSpec::from_agent(&base_agent);
+        let overlay = AgentSpec {
+            mode: Some(AgentMode::Primary),
+            selectable: Some(false),
+            ..AgentSpec::default()
+        };
+        let resolved = base
+            .merge_overlay(&overlay, false)
+            .resolve(&base_agent)
+            .unwrap();
+        assert_eq!(resolved.resolved_axes(), (false, true, false));
+    }
+
+    #[test]
     fn test_agent_spec_merge_overlay_partial_override() {
         // Proves that overlaying only some fields leaves others from the base.
         let base = AgentSpec {
@@ -1470,6 +1717,154 @@ mod tests {
             spec.permission,
             Some(HashMap::from([("read".into(), "allow".into())]))
         );
+    }
+
+    #[test]
+    fn project_selectable_and_spawnable_only_agents_resolve_on_their_axes() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "project-selectable.toml",
+            r#"name = "project-selectable"
+selectable = true
+subagent = false
+default = false
+"#,
+        );
+        write_project_agent(
+            tmp.path(),
+            "project-spawn-only.toml",
+            r#"name = "project-spawn-only"
+mode = "subagent"
+selectable = false
+subagent = true
+default = false
+"#,
+        );
+
+        let registry = load_project_registry(tmp.path());
+        let selectable = registry.get("project-selectable").unwrap();
+        assert_eq!(selectable.agent.resolved_axes(), (true, false, false));
+        assert!(registry
+            .list_primary()
+            .iter()
+            .any(|agent| agent.agent.name == "project-selectable"));
+
+        let spawn_only = registry.get("project-spawn-only").unwrap();
+        assert_eq!(spawn_only.agent.resolved_axes(), (false, true, false));
+        assert!(!registry
+            .list_primary()
+            .iter()
+            .any(|agent| agent.agent.name == "project-spawn-only"));
+        assert!(registry
+            .list_spawnable()
+            .iter()
+            .any(|agent| agent.agent.name == "project-spawn-only"));
+    }
+
+    #[test]
+    fn project_extends_override_one_axis_and_preserve_axis_provenance() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "project-research.toml",
+            r#"name = "project-research"
+extends = "research"
+selectable = false
+"#,
+        );
+
+        let registry = load_project_registry(tmp.path());
+        let resolved = registry.get("project-research").unwrap();
+        assert_eq!(resolved.agent.resolved_axes(), (false, true, false));
+        assert_eq!(
+            registry
+                .axis_source("project-research", AgentAxis::Selectable)
+                .unwrap()
+                .kind,
+            AgentSourceKind::ProjectFile
+        );
+        assert_eq!(
+            registry
+                .axis_source("project-research", AgentAxis::Subagent)
+                .unwrap()
+                .kind,
+            AgentSourceKind::Builtin
+        );
+    }
+
+    #[test]
+    fn invalid_project_axis_is_diagnosed_and_valid_sibling_remains_available() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "bad-axis.toml",
+            "name = \"bad-axis\"\nselectable = \"yes\"\n",
+        );
+        write_project_agent(
+            tmp.path(),
+            "good-axis.toml",
+            "name = \"good-axis\"\nselectable = true\n",
+        );
+
+        let registry = load_project_registry(tmp.path());
+        assert!(registry.get("bad-axis").is_none());
+        assert!(registry.get("good-axis").unwrap().agent.resolved_axes().0);
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "bad-axis"
+                && diagnostic.source == Some(AgentSourceKind::ProjectFile)
+                && diagnostic.message.contains("bad-axis.toml")
+                && diagnostic.message.contains("selectable")
+        }));
+    }
+
+    #[test]
+    fn nonselectable_project_default_is_rejected_with_its_filename() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "bad-default.toml",
+            "name = \"bad-default\"\nselectable = false\ndefault = true\n",
+        );
+
+        let registry = load_project_registry(tmp.path());
+        assert!(registry.get("bad-default").is_none());
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "bad-default"
+                && diagnostic.message.contains("bad-default.toml")
+                && diagnostic.message.contains("requires selectable = true")
+        }));
+    }
+
+    #[test]
+    fn duplicate_project_defaults_reject_the_later_document() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "build.toml",
+            "name = \"build\"\ndefault = false\n",
+        );
+        write_project_agent(
+            tmp.path(),
+            "first-default.toml",
+            "name = \"first-default\"\nselectable = true\ndefault = true\n",
+        );
+        write_project_agent(
+            tmp.path(),
+            "second-default.toml",
+            "name = \"second-default\"\nselectable = true\ndefault = true\n",
+        );
+
+        let registry = load_project_registry(tmp.path());
+        assert!(registry.get("first-default").is_some());
+        assert!(registry.get("second-default").is_none());
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "second-default"
+                && diagnostic.message.contains("second-default.toml")
+                && diagnostic
+                    .message
+                    .contains("another agent already declares")
+        }));
     }
 
     #[test]

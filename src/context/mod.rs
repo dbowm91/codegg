@@ -18,6 +18,11 @@ pub mod tool_hash;
 pub mod usage_normalize;
 pub mod volatile_tail;
 
+pub(crate) const TODO_REMINDER_OPEN: &str = "[CodeGG todo reminder]
+";
+pub(crate) const TODO_REMINDER_CLOSE: &str = "
+[End CodeGG todo reminder]";
+
 pub use artifact::{
     compute_content_hash, estimate_tokens, is_evidence_handle, stable_hash_hex, ArtifactKind,
     ContextArtifact, ContextArtifactStore, FileArtifactStore, InMemoryArtifactStore,

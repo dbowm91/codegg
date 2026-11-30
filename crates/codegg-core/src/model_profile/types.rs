@@ -70,7 +70,7 @@ impl TaskStatePolicy {
         Self {
             mode: TodoMode::SparsePlan,
             update_frequency: TodoUpdateFrequency::MilestonesOnly,
-            max_total_items: 8,
+            max_total_items: 16,
             expose_completed_items: CompletedTodoExposure::NoneUnlessAsked,
             allow_model_todo_read: true,
             allow_model_todo_write: true,
@@ -87,7 +87,7 @@ impl TaskStatePolicy {
         Self {
             mode: TodoMode::ExplicitTodo,
             update_frequency: TodoUpdateFrequency::MilestonesAndTaskSwitches,
-            max_total_items: 10,
+            max_total_items: 100,
             expose_completed_items: CompletedTodoExposure::SummaryOnly,
             allow_model_todo_read: true,
             allow_model_todo_write: true,
@@ -138,9 +138,6 @@ impl TaskStatePolicy {
         if let Some(v) = cfg.mode {
             self.mode = v;
         }
-        if let Some(v) = cfg.update_frequency {
-            self.update_frequency = v;
-        }
         if let Some(v) = cfg.max_total_items {
             self.max_total_items = v;
         }
@@ -185,9 +182,7 @@ impl TaskStatePolicy {
             self.allow_model_todo_write = false;
             self.max_total_items = self.max_total_items.min(4);
         }
-        if self.max_total_items > 12 {
-            self.max_total_items = 12;
-        }
+        self.max_total_items = self.max_total_items.min(crate::task_state::MAX_TODO_ITEMS);
         self
     }
 }

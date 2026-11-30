@@ -425,6 +425,7 @@ mod tests {
         let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
         let workspace = codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: "fixture".to_string(),
             created_at: Utc::now(),

@@ -8,6 +8,7 @@
 use codegg_core::model_profile::types::TaskStatePolicy;
 use codegg_core::session::schema;
 use codegg_core::task_state::TodoStatus;
+use codegg_core::work_plan::todo_projection::MAX_PROJECTED_WORK_ITEMS;
 use codegg_core::work_plan::{
     assess_work_plan, item_is_satisfied, lookup_item_summary, parse_todo_work_ref,
     project_to_todo_items, project_work_plan, todo_id_for_work_item, validate_todo_feedback,
@@ -256,10 +257,10 @@ async fn todo_projection_respects_all_modes_and_caps() {
     assert!(disabled.is_empty());
 
     let sparse = project_to_todo_items(&plan, &items, &TaskStatePolicy::sparse_plan());
-    assert!(sparse.len() <= 8);
+    assert!(sparse.len() <= MAX_PROJECTED_WORK_ITEMS);
 
     let explicit = project_to_todo_items(&plan, &items, &TaskStatePolicy::explicit_todo());
-    assert!(explicit.len() <= 10);
+    assert!(explicit.len() <= MAX_PROJECTED_WORK_ITEMS);
 
     let guided = project_to_todo_items(&plan, &items, &TaskStatePolicy::guided_current_task());
     assert!(guided.len() <= 4);
@@ -304,6 +305,8 @@ async fn stale_todo_mapping_cannot_mutate_newer_item() {
         status: TodoStatus::InProgress,
         priority: codegg_core::task_state::TodoPriority::Medium,
         blocker: None,
+        plan_ref: None,
+        plan_digest: None,
     };
     let err = validate_todo_feedback(&stale_todo, &newer, &WorkPlanEvidenceSnapshot::empty())
         .unwrap_err();

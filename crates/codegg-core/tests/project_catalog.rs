@@ -53,6 +53,7 @@ fn workspace(root: &std::path::Path, name: &str) -> WorkspaceRecord {
     let now = Utc::now();
     WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: root.to_path_buf(),
         display_name: name.to_string(),
         created_at: now,

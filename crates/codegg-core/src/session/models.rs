@@ -167,9 +167,17 @@ pub struct SessionAnalytics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoItem {
     pub session_id: String,
+    #[serde(default)]
+    pub id: Option<String>,
     pub content: String,
     pub status: String,
     pub priority: String,
+    #[serde(default)]
+    pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref_json: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
     pub position: i64,
     pub time_created: i64,
     pub time_updated: i64,
@@ -177,9 +185,17 @@ pub struct TodoItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TodoItemInput {
+    #[serde(default)]
+    pub id: Option<String>,
     pub content: String,
     pub status: String,
     pub priority: String,
+    #[serde(default)]
+    pub blocker: Option<String>,
+    #[serde(default)]
+    pub plan_ref_json: Option<String>,
+    #[serde(default)]
+    pub plan_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

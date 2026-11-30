@@ -239,6 +239,7 @@ fn symlink_escape_message(requested: &Path, allowed_root: &Path) -> Option<Strin
 
 pub struct ReadTool {
     allowed_root: PathBuf,
+    additional_read_roots: Vec<PathBuf>,
     unrestricted: bool,
 }
 
@@ -246,6 +247,7 @@ impl ReadTool {
     pub fn new() -> Self {
         Self {
             allowed_root: crate::tool::util::unresolved_workspace_root(),
+            additional_read_roots: Vec::new(),
             unrestricted: false,
         }
     }
@@ -259,6 +261,15 @@ impl ReadTool {
     pub fn set_allowed_root(&mut self, root: PathBuf) {
         self.allowed_root = root;
         self.unrestricted = false;
+    }
+
+    /// Add a narrowly scoped read-only root. The tool never forwards this
+    /// allowance to writers, process tools, or sandbox grants.
+    pub fn with_additional_read_root(mut self, root: PathBuf) -> Self {
+        if !self.additional_read_roots.contains(&root) {
+            self.additional_read_roots.push(root);
+        }
+        self
     }
 }
 
@@ -338,39 +349,47 @@ impl Tool for ReadTool {
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'path' parameter".to_string()))?
             .to_string();
-
         let offset = input["offset"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)
             .unwrap_or(1);
-        // A1: default limit fits the ~8 KiB transport budget (~48 B/line
-        // → ~160 lines). 2000 lines never survived transport, so the
-        // tool's own `truncated` was never set while the transport cut at
-        // 167 lines.
+        // A1: the default limit reflects the transport's ~167-line cutoff.
         let limit = input["limit"]
             .as_f64()
             .map(|v| v.max(1.0) as usize)
             .unwrap_or(300);
 
         let allowed_root = self.allowed_root.clone();
+        let additional_read_roots = self.additional_read_roots.clone();
         let unrestricted = self.unrestricted;
 
         let result = tokio::task::spawn_blocking(move || {
             let original_path = Path::new(&path_str);
+            // Relative paths retain the established workspace-root meaning.
+            // Additional roots are available only through absolute paths.
+            let read_root = if original_path.is_absolute() {
+                additional_read_roots
+                    .iter()
+                    .find(|root| original_path.starts_with(root))
+                    .cloned()
+                    .unwrap_or_else(|| allowed_root.clone())
+            } else {
+                allowed_root.clone()
+            };
             let validated_path = match if unrestricted {
                 canonicalize_path(original_path)
             } else {
-                validate_path(original_path, &allowed_root)
+                validate_path(original_path, &read_root)
             } {
                 Ok(path) => path,
                 Err(err) => {
                     if !unrestricted {
-                        if let Some(escape) = symlink_escape_message(original_path, &allowed_root) {
+                        if let Some(escape) = symlink_escape_message(original_path, &read_root) {
                             return Err(ToolError::Execution(escape));
                         }
                     }
                     if let Some(hint) =
-                        missing_path_hint(original_path, &allowed_root, unrestricted)
+                        missing_path_hint(original_path, &read_root, unrestricted)
                     {
                         return Err(ToolError::Execution(hint));
                     }
@@ -619,5 +638,76 @@ mod tests {
             "single-line cut must name a byte offset, got: {}",
             &out[..out.len().min(600)]
         );
+    }
+
+    #[tokio::test]
+    async fn additional_root_allows_corpus_read_without_widening_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let external = tempfile::tempdir().expect("corpus");
+        let outsider = tempfile::tempdir().expect("ungranted path");
+        let corpus_doc = external.path().join("plan.md");
+        std::fs::write(
+            &corpus_doc,
+            "# Corpus
+readable body
+",
+        )
+        .expect("corpus document");
+        let outside_doc = outsider.path().join("secret.md");
+        std::fs::write(
+            &outside_doc,
+            "not granted
+",
+        )
+        .expect("outside document");
+
+        let tool = ReadTool::new()
+            .with_allowed_root(workspace.path().to_path_buf())
+            .with_additional_read_root(external.path().to_path_buf());
+        let corpus_output = tool
+            .execute(serde_json::json!({"path": corpus_doc}))
+            .await
+            .expect("additional read root is available");
+        assert!(corpus_output.contains("readable body"));
+        let outside_result = tool.execute(serde_json::json!({"path": outside_doc})).await;
+        assert!(
+            outside_result.is_err(),
+            "an unrelated root must remain denied"
+        );
+    }
+
+    #[tokio::test]
+    async fn additional_root_rejects_traversal_and_symlink_escape() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let parent = tempfile::tempdir().expect("corpus parent");
+        let external = parent.path().join("corpus");
+        std::fs::create_dir(&external).expect("corpus root");
+        let outside_doc = parent.path().join("outside.md");
+        std::fs::write(
+            &outside_doc,
+            "outside
+",
+        )
+        .expect("outside document");
+        let linked_doc = external.join("linked.md");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_doc, &linked_doc).expect("external symlink");
+
+        let tool = ReadTool::new()
+            .with_allowed_root(workspace.path().to_path_buf())
+            .with_additional_read_root(external.clone());
+        let traversal = tool
+            .execute(serde_json::json!({"path": external.join("../outside.md")}))
+            .await;
+        assert!(
+            traversal.is_err(),
+            "parent traversal must not escape the corpus root"
+        );
+
+        #[cfg(unix)]
+        {
+            let symlink = tool.execute(serde_json::json!({"path": linked_doc})).await;
+            assert!(symlink.is_err(), "a symlink escape must be refused");
+        }
     }
 }

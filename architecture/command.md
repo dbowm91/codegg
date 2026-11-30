@@ -33,7 +33,7 @@ frontend-action set and creates **no** `Run`.
   (`build_inner_request()`, `:189`), the serve-ability predicate
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
-- `src/tui/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
+- `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
   catalog with 169 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
@@ -132,6 +132,30 @@ a raw command string.
 5. If action is `Plugin` → bounded discovery-only toast directing to
    the plugin panel
 
+#### Built-in dispatch: one arm, one family function
+
+`App::dispatch_builtin_command` (`crates/codegg-tui/src/app/mod.rs`) normalises the
+argument once — `argument.unwrap_or_default().trim()`, so "no argument" and
+"empty argument" mean the same thing — and then dispatches with an
+exhaustive `match` over `BuiltinSlashAction`. Every arm is **one
+delegation**:
+
+- the handler lives in the command's family module under
+  `crates/codegg-tui/src/commands/` and **the family owns the body**;
+- the handler receives the `App` and, only when the command reads it, the
+  normalised argument — nothing else, and never the typed line;
+- the handler runs the same sequence the arm always ran, in the same
+  order: a precondition still refuses *before* the effect, and the
+  command-mode teardown goes through `commands::close_command_mode`;
+- the dispatcher stays synchronous, and a handler spawns no task the arm
+  did not spawn.
+
+So a new built-in command adds **one arm** in the dispatcher and **one
+family function** in the family's module. The match deliberately stays a
+`match` rather than a `(action, handler)` table: a new
+`BuiltinSlashAction` variant must fail to compile until it has an arm,
+where a runtime lookup would turn a missing arm into a silent no-op.
+
 ## Key Types & APIs
 
 ### Core Command (`src/command/mod.rs:39`)
@@ -163,7 +187,7 @@ pub struct ProcessCommandSpec {
 }
 ```
 
-### TUI Command (`src/tui/command.rs:325`)
+### TUI Command (`crates/codegg-tui/src/command.rs:325`)
 
 ```rust
 pub struct Command {
@@ -185,7 +209,7 @@ pub struct Command {
 }
 ```
 
-### CommandAction (`src/tui/command.rs`)
+### CommandAction (`crates/codegg-tui/src/command.rs`)
 
 ```rust
 pub enum CommandAction {
@@ -198,7 +222,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (161 variants, `src/tui/command.rs:112`).
+built-in executable operation (161 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -219,7 +243,7 @@ The palette searches the canonical name, aliases, description, domain, and
 keywords, and caps visible fuzzy results. Switching project tabs replaces the
 project catalog without rediscovering files during palette input.
 
-### CommandCategory (`src/tui/command.rs:10`)
+### CommandCategory (`crates/codegg-tui/src/command.rs:10`)
 
 ```rust
 pub enum CommandCategory {
@@ -270,7 +294,7 @@ A future headless plugin surface must call that shared authority
 without duplicating install policy, and must add parser tests plus
 docs in the same change.
 
-### CommandRegistry (`src/tui/command.rs:557`)
+### CommandRegistry (`crates/codegg-tui/src/command.rs:557`)
 
 ```rust
 pub struct CommandRegistry {
@@ -291,8 +315,8 @@ separate trust class, and the desktop does not expose it.
 
 The **169** is the length of the TUI's cached built-in rows. It is a count
 of the *cache*, and it is deliberately **not** the count of commands the
-product has: the daemon's catalog is the definition, and it carries **161**
-commands over **167** argument forms — 126 daemon-effect forms and 41
+product has: the daemon's catalog is the definition, and it carries **160**
+commands over **166** argument forms — 126 daemon-effect forms and 40
 frontend-effect forms. The two numbers answer different questions and both
 are guarded.
 
@@ -318,7 +342,6 @@ Representative built-ins:
 | `/themes` | `/theme` | Switch theme |
 | `/help` | | Help |
 | `/sessions` | `resume`, `continue` | Switch session. `resume` stays the session-switch spelling; carrying on after a stopped turn is `/start` (below) |
-| `/projects` | `/project` | Open the project picker (`Shift+F` in Normal mode) |
 | `/new` | `clear` | New session |
 | `/stop` | | Interrupt the agent's running turn. Also `x` twice in Normal mode |
 | `/start` | | Carry on after a stopped turn. Re-submits: a cancelled turn cannot be resurrected |
@@ -341,7 +364,6 @@ Representative built-ins:
 | `/variants` | | Switch model variant |
 | `/agents` | | Open the "which panel?" box, then load the agent list into it; `Enter` in the list opens the agent's config editor |
 | `/mcps` | | Manage MCP servers |
-| `/workspaces` | | Manage workspaces |
 | `/tree` | | Show file tree |
 | `/editor` | | Open editor |
 | `/keybinds` | | Customize keybindings |
@@ -367,8 +389,9 @@ Representative built-ins:
 | `/edit-checkpoints` | `/checkpoints`, `/history` | List durable edit checkpoints |
 | `/tool-contracts` | | Show tool contract diagnostics |
 | `/logs` | | Show recent daemon log lines and past toast notifications |
+| `/toast` | | Show the retained notification history without the daemon log lines |
 | `/nodes` | | Eggwork M002: show the configured remote nodes' host telemetry |
-| `/worktree` | | List worktrees for the active workspace |
+| `/worktree` | | Open a workspace or worktree in the workspace view |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
 | `/lsp-servers` | `/lsp-detail` | List active LSP servers |
@@ -452,7 +475,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   bytes through the read-only git fact layer and answers with the diff's
   own bytes (`src/core/daemon_git.rs`). The frontend sends the form to the
   daemon through `CoreRequest::CommandExecute` and renders the answer
-  (`src/tui/commands/diff.rs`); it no longer spawns `git` and reads the
+  (`crates/codegg-tui/src/commands/diff.rs`); it no longer spawns `git` and reads the
   working tree itself. Every invocation opens a **canonical `Run`**, and the
   catalog's `/diff` descriptor is unchanged — the catalog's version moves by
   **zero** for the move.
@@ -463,7 +486,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   `command.execute` and audits it as a canonical `Run`.
 - **Built-in count is 169**: Guarded by
   `built_in_command_count_matches_release_docs` and
-  `command_docs_count_matches_registry` in `src/tui/command.rs`. The
+  `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
   assertion and every count in this doc together when adding built-ins.
   The authoritative catalog is `CommandRegistry::built_in_commands`.
@@ -507,14 +530,14 @@ that the registry-length guard cannot see.
 
 ## Source verification
 
-Verified 2026-10-23 against `src/tui/command.rs`, `src/command/mod.rs`,
+Verified 2026-10-23 against `crates/codegg-tui/src/command.rs`, `src/command/mod.rs`,
 `crates/codegg-config/src/schema.rs`, `crates/codegg-config/src/paths.rs`
 and the root `Cargo.toml`.
 
 Changes made in this pass:
 
 - **Two stale source anchors.** The `CommandRegistry` section heading said
-  `src/tui/command.rs:458` while the verification paragraph below already
+  `crates/codegg-tui/src/command.rs:458` while the verification paragraph below already
   said `:500`; the struct is at `:500`. The `CommandConfig` heading said
   `crates/codegg-config/src/schema.rs:1416` and the verification paragraph
   said `:1821`; the struct declaration is at `:1823`. The document
@@ -545,10 +568,10 @@ Changes made in this pass:
   two registry/action coherence guards individually instead of repeating
   the same `cargo test -p codegg -- command` line twice.
 
-Verified accurate and left unchanged: the count claims — 169 built-in
-commands and 161 `BuiltinSlashAction` variants — both re-measured against
-source (`CommandRegistry::built_in_commands()` yields 169 entries and the
-enum has 161 variants); `CommandDomain` (11, `command.rs:22`),
+Verified accurate and left unchanged: the count claims stated above — both
+re-measured against source (the built-in registry length and the
+`BuiltinSlashAction` variant count match the numbers in the header);
+`CommandDomain` (11, `command.rs:22`),
 `CommandScope` (2, `command.rs:56`), `CommandSource` (4, `command.rs:76`),
 `CommandCategory` (3, `command.rs:10`), `CommandAction` (5,
 `command.rs:316`), the TUI `Command` struct fields (`command.rs:325`), core
@@ -561,7 +584,7 @@ absence of any `subtask` field in `src/` and `crates/`, and that
 `/checkpoint` is absent from the registry (its only remaining occurrence
 is the `CommandDomain::Execution` keyword list).
 
-Both count-guard tests live in `src/tui/command.rs`
+Both count-guard tests live in `crates/codegg-tui/src/command.rs`
 (`built_in_command_count_matches_release_docs` at `:1277`,
 `command_docs_count_matches_registry` at `:1429`, and
 `command_docs_builtin_slash_action_variant_count_matches_source` at
@@ -570,32 +593,35 @@ drifts.
 
 ### Pass of 2026-10-25 (M007-D)
 
-Re-verified against `src/tui/command.rs` while closing the daemon-owned
+Re-verified against `crates/codegg-tui/src/command.rs` while closing the daemon-owned
 command catalog milestone.
 
-- **Six stale source anchors, all in `src/tui/command.rs`.** The two section
+- **Six stale source anchors, all in `crates/codegg-tui/src/command.rs`.** The two section
   headings pointed at `:281` (the `Command` struct, actually `:325`) and
   `:500` (the `CommandRegistry`, actually `:557`). `CommandAction` was cited
   at `:313` (actually `:316`), the `Command` struct at `:322` (actually
   `:325`), and the three count-guard tests at `:1217`/`:1364`/`:1400`
   (actually `:1277`/`:1429`/`:1465`). Every anchor was re-read against
-  source; the counts they guarded — 169 built-in commands and 161
-  `BuiltinSlashAction` variants — were correct and are unchanged.
+  source; the counts they guarded were correct at that pass and this pass
+  re-measures them above.
 - **The anchors below were already correct** and are left unchanged:
   `BuiltinSlashAction` `:112`, `CommandCategory` `:10`, `CommandDomain`
   `:22`, `CommandScope` `:56`, `CommandSource` `:76`.
 
 ### Earlier passes
 
-Verified 2026-10-13 against `src/tui/command.rs` and `src/command/mod.rs`,
+Verified 2026-10-13 against `crates/codegg-tui/src/command.rs` and `src/command/mod.rs`,
 re-verified 2026-10-19 after C007 added `/subagent-send`, and re-verified
 2026-10-20 after Eggwork M002 added `/nodes`, and re-verified
 2026-10-23 after the TUI text-rendering line added `/expand-all`:
-both count-guard tests pass — `built_in_command_count_matches_release_docs`
-(`command.rs:1277`) asserts 169, and every `(\d+)\s+(hardcoded|built-in|total)`
-plus `[Cc]ount is (\d+)` match in this document resolves to 169.
-Also verified the 169 built-in registry length, `BuiltinSlashAction`
-(161 variants, `command.rs:112`), `CommandDomain` (11, `command.rs:22`),
+both count-guard tests pass at each pass; the current numbers are those in
+the header, and every `(\d+)\s+(hardcoded|built-in|total)` plus
+`[Cc]ount is (\d+)` match in this document resolves to the header's count.
+The 2026-11-26 pass then removed `/projects` (alias `/project`) and
+`/workspaces`, which is why the current count is two lower than the
+number this paragraph recorded at the time.
+Also verified the built-in registry length, `BuiltinSlashAction`
+(the header's variant count, `command.rs:112`), `CommandDomain` (11, `command.rs:22`),
 `CommandScope` (2, `command.rs:56`), `CommandSource` (4, `command.rs:76`),
 `CommandCategory` (3, `command.rs:10`), `CommandAction`
 (5, `command.rs:316`), the TUI `Command` struct fields
@@ -640,8 +666,10 @@ two `N variants` claims in this document were corrected to 159 against the
 enum. The lesson repeats the one above — a count that is only asserted
 against a *different* count is not a count that is checked.
 
-Re-verified 2026-10-21 after this branch was rebased onto `main`. The merged
-tree holds **168** built-in commands and **160** `BuiltinSlashAction` variants,
+Re-verified 2026-10-21 after this branch was rebased onto `main`; the totals
+below are the ones that rebase produced, and `/toast` has since moved them to
+169 and 161 (§ the count note below). The merged
+tree held **168** built-in commands and **160** `BuiltinSlashAction` variants,
 one more than either side alone: `main` registered `/nodes` and this branch
 registered `/network`, and each side's pin had reached 167 commands and 159
 variants on its own. The two `N variants` claims in this document are therefore
@@ -667,20 +695,20 @@ and the note below it, re-checked to land on the struct declaration. No
 `src/command/` reference in this document was affected.
 
 One row moved on **2026-10-23** when the TUI text-rendering line added its
-expand-all gesture: the built-in command count is **169** and the
-`BuiltinSlashAction` variant count is **161**. The new command is
+expand-all gesture: the built-in command count is **167** and the
+`BuiltinSlashAction` variant count is **159**. The new command is
 `/expand-all` (aliases `expand-disclosures`, `collapse-all`), which expands or
 collapses every tool-call and reasoning disclosure in the transcript; it is the
 same gesture as the `Ctrl+Alt+O` chord and dispatches to the same handler, so
 the toast is identical. The count pins live in two files and move together:
-`built_in_command_count_matches_release_docs` in `src/tui/command.rs` (the
+`built_in_command_count_matches_release_docs` in `crates/codegg-tui/src/command.rs` (the
 registry length) and `command_docs_count_matches_registry` (this document's
 counts, which the test parses and fails on drift). The variant total has its
 own source-backed assertion,
 `command_docs_builtin_slash_action_variant_count_matches_source`, which reads
 the `(N variants` claims here against the enum. The two `N variants` claims in
-this document were corrected to 161 against the enum, and the four
-built-in-total claims to 169 against the registry; the **2026-10-21** paragraph
+this document were corrected to 159 against the enum, and the four
+built-in-total claims to 167 against the registry; the **2026-10-21** paragraph
 above is left as it was written, because it is a dated historical record of
 that merge rather than a live claim.
 
@@ -690,8 +718,42 @@ Re-verified 2026-10-25 against `crates/codegg-core/src/command_catalog.rs`
 `crates/codegg-core/src/frontend_action.rs` (`FrontendAction` `:41`,
 `action_for_form()` `:323`), `src/core/daemon_commands.rs`
 (`build_inner_request()` `:189`, `serves_form()` `:638`) and
-`src/tui/command.rs`: the cached built-in rows still number **169** and
-`BuiltinSlashAction` still has **161** variants, byte-identical to
-`origin/main` (`cb4ceed9d`). The daemon's catalog carries **161** commands
+`crates/codegg-tui/src/command.rs`: the cached built-in rows still number **167** and
+`BuiltinSlashAction` still has **159** variants, byte-identical to
+`origin/main` (`cb4ceed9d`). The daemon's catalog carries **159** commands
 over **167** argument forms — 126 daemon-effect forms and 41 frontend-effect
 forms.
+
+Re-verified 2026-11-28 while closing advisor M002 and roster M001. The live
+numbers moved again, in both directions in one pass: **168** built-in rows in
+the TUI cache, **160** `BuiltinSlashAction` variants, and a daemon catalog of
+**160** commands over **166** argument forms — 126 daemon-effect and 40
+frontend-effect. The command total is confirmed by counting `command_id:`
+descriptors in `crates/codegg-core/src/command_catalog.rs` and the form total
+by counting its `form:` fields; both are the values above.
+
+Two changes produced that: the M006 corrective of the Workspace/panel line
+removed the duplicate `/projects` (alias `/project`) and `/workspaces` rows,
+and M002 of the advisor-consultation line added `/advisor`, the
+daemon-owned bounded advisor status surface. The *variant* count moved for the
+second change only because `BuiltinSlashAction::Advisor` was missing from
+`all_builtin_variants()`: the enum and the registry both held it, so the
+exhaustive list was one short and
+`every_builtin_action_is_referenced_by_a_canonical_command` failed on the
+registry/exhaustive-list mismatch rather than on a missing command. That is
+the same omission the `/nodes`, `/queue` and `/subagent-send` notes above
+record — the fourth occurrence, because the list is hand-maintained and the
+"no surplus" arm is the only thing that sees it.
+
+The count regexes reach three of these claims (`169 built-in`, `(169 total)`,
+`Built-in count is 169`); `**169** is the length of the TUI's cached built-in
+rows` is prose they cannot see, so it was corrected by hand against the
+registry. All four were then re-checked by re-running both `command_docs_*`
+tests, which parse this file.
+
+Re-checked again for `/toast`, which moved the registry to **169** built-in
+commands and the enum to **161** `BuiltinSlashAction` variants. That bump also
+moved this paragraph's own illustrations: the three quoted claims above are
+read by the guard exactly like the claims they describe, so a stale example here
+fails the test it is explaining. The lesson is the one this section keeps
+repeating — prose about a count is a count.

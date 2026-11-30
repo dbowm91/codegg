@@ -6,8 +6,10 @@ Rust 1.89+, edition 2021.
 
 ```bash
 scripts/verify.sh quick   # canonical sanity: rustfmt, the generated-asset
-                          # checks, 84 guard scripts, and a workspace check
-scripts/verify.sh full    # quick + clippy (-D warnings) + nextest workspace sweep
+                          # checks, 99 guard scripts, and a workspace check
+scripts/verify.sh full    # quick + clippy (-D warnings) + the trusted sandbox
+                          # helper build (the sandboxed integration tests load it
+                          # from the profile directory) + nextest workspace sweep
                           # (profile ci) + bounded feature pass: nextest -p codegg
                           # --features server,plugins,lsp-test-support --profile subset
                           # --lib --test lsp_test_support --test server_feature
@@ -26,17 +28,19 @@ are allowed in tests (`clippy.toml`).
 
 ## Layout
 
-- Root crate `codegg` (`src/`): TUI, agent loop, tools, scheduler, server, auth.
-  `src/lib.rs` re-exports `codegg_protocol as protocol`, `codegg_providers as provider`,
+- Root package `codegg` (`src/`): agent loop, tools, scheduler, server, and auth.
+  The TUI library is `codegg-tui`; the product `codegg` executable and its
+  WebSocket attach adapter are in `codegg-cli`. `src/lib.rs` re-exports
+  `codegg_protocol as protocol`, `codegg_providers as provider`,
   and `codegg_config as config` — there is no `src/protocol/`, `src/provider/`,
   or `src/config/` implementation directory.
-- `crates/`: 11 crates (+ root = 12 workspace members in `Cargo.toml`) — `codegg-core` (domain types: bus, jobs, session,
-  storage, workspace; must stay UI/server/plugin/auth-free, enforced by
-  `scripts/check-core-boundary.sh`), `codegg-config`, `codegg-protocol`,
-  `codegg-providers`, `codegg-git` (typed git ops + risk), `codegg-document`
-  (text transaction core), `egglsp` (authoritative LSP;
-  `src/lsp/` is a thin shim), `egggit` (read-only git facts), `eggsentry` (security
-  scanning), `eggcontext` (tokens), `codegg-client` (frontend-side native client).
+- `crates/`: 17 crates (+ root = 18 workspace members in `Cargo.toml`):
+  `codegg-core` (domain types: bus, jobs, session, storage, workspace; UI/server/plugin/auth-free,
+  enforced by `scripts/check-core-boundary.sh`), `codegg-client`, `codegg-cli`,
+  `codegg-config`, `codegg-document`, `codegg-git`, `codegg-host-protocol`,
+  `codegg-protocol`, `codegg-providers`, `codegg-sandbox`,
+  `codegg-sandbox-helper`, `codegg-sdk`, `codegg-tui`, `eggcontext`, `egggit`,
+  `egglsp` (authoritative LSP; `src/lsp/` is a thin shim), `eggsentry`.
   `crates/egglsp-test-server/` has no `Cargo.toml` and is NOT a member; the root
   package builds it as the `codegg-lsp-test-server` bin target behind
   `lsp-test-support`. The `egglsp` package separately builds an
@@ -48,9 +52,10 @@ are allowed in tests (`clippy.toml`).
   including the optional `sdm-core`/`sdm-runtime` git deps, which only the root
   package uses behind `decision-runtime-sdm`.
   `[workspace.lints.rust] unsafe_code = "deny"` is inherited via `[lints] workspace = true`
-  (e.g. `codegg-core`); the root package intentionally does NOT inherit it because
-  `src/bin/codegg-sandbox-helper.rs` has deliberate reviewed `unsafe` — the lib
-  enforces `#![deny(unsafe_code)]` in `src/lib.rs` instead.
+  (e.g. `codegg-core`, `codegg-sandbox`); the root package intentionally does NOT inherit it.
+  `codegg-sandbox-helper` owns the deliberate reviewed `unsafe` and also does
+  not inherit workspace lints; the root library enforces `#![deny(unsafe_code)]`
+  in `src/lib.rs`.
 - Aliases (`.cargo/config.toml`): `cargo ck` (workspace check),
   `ckroot ckcore ckprotocol ckconfig ckproviders ckgit cksplit`.
 - Features: `server` (axum HTTP/WS), `plugins` (wasmtime), `image`,
@@ -75,7 +80,7 @@ Prefer the narrowest target covering the change; run `verify.sh quick` first.
 
 ```bash
 cargo test -p codegg-core                                            # single crate
-cargo test --test tui_render -- tui_render                           # one member of one family
+cargo test -p codegg-tui --test tui_render -- tui_render               # one member of one family
 cargo test -p egglsp --features lsp-test-support --test scenario_engine  # LSP (needs feature)
 cargo nextest run --workspace --locked --profile ci  # capped full suite (needs cargo-nextest)
                           # give the sweep a private cache root so its result is a
@@ -91,19 +96,20 @@ scripts/verify.sh scoped [base-ref]  # quick's guards + only the tests the chang
   `cargo test --config 'profile.dev.strip="none"' …`. **`RUSTFLAGS=-C debuginfo=2`
   does not work** — the profile's `strip` still applies, so the artifact comes
   out byte-identical with no DWARF sections.
-- The root package's integration tests are **families** (one executable per
-  subject area, under `tests/<family>/`). `cargo test --test <member>` no
-  longer selects a single member; use `cargo test --test <family> -- <member>`.
-  The `--test` name is the **family** (the Cargo target, declared in the root
-  `Cargo.toml`), and the trailing filter is the member. A member name can
-  coincide with a family name — `tui_render` is both — so `--test tui_render`
-  alone runs the whole 53-member family, and `--test tui_render -- tui_render`
-  runs just that member. A test id is `<family>::<member>::<test>`.
+- Integration tests are **families** (one executable per subject area); each
+  family belongs to its owning package. The moved TUI families, including
+  `tui_render`, live under `crates/codegg-tui/tests/`. Select a member with
+  `cargo test -p <package> --test <family> -- <member>`. A member name can
+  coincide with a family name — `tui_render` is both — so
+  `cargo test -p codegg-tui --test tui_render` runs the whole family, while
+  `cargo test -p codegg-tui --test tui_render -- tui_render` selects that
+  member. A test id is `<family>::<member>::<test>`.
 - `scripts/verify.sh scoped` selects tests from `docs/test-ownership.toml`. A
   change in a crate **another crate depends on** widens to every transitive
-  dependent's full surface — the root package depends on all eleven other
-  crates and re-exports several, so the coupling runs through the root's own
-  source and no path rule can see it.
+  dependent's full surface. The root package depends on 13 workspace crates
+  and re-exports several; `codegg-tui` and `codegg-cli` depend on the root,
+  and the CLI also depends on the TUI. Those reverse edges mean root changes
+  widen to the frontend packages, while TUI changes widen to the CLI.
 - Plugin SDKs test separately: `examples/plugins/sdk-rust` (cargo),
   `examples/plugins/sdk-python` (`python3 -m unittest discover`).
 - Full taxonomy, pool strategy, nextest profiles: `architecture/testing.md`.
@@ -111,12 +117,12 @@ scripts/verify.sh scoped [base-ref]  # quick's guards + only the tests the chang
 ## Change-triggered guards
 
 `verify.sh quick` runs the routine subset: rustfmt, the two generated-asset
-checks, 84 guard scripts, and a workspace `cargo check`. CI
+checks, 99 guard scripts, and a workspace `cargo check`. CI
 (`.github/workflows/ci.yml`) is one bounded `verify` job: the same generated-asset
-checks, 70 guard scripts, fmt, clippy, and the workspace test sweep.
+checks, 85 guard scripts, fmt, clippy, and the workspace test sweep.
 
 CI is a strict **subset** of `quick` — it runs nothing that quick does not.
-As measured on 2026-10-27, quick runs **14 guards CI omits**: the client and
+As measured on 2026-11-11, quick runs **14 guards CI omits**: the client and
 desktop boundaries, `check_daemon_listing_authority`, `check_first_party_skills`,
 `check_network_intent_owner_wiring`, `check_no_hardcoded_selection_colours`,
 `check_eggwork_target_routing`, `check_openai_endpoint_composition`, and the
@@ -290,6 +296,17 @@ injects the defect and proves the guard rejects it:
   finite, closed over the catalog's frontend-effect forms, and carries no
   mutating disposition. A frontend that dispatches an undeclared action is a
   defect, and the guard catches it.
+- `check_toast_disposition.py` — every toast-emitting call site in
+  `crates/codegg-tui/src` carries a recorded disposition in
+  `docs/toast-disposition.toml`, keyed by `path` + `symbol` + constructor, never
+  by line number. It fails on an unrecorded site **and** on a stale entry — the
+  half most manifests omit — and a `removed` tombstone fails if its call comes
+  back. The scanner blanks comments and string/char literals before matching,
+  because 641 of the tree's 1,142 calls put `.toasts` and the level call on
+  separate lines: a single-line grep finds 501 of them and reports success.
+  The manifest's `allowed-constructors` is the set the tree may use — a
+  constructor outside it fails at the site — and what each constructor may
+  express is stated on the constructor itself in `components/toast.rs`.
 - `check_existing_worktree_read_only.py` — a selected managed checkout remains
   an exclusive read-only child profile: the scheduler arms the sentinel, the
   worker narrows sandbox authority and keeps only `read`/`list`/`glob`, and
@@ -512,10 +529,10 @@ is what says which.
   PTY bytes remain private local output. Remote prompt-only transport keeps an
   explicitly unsubmitted composer draft. See `architecture/human_shell.md`.
 - Slow TUI handlers use `spawn_tui_task` + `finish(request_id)`/`fail(request_id, err)`
-  guard with a stale-completion test (see `src/tui/async_cmd.rs`). Note
+  guard with a stale-completion test (see `crates/codegg-tui/src/async_cmd.rs`). Note
   `dispatch_tui_command` itself is `pub(crate) async` with five `.await` points in
   the durable-editor arms — dispatch is not purely synchronous
-  (`src/tui/runtime/command_dispatch.rs:87`). See `architecture/tui.md`.
+  (`crates/codegg-tui/src/runtime/command_dispatch.rs:87`). See `architecture/tui.md`.
 - Auth: `ExternalCommand` is unsupported; never log secrets. The config-first
   registration path explicitly registers all 17 built-ins, each resolving its
   own config then its conventional env var, so defining a provider in config
@@ -530,7 +547,7 @@ is what says which.
   already-joined `…/codegg/skills` path, which double-joins to
   `…/codegg/skills/codegg/skills`. Because `resolve_source_roots` skips a
   missing root with no diagnostic, that mistake silently drops every global
-  skill. Seven sites build their own registry (across six files — `src/tui/app/mod.rs`
+  skill. Seven sites build their own registry (across six files — `crates/codegg-tui/src/app/mod.rs`
   holds two); all are listed in `architecture/skills.md`.
 - New web-search providers belong in the external `eggsearch` project; CodeGG's
   retired `src/search/` provider tree must not be recreated — the live tree is
@@ -597,7 +614,7 @@ Rules that keep the surfaces honest:
 | User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md` |
 | Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `themes.md`, `playwright.md`, `repository-init.md` |
 | Reference | `security-semantics.md`, `TROUBLESHOOTING.md`, `execution-ownership.md` (+ `execution-ownership.toml` manifest), `dependency-maintenance.md`, `windows-acl-leases.md` |
-| Guard manifests (machine-read; do not hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `comment-budget.toml` |
+| Guard manifests (machine-read; do not hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `comment-budget.toml` |
 | Historical evidence | `validation/` (closure records; line numbers are pinned to old SHAs by design — do not "refresh" them) |
 
 `codegg.example.jsonc` is the annotated config example; validate it with

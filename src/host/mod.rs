@@ -454,6 +454,10 @@ fn headless_error(error: HeadlessError) -> RpcError {
             ErrorClass::InvalidRequest,
             format!("agent {agent:?} is not available"),
         ),
+        HeadlessError::AgentNotSelectable(agent) => RpcError::new(
+            ErrorClass::InvalidRequest,
+            format!("agent {agent:?} is not selectable as the active agent"),
+        ),
         HeadlessError::Agents(source) => {
             tracing::warn!(error = %source, "host agents could not be resolved");
             RpcError::new(ErrorClass::Internal, "agents could not be resolved")

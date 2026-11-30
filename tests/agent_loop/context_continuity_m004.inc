@@ -131,6 +131,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::InProgress,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "2".to_string(),
@@ -138,6 +140,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Pending,
             priority: codegg::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         },
         codegg::task_state::TodoItem {
             id: "3".to_string(),
@@ -145,6 +149,8 @@ fn test_todos() -> Vec<codegg::task_state::TodoItem> {
             status: codegg::task_state::TodoStatus::Blocked,
             priority: codegg::task_state::TodoPriority::Medium,
             blocker: Some("waiting on review".to_string()),
+            plan_ref: None,
+            plan_digest: None,
         },
     ]
 }
@@ -1049,7 +1055,7 @@ async fn m004_restart_matrix() {
         rollover::validate_installed_for_restart(&installed, session),
         rollover::RestartValidation::Usable
     );
-    let projection = rollover::render_installed_projection(&installed, None);
+    let projection = rollover::render_installed_projection(&installed, None, false);
     assert!(projection.contains("restart objective"));
     assert!(projection.contains("restart task"));
 
@@ -1097,7 +1103,7 @@ async fn m004_restart_matrix() {
     ));
 
     // Missing optional evidence: projection still renders (summary usable).
-    let missing_projection = rollover::render_installed_projection(&installed, None);
+    let missing_projection = rollover::render_installed_projection(&installed, None, false);
     assert!(!missing_projection.is_empty());
 
     // Newer goal revision than checkpoint merges with M002 precedence.
@@ -1107,6 +1113,7 @@ async fn m004_restart_matrix() {
             "newer goal objective".to_string(),
             Some("newer task".to_string()),
         )),
+        false,
     );
     assert!(merged.contains("newer goal objective"));
     assert!(merged.contains("newer task"));

@@ -141,7 +141,8 @@ pub enum AppEvent {
     /// Application configuration changed.
     ConfigChanged,
     /// Todo list was updated. Carries the full snapshot so the TUI can
-    /// render without re-reading from the agent loop.
+    /// render without re-reading from the agent loop. `revision` is scoped to
+    /// the current turn and does not order updates across turns.
     TodoUpdated {
         session_id: String,
         revision: u64,
@@ -213,7 +214,11 @@ pub enum AppEvent {
         tokens_after: usize,
     },
     /// An error occurred.
-    Error { message: String },
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        message: String,
+    },
     /// An informational message.
     Info { message: String },
     /// A question is pending user response.

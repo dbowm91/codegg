@@ -34,6 +34,7 @@ async fn test_workspace_at(pool: &sqlx::SqlitePool, root: &str) -> WorkspaceId {
     let now = chrono::Utc::now();
     let workspace = WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: std::path::PathBuf::from(root),
         display_name: "Dashboard test workspace".to_string(),
         created_at: now,

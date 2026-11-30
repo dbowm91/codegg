@@ -382,10 +382,47 @@ impl Default for TaskStore {
     }
 }
 
+fn claim_lease_deadline(input: &serde_json::Value, now_ms: i64) -> Result<i64, ToolError> {
+    let lease_seconds = match input.get("lease_seconds") {
+        None => 3600,
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| (1..=86_400).contains(seconds))
+            .ok_or_else(|| {
+                ToolError::Execution("lease_seconds must be an integer from 1 to 86400".into())
+            })?,
+    };
+    Ok(now_ms.saturating_add(lease_seconds as i64 * 1000))
+}
+
+fn retain_mine_only_workstream_claims(
+    board: &mut codegg_protocol::projection::AgentWorkstreamSnapshot,
+    actor: &codegg_core::workstream_claim::ClaimActor,
+) -> std::collections::HashSet<String> {
+    let (owner_kind, owner_id) = match actor {
+        codegg_core::workstream_claim::ClaimActor::Principal(id) => ("principal", id.as_str()),
+        codegg_core::workstream_claim::ClaimActor::Run(id) => ("run", id.as_str()),
+    };
+    board
+        .claims
+        .retain(|claim| claim.owner_kind == owner_kind && claim.owner_id == owner_id);
+    let visible_claim_ids = board
+        .claims
+        .iter()
+        .map(|claim| claim.claim_id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    board
+        .dependencies
+        .retain(|dependency| visible_claim_ids.contains(&dependency.claim_id));
+    board.unavailable_claim_ids.clear();
+    visible_claim_ids
+}
+
 #[derive(Clone)]
 pub struct TaskTool {
     store: Arc<Mutex<TaskStore>>,
     spawner: Option<SubAgentSpawner>,
+    spawnable_agents: Vec<String>,
     parent_session_id: Option<String>,
     denied_tools: Vec<String>,
     depth: usize,
@@ -406,6 +443,7 @@ pub struct TaskTool {
     workspace_id: Option<WorkspaceId>,
     orchestration_owner: Option<AgentOrchestrationOwner>,
     max_depth: u32,
+    max_wall_clock_secs: Option<u64>,
     convergence_store: Option<Arc<dyn ConvergenceStore>>,
     orchestration_config: crate::config::schema::OrchestrationConfig,
     /// M005 corrective C009: the parent's checkout writer fence.
@@ -555,28 +593,92 @@ fn format_control_outcome(outcome: ControlOutcome) -> String {
             }
         }
         ControlOutcome::Terminal(status) => format!("Run is terminal: {}", status.as_str()),
-        ControlOutcome::Status(run) => append_run_failure(
-            format!(
-                "Run: {}\nStatus: {}\nTask: {}\nResult: {}",
-                run.run_id,
-                run.status.as_str(),
-                run.task_id,
-                run.result_ref.clone().unwrap_or_default()
+        ControlOutcome::Status(run) => append_terminal_recovery_guidance(
+            append_run_failure(
+                format!(
+                    "Run: {}\nStatus: {}\nTask: {}\nResult: {}",
+                    run.run_id,
+                    run.status.as_str(),
+                    run.task_id,
+                    run.result_ref.clone().unwrap_or_default()
+                ),
+                &run,
             ),
             &run,
+            false,
         ),
-        ControlOutcome::Wait { run, timed_out } => append_run_failure(
-            format!(
-                "Run: {}\nStatus: {}\nTask: {}\nTimed out: {}\nResult: {}",
-                run.run_id,
-                run.status.as_str(),
-                run.task_id,
-                timed_out,
-                run.result_ref.clone().unwrap_or_default()
+        ControlOutcome::Wait { run, timed_out } => append_terminal_recovery_guidance(
+            append_run_failure(
+                format!(
+                    "Run: {}\nStatus: {}\nTask: {}\nTimed out: {}\nResult: {}",
+                    run.run_id,
+                    run.status.as_str(),
+                    run.task_id,
+                    timed_out,
+                    run.result_ref.clone().unwrap_or_default()
+                ),
+                &run,
             ),
             &run,
+            false,
         ),
     }
+}
+
+fn append_terminal_recovery_guidance(
+    mut output: String,
+    run: &codegg_core::agent_run::AgentRunRecord,
+    result_retrieved: bool,
+) -> String {
+    let Some(guidance) =
+        terminal_recovery_guidance(run.status, run.failure_class.as_deref(), result_retrieved)
+    else {
+        return output;
+    };
+    output.push_str(guidance);
+    output
+}
+
+fn terminal_recovery_guidance(
+    status: codegg_core::agent_run::AgentRunStatus,
+    failure_class: Option<&str>,
+    result_retrieved: bool,
+) -> Option<&'static str> {
+    if !status.is_terminal() {
+        return None;
+    }
+
+    let guidance = match status {
+        codegg_core::agent_run::AgentRunStatus::Failed => {
+            let class =
+                codegg_core::agent_run_attempt::DelegatedFailureClass::classify(failure_class);
+            if class.is_continuable() {
+                if result_retrieved {
+                    "\nTerminal recovery: do not call status or wait again. If this work is still wanted, use action=continue once for this recognized transient failure."
+                } else {
+                    "\nTerminal recovery: status and wait will not advance this run. Retrieve its recorded result once with action=get; if this work is still wanted and the failure class is transient, use action=continue once."
+                }
+            } else if result_retrieved {
+                "\nTerminal recovery: do not call status or wait again. This failure class is not eligible for continuation."
+            } else {
+                "\nTerminal recovery: status and wait will not advance this run. Retrieve its recorded result once with action=get. This failure class is not eligible for continuation."
+            }
+        }
+        codegg_core::agent_run::AgentRunStatus::Cancelled => {
+            if result_retrieved {
+                "\nTerminal recovery: this run was cancelled; do not call status or wait again, and do not continue a cancellation."
+            } else {
+                "\nTerminal recovery: this run was cancelled; status and wait will not advance it. Retrieve its result once with action=get if needed; cancellation cannot be continued."
+            }
+        }
+        _ if result_retrieved => {
+            "\nTerminal run: do not call status or wait again; its recorded result is already retrieved."
+        }
+        _ => {
+            "\nTerminal run: status and wait will not advance it. Retrieve its recorded result once with action=get."
+        }
+    };
+    Some(guidance)
 }
 
 fn append_run_failure(mut output: String, run: &codegg_core::agent_run::AgentRunRecord) -> String {
@@ -714,10 +816,19 @@ impl TaskTool {
                             .unwrap_or_default(),
                     ));
                 snapshot.agent_runs.extend(summaries);
-                let board = claims
+                let mut board = claims
                     .project_group(&snapshot, &group_id, &actor)
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let visible_claim_ids = if input["mine_only"].as_bool().unwrap_or(false) {
+                    retain_mine_only_workstream_claims(&mut board, &actor)
+                } else {
+                    board
+                        .claims
+                        .iter()
+                        .map(|claim| claim.claim_id.clone())
+                        .collect()
+                };
                 let (project_id, workspace_id) = self.workstream_scope(&group_id).await?;
                 let events = claims
                     .list_events(&group_id, &project_id, &workspace_id, &actor)
@@ -725,7 +836,10 @@ impl TaskTool {
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 let handoff_requests = events
                     .iter()
-                    .filter(|event| event.action == "handoff_requested")
+                    .filter(|event| {
+                        event.action == "handoff_requested"
+                            && visible_claim_ids.contains(event.claim_id.as_str())
+                    })
                     .rev()
                     .take(16)
                     .map(|event| {
@@ -797,19 +911,63 @@ impl TaskTool {
                             "claim requires a bounded claim_idempotency_key".into(),
                         )
                     })?;
+                let lease_expires_at = Some(claim_lease_deadline(
+                    input,
+                    chrono::Utc::now().timestamp_millis(),
+                )?);
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let instruction =
+                    match input.get("instruction") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(value) => Some(
+                            serde_json::from_value::<
+                                codegg_core::workstream_claim::ClaimInstructionRef,
+                            >(value.clone())
+                            .map_err(|error| {
+                                ToolError::Execution(format!(
+                                    "invalid instruction reference: {error}"
+                                ))
+                            })?,
+                        ),
+                    };
+                let prerequisites = match input.get("prerequisites") {
+                    None => Vec::new(),
+                    Some(value) => serde_json::from_value::<
+                        Vec<codegg_core::workstream_claim::ClaimPrerequisite>,
+                    >(value.clone())
+                    .map_err(|error| {
+                        ToolError::Execution(format!("invalid claim prerequisites: {error}"))
+                    })?,
+                };
                 let claim_actor = actor.clone();
-                let claim = claims
-                    .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
-                        project_id,
-                        workspace_id,
-                        group_id,
-                        actor,
-                        target,
-                        idempotency_key: idempotency_key.into(),
-                        lease_expires_at: None,
-                    })
-                    .await
-                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let claim_input = codegg_core::workstream_claim::NewWorkstreamClaim {
+                    project_id,
+                    workspace_id,
+                    group_id,
+                    actor,
+                    target,
+                    idempotency_key: idempotency_key.into(),
+                    lease_expires_at,
+                    note,
+                    instruction,
+                };
+                let claim_result = if prerequisites.is_empty() {
+                    claims.claim(claim_input).await
+                } else {
+                    claims
+                        .claim_with_prerequisites(claim_input, prerequisites)
+                        .await
+                };
+                let claim =
+                    claim_result.map_err(|error| ToolError::Execution(error.to_string()))?;
                 let group = groups
                     .status(&group_actor, claim.group_id.clone())
                     .await
@@ -861,6 +1019,62 @@ impl TaskTool {
                     .to_projection()
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_workstream_claim_update(&group, projection.clone(), "released");
+                serde_json::to_string(&projection)
+                    .map_err(|error| ToolError::Execution(error.to_string()))
+            }
+            action @ ("complete_claim" | "block_claim" | "unblock_claim") => {
+                let claim_id =
+                    WorkstreamClaimId::parse(input["claim_id"].as_str().unwrap_or_default())
+                        .map_err(|error| {
+                            ToolError::Execution(format!("invalid claim_id: {error}"))
+                        })?;
+                let expected_version = input["expected_version"].as_u64().ok_or_else(|| {
+                    ToolError::Execution(format!("{action} requires expected_version"))
+                })?;
+                let expected_lease_generation =
+                    input["expected_lease_generation"].as_u64().ok_or_else(|| {
+                        ToolError::Execution(format!("{action} requires expected_lease_generation"))
+                    })?;
+                let transition = match action {
+                    "complete_claim" => codegg_core::workstream_claim::ClaimTransition::Complete,
+                    "block_claim" => codegg_core::workstream_claim::ClaimTransition::Block,
+                    _ => codegg_core::workstream_claim::ClaimTransition::Unblock,
+                };
+                let note = match input.get("note") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(value) => Some(
+                        value
+                            .as_str()
+                            .ok_or_else(|| ToolError::Execution("note must be a string".into()))?
+                            .to_owned(),
+                    ),
+                };
+                let claim_actor = actor.clone();
+                let claim = claims
+                    .transition_with_note(
+                        codegg_core::workstream_claim::ClaimCas {
+                            claim_id,
+                            actor,
+                            expected_version,
+                            expected_lease_generation,
+                            transition,
+                            new_owner: None,
+                            lease_expires_at: None,
+                        },
+                        note,
+                    )
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let group = groups
+                    .status(&group_actor, claim.group_id.clone())
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_board_projection(&group, &claim_actor)
+                    .await;
+                let projection = claim
+                    .to_projection()
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                self.publish_workstream_claim_update(&group, projection.clone(), action);
                 serde_json::to_string(&projection)
                     .map_err(|error| ToolError::Execution(error.to_string()))
             }
@@ -1091,6 +1305,7 @@ impl TaskTool {
         Self {
             store,
             spawner,
+            spawnable_agents: Vec::new(),
             parent_session_id,
             denied_tools,
             depth: 0,
@@ -1111,6 +1326,9 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
+            max_wall_clock_secs: Some(
+                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
+            ),
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
@@ -1127,6 +1345,7 @@ impl TaskTool {
         Self {
             store: pool.task_store(),
             spawner: Some(pool.spawner()),
+            spawnable_agents: pool.spawnable_agent_names(),
             parent_session_id,
             denied_tools,
             depth: 0,
@@ -1147,12 +1366,22 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
+            max_wall_clock_secs: Some(
+                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
+            ),
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
             job_notifications: None,
             transcript_store: None,
         }
+    }
+
+    pub fn with_spawnable_agents(mut self, mut agents: Vec<String>) -> Self {
+        agents.sort();
+        agents.dedup();
+        self.spawnable_agents = agents;
+        self
     }
 
     pub fn with_parent_model(mut self, model: Option<String>) -> Self {
@@ -1239,6 +1468,15 @@ impl TaskTool {
 
     pub fn with_max_depth(mut self, max_depth: u32) -> Self {
         self.max_depth = max_depth.max(1);
+        self
+    }
+
+    pub fn with_max_wall_clock_secs(mut self, max_wall_clock_secs: u64) -> Self {
+        self.max_wall_clock_secs = Some(if max_wall_clock_secs > 0 {
+            max_wall_clock_secs
+        } else {
+            crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
+        });
         self
     }
 
@@ -1475,6 +1713,7 @@ impl TaskTool {
             run.status.as_str(),
         ));
         text = append_run_failure(text, run);
+        text = append_terminal_recovery_guidance(text, run, true);
         // Parent-visible liveness: whether a live run loop is attached right
         // now. A non-terminal run with no live loop is queued or between
         // attempts, not executing. Absent without a control service.
@@ -1835,21 +2074,45 @@ impl Tool for TaskTool {
     }
 
     fn description(&self) -> &str {
-        "Never batch a wait with other work: a mixed batch rejects the wait so it must be re-issued on its own. A solo wait holds no batch execution slot but is still bounded by timeout_ms. For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group; prefer wait or push notifications over polling get/status. Retrieve flow: spawn returns both Task and Run ids together (durable path: `Task: <task_id> Run: <run_id>`), then poll status|wait with run_id and fetch the recorded result with get using task_id; either id is accepted as an alias in both paths (status/wait resolve task_id to their run, get resolves run_id to its task). Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. On the durable delegated path (a daemon-scheduled subagent) the child's completion is pushed as a durable terminal notice at the next turn boundary, so that promise holds there; the legacy in-process path has no such push. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges into the parent automatically—inspect the structured result and request explicit typed integration. A durable child that failed with a transient failure (provider rate limit or transient upstream error, deadline or budget exhaustion, or a tool permission refusal) can be continued with action=continue: it starts one new attempt of the same run, seeded with the child's recorded transcript, under the same tools, paths, sandbox, worktree and model as the first attempt. The bound is one continuation per terminal failure, only the parent that spawned the child may continue it, and a continuation cannot widen the child's authority. Use it when the failure was transient and the work is still wanted; an authentication failure or a cancellation is never continued, and a child that has already been continued is not continued again. Waits hold no batch execution slot: never batch a wait with work — issue waits solo or they head-of-line-block their siblings. The wait timeout is clamped to 30s."
+        concat!(
+            "Never batch a wait with other work: a mixed batch rejects it, so it must be re-issued on its own. A solo wait holds no batch execution slot but is bounded by timeout_ms (clamped to 30s). ",
+            "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text; board mine_only shows claims owned by the calling actor. ",
+            "For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group. ",
+            "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized transient class and the work is still wanted, use the single permitted action=continue. ",
+            "Spawn returns both Task and Run ids (durable path: `Task: <task_id> Run: <run_id>`); status/wait use run_id and get uses task_id, with aliases accepted on the durable path. Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. ",
+            "On the durable delegated path (a daemon-scheduled subagent), completion is pushed as a durable terminal notice at the next turn boundary; the legacy in-process path has no such push. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges automatically: inspect the structured result and request explicit typed integration. ",
+            "Continue only a failed durable child with a recognized transient class (provider rate limit or transient upstream error, deadline or budget exhaustion, or tool permission refusal). It starts one new attempt of the same run, seeded with the recorded transcript, under the same tools, paths, sandbox, worktree and model. Only the spawning parent may continue it, at most once per terminal failure, and continuation cannot widen authority. Authentication failure, cancellation, and unclassified failure cannot be continued."
+        )
     }
 
     fn parameters(&self) -> serde_json::Value {
+        let spawnable_agents = self.spawnable_agents.clone();
         let advisor_enabled = !(std::env::var_os("CODEGG_HARNESS_DISABLE_PLACEMENT_ADVISOR")
             .is_some()
             && std::env::var_os("CODEGG_HARNESS_MAX_PROVIDER_ALLOWANCE_USD").is_some());
         let placement_description = placement_schema_description(advisor_enabled);
+        // An unconfigured roster has nothing to advertise. Emitting `"enum": []`
+        // would describe a property no value can satisfy, so the constraint is
+        // omitted rather than empty.
+        let agent_property = if spawnable_agents.is_empty() {
+            json!({
+                "type": "string",
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        } else {
+            json!({
+                "type": "string",
+                "enum": spawnable_agents,
+                "description": "Agent to use (default: general, action=spawn)"
+            })
+        };
         json!({
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
                     "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id.",
-                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "request_handoff"]
+                    "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "complete_claim", "block_claim", "unblock_claim", "request_handoff"]
                 },
                 "scratch_alias": { "type": "string", "maxLength": 32, "description": "Bounded env-safe name for a parent-owned shared scratch resource (action=scratch_create)" },
                 "scratch_id": { "type": "string", "description": "Opaque ScratchId, never a path (action=scratch_revoke or spawn shared_scratch)" },
@@ -1886,10 +2149,7 @@ impl Tool for TaskTool {
                     "type": "string",
                     "description": "Detailed prompt for the subagent (action=spawn)"
                 },
-                "agent": {
-                    "type": "string",
-                    "description": "Agent to use (default: general, action=spawn)"
-                },
+                "agent": agent_property,
                 "model": {
                     "type": "string",
                     "description": "Optional model override for the child"
@@ -1958,13 +2218,40 @@ impl Tool for TaskTool {
                 },
                 "claim_id": {
                     "type": "string",
-                    "description": "Durable WorkstreamClaimId (action=release_claim or request_handoff)"
+                    "description": "Durable WorkstreamClaimId (action=release_claim, complete_claim, block_claim, unblock_claim, or request_handoff)"
                 },
                 "expected_version": { "type": "integer", "minimum": 1 },
                 "expected_lease_generation": { "type": "integer", "minimum": 1 },
                 "target_kind": { "type": "string", "enum": ["task", "path", "interface"] },
                 "target": { "type": "string", "maxLength": 256 },
-                "claim_idempotency_key": { "type": "string", "maxLength": 128 }
+                "claim_idempotency_key": { "type": "string", "maxLength": 128 },
+                "lease_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600, "description": "Claim lease duration in seconds (action=claim; default 3600, maximum 86400)" },
+                "note": { "type": "string", "maxLength": 512, "description": "Bounded status note (claim or complete_claim/block_claim/unblock_claim); not instruction text" },
+                "prerequisites": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "description": "Optional claim or run prerequisites (action=claim); claim prerequisites must name claims in this group",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["claim", "run"] },
+                            "id": { "type": "string", "maxLength": 128 }
+                        },
+                        "required": ["kind", "id"],
+                        "additionalProperties": false
+                    }
+                },
+                "instruction": {
+                    "type": "object",
+                    "description": "Opaque document path and anchor (action=claim); the tool stores this reference but does not resolve it",
+                    "properties": {
+                        "document_path": { "type": "string", "maxLength": 256 },
+                        "anchor": { "type": "string", "maxLength": 128 }
+                    },
+                    "required": ["document_path", "anchor"],
+                    "additionalProperties": false
+                },
+                "mine_only": { "type": "boolean", "description": "For action=board, return only claims owned by the calling actor" }
             },
             "required": ["action"]
         })
@@ -2435,7 +2722,13 @@ impl TaskTool {
 
         if matches!(
             action,
-            "board" | "claim" | "release_claim" | "request_handoff"
+            "board"
+                | "claim"
+                | "release_claim"
+                | "complete_claim"
+                | "block_claim"
+                | "unblock_claim"
+                | "request_handoff"
         ) {
             return self.execute_workstream_action(&input, ctx).await;
         }
@@ -3005,7 +3298,21 @@ impl TaskTool {
                 .ok_or_else(|| ToolError::Execution("missing 'prompt' parameter".to_string()))?
                 .to_string();
 
-            let agent = input["agent"].as_str().unwrap_or("general").to_string();
+            let agent = input["agent"]
+                .as_str()
+                .unwrap_or(crate::agent::names::GENERAL)
+                .to_string();
+            // An unconfigured roster cannot answer "who is spawnable". Both
+            // production constructors supply the pool's set, so this arm is
+            // reached only by a tool that was never given one, and refusing
+            // there would refuse every spawn instead of the excluded ones.
+            if !self.spawnable_agents.is_empty()
+                && !self.spawnable_agents.iter().any(|name| name == &agent)
+            {
+                return Err(ToolError::Permission(format!(
+                    "agent '{agent}' is not declared as spawnable"
+                )));
+            }
             let child_model = input["model"]
                 .as_str()
                 .map(ToOwned::to_owned)
@@ -3144,6 +3451,7 @@ impl TaskTool {
                                 authority_digest,
                                 budget: AgentRunBudget {
                                     max_depth: Some(self.max_depth),
+                                    max_wall_clock_secs: self.max_wall_clock_secs,
                                     ..Default::default()
                                 },
                                 shared_scratch: shared_scratch.clone(),
@@ -3352,7 +3660,10 @@ impl TaskTool {
                         task_id,
                         description,
                         input["prompt"].as_str().unwrap_or_default().to_string(),
-                        input["agent"].as_str().unwrap_or("general").to_string(),
+                        input["agent"]
+                            .as_str()
+                            .unwrap_or(crate::agent::names::GENERAL)
+                            .to_string(),
                         self.parent_session_id.clone(),
                         input["allowed_paths"]
                             .as_array()
@@ -3426,6 +3737,7 @@ impl TaskTool {
                     allowed_paths,
                     depth: self.depth + 1,
                     max_tool_calls: None,
+                    max_wall_clock_secs: self.max_wall_clock_secs,
                     parent_model: child_model,
                     workspace_root: self.workspace_root.clone(),
                     default_working_directory: self
@@ -4010,6 +4322,100 @@ mod tests {
     }
 
     #[test]
+    fn mine_only_workstream_board_filters_claims_and_their_edges() {
+        use codegg_core::workstream_claim::ClaimActor;
+        use codegg_protocol::projection::{
+            AgentRunGroupSummaryProjection, AgentWorkstreamSnapshot, WorkstreamClaimProjection,
+            WorkstreamDependencyProjection,
+        };
+
+        let actor = ClaimActor::Run(AgentRunId::new());
+        let actor_id = match &actor {
+            ClaimActor::Run(id) => id.to_string(),
+            ClaimActor::Principal(_) => unreachable!(),
+        };
+        let other_id = AgentRunId::new().to_string();
+        let claim = |claim_id: &str, owner_id: &str| WorkstreamClaimProjection {
+            claim_id: claim_id.into(),
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            group_id: "group-a".into(),
+            kind: "path".into(),
+            target: format!("src/{claim_id}.rs"),
+            state: "claimed".into(),
+            owner_kind: "run".into(),
+            owner_id: owner_id.into(),
+            version: 1,
+            lease_generation: 1,
+            lease_expires_at: None,
+            note: None,
+            instruction: None,
+            updated_at: 1,
+        };
+        let mut board = AgentWorkstreamSnapshot {
+            project_id: "project-a".into(),
+            workspace_id: "workspace-a".into(),
+            source_session_id: "session-a".into(),
+            revision: 1,
+            group: AgentRunGroupSummaryProjection::default(),
+            members: vec![],
+            claims: vec![claim("mine", &actor_id), claim("other", &other_id)],
+            dependencies: vec![
+                WorkstreamDependencyProjection {
+                    claim_id: "mine".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-a".into(),
+                    created_at: 1,
+                },
+                WorkstreamDependencyProjection {
+                    claim_id: "other".into(),
+                    prerequisite_kind: "claim".into(),
+                    prerequisite_id: "prereq-b".into(),
+                    created_at: 1,
+                },
+            ],
+            unavailable_claim_ids: vec!["unavailable".into()],
+            unavailable_member_run_ids: vec![],
+            truncated: false,
+            claims_truncated: false,
+        };
+
+        let visible = retain_mine_only_workstream_claims(&mut board, &actor);
+        assert_eq!(visible, ["mine".to_owned()].into_iter().collect());
+        assert_eq!(
+            board
+                .claims
+                .iter()
+                .map(|item| item.claim_id.as_str())
+                .collect::<Vec<_>>(),
+            ["mine"]
+        );
+        assert_eq!(board.dependencies.len(), 1);
+        assert_eq!(board.dependencies[0].claim_id, "mine");
+        assert!(board.unavailable_claim_ids.is_empty());
+    }
+
+    #[test]
+    fn claim_lease_defaults_to_one_hour_and_enforces_the_24_hour_ceiling() {
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({}), 1_000).unwrap(),
+            3_601_000
+        );
+        assert_eq!(
+            claim_lease_deadline(&serde_json::json!({"lease_seconds": 86400}), 1_000).unwrap(),
+            86_401_000
+        );
+        for value in [
+            serde_json::json!({"lease_seconds": 0}),
+            serde_json::json!({"lease_seconds": 86401}),
+            serde_json::json!({"lease_seconds": -1}),
+            serde_json::json!({"lease_seconds": 1.5}),
+        ] {
+            assert!(claim_lease_deadline(&value, 1_000).is_err());
+        }
+    }
+
+    #[test]
     fn task_tool_exposes_bounded_coordination_actions_without_handoff_control() {
         let parameters = TaskTool::default().parameters();
         let actions = parameters["properties"]["action"]["enum"]
@@ -4018,10 +4424,46 @@ mod tests {
             .iter()
             .filter_map(serde_json::Value::as_str)
             .collect::<Vec<_>>();
-        for action in ["board", "claim", "release_claim", "request_handoff"] {
-            assert!(actions.contains(&action));
-        }
-        assert!(!actions.contains(&"handoff"));
+        assert_eq!(
+            actions,
+            vec![
+                "scratch_create",
+                "scratch_revoke",
+                "spawn",
+                "converge",
+                "convergence_status",
+                "convergence_decide",
+                "convergence_cancel",
+                "spawn_many",
+                "create_group",
+                "status",
+                "get",
+                "message",
+                "interrupt",
+                "wait",
+                "cancel",
+                "continue",
+                "status_group",
+                "wait_group",
+                "cancel_group",
+                "board",
+                "claim",
+                "release_claim",
+                "complete_claim",
+                "block_claim",
+                "unblock_claim",
+                "request_handoff",
+            ]
+        );
+        assert_eq!(parameters["properties"]["lease_seconds"]["default"], 3600);
+        assert_eq!(parameters["properties"]["lease_seconds"]["maximum"], 86400);
+        assert_eq!(parameters["properties"]["note"]["maxLength"], 512);
+        assert_eq!(parameters["properties"]["prerequisites"]["maxItems"], 32);
+        assert_eq!(
+            parameters["properties"]["prerequisites"]["items"]["properties"]["kind"]["enum"],
+            serde_json::json!(["claim", "run"])
+        );
+        assert!(parameters["properties"]["mine_only"].is_object());
     }
 
     #[test]
@@ -4043,6 +4485,83 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("status (get alias)"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn non_spawnable_agent_is_refused_before_task_or_run_creation() {
+        use codegg_core::agent_run::InMemoryAgentRunStore;
+
+        let runs: Arc<dyn AgentRunStore> = Arc::new(InMemoryAgentRunStore::new());
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-refusal".into()),
+            Vec::new(),
+        )
+        .with_agent_run_store(runs.clone())
+        .with_spawnable_agents(vec!["general".into(), "research".into()]);
+
+        let schema = tool.parameters();
+        assert_eq!(
+            schema["properties"]["agent"]["enum"],
+            serde_json::json!(["general", "research"]),
+            "the model schema exposes exactly the configured spawnable set"
+        );
+
+        let error = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "plan",
+                "description": "must be refused",
+                "prompt": "do not create a run"
+            }))
+            .await
+            .expect_err("a selectable-only agent is not spawnable");
+        assert!(
+            matches!(error, ToolError::Permission(_)),
+            "roster refusal is typed as a permission error, got {error:?}"
+        );
+        assert!(
+            tool.store.lock().await.tasks.lock().await.is_empty(),
+            "the refusal precedes task-row creation"
+        );
+        assert!(
+            runs.list_by_session("roster-refusal")
+                .await
+                .expect("query durable runs")
+                .is_empty(),
+            "the refusal precedes durable AgentRun creation"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unconfigured_roster_advertises_nothing_and_refuses_nothing() {
+        let tool = TaskTool::new(
+            Arc::new(Mutex::new(TaskStore::new())),
+            None,
+            Some("roster-unconfigured".into()),
+            Vec::new(),
+        );
+
+        let schema = tool.parameters();
+        assert!(
+            schema["properties"]["agent"].get("enum").is_none(),
+            "an unconfigured roster must not emit an empty enum: {}",
+            schema["properties"]["agent"]
+        );
+
+        let result = tool
+            .execute(serde_json::json!({
+                "action": "spawn",
+                "agent": "general",
+                "description": "no spawner is attached",
+                "prompt": "do not execute"
+            }))
+            .await;
+        assert!(
+            result.is_ok(),
+            "an unconfigured roster must not refuse the spawn: {result:?}"
+        );
     }
 
     #[test]
@@ -4373,6 +4892,43 @@ mod tests {
         assert!(
             text.starts_with("Control queued (delivery pending:"),
             "non-cancel pending keeps the queued wording, got: {text}"
+        );
+    }
+
+    #[test]
+    fn terminal_run_guidance_stops_polling_and_bounds_continuation() {
+        use codegg_core::agent_run::AgentRunStatus;
+
+        let failed =
+            terminal_recovery_guidance(AgentRunStatus::Failed, Some("deadline_exceeded"), false)
+                .expect("terminal failure guidance");
+        assert!(failed.contains("status and wait will not advance"));
+        assert!(failed.contains("action=get"));
+        assert!(failed.contains("action=continue once"));
+
+        let retrieved =
+            terminal_recovery_guidance(AgentRunStatus::Failed, Some("provider_transient"), true)
+                .expect("retrieved terminal failure guidance");
+        assert!(retrieved.contains("do not call status or wait again"));
+        assert!(retrieved.contains("action=continue once"));
+
+        for class in ["provider_authentication", "unclassified"] {
+            let guidance = terminal_recovery_guidance(AgentRunStatus::Failed, Some(class), false)
+                .expect("non-continuable terminal guidance");
+            assert!(guidance.contains("not eligible for continuation"));
+            assert!(!guidance.contains("action=continue once"));
+        }
+
+        let cancelled =
+            terminal_recovery_guidance(AgentRunStatus::Cancelled, Some("cancelled"), false)
+                .expect("cancelled terminal guidance");
+        assert!(cancelled.contains("cancellation cannot be continued"));
+        assert!(terminal_recovery_guidance(AgentRunStatus::Running, None, false).is_none());
+
+        let task_tool = TaskTool::default();
+        let description = task_tool.description();
+        assert!(
+            description.contains("A terminal run will not advance under more status/wait calls")
         );
     }
 

@@ -21,6 +21,9 @@
 #[path = "../common/mod.rs"]
 pub mod common;
 
+#[path = "advisor_consultation_m003.inc"]
+pub mod advisor_consultation_m003;
+
 #[path = "agent_convergence.inc"]
 pub mod agent_convergence;
 

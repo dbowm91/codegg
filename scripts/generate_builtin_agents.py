@@ -38,12 +38,14 @@ PROMPT_HEADING_RE = re.compile(r"^#\s+\S+.*$", re.MULTILINE)
 
 # Allowed values for schema validation
 VALID_MODES = {"Primary", "Subagent", "All"}
+VALID_AGENT_CAPABILITIES = {"read", "verify", "full"}
 VALID_PERMISSION_ACTIONS = {"allow", "ask", "deny"}
 VALID_RUNTIME_KINDS = {"standard", "security_review", "research", "compaction", "title", "summary"}
 
 # All recognised top-level keys under [agent]
 KNOWN_AGENT_KEYS = {
     "name", "role", "description", "mode", "hidden",
+    "selectable", "subagent", "default", "capability",
     "temperature", "steps", "color", "prompt_file", "permissions",
     "model", "fallback_model", "runtime_kind", "git_read_only",
 }
@@ -134,6 +136,15 @@ def _validate_agent(agent: dict, toml_path: Path, agent_dir: Path) -> list[str]:
     mode = agent.get("mode", "Primary")
     if mode not in VALID_MODES:
         errors.append(f"{prefix} agent '{name}': invalid mode '{mode}' (expected one of {', '.join(sorted(VALID_MODES))})")
+    for axis in ("selectable", "subagent", "default"):
+        if axis in agent and type(agent[axis]) is not bool:
+            errors.append(f"{prefix} agent '{name}': '{axis}' must be a boolean")
+    capability = agent.get("capability", "full")
+    if not isinstance(capability, str) or capability not in VALID_AGENT_CAPABILITIES:
+        errors.append(
+            f"{prefix} agent '{name}': invalid capability '{capability}' "
+            f"(expected one of {', '.join(sorted(VALID_AGENT_CAPABILITIES))})"
+        )
 
     # --- Description required for non-hidden agents ---
     hidden = agent.get("hidden", False)
@@ -191,6 +202,18 @@ def _build_agent_entry(agent: dict, prompt_content: str | None) -> str:
     mode_str = agent.get("mode", "Primary")
     hidden = agent.get("hidden", False)
     git_read_only = agent.get("git_read_only", False)
+    capability = agent.get("capability", "full")
+    projected_axes = {"Primary": (True, False), "Subagent": (False, True), "All": (True, True)}.get(
+        mode_str, (False, False)
+    )
+    selectable = agent.get("selectable", projected_axes[0])
+    subagent = agent.get("subagent", projected_axes[1])
+    default = agent.get("default", False)
+    capability_variant = {
+        "read": "AgentCapability::Read",
+        "verify": "AgentCapability::Verify",
+        "full": "AgentCapability::Full",
+    }.get(capability, "AgentCapability::Full")
     role = agent.get("role")
     permissions = agent.get("permissions", {})
     temperature = agent.get("temperature")
@@ -241,7 +264,11 @@ def _build_agent_entry(agent: dict, prompt_content: str | None) -> str:
     lines.append(f"            steps: {_format_option_usize(steps)},")
     lines.append(f"            system_prompt: {_format_option_string(prompt_content)},")
     lines.append(f"            permissions: {_format_permissions(permissions)},")
+    lines.append(f"            capability: {capability_variant},")
     lines.append(f"            hidden: {'true' if hidden else 'false'},")
+    lines.append(f"            selectable: {'true' if selectable else 'false'},")
+    lines.append(f"            subagent: {'true' if subagent else 'false'},")
+    lines.append(f"            default: {'true' if default else 'false'},")
     lines.append("            thinking_budget: None,")
     lines.append("            reasoning_effort: None,")
     lines.append(f"            runtime_kind: {_format_runtime_kind(runtime_kind)},")
@@ -257,7 +284,7 @@ def _build_generated_rs(agents: list[tuple[str, str]]) -> str:
     return (
         f"{HEADER}\n"
         "\n"
-        "use crate::agent::{Agent, AgentMode, AgentRuntimeKind};\n"
+        "use crate::agent::{Agent, AgentCapability, AgentMode, AgentRuntimeKind};\n"
         "use std::collections::HashMap;\n"
         "\n"
         "pub fn generated_builtin_agents() -> Vec<Agent> {\n"

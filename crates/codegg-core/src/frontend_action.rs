@@ -48,7 +48,6 @@ pub enum FrontendAction {
     OpenPanelManager,
     FocusChat,
     OpenSessionDialog,
-    OpenProjectPicker,
     ShowAdvisory,
     ShowTimeline,
     UndoLocalMessages,
@@ -70,6 +69,9 @@ pub enum FrontendAction {
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
+    /// `/toast`: the retained notification history, without the daemon log
+    /// tail. Frontend-local for the same reason as `ShowLogs`.
+    ShowNotifications,
 }
 
 impl FrontendAction {
@@ -93,7 +95,6 @@ impl FrontendAction {
             Self::OpenPanelManager => "open_panel_manager",
             Self::FocusChat => "focus_chat",
             Self::OpenSessionDialog => "open_session_dialog",
-            Self::OpenProjectPicker => "open_project_picker",
             Self::ShowAdvisory => "show_advisory",
             Self::ShowTimeline => "show_timeline",
             Self::UndoLocalMessages => "undo_local_messages",
@@ -115,6 +116,7 @@ impl FrontendAction {
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
+            Self::ShowNotifications => "show_notifications",
         }
     }
 
@@ -137,7 +139,6 @@ impl FrontendAction {
         FrontendAction::OpenPanelManager,
         FrontendAction::FocusChat,
         FrontendAction::OpenSessionDialog,
-        FrontendAction::OpenProjectPicker,
         FrontendAction::ShowAdvisory,
         FrontendAction::ShowTimeline,
         FrontendAction::UndoLocalMessages,
@@ -159,6 +160,7 @@ impl FrontendAction {
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
+        FrontendAction::ShowNotifications,
     ];
 }
 
@@ -262,19 +264,9 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("sessions", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::OpenProjectPicker,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("projects", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::ShowAdvisory,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[
-            ("rename", ""),
-            ("variants", ""),
-            ("fork", ""),
-            ("workspaces", ""),
-        ],
+        forms: &[("rename", ""), ("variants", ""), ("fork", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowTimeline,
@@ -385,6 +377,15 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowLogs,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("logs", "")],
+    },
+    // M005 (notification surface): /toast reads the retained history, which
+    // lives in the TUI process. It sends no CoreRequest, so the action is a
+    // non-mutating frontend effect and the form is declared here rather than
+    // left to the catalogue alone.
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowNotifications,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("toast", "")],
     },
 ];
 

@@ -26,6 +26,8 @@ pub const TODO_WORK_REF_SEPARATOR: &str = "@r";
 /// are already bounded (1024); the Todo projection keeps a shorter excerpt
 /// so the model context stays compact.
 pub const MAX_PROJECTED_TODO_CONTENT_CHARS: usize = 256;
+/// Independent WorkPlan-to-Todo cap; the checklist's 512-item ceiling must not widen it.
+pub const MAX_PROJECTED_WORK_ITEMS: usize = 12;
 
 #[derive(Debug, Error)]
 pub enum TodoFeedbackError {
@@ -124,7 +126,7 @@ pub fn project_to_todo_items(
     if policy.max_total_items == 0 {
         return Vec::new();
     }
-    let cap = policy.max_total_items.clamp(1, 12);
+    let cap = policy.max_total_items.clamp(1, MAX_PROJECTED_WORK_ITEMS);
     let actionable = actionable_items(items);
 
     let mut ordered: Vec<&WorkItem> = Vec::new();
@@ -180,6 +182,8 @@ pub fn project_to_todo_items(
                 } else {
                     None
                 },
+                plan_ref: None,
+                plan_digest: None,
             }
         })
         .collect()
@@ -308,10 +312,10 @@ mod tests {
         assert!(disabled.is_empty());
 
         let sparse = project_to_todo_items(&plan, &items, &TaskStatePolicy::sparse_plan());
-        assert!(sparse.len() <= 8);
+        assert!(sparse.len() <= MAX_PROJECTED_WORK_ITEMS);
 
         let explicit = project_to_todo_items(&plan, &items, &TaskStatePolicy::explicit_todo());
-        assert!(explicit.len() <= 10);
+        assert!(explicit.len() <= MAX_PROJECTED_WORK_ITEMS);
 
         let guided = project_to_todo_items(&plan, &items, &TaskStatePolicy::guided_current_task());
         assert!(guided.len() <= 4);
@@ -349,6 +353,8 @@ mod tests {
             status: TodoStatus::InProgress,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let err = validate_todo_feedback(&stale_todo, &current, &WorkPlanEvidenceSnapshot::empty())
             .unwrap_err();
@@ -364,6 +370,8 @@ mod tests {
             status: TodoStatus::Completed,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let err = validate_todo_feedback(&todo, &current, &WorkPlanEvidenceSnapshot::empty())
             .unwrap_err();
@@ -379,6 +387,8 @@ mod tests {
             status: TodoStatus::InProgress,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         };
         let target =
             validate_todo_feedback(&todo, &current, &WorkPlanEvidenceSnapshot::empty()).unwrap();

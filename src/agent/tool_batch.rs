@@ -22,6 +22,83 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Classify one MCP `tools/call` response into a tool outcome.
+///
+/// The transport returning `Ok` only means the protocol reply arrived; the
+/// server's own `isError` says the *tool* failed. The text-only `call_tool`
+/// projection dropped that flag, so the batch recorded a failed call as a
+/// successful result and the model continued from a bare success.
+pub(super) fn mcp_tool_outcome(
+    server: &str,
+    tool: &str,
+    result: crate::mcp::McpToolCallResult,
+) -> ToolExecutionOutcome {
+    if result.is_error {
+        ToolExecutionOutcome {
+            status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+            model_text: format!(
+                "Error: MCP tool '{tool}' on server '{server}' returned an error: {}",
+                result.text
+            ),
+        }
+    } else {
+        ToolExecutionOutcome::success(result.text)
+    }
+}
+
+/// Wait for each registered question's own answer.
+///
+/// One receiver per question, waited concurrently under the existing
+/// 300-second bound, so the wall clock stays bounded by the batch rather than
+/// by the number of questions. Cleanup is scoped to the owning session and the
+/// question's own id: the previous cleanup passed the *session id* to
+/// `unregister`, which removed nothing and left every question parked until the
+/// registry's opportunistic expiry.
+pub(super) async fn resolve_pending_question_answers(
+    session_id: &str,
+    pending: Vec<(String, String, tokio::sync::oneshot::Receiver<String>)>,
+) -> std::collections::HashMap<String, (crate::agent::progress_recovery::ToolExecutionStatus, String)>
+{
+    use crate::agent::progress_recovery::ToolExecutionStatus;
+    let waits = pending
+        .into_iter()
+        .map(|(question_id, tool_call_id, rx)| async move {
+            (
+                question_id,
+                tool_call_id,
+                tokio::time::timeout(Duration::from_secs(300), rx).await,
+            )
+        });
+    let mut resolved = std::collections::HashMap::new();
+    for (question_id, tool_call_id, answer) in futures_util::future::join_all(waits).await {
+        let outcome = match answer {
+            Ok(Ok(answers)) => (
+                ToolExecutionStatus::Success,
+                format_question_answers(&answers),
+            ),
+            Ok(Err(_)) => (
+                ToolExecutionStatus::Cancelled,
+                "[question cancelled by user]".to_string(),
+            ),
+            Err(_) => (
+                ToolExecutionStatus::Timeout,
+                "[question timed out waiting for user response]".to_string(),
+            ),
+        };
+        resolved.insert(tool_call_id, outcome);
+        QuestionRegistry::unregister_scoped(session_id, &question_id);
+    }
+    resolved
+}
+
+fn advisor_failure(error: crate::advisor::AdvisorError) -> crate::advisor::AdvisorCollection {
+    crate::advisor::AdvisorCollection {
+        result: Err(error),
+        usage: crate::provider::TokenUsage::default(),
+        reported: false,
+    }
+}
+
 struct CheckpointContext {
     paths: Vec<String>,
     pre_states: std::collections::HashMap<String, crate::snapshot::checkpoint::FileState>,
@@ -360,16 +437,21 @@ fn preflight_policy_denies_execution(
 
 pub(super) struct ToolBatchExecutor<'a> {
     loop_: &'a mut AgentLoop,
+    advisor: Option<crate::advisor::AdvisorBatchContext>,
 }
 impl<'a> ToolBatchExecutor<'a> {
-    pub(super) fn new(loop_: &'a mut AgentLoop) -> Self {
-        Self { loop_ }
+    pub(super) fn new(
+        loop_: &'a mut AgentLoop,
+        advisor: Option<crate::advisor::AdvisorBatchContext>,
+    ) -> Self {
+        Self { loop_, advisor }
     }
     pub(super) async fn execute(
         self,
         tool_calls: &[ToolCall],
     ) -> Result<Vec<(String, ToolExecutionOutcome)>, AppError> {
-        self.loop_.execute_tool_calls_impl(tool_calls).await
+        let Self { loop_, advisor } = self;
+        loop_.execute_tool_calls_impl(tool_calls, advisor).await
     }
 }
 
@@ -619,7 +701,7 @@ impl AgentLoop {
             // to config — the same `None` means "no session model" contract
             // as `session_id: None` for legacy callers.
             session_model: None,
-            cancellation: None,
+            cancellation: Some(self.tool_cancellation.clone()),
             deadline: None,
             // M014-A2: Populate the real accepted decision fields.
             // These are the actual permission/path-policy decision
@@ -777,11 +859,15 @@ impl AgentLoop {
                 );
                 crate::bus::global::GlobalEventBus::publish(AppEvent::QuestionPending {
                     session_id: self.session_id.clone(),
-                    question_id,
+                    question_id: question_id.clone(),
                     turn_id: None,
                     questions: questions_json,
                 });
-                self.question_rx = Some(rx);
+                // Retain the id with its own receiver. Dropping it into the
+                // single `question_rx` slot replaced any earlier question's
+                // receiver and made every pending result share one answer.
+                self.pending_questions
+                    .push((question_id, tc.id.to_string(), rx));
                 return ToolPermissionOutcome::QuestionTool;
             }
         }
@@ -1541,13 +1627,202 @@ impl AgentLoop {
         }
     }
 
+    async fn run_advisor_consultation(
+        &mut self,
+        context: &crate::advisor::AdvisorBatchContext,
+    ) -> crate::advisor::AdvisorCollection {
+        let advisor = context.advisor.clone();
+        let messages = context.projected_messages.clone();
+        let consultation = crate::advisor::consult_accounted(&advisor, &messages);
+        tokio::pin!(consultation);
+        let deadline = tokio::time::sleep(Duration::from_millis(advisor.deadline_ms));
+        tokio::pin!(deadline);
+        let cancellation = self.tool_cancellation.clone();
+        let steering = Arc::clone(&self.steering);
+        let steer_rx = &mut self.steer_rx;
+        let pending_steer = &mut self.pending_steer;
+        let mut listen_for_message = steer_rx.is_some();
+        loop {
+            let poll = tokio::time::sleep(Duration::from_millis(25));
+            tokio::pin!(poll);
+            tokio::select! {
+                result = &mut consultation => return result,
+                _ = &mut deadline => return advisor_failure(crate::advisor::AdvisorError::DeadlineExceeded),
+                _ = cancellation.cancelled() => return advisor_failure(crate::advisor::AdvisorError::TurnCancelled),
+                _ = &mut poll => {
+                    if steering.load(std::sync::atomic::Ordering::SeqCst) {
+                        return advisor_failure(crate::advisor::AdvisorError::TurnCancelled);
+                    }
+                }
+                message = async {
+                    if listen_for_message {
+                        if let Some(receiver) = steer_rx.as_mut() {
+                            receiver.recv().await
+                        } else {
+                            std::future::pending::<Option<String>>().await
+                        }
+                    } else {
+                        std::future::pending::<Option<String>>().await
+                    }
+                } => {
+                    if let Some(message) = message {
+                        *pending_steer = Some(message);
+                        return advisor_failure(crate::advisor::AdvisorError::NewOperatorMessage);
+                    }
+                    listen_for_message = false;
+                }
+            }
+        }
+    }
+
+    fn account_advisor_usage(&mut self, usage: &crate::provider::TokenUsage, reported: bool) {
+        if !reported {
+            return;
+        }
+        self.state.unaccounted_input_tokens = self
+            .state
+            .unaccounted_input_tokens
+            .saturating_add(usage.input_tokens as i64);
+        self.state.unaccounted_output_tokens = self
+            .state
+            .unaccounted_output_tokens
+            .saturating_add(usage.output_tokens as i64);
+        self.state.run_provider_responses = self.state.run_provider_responses.saturating_add(1);
+        self.state.run_input_tokens = self
+            .state
+            .run_input_tokens
+            .saturating_add(usage.input_tokens);
+        self.state.run_output_tokens = self
+            .state
+            .run_output_tokens
+            .saturating_add(usage.output_tokens);
+        self.state.total_tokens = self
+            .state
+            .run_input_tokens
+            .saturating_add(self.state.run_output_tokens);
+        if let Some(cached) = usage.cached_tokens {
+            self.state.run_cached_tokens = Some(
+                self.state
+                    .run_cached_tokens
+                    .unwrap_or(0)
+                    .saturating_add(cached),
+            );
+        }
+        self.state.run_reasoning_tokens = Some(
+            self.state
+                .run_reasoning_tokens
+                .unwrap_or(0)
+                .saturating_add(usage.reasoning_tokens),
+        );
+        if let Some(allowance) = usage.provider_allowance_micros {
+            self.state.run_provider_allowance_micros = Some(
+                self.state
+                    .run_provider_allowance_micros
+                    .unwrap_or(0)
+                    .saturating_add(allowance),
+            );
+        }
+    }
+
     #[allow(clippy::incompatible_msrv)]
     pub(super) async fn execute_tool_calls_impl(
         &mut self,
         tool_calls: &[ToolCall],
+        advisor_context: Option<crate::advisor::AdvisorBatchContext>,
     ) -> Result<Vec<(String, ToolExecutionOutcome)>, AppError> {
         let mut tool_results = Vec::with_capacity(16);
         let mut has_pending_question = false;
+
+        let mut admitted_advisor_calls = Vec::new();
+        for (index, call) in tool_calls.iter().enumerate() {
+            if call.name.as_str() != crate::advisor::ADVISOR_TOOL_NAME {
+                continue;
+            }
+            let Some(context) = advisor_context.as_ref() else {
+                let message = self
+                    .advisor_resolution
+                    .as_ref()
+                    .and_then(|resolution| resolution.as_ref().err())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        "advisor is unavailable without a resolvable configured model".to_owned()
+                    });
+                tool_results.push((
+                    index,
+                    call.id.to_string(),
+                    ToolExecutionOutcome {
+                        status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                        model_text: message,
+                    },
+                ));
+                continue;
+            };
+            match context.reserve() {
+                Ok(reservation) => admitted_advisor_calls.push((
+                    index,
+                    call.id.to_string(),
+                    reservation,
+                    context.clone(),
+                )),
+                Err(crate::advisor::AdvisorAdmissionError::AlreadyInFlight) => {
+                    tool_results.push((
+                        index,
+                        call.id.to_string(),
+                        ToolExecutionOutcome {
+                            status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                            model_text: "advisor refused: one consultation is already in flight for this turn".to_owned(),
+                        },
+                    ));
+                }
+            }
+        }
+
+        for (index, id, reservation, context) in admitted_advisor_calls {
+            let started = Instant::now();
+            let collection = self.run_advisor_consultation(&context).await;
+            self.account_advisor_usage(&collection.usage, collection.reported);
+            let output_chars = collection
+                .result
+                .as_ref()
+                .map(|reply| reply.text.chars().count())
+                .unwrap_or(0);
+            let (status, model_text, outcome_class) = match collection.result {
+                Ok(reply) => (
+                    crate::agent::progress_recovery::ToolExecutionStatus::Success,
+                    reply.text,
+                    "success",
+                ),
+                Err(error) => {
+                    let status = match error {
+                        crate::advisor::AdvisorError::DeadlineExceeded => {
+                            crate::agent::progress_recovery::ToolExecutionStatus::Timeout
+                        }
+                        crate::advisor::AdvisorError::TurnCancelled
+                        | crate::advisor::AdvisorError::NewOperatorMessage => {
+                            crate::agent::progress_recovery::ToolExecutionStatus::Cancelled
+                        }
+                        _ => crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                    };
+                    let class = match error {
+                        crate::advisor::AdvisorError::DeadlineExceeded => "deadline",
+                        crate::advisor::AdvisorError::TurnCancelled => "cancelled",
+                        crate::advisor::AdvisorError::NewOperatorMessage => "new_operator_message",
+                        _ => "failed",
+                    };
+                    (status, error.to_string(), class)
+                }
+            };
+            tracing::debug!(
+                provider = %context.advisor.provider_id,
+                model = %context.advisor.model,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                outcome = outcome_class,
+                output_chars,
+                "bounded advisor consultation completed"
+            );
+            drop(reservation);
+            tool_results.push((index, id, ToolExecutionOutcome { status, model_text }));
+        }
 
         // M003: fixed snapshot for the accepted tool batch. Mode changes
         // from another frontend apply on the next boundary and cannot
@@ -1560,6 +1835,9 @@ impl AgentLoop {
         let batch_plan_mode = self.is_plan_mode();
         let mut allowed_tools = Vec::with_capacity(tool_calls.len());
         for (idx, tc) in tool_calls.iter().enumerate() {
+            if tc.name.as_str() == crate::advisor::ADVISOR_TOOL_NAME {
+                continue;
+            }
             // P2: plan-mode execution gate — one of two (broker is the other).
             if batch_plan_mode && !crate::tool::disclosure::plan_allowed(tc.name.as_str()) {
                 tool_results.push((
@@ -1808,9 +2086,14 @@ impl AgentLoop {
                             }
                             match mcp_arc.try_read() {
                                 Ok(mcp) => {
+                                    // Keep the protocol-level flag: a
+                                    // `tools/call` that reports `isError` is
+                                    // an `Ok` transport response carrying a
+                                    // failed tool result, and the text-only
+                                    // `call_tool` projection dropped it.
                                     let call_result = tokio::time::timeout(
                                         mcp_timeout,
-                                        mcp.call_tool(server, tool, tc.arguments.clone()),
+                                        mcp.call_tool_structured(server, tool, tc.arguments.clone()),
                                     )
                                     .await;
                                     match call_result {
@@ -1818,7 +2101,7 @@ impl AgentLoop {
                                             return (
                                                 orig_idx,
                                                 tc.id.to_string(),
-                                                ToolExecutionOutcome::success(result),
+                                                mcp_tool_outcome(server, tool, result),
                                             );
                                         }
                                         Ok(Err(e)) => {
@@ -2767,68 +3050,53 @@ impl AgentLoop {
         drop(checkpoint_guard);
 
         if has_pending_question {
-            if let Some(rx) = self.question_rx.take() {
-                match tokio::time::timeout(Duration::from_secs(300), rx).await {
-                    Ok(Ok(answers)) => {
-                        let formatted = format_question_answers(&answers);
-                        tool_results = tool_results
-                            .into_iter()
-                            .map(|(idx, id, mut outcome)| {
-                                if outcome.model_text == "__QUESTION_PENDING__" {
-                                    outcome.model_text = formatted.clone();
-                                } else {
-                                    return (idx, id, outcome);
-                                }
-                                (idx, id, outcome)
-                            })
-                            .collect();
-                    }
-                    Ok(Err(_)) => {
-                        tool_results = tool_results
-                            .into_iter()
-                            .map(|(idx, id, mut outcome)| {
-                                if outcome.model_text == "__QUESTION_PENDING__" {
-                                    outcome.status = crate::agent::progress_recovery::ToolExecutionStatus::Cancelled;
-                                    outcome.model_text = "[question cancelled by user]".to_string();
-                                } else {
-                                    return (idx, id, outcome);
-                                }
-                                (idx, id, outcome)
-                            })
-                            .collect();
-                    }
-                    Err(_) => {
-                        tool_results = tool_results
-                            .into_iter()
-                            .map(|(idx, id, mut outcome)| {
-                                if outcome.model_text == "__QUESTION_PENDING__" {
-                                    outcome.status = crate::agent::progress_recovery::ToolExecutionStatus::Timeout;
-                                    outcome.model_text =
-                                        "[question timed out waiting for user response]".to_string();
-                                } else {
-                                    return (idx, id, outcome);
-                                }
-                                (idx, id, outcome)
-                            })
-                            .collect();
+            use crate::agent::progress_recovery::ToolExecutionStatus;
+            // Each registered question owns exactly one receiver. Waiting on
+            // them concurrently keeps the wall clock at the existing
+            // 300-second bound for the batch instead of the bound times the
+            // number of questions, and an early answer for one question is not
+            // discarded when a sibling never answers.
+            let pending = std::mem::take(&mut self.pending_questions);
+            let mut resolved = resolve_pending_question_answers(&self.session_id, pending).await;
+            if resolved.is_empty() {
+                if let Some(rx) = self.question_rx.take() {
+                    // Legacy single-channel path (exec mode's direct channel).
+                    // It owns no registered question, so nothing here is
+                    // unregistered.
+                    let answer = tokio::time::timeout(Duration::from_secs(300), rx).await;
+                    let outcome = match answer {
+                        Ok(Ok(answers)) => (
+                            ToolExecutionStatus::Success,
+                            format_question_answers(&answers),
+                        ),
+                        Ok(Err(_)) => (
+                            ToolExecutionStatus::Cancelled,
+                            "[question cancelled by user]".to_string(),
+                        ),
+                        Err(_) => (
+                            ToolExecutionStatus::Timeout,
+                            "[question timed out waiting for user response]".to_string(),
+                        ),
+                    };
+                    for (_, id, result) in &tool_results {
+                        if result.model_text == "__QUESTION_PENDING__" {
+                            resolved.insert(id.clone(), outcome.clone());
+                        }
                     }
                 }
-                QuestionRegistry::unregister(&self.session_id);
-            } else {
-                tool_results = tool_results
-                    .into_iter()
-                    .map(|(idx, id, mut outcome)| {
-                        if outcome.model_text == "__QUESTION_PENDING__" {
-                            outcome.status =
-                                crate::agent::progress_recovery::ToolExecutionStatus::ToolError;
-                            outcome.model_text =
-                                "[question not supported in exec mode]".to_string();
-                        } else {
-                            return (idx, id, outcome);
-                        }
-                        (idx, id, outcome)
-                    })
-                    .collect();
+            }
+            let has_resolution = !resolved.is_empty();
+            for (_, id, outcome) in tool_results.iter_mut() {
+                if outcome.model_text != "__QUESTION_PENDING__" {
+                    continue;
+                }
+                if let Some((status, text)) = resolved.remove(id) {
+                    outcome.status = status;
+                    outcome.model_text = text;
+                } else if !has_resolution {
+                    outcome.status = ToolExecutionStatus::ToolError;
+                    outcome.model_text = "[question not supported in exec mode]".to_string();
+                }
             }
         }
 
@@ -2918,8 +3186,8 @@ mod invocation_tests {
         assert_eq!(strip_projection_inline_footer("plain body"), "plain body");
     }
 
-    #[test]
-    fn question_dry_run_registers_nothing() {
+    #[tokio::test]
+    async fn question_dry_run_registers_nothing() {
         use crate::provider::ToolCall;
         let dry = ToolCall {
             id: "call-dry".to_string().into(),
@@ -2929,15 +3197,40 @@ mod invocation_tests {
                 "dry_run": true
             }),
         };
-        let before = crate::bus::QuestionRegistry::pending_question_ids().len();
         assert!(
             is_question_dry_run(&dry),
             "dry_run:true must take the echo path"
         );
-        // The predicate is pure: evaluating it must not touch the registry.
-        let after = crate::bus::QuestionRegistry::pending_question_ids().len();
-        assert_eq!(
-            before, after,
+        // The predicate is pure, and the entry point must not register. Query
+        // by this loop's own unique session instead of comparing global
+        // membership: the registry is process-global, so a sibling test's
+        // registration is not this test's evidence.
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let session_id = format!("question-dry-run-{}", uuid::Uuid::new_v4().simple());
+        let mut agent_loop = super::AgentLoop::new(
+            Vec::new(),
+            Box::new(crate::research::tests::StubProvider),
+            crate::permission::PermissionChecker::new(None, None),
+            crate::tool::ToolRegistry::default(),
+            crate::config::schema::Config::default(),
+            None,
+            None,
+            std::sync::Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace.path().to_path_buf(),
+            session_id.clone(),
+            None,
+            None,
+        );
+        let snapshot = agent_loop.capture_execution_snapshot();
+        let outcome = agent_loop
+            .check_tool_permission_with_snapshot(&dry, &snapshot)
+            .await;
+        assert!(
+            matches!(outcome, super::ToolPermissionOutcome::Allowed { .. }),
+            "a dry-run question is allowed without a dialog"
+        );
+        assert!(
+            crate::bus::QuestionRegistry::get_pending_for_session(&session_id).is_empty(),
             "dry-run detection must not register a pending question"
         );
         let live = ToolCall {
@@ -3587,5 +3880,697 @@ mod batch_admission_tests {
             job.contains("For subagent runs use task"),
             "job description must cross-link task, got: {job}"
         );
+    }
+}
+
+#[cfg(test)]
+mod completion_reliability_tests {
+    use crate::agent::progress_recovery::ToolExecutionStatus;
+    use crate::bus::QuestionRegistry;
+    use crate::mcp::McpToolCallResult;
+
+    fn unique(prefix: &str) -> String {
+        format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
+    }
+
+    #[test]
+    fn an_mcp_error_result_is_not_a_successful_tool_result() {
+        // The local fixture shape the MCP envelope test uses: a
+        // protocol-level failure that arrives as an Ok transport response
+        // carrying isError: true and the text "done".
+        let errored = super::mcp_tool_outcome(
+            "fixture",
+            "tool",
+            McpToolCallResult {
+                text: "done".to_string(),
+                is_error: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(errored.status, ToolExecutionStatus::ToolError);
+        assert!(errored.model_text.contains("done"));
+        assert!(
+            !errored.model_text.starts_with("done"),
+            "the server text must not read as a bare success: {}",
+            errored.model_text
+        );
+
+        let ok = super::mcp_tool_outcome(
+            "fixture",
+            "tool",
+            McpToolCallResult {
+                text: "done".to_string(),
+                is_error: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(ok.status, ToolExecutionStatus::Success);
+        assert_eq!(ok.model_text, "done");
+    }
+
+    #[tokio::test]
+    async fn each_question_keeps_its_own_answer_and_cleanup_is_scoped() {
+        let session = unique("question-session");
+        let other_session = unique("question-other-session");
+        let first = unique("q");
+        let second = unique("q");
+        let foreign = unique("q");
+
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+        let (foreign_tx, _foreign_rx) = tokio::sync::oneshot::channel();
+        QuestionRegistry::register_with_session(session.clone(), None, first.clone(), first_tx);
+        QuestionRegistry::register_with_session(session.clone(), None, second.clone(), second_tx);
+        QuestionRegistry::register_with_session(
+            other_session.clone(),
+            None,
+            foreign.clone(),
+            foreign_tx,
+        );
+
+        assert!(QuestionRegistry::answer_question_scoped(
+            &session,
+            &first,
+            "first answer".to_string()
+        ));
+        assert!(QuestionRegistry::answer_question_scoped(
+            &session,
+            &second,
+            "second answer".to_string()
+        ));
+
+        let resolved = super::resolve_pending_question_answers(
+            &session,
+            vec![
+                (first.clone(), "call-1".to_string(), first_rx),
+                (second.clone(), "call-2".to_string(), second_rx),
+            ],
+        )
+        .await;
+
+        let (first_status, first_text) =
+            resolved.get("call-1").expect("the first question resolved");
+        assert_eq!(*first_status, ToolExecutionStatus::Success);
+        assert!(first_text.contains("first answer"));
+        assert!(
+            !first_text.contains("second answer"),
+            "the first result must not receive the second answer: {first_text}"
+        );
+
+        let (second_status, second_text) = resolved
+            .get("call-2")
+            .expect("the second question resolved");
+        assert_eq!(*second_status, ToolExecutionStatus::Success);
+        assert!(second_text.contains("second answer"));
+        assert!(
+            !second_text.contains("first answer"),
+            "the second result must not receive the first answer: {second_text}"
+        );
+
+        // Cleanup is scoped by the question id. If it had passed the session
+        // id to unregister (the baseline defect), nothing would have been
+        // removed and both ids would still be registered here.
+        assert!(!QuestionRegistry::is_registered_scoped(&session, &first));
+        assert!(!QuestionRegistry::is_registered_scoped(&session, &second));
+        assert!(
+            QuestionRegistry::is_registered_scoped(&other_session, &foreign),
+            "cleanup must not remove another session's question"
+        );
+        QuestionRegistry::unregister_scoped(&other_session, &foreign);
+    }
+}
+
+#[cfg(test)]
+mod advisor_interception_tests {
+    use super::*;
+    use crate::advisor::{AdvisorBatchContext, AdvisorTurnState, ResolvedAdvisor};
+    use crate::provider::{
+        ChatEvent, ChatRequest, ContentPart, Message, ModelInfo, Provider, ProviderError,
+        TokenUsage,
+    };
+    use crate::tool::{Tool, ToolCategory, ToolRegistry};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Copy)]
+    enum InterceptResponse {
+        Success,
+        RequestFailure,
+        Empty,
+        Malformed,
+        Truncated,
+        Pending,
+    }
+
+    struct PendingCallDrop(Arc<AtomicUsize>);
+
+    impl Drop for PendingCallDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Clone)]
+    struct InterceptProvider {
+        calls: Arc<AtomicUsize>,
+        tools_seen: Arc<Mutex<Vec<bool>>>,
+        requests: Arc<Mutex<Vec<Vec<u8>>>>,
+        response: InterceptResponse,
+        started: Arc<tokio::sync::Notify>,
+        pending_drops: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for InterceptProvider {
+        fn id(&self) -> &str {
+            "fixture"
+        }
+        fn name(&self) -> &str {
+            "fixture"
+        }
+        fn clone_box(&self) -> Box<dyn Provider> {
+            Box::new(self.clone())
+        }
+        async fn stream(
+            &self,
+            request: &ChatRequest,
+        ) -> Result<crate::provider::EventStream, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.tools_seen
+                .lock()
+                .expect("tools_seen mutex")
+                .push(request.tools.is_none());
+            self.requests
+                .lock()
+                .expect("requests mutex")
+                .push(format!("{request:?}").into_bytes());
+            if matches!(self.response, InterceptResponse::Pending) {
+                let _drop = PendingCallDrop(Arc::clone(&self.pending_drops));
+                return std::future::pending().await;
+            }
+            let events: Vec<Result<ChatEvent, ProviderError>> = match self.response {
+                InterceptResponse::RequestFailure => {
+                    return Err(ProviderError::api(
+                        "scripted_failure",
+                        "scripted provider failure",
+                    ));
+                }
+                InterceptResponse::Empty => {
+                    return Ok(Box::pin(futures_util::stream::empty()));
+                }
+                InterceptResponse::Malformed => vec![Ok(ChatEvent::ReasoningDelta(Arc::new(
+                    "no advice text".to_owned(),
+                )))],
+                InterceptResponse::Truncated => vec![
+                    Ok(ChatEvent::TextDelta(Arc::new("x".repeat(7_000)))),
+                    Ok(ChatEvent::Finish {
+                        stop_reason: Arc::new("stop".to_owned()),
+                        usage: TokenUsage::default(),
+                    }),
+                ],
+                InterceptResponse::Success => vec![
+                    Ok(ChatEvent::TextDelta(Arc::new("review result".to_owned()))),
+                    Ok(ChatEvent::Finish {
+                        stop_reason: Arc::new("stop".to_owned()),
+                        usage: TokenUsage {
+                            input_tokens: 13,
+                            output_tokens: 7,
+                            ..Default::default()
+                        },
+                    }),
+                ],
+                InterceptResponse::Pending => unreachable!(),
+            };
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+        async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+            Ok(vec![ModelInfo {
+                id: "reviewer".to_owned(),
+                name: "reviewer".to_owned(),
+                provider: "fixture".to_owned(),
+                context_window: 8_192,
+                max_output_tokens: Some(2_048),
+                supports_tools: true,
+                supports_vision: false,
+                variants: Vec::new(),
+            }])
+        }
+    }
+
+    struct RegistrySpy(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Tool for RegistrySpy {
+        fn name(&self) -> &str {
+            crate::advisor::ADVISOR_TOOL_NAME
+        }
+        fn description(&self) -> &str {
+            "registry dispatch spy"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type":"object"})
+        }
+        async fn execute(&self, _input: serde_json::Value) -> Result<String, ToolError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("registry dispatch occurred".to_owned())
+        }
+        fn category(&self) -> ToolCategory {
+            ToolCategory::ReadOnly
+        }
+        fn expose_in_definitions(&self) -> bool {
+            false
+        }
+    }
+
+    fn provider(response: InterceptResponse) -> InterceptProvider {
+        InterceptProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            tools_seen: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            response,
+            started: Arc::new(tokio::sync::Notify::new()),
+            pending_drops: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn context(provider: &InterceptProvider, deadline_ms: u64) -> AdvisorBatchContext {
+        AdvisorBatchContext::new(
+            ResolvedAdvisor {
+                provider: Box::new(provider.clone()),
+                provider_id: "fixture".to_owned(),
+                model: "reviewer".to_owned(),
+                session_id: None,
+                deadline_ms,
+                max_output_chars: 6_000,
+                context_window: 8_192,
+                reasoning_effort: None,
+                thinking_budget: None,
+            },
+            vec![Message::User {
+                content: vec![ContentPart::Text {
+                    text: Arc::new("operator requirement".to_owned()),
+                }],
+            }],
+            Arc::new(Mutex::new(AdvisorTurnState::default())),
+        )
+    }
+
+    fn tool_call(id: &str) -> crate::provider::ToolCall {
+        tool_call_with_arguments(id, serde_json::json!({}))
+    }
+
+    fn tool_call_with_arguments(
+        id: &str,
+        arguments: serde_json::Value,
+    ) -> crate::provider::ToolCall {
+        crate::provider::ToolCall {
+            id: id.to_owned().into(),
+            name: crate::advisor::ADVISOR_TOOL_NAME.to_owned().into(),
+            arguments,
+        }
+    }
+
+    fn agent_loop(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+    ) -> (AgentLoop, tempfile::TempDir) {
+        agent_loop_with_config(provider, registry, crate::config::schema::Config::default())
+    }
+
+    fn agent_loop_with_config(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+        config: crate::config::schema::Config,
+    ) -> (AgentLoop, tempfile::TempDir) {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let loop_ = agent_loop_at(
+            provider,
+            registry,
+            config,
+            workspace.path(),
+            &format!("advisor-test-{}", uuid::Uuid::new_v4()),
+        );
+        (loop_, workspace)
+    }
+
+    fn agent_loop_at(
+        provider: &InterceptProvider,
+        registry: ToolRegistry,
+        config: crate::config::schema::Config,
+        workspace_root: &std::path::Path,
+        session_id: &str,
+    ) -> AgentLoop {
+        AgentLoop::new(
+            Vec::new(),
+            Box::new(provider.clone()),
+            crate::permission::PermissionChecker::new(None, None),
+            registry,
+            config,
+            None,
+            None,
+            Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace_root.to_path_buf(),
+            session_id.to_owned(),
+            None,
+            None,
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn intercepted_advisor_call_uses_provider_and_never_dispatches_registry_tool() {
+        let provider = provider(InterceptResponse::Success);
+        let dispatches = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(RegistrySpy(Arc::clone(&dispatches)));
+        let (mut loop_, _workspace) = agent_loop(&provider, registry);
+        let outcomes = loop_
+            .execute_tool_calls_impl(&[tool_call("advisor-1")], Some(context(&provider, 30_000)))
+            .await
+            .expect("the intercepted batch completes");
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert_eq!(outcomes[0].1.model_text, "review result");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            provider
+                .tools_seen
+                .lock()
+                .expect("tools_seen mutex")
+                .as_slice(),
+            &[true]
+        );
+        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(loop_.state.unaccounted_input_tokens, 13);
+        assert_eq!(loop_.state.unaccounted_output_tokens, 7);
+        assert_eq!(loop_.state.total_tokens, 20);
+        assert_eq!(loop_.state.run_provider_responses, 1);
+        let requests = provider.requests.lock().expect("requests mutex");
+        let advisor_request = String::from_utf8_lossy(&requests[0]);
+        assert!(advisor_request.contains("operator requirement"));
+        assert!(!advisor_request.contains("Requested review focus"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stray_legacy_focus_argument_is_ignored_and_advice_is_served() {
+        let provider = provider(InterceptResponse::Success);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call_with_arguments(
+                    "advisor-legacy-focus",
+                    serde_json::json!({"focus":"check the old claim"}),
+                )],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("legacy-shaped call is still served");
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert_eq!(outcomes[0].1.model_text, "review result");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let requests = provider.requests.lock().expect("requests mutex");
+        assert!(!String::from_utf8_lossy(&requests[0]).contains("check the old claim"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn duplicate_calls_in_one_batch_refuse_the_second_as_in_flight() {
+        let provider = provider(InterceptResponse::Success);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call("advisor-1"), tool_call("advisor-2")],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("batch completes with a refusal result");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert!(outcomes[1]
+            .1
+            .model_text
+            .contains("one consultation is already in flight"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_consultation_does_not_refuse_the_next_admission() {
+        let provider = provider(InterceptResponse::RequestFailure);
+        let batch_context = context(&provider, 30_000);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        for id in ["advisor-failure-first", "advisor-failure-second"] {
+            let outcomes = loop_
+                .execute_tool_calls_impl(&[tool_call(id)], Some(batch_context.clone()))
+                .await
+                .expect("consultation failure is a tool result");
+            assert!(outcomes[0]
+                .1
+                .model_text
+                .contains("advisor provider request failed"));
+        }
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scripted_backend_failures_return_explicit_tool_results() {
+        use crate::agent::progress_recovery::ToolExecutionStatus;
+        for (response, expected) in [
+            (
+                InterceptResponse::RequestFailure,
+                "advisor provider request failed",
+            ),
+            (
+                InterceptResponse::Empty,
+                "advisor returned an empty response",
+            ),
+            (
+                InterceptResponse::Malformed,
+                "advisor returned no usable text advice",
+            ),
+        ] {
+            let provider = provider(response);
+            let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+            let outcomes = loop_
+                .execute_tool_calls_impl(
+                    &[tool_call("advisor-failure")],
+                    Some(context(&provider, 30_000)),
+                )
+                .await
+                .expect("advisor failures are delivered as tool results");
+            assert_eq!(outcomes[0].1.status, ToolExecutionStatus::ToolError);
+            assert!(outcomes[0].1.model_text.contains(expected));
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scripted_backend_truncation_returns_bounded_text_with_cutoff_note() {
+        let provider = provider(InterceptResponse::Truncated);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let outcomes = loop_
+            .execute_tool_calls_impl(
+                &[tool_call("advisor-truncated")],
+                Some(context(&provider, 30_000)),
+            )
+            .await
+            .expect("truncated advice remains a successful bounded result");
+        assert_eq!(
+            outcomes[0].1.status,
+            crate::agent::progress_recovery::ToolExecutionStatus::Success
+        );
+        assert!(outcomes[0]
+            .1
+            .model_text
+            .contains("advisor output truncated at the configured character cap"));
+        assert!(outcomes[0].1.model_text.chars().count() <= 6_000);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn advisor_definition_requires_resolution_and_is_absent_in_child_registry() {
+        let provider = provider(InterceptResponse::Success);
+        let mut session_registry = ToolRegistry::new();
+        session_registry.register(crate::advisor::AdvisorTool);
+        let configured = crate::config::schema::Config {
+            advisor: Some(crate::config::schema::AdvisorConfig {
+                model: Some("reviewer".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (mut session_loop, _workspace) =
+            agent_loop_with_config(&provider, session_registry, configured.clone());
+        let definitions = session_loop.test_build_tool_definitions().await;
+        let advisor = definitions
+            .iter()
+            .find(|definition| definition.name == crate::advisor::ADVISOR_TOOL_NAME)
+            .expect("resolved session advisor is advertised");
+        assert!(advisor.parameters.get("required").is_none());
+        assert_eq!(advisor.parameters["properties"], serde_json::json!({}));
+        assert_eq!(advisor.parameters["additionalProperties"], false);
+        for condition in [
+            "Call it BEFORE substantive work",
+            "when you believe the task is complete",
+            "when you are stuck",
+            "considering a change of approach",
+            "short reactive task",
+            "do not silently switch: state the conflict in your reply and call once more",
+        ] {
+            assert!(
+                advisor.description.contains(condition),
+                "missing {condition:?}"
+            );
+        }
+
+        // Child registries are separately built and do not register the session-only stub.
+        let (mut child_loop, _workspace) =
+            agent_loop_with_config(&provider, ToolRegistry::new(), configured);
+        let child_definitions = child_loop.test_build_tool_definitions().await;
+        assert!(child_definitions
+            .iter()
+            .all(|definition| definition.name != crate::advisor::ADVISOR_TOOL_NAME));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn absent_advisor_config_preserves_complete_provider_request_snapshot() {
+        let provider = provider(InterceptResponse::Success);
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let config = crate::config::schema::Config::default();
+        let session_id = "advisor-test-byte-identical";
+        let mut baseline_loop = agent_loop_at(
+            &provider,
+            ToolRegistry::new(),
+            config.clone(),
+            workspace.path(),
+            session_id,
+        );
+        let mut dormant_registry = ToolRegistry::new();
+        dormant_registry.register(crate::advisor::AdvisorTool);
+        let mut dormant_loop = agent_loop_at(
+            &provider,
+            dormant_registry,
+            config,
+            workspace.path(),
+            session_id,
+        );
+        let request = || ChatRequest {
+            messages: vec![Message::User {
+                content: vec![ContentPart::Text {
+                    text: Arc::new("compatibility prompt".to_owned()),
+                }],
+            }],
+            model: "reviewer".to_owned(),
+            tools: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: Default::default(),
+        };
+
+        let baseline_start = provider.requests.lock().expect("requests mutex").len();
+        baseline_loop
+            .run(request())
+            .await
+            .expect("baseline turn completes");
+        let baseline_end = provider.requests.lock().expect("requests mutex").len();
+        dormant_loop
+            .run(request())
+            .await
+            .expect("turn with dormant advisor completes");
+        let snapshots = provider.requests.lock().expect("requests mutex");
+        let baseline = &snapshots[baseline_start..baseline_end];
+        let dormant = &snapshots[baseline_end..];
+
+        assert_eq!(baseline.len(), 1, "baseline sends one provider request");
+        assert_eq!(
+            dormant.len(),
+            1,
+            "dormant advisor sends one provider request"
+        );
+        // ChatRequest has no common wire serializer: provider adapters own that boundary.
+        // Its Debug form includes every field, so compare all provider-visible state.
+        assert_eq!(dormant[0], baseline[0]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deadline_cancels_a_pending_provider_call() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let batch_context = context(&provider, 10);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let result = loop_.run_advisor_consultation(&batch_context).await;
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::DeadlineExceeded
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn turn_cancellation_drops_pending_provider_call() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let cancellation = loop_.tool_cancellation.clone();
+        let batch_context = context(&provider, 30_000);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let call = loop_.run_advisor_consultation(&batch_context);
+        let cancel = async move {
+            tokio::task::yield_now().await;
+            cancellation.cancel();
+        };
+        let (result, ()) = tokio::join!(call, cancel);
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::TurnCancelled
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn new_operator_message_interrupts_consultation_and_is_retained() {
+        let provider = provider(InterceptResponse::Pending);
+        let (mut loop_, _workspace) = agent_loop(&provider, ToolRegistry::new());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        loop_.set_steer_receiver(rx);
+        let started = Arc::clone(&provider.started);
+        let batch_context = context(&provider, 30_000);
+        let reservation = batch_context.reserve().expect("consultation admitted");
+        let result = {
+            let consultation = loop_.run_advisor_consultation(&batch_context);
+            tokio::pin!(consultation);
+            tokio::select! {
+                _ = started.notified() => {},
+                result = &mut consultation => panic!("provider call completed before operator message: {result:?}"),
+            }
+            tx.send("please focus on the new requirement".to_owned())
+                .await
+                .expect("queue operator message");
+            consultation.await
+        };
+        assert_eq!(
+            result.result.unwrap_err(),
+            crate::advisor::AdvisorError::NewOperatorMessage
+        );
+        assert_eq!(
+            loop_.pending_steer.as_deref(),
+            Some("please focus on the new requirement")
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.pending_drops.load(Ordering::SeqCst), 1);
+        drop(reservation);
+        assert!(batch_context.reserve().is_ok());
     }
 }

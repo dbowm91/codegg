@@ -22,6 +22,17 @@ SHA, content fingerprints, and disposition recorded in
 `plans/adrs/windows-adr-id-migration.md`. The aliases are historical provenance,
 not active ADR allocations.
 
+## Embedding-host identity migration (2026-11-17)
+
+The rebase brought mainline's accepted ADR-0061 into the embedding-host branch,
+where a different accepted decision had the same number. Mainline retains ADR-0061;
+ADR-0062 remains assigned to bundled palette contrast, and the embedding-host wire
+decision is now ADR-0063. Its exact former record is archived under
+`plans/archive/embedding-host-adr-id-aliases/`, with source provenance in
+`plans/adrs/embedding-host-adr-id-migration.md`. The decision, status, and
+acceptance date are unchanged; only its identity and inbound references moved.
+The archived alias is provenance, not an active allocation.
+
 ## Linux/command identity migrations (2026-10-14 onward)
 
 The C004 identity corrective archived the exact pre-migration Linux and command
@@ -46,6 +57,15 @@ records the original migration contract and
 `plans/closure/linux-execution-isolation/012-status.md` records its historical
 evidence. The current canonical mapping is recorded in
 `plans/adrs/linux-command-adr-id-migration.md`.
+
+## Planning-corpus identity migration (2026-11-29)
+
+The merge with `feat/auto-20261126-cae46b00` produced two active records for each of ADR-0067
+through ADR-0070. The upstream lane's allocations are published; this line's were not. Following
+the rule the two migrations above applied, the upstream allocations keep their numbers and this
+line's five records take ADR-0072 through ADR-0076, with their decision, status and acceptance
+dates unchanged. The mapping, the archived originals with their source blobs and SHA-256 digests,
+and the change boundary are recorded in `plans/adrs/planning-corpus-adr-id-migration.md`.
 ## Status lifecycle
 
 ```text
@@ -215,3 +235,115 @@ deferred to a separate OS-isolation project; option C (advisory path claims)
 remains rejected. Accepted ADR-0002 and ADR-0032 are unmodified and the legacy
 isolated behavior is unchanged.
 Check concurrent branch ADR identity allocation before integration.
+
+## ADR-0075 trusted Git staging authority (accepted 2026-11-29)
+
+`ADR-0075-trusted-git-staging-authority-under-a-certified-configuration-surface.md` was **accepted**
+by the repository owner on 2026-11-29, after the P004 implementation landed at
+`plans/implementation/planning-corpus/004-corpus-commit-authority.md`. Acceptance authorizes the
+trusted route's certificate-conditional staging admission and its use by the daemon-owned planning
+corpus: `git add` is admitted only when the bounded configuration-surface report yields no
+capability-bearing surface **and** the caller opted in through `GitEnvPolicy`, the classifier stays
+argv-only, the model-facing `Add` preflight still refuses under the default policy, `add` is the
+only operation discharged, and `GIT_ATTR_NOSYSTEM=1` pins the system-wide attributes file off — a
+separate authority that `GIT_CONFIG_NOSYSTEM` never disabled. It does not amend ADR-0044's private
+object view or contained-execution boundary, ADR-0074's requirement that the corpus commit, or
+ADR-0003.
+
+ADR-0074's section records that ADR-0075 was the next free number at its allocation; that number is
+now spent, and ADR-0076 is the next free number, subject to the same cross-branch check. Other
+branches were not exhaustively searched; if one has already allocated ADR-0075, renumber rather than
+merging two decisions into one file.
+
+## ADR-0076 managed repository creation (accepted 2026-11-29)
+
+`ADR-0076-managed-repository-creation-on-the-trusted-git-route.md` was **accepted** by the
+repository owner on 2026-11-29, in the same direction that accepted ADR-0075, after the P005
+implementation landed at
+`plans/implementation/planning-corpus/005-managed-repository-creation.md`. Acceptance authorizes
+CodeGG to create the managed corpus repository on the trusted route. It answers the
+question ADR-0075 left out of scope — how the corpus repository comes to exist — without reopening
+ADR-0075's staging authority, ADR-0074's decision that the corpus is committed, or ADR-0044's
+contained-execution boundary. The decision: `egggit` owns both the creation argv and the argv
+shape, so no caller can reach `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+`<directory>` operand; the `--work-tree` pin stays unconditional for every shape that has a
+repository, so `apply(["git", "init"])` still fails; creation is refused for a symlink, a
+non-directory, any existing `.git` entry, the bare layout, and any root inside another repository,
+which is decided by a bounded filesystem walk because `GIT_CEILING_DIRECTORIES` hides an enclosing
+repository from Git; and a refusal degrades to `Unavailable` rather than an error. The milestone
+closed with this acceptance:
+`plans/closure/planning-corpus/005-status.md` records the evidence, and it did not change the
+decision text.
+
+ADR-0075's section records that ADR-0076 was the next free number at its allocation; that number is
+now spent, and ADR-0077 is the next free number after the identity migration recorded in
+`plans/adrs/planning-corpus-adr-id-migration.md`. Other
+branches were not exhaustively searched; if one has already allocated ADR-0076, renumber rather than
+merging two decisions into one file.
+
+## ADR-0074 planning corpus authority (accepted 2026-11-28)
+
+`ADR-0074-planning-corpus-authority-and-delegated-assignment.md` was **accepted** by the repository
+owner on 2026-11-28, in the same direction that accepted
+`ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md` and
+`ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`. Acceptance authorizes todo-state
+M001 and milestones P001 and P002 of
+`plans/subsystems/planning-corpus-and-delegated-assignment-roadmap.md`; P001 still takes its item
+model and storage number from M001, which lands first. The decision grants a
+read root outside the session workspace for a repository planning corpus, promotes the workstream
+claim store from an advisory board to the delegation channel, and retires the `subagent_todo_access`
+configuration key. It keeps subagents out of the planning tools rather than reversing that denial,
+keeps ADR-0003 binding (the checklist stays a bounded projection and its rejected
+durable-plan-database option is not reopened), and does not amend ADR-0032's ownership of workstream
+coordination. Git is **not** required by the decision: what it requires is a history medium that
+retains prior content, because a digest-only ledger cannot show what changed.
+
+ADR-0072 and ADR-0073 were allocated in the same worktree by the remote-workspace line; all three
+were accepted together, so the acceptance also authorizes R001, R002 and R003a at
+`plans/implementation/remote-workspace/`. This worktree's `plans/adrs/` maximum at allocation was
+ADR-0074, and the next free number was ADR-0075 — now allocated, subject to the cross-branch check ADR-0065's note
+records. Other branches were not exhaustively searched; if one has already allocated ADR-0072,
+ADR-0073 or ADR-0074, renumber rather than merging two decisions into one file.
+
+## ADR-0064 root compile-unit ownership (accepted 2026-11-21)
+
+The project maintainer accepted
+`ADR-0064-root-compile-unit-ownership.md` on 2026-11-21. Acceptance authorizes
+milestones 001 and 002 at `plans/implementation/root-compile-boundary/`.
+ADR-0063 remains the embedding-host wire decision; the next free number was
+ADR-0065 when this note was written. This decision
+does not amend ADR-0016, ADR-0046, or ADR-0061, and it does not discharge the
+deferred binary-topology item in `plans/registry.md`.
+
+## ADR-0066 editor inline generation (accepted 2026-11-24)
+
+`ADR-0066-editor-inline-generation-and-pending-region-contract.md` is
+**accepted** on 2026-11-24. The maintainer chose **Option A**: the generated
+answer is a **pending region that is not document text** until the operator
+approves it, and the request is a **new one-shot `CoreRequest`** rather than
+a session turn, because the editor route has a document and no session and a
+turn would write into the session transcript and inherit its durable model
+selection. The acceptance releases **M001** of
+`plans/subsystems/tui-editor-inline-llm-assist-roadmap.md` for handoff and
+authorizes nothing else; M002 stays blocked on M001's closure. It does not
+amend ADR-0011, ADR-0021, ADR-0049 or ADR-0050, and it does not promote the
+line's contract into `plans/000-` — the canonical long-term specification is
+still silent on inline AI assistance, so the contract stays **interim** under
+`plans/003-planning-process.md`. This worktree's `plans/adrs/` maximum at
+allocation was ADR-0065. The next free number after this allocation is
+ADR-0067, subject to the same cross-branch check ADR-0065's note records.
+
+## ADR-0065 interactive document open (accepted 2026-11-22)
+
+`ADR-0065-interactive-document-open-does-not-await-language-server-publication.md`
+is **accepted** on this branch. Acceptance was recorded by starting M001 of the
+roadmap below (`plans/closure/tui-editor-ide-presence/001-status.md`), which
+implements the Decision (Option C) and no other option. It allocates ADR-0065, which the ADR-0064 note
+named as the next free number. This worktree's `plans/adrs/` maximum at
+allocation was ADR-0064. Other branches were not exhaustively searched; if one
+has already allocated ADR-0065, renumber this decision rather than merging two
+into one file. The next free number after this allocation is ADR-0066, subject
+to that cross-branch check. Acceptance is recorded by starting M001 of
+`plans/subsystems/tui-editor-ide-presence-roadmap.md`, which implements the
+Decision and no other option. This decision does not amend ADR-0011, ADR-0012,
+ADR-0021, ADR-0034, or ADR-0064.

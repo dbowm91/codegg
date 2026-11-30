@@ -41,7 +41,10 @@ pub mod mcp_resource;
 pub mod memory;
 pub mod patch_util;
 pub mod plan;
+#[path = "../plan_corpus_repository_binding.rs"]
+pub mod plan_corpus_repository_binding;
 pub mod plugin;
+pub mod present;
 pub mod process_admission;
 pub mod process_capability;
 pub mod program_cache;
@@ -337,6 +340,7 @@ pub struct ToolResult {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
+    todo_state: Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
     catalog: catalog::ToolCatalog,
     tool_backends: ToolBackendConfig,
     integrated_config: integrated_config::IntegratedToolRuntimeConfig,
@@ -355,6 +359,9 @@ pub struct ToolRegistry {
     /// execution starts processes exactly as it did before C005.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     default_working_directory: Option<std::path::PathBuf>,
+    plan_corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
+    plan_corpus_pool: Option<sqlx::SqlitePool>,
 }
 
 impl Default for ToolRegistry {
@@ -449,11 +456,8 @@ pub struct ToolRegistryOptions {
     /// Explicit Windows shell selection for raw shell commands. `None`
     /// selects the platform default; structured argv bypasses shell parsing.
     pub windows_shell: Option<crate::config::schema::WindowsShellKind>,
-    /// Phase 2: canonical workspace root for filesystem tools. When
-    /// `Some`, tools that previously inferred their `allowed_root` from
-    /// `std::env::current_dir()` should prefer this value. New code
-    /// should always set this; older call sites that omit it are
-    /// tracked by the `check_daemon_cwd_usage` static guard.
+    /// Canonical workspace root for filesystem tools; path authority must not derive
+    /// from process-global cwd. A missing root is represented explicitly and refused.
     pub workspace_root: Option<std::path::PathBuf>,
     /// Canonical per-turn session default directory. This is a default only;
     /// `workspace_root` remains the path authorization and sandbox ceiling.
@@ -560,6 +564,7 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            todo_state: Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new())),
             catalog: catalog::ToolCatalog::new(),
             tool_backends: ToolBackendConfig::default(),
             integrated_config: integrated_config::IntegratedToolRuntimeConfig::default(),
@@ -578,6 +583,8 @@ impl ToolRegistry {
             advisor_mode: crate::tool_advisor::AdvisorMode::Off,
             process_admission: None,
             default_working_directory: None,
+            plan_corpus_binding: None,
+            plan_corpus_pool: None,
         }
     }
 
@@ -587,7 +594,30 @@ impl ToolRegistry {
     /// wrappers that construct a `ToolRegistryOptions` and call this.
     pub fn with_options(options: ToolRegistryOptions) -> Self {
         let mut registry = Self::new();
+        let todo_state = options
+            .todo_state
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&registry.todo_state));
+        let todo_policy = options
+            .todo_policy
+            .clone()
+            .unwrap_or_else(crate::model_profile::types::TaskStatePolicy::explicit_todo);
+        registry.todo_state = Arc::clone(&todo_state);
         let workspace_root = options.workspace_root.clone();
+        let plan_corpus_binding = options.project_identity.as_deref().and_then(|identity| {
+            match crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding::resolve(
+                identity,
+                workspace_root.as_deref(),
+            ) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    tracing::warn!(%error, "planning corpus read root is unavailable");
+                    None
+                }
+            }
+        });
+        registry.plan_corpus_binding = plan_corpus_binding.clone();
+        registry.plan_corpus_pool = options.pool.clone();
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
             options.tool_advisor.as_ref(),
@@ -723,12 +753,19 @@ impl ToolRegistry {
         registry.register(crate::tool::verify::VerifyTool::new(verify_bash));
         // W001: the `None` arms below refuse rather than defaulting. Every
         // `X::default()` here seeds `allowed_root` from `std::env::current_dir()`.
-        registry.register_boxed(match workspace_root.as_ref() {
-            Some(root) => {
-                Box::new(crate::tool::read::ReadTool::default().with_allowed_root(root.clone()))
-                    as Box<dyn Tool>
+        let read_tool = match workspace_root.as_ref() {
+            Some(root) => crate::tool::read::ReadTool::default().with_allowed_root(root.clone()),
+            None => crate::tool::read::ReadTool::default(),
+        };
+        let read_tool = match plan_corpus_binding.as_ref() {
+            Some(binding) if workspace_root.is_some() => {
+                read_tool.with_additional_read_root(binding.root.clone())
             }
-            None => unrooted(Box::new(crate::tool::read::ReadTool::default())),
+            _ => read_tool,
+        };
+        registry.register_boxed(match workspace_root.as_ref() {
+            Some(_) => Box::new(read_tool) as Box<dyn Tool>,
+            None => unrooted(Box::new(read_tool)),
         });
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => {
@@ -866,39 +903,37 @@ impl ToolRegistry {
             ));
         }
 
-        // --- Todo tools (policy + persistence gated) ---
-        match (options.todo_state.as_ref(), options.todo_policy.as_ref()) {
-            (Some(state), Some(policy)) => {
-                use crate::model_profile::types::TodoMode;
-                if policy.mode != TodoMode::Disabled && policy.allow_model_todo_write {
-                    let tool = match (options.pool.clone(), options.session_id.clone()) {
-                        (Some(p), Some(sid)) => crate::tool::todo::TodoWriteTool::with_persistence(
-                            state.clone(),
-                            policy.clone(),
-                            p,
-                            sid,
-                        ),
-                        _ => crate::tool::todo::TodoWriteTool::new(state.clone(), policy.clone()),
-                    };
-                    registry.register(tool);
+        // --- Todo tools share the registry-owned state and are registered as a pair. ---
+        if todo_policy.mode != crate::model_profile::types::TodoMode::Disabled
+            && (todo_policy.allow_model_todo_read || todo_policy.allow_model_todo_write)
+        {
+            let write_tool = match (options.pool.clone(), options.session_id.clone()) {
+                (Some(pool), Some(session_id)) => {
+                    crate::tool::todo::TodoWriteTool::with_persistence(
+                        Arc::clone(&todo_state),
+                        todo_policy.clone(),
+                        pool,
+                        session_id,
+                    )
                 }
-                if policy.allow_model_todo_read {
-                    registry.register(crate::tool::todo::TodoReadTool::new(
-                        state.clone(),
-                        policy.clone(),
-                    ));
-                }
-            }
-            _ => {
-                // No session context: register the canonical write tool with
-                // default in-memory state (no session persistence).
-                registry.register(crate::tool::todo::TodoWriteTool::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::task_state::TodoState::new(),
-                    )),
-                    crate::model_profile::types::TaskStatePolicy::explicit_todo(),
-                ));
-            }
+                _ => crate::tool::todo::TodoWriteTool::new(
+                    Arc::clone(&todo_state),
+                    todo_policy.clone(),
+                ),
+            };
+            let write_tool = match plan_corpus_binding.as_ref() {
+                Some(binding) => write_tool.with_corpus_binding(binding.clone()),
+                None => write_tool,
+            };
+            registry.register(write_tool);
+            let read_tool =
+                crate::tool::todo::TodoReadTool::new(Arc::clone(&todo_state), todo_policy.clone());
+            let read_tool = match (options.pool.clone(), plan_corpus_binding.as_ref()) {
+                (Some(pool), Some(binding)) => read_tool.with_corpus(pool, binding.clone()),
+                (None, Some(binding)) => read_tool.with_binding(binding.clone()),
+                _ => read_tool,
+            };
+            registry.register(read_tool);
         }
 
         // --- WorkPlan tools (M003, session persistence gated) ---
@@ -1541,6 +1576,27 @@ impl ToolRegistry {
                 _ => {}
             }
         }
+    }
+
+    /// Return the one checklist state shared by registered todo tools and the agent loop.
+    pub fn todo_state(&self) -> Arc<tokio::sync::Mutex<crate::task_state::TodoState>> {
+        Arc::clone(&self.todo_state)
+    }
+
+    pub async fn commit_plan_corpus_on_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus>, String>
+    {
+        let (Some(binding), Some(pool)) = (&self.plan_corpus_binding, &self.plan_corpus_pool)
+        else {
+            return Ok(None);
+        };
+        binding
+            .commit_if_dirty(pool, session_id, turn_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
@@ -2270,21 +2326,15 @@ mod python_submission_wiring_tests {
         )
     }
 
-    /// `python_script` is advertised in the tool schema and documented as a
-    /// real capability, but it used to be constructed *without* the
-    /// submission service, so `execute` always failed closed with
-    /// `ToolError::Disabled` in the daemon runtime. Every existing test
-    /// constructed the tool directly and so never exercised the production
-    /// registration path — the two `Disabled` tests actually pinned the
-    /// defect rather than catching it.
-    ///
-    /// `ToolRegistryOptions::default()` legitimately carries no submission
-    /// service (subagents and tool-program sandboxes do not get one), so the
-    /// negative control below is the *unwired* shape and this test builds the
-    /// registry the way the daemon does (`src/core/daemon_turns.rs` threads
-    /// `deps.submission` into `ToolRegistryOptions`).
+    /// The daemon threads `deps.submission` into `ToolRegistryOptions`.
+    /// Without that service, `execute` fails closed as `Disabled`. This
+    /// harness starts no worker, so waiting for completion always sits on
+    /// the tool's `timeout + 30s` bound. A queued Python job is the wiring
+    /// proof; that wait is not.
     #[tokio::test]
     async fn python_tool_is_constructed_with_submission_service() {
+        use codegg_core::jobs::{JobKind, JobState, JobStoreQuery};
+
         // Both halves share a workspace root so the submission service stays
         // the only variable: the tool refuses an omitted `workdir` when it has
         // no workspace authority, and that refusal would otherwise pre-empt
@@ -2292,9 +2342,6 @@ mod python_submission_wiring_tests {
         let root = tempfile::tempdir().expect("workspace fixture");
         let workspace_root = Some(root.path().to_path_buf());
 
-        // Negative control: without a service the tool fails closed with the
-        // scheduler-admission message. This is the exact state production was
-        // stuck in, so it pins the signature of the defect.
         let unwired = ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             workspace_root: workspace_root.clone(),
@@ -2308,39 +2355,76 @@ mod python_submission_wiring_tests {
                 "mode": "analyze"
             }))
             .await;
-        let disabled_without_scheduler = matches!(
-            &unwired_result,
-            Err(ToolError::Disabled(msg)) if msg.contains("scheduler admission")
-        );
         assert!(
-            disabled_without_scheduler,
+            matches!(
+                &unwired_result,
+                Err(ToolError::Disabled(msg)) if msg.contains("scheduler admission")
+            ),
             "negative control: an unscheduled registry must still fail closed, got {unwired_result:?}"
         );
 
         let submission = submission_service_for_test().await;
+        let store = Arc::clone(submission.scheduler().store());
         let registry = ToolRegistry::with_options(ToolRegistryOptions {
             git_read_only: None,
             workspace_root,
             submission: Some(submission),
             ..ToolRegistryOptions::default()
         });
-        let result = registry
+        let mut probe = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                let jobs = store
+                    .list_jobs(JobStoreQuery {
+                        kinds: vec![JobKind::Python],
+                        limit: Some(4),
+                        ..JobStoreQuery::default()
+                    })
+                    .await
+                    .expect("list jobs");
+                if !jobs.is_empty() {
+                    return jobs;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    panic!("wired python_script admitted no Python job within 2s");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        });
+        let execute = registry
             .get("python_script")
             .expect("python_script must be registered")
             .execute(serde_json::json!({
                 "code": "print('hello-python')",
-                "mode": "analyze",
-                // Bounded so the test proves reachability quickly rather
-                // than running a real analysis to completion.
-                "timeout": 2
-            }))
-            .await;
-
-        if let Err(ToolError::Disabled(msg)) = result {
-            panic!(
-                "python_script must not fail closed on scheduler admission when a \
-                 submission service is configured: {msg}"
-            );
+                "mode": "analyze"
+            }));
+        tokio::select! {
+            result = execute => {
+                probe.abort();
+                if let Err(ToolError::Disabled(msg)) = result {
+                    panic!(
+                        "python_script must not fail closed on scheduler admission when a \
+                         submission service is configured: {msg}"
+                    );
+                }
+                panic!(
+                    "execute finished without an observable Python job, so admission was not proven: {result:?}"
+                );
+            }
+            joined = &mut probe => {
+                let jobs = joined.expect("admission probe");
+                assert_eq!(
+                    jobs.len(),
+                    1,
+                    "wired python_script must admit exactly one Python job, got {jobs:?}"
+                );
+                assert_eq!(jobs[0].kind, JobKind::Python);
+                assert_eq!(
+                    jobs[0].state,
+                    JobState::Queued,
+                    "admission must queue the job, not finish it in this workerless harness"
+                );
+            }
         }
     }
 
@@ -3002,6 +3086,62 @@ mod compatibility_surface_tests {
             .get("todowrite")
             .expect("todowrite should be registered without session context");
         assert_eq!(tool.name(), "todowrite");
+        let read = registry
+            .get("todoread")
+            .expect("todoread should be paired with todowrite");
+        assert_eq!(read.name(), "todoread");
+        assert_eq!(read.category(), crate::tool::ToolCategory::ReadOnly);
+        assert_eq!(
+            read.category(),
+            crate::permission::tool_category_for_name("todoread")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_returns_empty_page_without_custom_state() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("empty checklist is a valid read");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["items"], serde_json::json!([]));
+        assert_eq!(page["total"], 0);
+        assert_eq!(page["has_more"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_uses_custom_shared_state() {
+        let mut state = crate::task_state::TodoState::new();
+        state.items.push(crate::task_state::TodoItem {
+            id: "registry-todo".to_string(),
+            content: "shared item".to_string(),
+            status: crate::task_state::TodoStatus::Pending,
+            priority: crate::task_state::TodoPriority::Medium,
+            blocker: None,
+            plan_ref: None,
+            plan_digest: None,
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(state));
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            todo_state: Some(Arc::clone(&shared)),
+            ..ToolRegistryOptions::default()
+        });
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("read shared checklist");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], "registry-todo");
+        assert_eq!(page["items"][0]["content"], "shared item");
+        assert!(Arc::ptr_eq(&shared, &registry.todo_state));
     }
 
     #[test]

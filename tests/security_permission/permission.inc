@@ -1144,6 +1144,7 @@ async fn test_permission_bash_patterns_none_allows_all() {
 fn agent_declaring(name: &str, permissions: &[(&str, &str)]) -> codegg::agent::Agent {
     codegg::agent::Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         permissions: permissions
             .iter()

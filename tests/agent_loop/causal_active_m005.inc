@@ -874,6 +874,7 @@ mod live_request_preparation_active {
     fn agents() -> Vec<Agent> {
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".to_string(),
             role: None,
             description: "Test agent".to_string(),
@@ -888,6 +889,9 @@ mod live_request_preparation_active {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,

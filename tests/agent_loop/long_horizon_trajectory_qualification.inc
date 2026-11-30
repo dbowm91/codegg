@@ -450,6 +450,8 @@ fn todo_state_with(pending: u32, completed: u32) -> TodoState {
             status: TodoStatus::Pending,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     for i in 0..completed {
@@ -459,6 +461,8 @@ fn todo_state_with(pending: u32, completed: u32) -> TodoState {
             status: TodoStatus::Completed,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     let mut state = TodoState::new();
@@ -1690,6 +1694,8 @@ async fn model_text_cannot_forge_completion() {
         status: TodoStatus::Completed,
         priority: TodoPriority::Medium,
         blocker: None,
+        plan_ref: None,
+        plan_digest: None,
     };
     let translated =
         work_plan_todo_sync::try_translate_todo_feedback(&pool, session_id, &[todo]).await;
@@ -2079,7 +2085,7 @@ async fn prior_checkpoint_version_remains_readable() {
     assert!(provenance_from_body(&installed.payload.body)
         .unwrap()
         .is_none());
-    let projection = rollover::render_installed_projection(&installed, None);
+    let projection = rollover::render_installed_projection(&installed, None, false);
     assert!(projection.contains("legacy objective"));
 }
 
@@ -2552,7 +2558,7 @@ async fn eight_transition_trajectory_with_epoch_reset() {
             let todos: Vec<String> = vec![];
             let handles = vec![format!("ctx://tool/{session_id}/0/c0")];
             let steering = vec![M005_STEERING.to_string()];
-            let frame = rollover::render_installed_projection(&installed, None);
+            let frame = rollover::render_installed_projection(&installed, None, false);
             let fresh_inputs = FreshEpochInputs {
                 system_instructions: "system: canonical instructions",
                 objective: M005_OBJECTIVE,

@@ -164,6 +164,8 @@ pub enum CommandEffect {
     /// misreport the daemon's capability — and the catalog publishes
     /// serve-ability from the row's presence, so the form stays dispatchable.
     UnreadableArgument,
+    /// The command status is produced from daemon-owned config and the shared advisor resolver.
+    AdvisorStatus,
 }
 
 /// The command's effect table.
@@ -183,6 +185,13 @@ pub fn build_inner_request(
     let trimmed = argument.trim_start();
     let first = argument_identifier(argument);
     let rest = trimmed[first.len()..].trim_start();
+    if command_id == "advisor" && form.is_empty() {
+        return Some(if argument.trim().is_empty() {
+            CommandEffect::AdvisorStatus
+        } else {
+            CommandEffect::UnreadableArgument
+        });
+    }
     let shape = match (command_id, form) {
         // ── assets and the project ──
         ("reload", "") => json!({
@@ -992,6 +1001,126 @@ pub struct CommandOutcome {
     pub report: Option<CommandReportDto>,
 }
 
+const ADVISOR_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const ADVISOR_FORWARDING_DISCLOSURE: &str =
+    "Forwarded: the entire conversation, including tool results, is sent to this advisor provider.";
+
+fn format_advisor_status(
+    advisor: Option<&crate::config::schema::AdvisorConfig>,
+    resolution: Result<Option<(String, String)>, String>,
+) -> Vec<String> {
+    let Some(advisor) = advisor.filter(|advisor| {
+        advisor
+            .model
+            .as_deref()
+            .is_some_and(|model| !model.trim().is_empty())
+    }) else {
+        return vec!["Advisor: off".to_string()];
+    };
+    let configured_model = advisor
+        .resolved_model()
+        .unwrap_or_else(|| "invalid model selection".to_string());
+    let deadline = format!("Deadline: {}ms", advisor.resolved_deadline_ms());
+    match resolution {
+        Ok(Some((provider_id, model))) => vec![
+            "Advisor: on".to_string(),
+            format!("Model: {provider_id}/{model}"),
+            deadline.clone(),
+            ADVISOR_FORWARDING_DISCLOSURE.to_string(),
+        ],
+        Ok(None) => vec![
+            "Advisor: configured but unresolvable".to_string(),
+            format!("Configured model: {configured_model}"),
+            deadline.clone(),
+            "Resolution: no model was resolved".to_string(),
+            ADVISOR_FORWARDING_DISCLOSURE.to_string(),
+        ],
+        Err(reason) => vec![
+            "Advisor: configured but unresolvable".to_string(),
+            format!("Configured model: {configured_model}"),
+            deadline.clone(),
+            format!("Resolution: {reason}"),
+            ADVISOR_FORWARDING_DISCLOSURE.to_string(),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod advisor_status_tests {
+    use super::{build_inner_request, format_advisor_status, CommandContext, CommandEffect};
+    use crate::config::schema::AdvisorConfig;
+
+    #[test]
+    fn advisor_status_distinguishes_off_resolved_and_unresolvable() {
+        let off = format_advisor_status(None, Err("unused".to_string()));
+        assert_eq!(off, vec!["Advisor: off".to_string()]);
+        assert!(off
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+
+        let resolved_config = AdvisorConfig {
+            model: Some("reviewer/model-a".to_string()),
+            ..Default::default()
+        };
+        let resolved = format_advisor_status(
+            Some(&resolved_config),
+            Ok(Some(("reviewer".to_string(), "model-a".to_string()))),
+        );
+        assert!(resolved.iter().any(|line| line == "Advisor: on"));
+        assert!(resolved
+            .iter()
+            .any(|line| line == "Model: reviewer/model-a"));
+        assert!(resolved.iter().any(|line| line == "Deadline: 300000ms"));
+        assert!(resolved
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+        assert!(resolved
+            .iter()
+            .any(|line| line.contains("including tool results")));
+
+        let unresolved_config = AdvisorConfig {
+            model: Some("reviewer/missing".to_string()),
+            ..Default::default()
+        };
+        let unresolved = format_advisor_status(
+            Some(&unresolved_config),
+            Err("provider model catalog is unavailable".to_string()),
+        );
+        assert!(unresolved
+            .iter()
+            .any(|line| line == "Advisor: configured but unresolvable"));
+        assert!(unresolved
+            .iter()
+            .any(|line| line == "Configured model: reviewer/missing"));
+        assert!(unresolved.iter().any(|line| line == "Deadline: 300000ms"));
+        assert!(unresolved
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+        assert!(unresolved
+            .iter()
+            .any(|line| line.contains("including tool results")));
+        assert!(unresolved
+            .iter()
+            .any(|line| line.contains("catalog is unavailable")));
+    }
+
+    #[test]
+    fn advisor_status_refuses_extra_arguments_as_unreadable() {
+        let context = CommandContext {
+            project_id: "project",
+            workspace_id: "workspace",
+            session_id: Some("session"),
+            turn_id: None,
+            argument: "unexpected",
+            authority: None,
+        };
+        assert!(matches!(
+            build_inner_request("advisor", "", &context),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+    }
+}
+
 impl CoreDaemon {
     /// M007-D: the `commands` request family.
     pub(crate) async fn handle_command_request(
@@ -1230,7 +1359,8 @@ impl CoreDaemon {
             argument: &request.argument,
             authority: command_authority,
         };
-        match build_inner_request(command.command_id, form.form, &ctx) {
+        let effect = build_inner_request(command.command_id, form.form, &ctx);
+        match effect.as_ref() {
             None => {
                 return Ok(refusal(
                     &request.command_id,
@@ -1261,7 +1391,7 @@ impl CoreDaemon {
                     started_at_ms,
                 ));
             }
-            Some(CommandEffect::Ready(_)) => {}
+            Some(CommandEffect::Ready(_)) | Some(CommandEffect::AdvisorStatus) => {}
         }
 
         // M007-D: the daemon audits every daemon-effect command as a
@@ -1336,16 +1466,38 @@ impl CoreDaemon {
         };
         let run_id = handle.run_id.as_str().to_string();
 
-        let (outcome, inner) = self
-            .dispatch_command_effect(
-                command.command_id,
-                form.form,
-                &ctx,
-                request_id,
-                trusted_client_id,
-                authority,
-            )
-            .await;
+        let (outcome, inner) = match effect {
+            Some(CommandEffect::AdvisorStatus) => {
+                let lines = self
+                    .advisor_status_lines(request.scope.session_id.as_deref())
+                    .await;
+                let summary = lines
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Advisor: off".into());
+                (
+                    CommandOutcome {
+                        status: CommandOutcomeStatusDto::Completed,
+                        summary,
+                        lines,
+                        report: None,
+                    },
+                    None,
+                )
+            }
+            Some(CommandEffect::Ready(_)) => {
+                self.dispatch_command_effect(
+                    command.command_id,
+                    form.form,
+                    &ctx,
+                    request_id,
+                    trusted_client_id,
+                    authority,
+                )
+                .await
+            }
+            _ => unreachable!("non-executable command effect passed preflight"),
+        };
 
         let completed_at_ms = chrono::Utc::now().timestamp_millis();
         let run_status = match outcome.status {
@@ -1451,6 +1603,67 @@ impl CoreDaemon {
     /// Serve one command effect by running the daemon's own handler for the
     /// equivalent request.
     #[allow(clippy::too_many_arguments)]
+    async fn advisor_status_lines(&self, session_id: Option<&str>) -> Vec<String> {
+        let config = super::load_config_or_default();
+        let Some(advisor) = config.advisor.as_ref().filter(|advisor| {
+            advisor
+                .model
+                .as_deref()
+                .is_some_and(|model| !model.trim().is_empty())
+        }) else {
+            return format_advisor_status(None, Ok(None));
+        };
+        if advisor.resolved_model().is_none() {
+            return format_advisor_status(
+                Some(advisor),
+                Err("configured model is invalid".to_string()),
+            );
+        }
+
+        let resolution = tokio::time::timeout(ADVISOR_STATUS_TIMEOUT, async {
+            let locators = match self.pool.as_ref() {
+                Some(pool) => {
+                    crate::core::session_selection::pool_connection_credential_locators(pool).await
+                }
+                None => Vec::new(),
+            };
+            let mut registry = crate::provider::ProviderRegistry::new();
+            crate::provider::register_builtin_with_config_connections(
+                &mut registry,
+                &config,
+                &locators,
+                None,
+            );
+
+            let turn_provider_id = match (self.selection_service.as_ref(), session_id) {
+                (Some(service), Some(session_id)) => match service.get(session_id).await {
+                    Ok(crate::protocol::provider::SessionSelectionDto::Selected {
+                        connection,
+                        ..
+                    }) => connection.provider_kind.clone(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let advisor_session = session_id.map(std::sync::Arc::from);
+            crate::advisor::resolve(
+                config.advisor.as_ref(),
+                &registry,
+                &turn_provider_id,
+                advisor_session,
+            )
+            .await
+            .map(|resolved| resolved.map(|resolved| (resolved.provider_id, resolved.model)))
+            .map_err(|error| error.to_string())
+        })
+        .await;
+        let resolution = match resolution {
+            Ok(resolution) => resolution,
+            Err(_) => Err("provider status resolution exceeded the 5-second bound".to_string()),
+        };
+        format_advisor_status(Some(advisor), resolution)
+    }
+
     async fn dispatch_command_effect(
         &self,
         command_id: &str,
@@ -1475,6 +1688,34 @@ impl CoreDaemon {
             }
         };
 
+        let family = super::daemon_family::DaemonRequestFamily::of(&inner);
+        // Chat, Team, Interactive, HumanShell and Work Orders are served by
+        // the dispatch pre-routers, and the family match deliberately treats
+        // them as unreachable. A command effect still has to reach them — the
+        // terminal's `terminal_attach` builds an `InteractiveProcessAttach` —
+        // so it re-enters the one path that runs the pre-routers instead of
+        // falling through to `unimplemented`. The inner request is authorized
+        // there on its own operation, exactly as it would be on the wire.
+        if matches!(
+            family,
+            super::daemon_family::DaemonRequestFamily::Chat
+                | super::daemon_family::DaemonRequestFamily::Team
+                | super::daemon_family::DaemonRequestFamily::Interactive
+                | super::daemon_family::DaemonRequestFamily::HumanShell
+                | super::daemon_family::DaemonRequestFamily::WorkOrders
+        ) {
+            let envelope = crate::core::new_request(request_id.to_string(), inner);
+            let response = self
+                .handle_request_for_client(envelope, trusted_client_id)
+                .await
+                .unwrap_or_else(|error| CoreResponse::Error {
+                    code: "command_effect_failed".to_string(),
+                    message: format!("the command's effect failed: {error}"),
+                });
+            let outcome = summarize(&response);
+            return (outcome, Some(response));
+        }
+
         // The inner request is authorized on its own operation and
         // capability. `command.execute` is the authority to run a command,
         // never a widening of what the command may touch.
@@ -1493,7 +1734,6 @@ impl CoreDaemon {
             }
         };
 
-        let family = super::daemon_family::DaemonRequestFamily::of(&inner);
         let response = match self
             .dispatch_family_request(
                 family,
@@ -1762,6 +2002,11 @@ mod tests {
         ("plugin_install", "", "/tmp/probe-plugin"),
     ];
 
+    /// Served daemon-effect forms whose effect is not a `Ready` request, so no
+    /// table row can describe them. `/advisor` answers with its own status
+    /// effect, and the row shape below would refuse it as a wrong shape.
+    const NON_READY_SERVED: &[(&str, &str)] = &[("advisor", "")];
+
     fn daemon_effect_forms() -> Vec<(&'static str, &'static str)> {
         the_catalog()
             .commands
@@ -1795,13 +2040,19 @@ mod tests {
                 "{command_id}/{form} is listed but the daemon does not build a request for it"
             );
         }
+        for (command_id, form) in NON_READY_SERVED {
+            assert!(
+                daemon_forms.contains(&(*command_id, *form)) && serves_form(command_id, form),
+                "{command_id}/{form} is excused from the table and must still be served"
+            );
+        }
         let served = daemon_forms
             .iter()
             .filter(|(command_id, form)| serves_form(command_id, form))
             .count();
         assert_eq!(
             served,
-            EFFECT_TABLE.len(),
+            EFFECT_TABLE.len() + NON_READY_SERVED.len(),
             "the served daemon-effect forms and the listed rows must agree"
         );
     }
@@ -2693,6 +2944,16 @@ mod tests {
                     if handle == "handle-1" && *from_seq == Some(42) && max_bytes.is_none()
             ),
             "the attach row must resume the handle from the cursor the frontend holds"
+        );
+        // The family the command executor must route through the pre-router.
+        // Dispatching it straight to the family match is what returned
+        // `unimplemented` for every attach.
+        assert!(
+            matches!(
+                crate::core::daemon_family::DaemonRequestFamily::of(request.as_ref()),
+                crate::core::daemon_family::DaemonRequestFamily::Interactive
+            ),
+            "the attach must reach the interactive pre-router, not the family match"
         );
 
         // An attach with no cursor starts at the oldest retained output.

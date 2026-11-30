@@ -373,7 +373,6 @@ pub enum SubagentTodoAccess {
 #[serde(default)]
 pub struct TaskStatePolicyConfig {
     pub mode: Option<TodoMode>,
-    pub update_frequency: Option<TodoUpdateFrequency>,
     pub max_total_items: Option<usize>,
     pub expose_completed_items: Option<CompletedTodoExposure>,
     pub allow_model_todo_read: Option<bool>,
@@ -383,6 +382,7 @@ pub struct TaskStatePolicyConfig {
     pub inject_after_tool_calls: Option<usize>,
     pub inject_on_resume: Option<bool>,
     pub inject_after_compaction: Option<bool>,
+    /// Reserved for the delegation decision; checklist access remains parent-only.
     pub subagent_todo_access: Option<SubagentTodoAccess>,
 }
 
@@ -436,6 +436,8 @@ pub struct Config {
     /// When absent or when `model` is absent, `Automatic` escalations safely
     /// defer to the human (M003 behavior preserved).
     pub approval_reviewer: Option<ApprovalReviewerConfig>,
+    /// Optional bounded second-model consultation. It grants no tool authority.
+    pub advisor: Option<AdvisorConfig>,
     pub compaction: Option<CompactionConfig>,
     pub subagent: Option<SubagentConfig>,
     pub skills: Option<SkillsConfig>,
@@ -473,6 +475,7 @@ pub struct Config {
     /// so a config that predates this key, or a hand-edited typo, still
     /// starts with a panel the user recognises rather than with none.
     pub panel_placement: Option<String>,
+    pub panel_layout: Option<HashMap<String, String>>,
     pub hooks: Option<Vec<HookConfigEntry>>,
     pub notifications: Option<NotificationConfig>,
     pub daemon: Option<DaemonConfig>,
@@ -1761,6 +1764,9 @@ pub struct AgentConfig {
     pub color: Option<String>,
     pub steps: Option<u32>,
     pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub subagent: Option<bool>,
+    pub default: Option<bool>,
     pub disable: Option<bool>,
     pub permission: Option<HashMap<String, PermissionRule>>,
     pub tools: Option<HashMap<String, bool>>,
@@ -1955,6 +1961,62 @@ impl ApprovalReviewerConfig {
     }
 }
 
+/// Configuration for one bounded second-model consultation.
+///
+/// This section is intentionally separate from the local `tool_advisor`, which
+/// only ranks tool exposure. Missing `model` keeps consultation off.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct AdvisorConfig {
+    /// `provider/model`, or a bare id resolved only against the turn provider.
+    pub model: Option<String>,
+    /// Deadline in milliseconds (default 300_000, clamp 30_000..=300_000).
+    pub deadline_ms: Option<u64>,
+    /// Advice character cap (default 6_000, clamp 1_000..=16_384).
+    pub max_output_chars: Option<usize>,
+    /// Provider-scoped reasoning effort selection.
+    pub reasoning_effort: Option<String>,
+    /// Reasoning token budget selection.
+    pub thinking_budget: Option<usize>,
+}
+
+impl AdvisorConfig {
+    pub fn resolved_model(&self) -> Option<String> {
+        self.model.as_ref().and_then(|model| {
+            let model = model.trim();
+            (!model.is_empty() && model.len() <= 256 && !model.contains('\0'))
+                .then(|| model.to_owned())
+        })
+    }
+
+    pub fn resolved_deadline_ms(&self) -> u64 {
+        self.deadline_ms.unwrap_or(300_000).clamp(30_000, 300_000)
+    }
+
+    pub fn resolved_max_output_chars(&self) -> usize {
+        self.max_output_chars.unwrap_or(6_000).clamp(1_000, 16_384)
+    }
+
+    /// Merge non-absent fields from a later config layer.
+    pub fn merge(&mut self, other: &Self) {
+        if other.model.is_some() {
+            self.model.clone_from(&other.model);
+        }
+        if other.deadline_ms.is_some() {
+            self.deadline_ms = other.deadline_ms;
+        }
+        if other.max_output_chars.is_some() {
+            self.max_output_chars = other.max_output_chars;
+        }
+        if other.reasoning_effort.is_some() {
+            self.reasoning_effort.clone_from(&other.reasoning_effort);
+        }
+        if other.thinking_budget.is_some() {
+            self.thinking_budget = other.thinking_budget;
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionModeConfig {
@@ -2010,6 +2072,18 @@ pub struct SubagentConfig {
     pub max_active_descendants: Option<usize>,
     pub max_total_child_tool_calls: Option<usize>,
     pub wall_clock_timeout_secs: Option<u64>,
+}
+
+/// Default ceiling for one delegated child attempt when the operator does not
+/// configure a different subagent timeout.
+pub const DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS: u64 = 600;
+
+impl SubagentConfig {
+    pub fn effective_wall_clock_timeout_secs(&self) -> u64 {
+        self.wall_clock_timeout_secs
+            .filter(|seconds| *seconds > 0)
+            .unwrap_or(DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS)
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -3322,12 +3396,10 @@ impl Config {
 
     /// Write to the **global** (per-user) config, never the project config.
     ///
-    /// A user preference — theme choice, last model — belongs to the account,
-    /// not to whichever repository happened to be open. `save()` prefers
-    /// `find_project_config()`, so mirroring a preference through it dropped
-    /// the choice into the first `.codegg/codegg.json(c)` above the cwd: the
-    /// setting then applied to that one checkout, and vanished everywhere
-    /// else. It also risked writing user state into a tracked repository file.
+    /// A preference belongs to the account, not to whichever repository is
+    /// open. `save()` prefers `find_project_config()`, so it confined a
+    /// preference to one checkout and risked writing user state into a
+    /// tracked file.
     pub fn save_global(&self) -> Result<(), crate::error::ConfigError> {
         let path = crate::paths::global_config_path().ok_or_else(|| {
             crate::error::ConfigError::Invalid(
@@ -3345,22 +3417,18 @@ impl Config {
             })?;
         }
 
-        // Provider credentials are persisted via the user credential store or
-        // the typed `provider.<id>.auth.encrypted_value` field (handled by
-        // the providers crate). The legacy `api_key` / `encrypted_api_key`
-        // fields on `ProviderConfig` are surfaced as-is; the config crate
-        // intentionally does not own the encryption pipeline.
+        // Credentials live in the credential store or the typed
+        // `provider.<id>.auth.encrypted_value` field; this crate does not own
+        // the encryption pipeline.
         let to_save = self.clone();
 
         let content = serde_json::to_string_pretty(&to_save).map_err(|e| {
             crate::error::ConfigError::Parse(format!("Failed to serialize config: {}", e))
         })?;
 
-        std::fs::write(path, content).map_err(|e| {
+        write_atomic(path, &content).map_err(|e| {
             crate::error::ConfigError::Invalid(format!("Failed to write config file: {}", e))
-        })?;
-
-        Ok(())
+        })
     }
 
     pub fn validate(&self) -> Result<(), Vec<String>> {
@@ -4676,9 +4744,105 @@ pub struct SearchProviderConfig {
     pub api_key: Option<String>,
 }
 
+static STAGING_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Replace `path` with `content` in one step: a plain write truncates first,
+/// so two writers leave a document that parses as neither.
+fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_string());
+    let sequence = STAGING_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = directory.join(format!(".{name}.tmp-{}-{sequence}", std::process::id()));
+
+    let written = std::fs::File::create(&staging).and_then(|mut file| {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+
+    if let Err(error) = std::fs::rename(&staging, path) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advisor_config_is_additive_and_distinct_from_tool_advisor() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.advisor.is_none());
+
+        let defaults = AdvisorConfig::default();
+        assert_eq!(defaults.resolved_deadline_ms(), 300_000);
+        assert_eq!(defaults.resolved_max_output_chars(), 6_000);
+
+        let low = AdvisorConfig {
+            deadline_ms: Some(1),
+            max_output_chars: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(low.resolved_deadline_ms(), 30_000);
+        assert_eq!(low.resolved_max_output_chars(), 1_000);
+
+        let high = AdvisorConfig {
+            deadline_ms: Some(u64::MAX),
+            max_output_chars: Some(usize::MAX),
+            ..Default::default()
+        };
+        assert_eq!(high.resolved_deadline_ms(), 300_000);
+        assert_eq!(high.resolved_max_output_chars(), 16_384);
+
+        let legacy: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","max_consultations_per_turn":2}}"#,
+        )
+        .expect("the removed legacy count is ignored");
+        let legacy_advisor = legacy.advisor.expect("advisor block is retained");
+        assert_eq!(
+            legacy_advisor.resolved_model().as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert!(serde_json::to_value(legacy_advisor)
+            .expect("advisor config serializes")
+            .get("max_consultations_per_turn")
+            .is_none());
+
+        let both: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","reasoning_effort":"high","thinking_budget":512},"tool_advisor":{"enabled":true}}"#
+        ).expect("both independent config sections parse");
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.resolved_model())
+                .as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.reasoning_effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(
+            both.advisor.as_ref().and_then(|v| v.thinking_budget),
+            Some(512)
+        );
+        assert_eq!(
+            both.tool_advisor.as_ref().and_then(|v| v.enabled),
+            Some(true)
+        );
+    }
 
     fn valid_discovery_root(path: &str, id: &str) -> DiscoveryRootConfig {
         DiscoveryRootConfig {
@@ -4686,6 +4850,16 @@ mod tests {
             path: Some(path.to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn removed_todo_update_frequency_is_ignored_and_reserved_access_still_parses() {
+        let config: TaskStatePolicyConfig =
+            serde_json::from_str(r#"{"update_frequency":"never","subagent_todo_access":"none"}"#)
+                .expect("removed unknown config key remains backward compatible");
+
+        assert_eq!(config.subagent_todo_access, Some(SubagentTodoAccess::None));
+        assert_eq!(config.max_total_items, None);
     }
 
     #[test]
@@ -4722,6 +4896,11 @@ mod tests {
         assert_eq!(subagent.max_active_descendants, Some(5));
         assert_eq!(subagent.max_total_child_tool_calls, Some(40));
         assert_eq!(subagent.wall_clock_timeout_secs, Some(90));
+        assert_eq!(subagent.effective_wall_clock_timeout_secs(), 90);
+        assert_eq!(
+            SubagentConfig::default().effective_wall_clock_timeout_secs(),
+            DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
+        );
     }
 
     #[test]
@@ -5827,5 +6006,53 @@ mod tests {
         assert_eq!(config.sweep_interval_minutes, None);
         assert_eq!(config.orphan_grace_hours, None);
         assert_eq!(config.enabled, None);
+    }
+
+    #[test]
+    fn a_save_replaces_the_file_and_leaves_no_staging_sibling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codegg.jsonc");
+        std::fs::write(&path, "{\"version\":\"old\"}").expect("seed");
+
+        Config::default().save_to(&path).expect("save");
+
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.trim_start().starts_with('{') && text.trim_end().ends_with('}'),
+            "the file is one complete document: {text:?}"
+        );
+        let staging: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(staging.is_empty(), "a staging file survived: {staging:?}");
+    }
+
+    /// Concurrent saves leave one parseable document — the defect the
+    /// staging rename exists for.
+    #[test]
+    fn concurrent_saves_never_leave_a_half_written_document() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = std::sync::Arc::new(dir.path().join("codegg.jsonc"));
+        let config = Config::default();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = std::sync::Arc::clone(&path);
+                let config = config.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        config.save_to(path.as_path()).expect("save");
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("writer thread");
+        }
+
+        let text = std::fs::read_to_string(path.as_path()).expect("read");
+        serde_json::from_str::<Config>(&text).expect("one parseable document");
     }
 }

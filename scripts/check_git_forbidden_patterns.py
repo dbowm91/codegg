@@ -482,7 +482,9 @@ def check_trusted_git_execution_policy(root: Optional[Path] = None) -> List[Find
         "classify_git_request(argv)",
         "GitExecutionPolicyOutcome",
         "RequiresContainedExecution",
-        "add_trusted_git_overrides(&mut cmd, argv, &worktree)",
+        "add_trusted_git_overrides(&mut cmd, argv, &worktree, shape)",
+        "self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)",
+        "self.apply_sync_with_shape(argv, cwd, TrustedArgvShape::Repository)",
         'cmd.arg(format!("--work-tree={}", worktree.display()))',
         'cmd.env("GIT_CONFIG_NOSYSTEM", "1".into())',
         "pub fn apply(",
@@ -654,6 +656,8 @@ class RouteObligation:
     why: str
     patterns: Tuple[str, ...]
     scope: str = "the trusted Git route"
+    source_function: Optional[str] = None
+    preserved_literals: Tuple[str, ...] = ()
 
 
 ROUTE_OBLIGATIONS: Tuple[RouteObligation, ...] = (
@@ -691,6 +695,53 @@ ROUTE_OBLIGATIONS: Tuple[RouteObligation, ...] = (
             "describe the generation the repository holds"
         ),
         patterns=(r'cmd\.env\("GIT_NO_REPLACE_OBJECTS", "1"\.into\(\)\);',),
+    ),
+    RouteObligation(
+        name="certificate-conditional staging discharge",
+        why=(
+            "staging may be allowed only when the configuration report has no "
+            "capability, and only for a caller that opted in"
+        ),
+        patterns=(
+            r'if\s+admit_certified_staging\s*&&\s*staging\s*&&'
+            r'\s*capabilities_for_report\s*\(\s*report\s*\)'
+            r'\s*\.is_empty\s*\(\s*\)',
+        ),
+        scope="the trusted staging policy",
+        source_function="ensure_trusted_git_request",
+    ),
+    RouteObligation(
+        name="staging-only discharge",
+        why='the certificate-based exception must be limited to the "add" operation',
+        patterns=(
+            r'let\s+staging\s*=\s*capabilities\s*==\s*\['
+            r'\s*GitExecutionCapability::CleanSmudgeFilter\s*\]'
+            r'\s*&&\s*argv\.get\(1\)\.map\(String::as_str\)'
+            r'\s*==\s*Some\("add"\)\s*;\s*'
+            r'if\s+admit_certified_staging\s*&&\s*staging\s*&&'
+            r'\s*capabilities_for_report\s*\(\s*report\s*\)'
+            r'\s*\.is_empty\s*\(\s*\)',
+        ),
+        scope="the trusted staging policy",
+        source_function="ensure_trusted_git_request",
+        preserved_literals=('"add"',),
+    ),
+    RouteObligation(
+        name="certified staging is opt-in",
+        why=(
+            "the default Git policy must not admit staging: the model-facing "
+            "path keeps requiring the contained tier"
+        ),
+        patterns=(r'admit_certified_staging:\s*false',),
+        scope="the trusted Git environment policy",
+    ),
+    RouteObligation(
+        name="system attributes disabled",
+        why="system-wide attributes must not select an unreported filter",
+        patterns=(r'cmd\.env\("GIT_ATTR_NOSYSTEM",\s*"1"\.into\(\)\);',),
+        scope="the trusted Git environment policy",
+        source_function="apply_environment",
+        preserved_literals=('"GIT_ATTR_NOSYSTEM"', '"1"'),
     ),
 )
 
@@ -832,9 +883,24 @@ _CONFIG_KEY_RE = re.compile(r"^[a-z][a-z0-9-]*(\.[A-Za-z0-9_.-]+)+$")
 # (including multi-line ones), string literals, raw string literals and
 # character literals — so a comment or a string that names the detector
 # cannot satisfy the obligation.
-DETECTOR_NAME = "ensure_repository_config_surface_is_contained"
-DETECTOR_CALL_RE = re.compile(rf'(?<![\w"]){re.escape(DETECTOR_NAME)}\s*\(')
-DETECTOR_ROUTE_METHODS: Tuple[str, ...] = ("apply", "apply_sync")
+CONFIG_SURFACE_INSPECTOR_NAME = "inspect_repository_config_surface"
+CONFIG_SURFACE_INSPECTOR_CALL_RE = re.compile(
+    rf'(?<![\w"]){re.escape(CONFIG_SURFACE_INSPECTOR_NAME)}\s*\('
+)
+CONFIG_SURFACE_REFUSAL_NAME = "ensure_repository_config_surface_is_contained"
+CONFIG_SURFACE_REFUSAL_CALL_RE = re.compile(
+    rf'(?<![\w"]){re.escape(CONFIG_SURFACE_REFUSAL_NAME)}\s*\('
+)
+DETECTOR_NAME = CONFIG_SURFACE_REFUSAL_NAME
+DETECTOR_CALL_RE = CONFIG_SURFACE_REFUSAL_CALL_RE
+# The methods that build a child process own the configuration-surface
+# mediation, because a method that never assembles a command never needs it.
+# Since repository creation introduced a second argv shape, that is the
+# shape-carrying pair rather than the public pair — and the public pair is
+# separately required to delegate to it (see `required` in
+# `check_trusted_git_execution_policy`), so a route cannot drop the
+# mediation by no longer delegating.
+DETECTOR_ROUTE_METHODS: Tuple[str, ...] = ("apply_with_shape", "apply_sync_with_shape")
 
 
 def _strip_line_comments(text: str) -> str:
@@ -900,6 +966,25 @@ def _mask_non_code(text: str) -> str:
     not a call, and must not satisfy an obligation that asks for a call.
     """
     return _MASK_RE.sub(lambda match: re.sub(r"[^\n]", " ", match.group(0)), text)
+
+
+def _mask_non_code_preserving_literals(text: str, literals: Tuple[str, ...]) -> str:
+    """Mask non-code regions while retaining only explicitly required literals.
+
+    Some route obligations need to assert an exact string value, such as the
+    staging operation or environment value. Those literals stay visible, but
+    comments and every other literal remain masked so documentation cannot
+    satisfy the obligation.
+    """
+    preserved = frozenset(literals)
+    return _MASK_RE.sub(
+        lambda match: (
+            match.group(0)
+            if match.group(0) in preserved
+            else re.sub(r"[^\n]", " ", match.group(0))
+        ),
+        text,
+    )
 
 
 def _function_body(text: str, name: str) -> Optional[str]:
@@ -1085,7 +1170,15 @@ def check_hostile_git_metadata_authority(root: Optional[Path] = None) -> List[Fi
     environment_code = _strip_line_comments(environment or "")
     identity_code = _strip_line_comments(identity or "")
     classification_code = _strip_line_comments(classification or "")
-    route_text = "\n".join((overrides_code, environment_code, classification_code))
+    # The policy's default is part of the route's contract: it decides
+    # whether an operation is admitted by default, so the certified-staging
+    # admission has to be readable here. A default that cannot be located
+    # contributes nothing, and the obligation that reads it then fails.
+    default_policy = _impl_block(text, "Default for GitEnvPolicy")
+    default_code = _strip_line_comments(default_policy[0]) if default_policy else ""
+    route_text = "\n".join(
+        (overrides_code, environment_code, classification_code, default_code)
+    )
 
     span = _override_table_span(overrides_code)
     entries: List[Tuple[str, str]] = []
@@ -1233,10 +1326,19 @@ def check_hostile_git_metadata_authority(root: Optional[Path] = None) -> List[Fi
     # surfaces. So each is asserted separately, and losing any single one is
     # a finding.
     for obligation in ROUTE_OBLIGATIONS:
+        obligation_source = route_text
+        if obligation.source_function is not None:
+            function_source = _function_body(text, obligation.source_function)
+            if function_source is None:
+                obligation_source = ""
+            else:
+                obligation_source = _mask_non_code_preserving_literals(
+                    function_source, obligation.preserved_literals
+                )
         missing = [
             pattern
             for pattern in obligation.patterns
-            if not re.search(pattern, route_text)
+            if not re.search(pattern, obligation_source)
         ]
         if missing:
             findings.append(
@@ -1303,6 +1405,19 @@ def check_hostile_git_metadata_authority(root: Optional[Path] = None) -> List[Fi
             # only inside a line comment, a block comment, a string literal
             # or a character literal is a mention, not a call, and cannot
             # satisfy the obligation.
+            if not CONFIG_SURFACE_INSPECTOR_CALL_RE.search(_mask_non_code(method_body)):
+                findings.append(
+                    Finding(
+                        rule="hostile-git-metadata-detector-call-missing",
+                        file=rel,
+                        line=policy_line + method_line - 1,
+                        message=(
+                            f"the trusted Git route method {method}() no longer calls "
+                            f"{CONFIG_SURFACE_INSPECTOR_NAME}(); configuration inspection is "
+                            "required before the repository-surface refusal"
+                        ),
+                    )
+                )
             if not DETECTOR_CALL_RE.search(_mask_non_code(method_body)):
                 findings.append(
                     Finding(
@@ -1568,6 +1683,58 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "hostile-git-metadata-route-obligation-missing",
         ),
         (
+            "the trusted route loses the staging certificate condition",
+            lambda text: _replace_once(
+                text,
+                "if admit_certified_staging && staging "
+                "&& capabilities_for_report(report).is_empty() {",
+                "if staging {",
+            ),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
+            "the trusted route loses the opt-in requirement for staging",
+            lambda text: _replace_once(
+                text,
+                "if admit_certified_staging && staging "
+                "&& capabilities_for_report(report).is_empty() {",
+                "if staging && capabilities_for_report(report).is_empty() {",
+            ),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
+            "the default Git policy admits staging without an opt-in",
+            lambda text: _replace_once(
+                text,
+                "admit_certified_staging: false,",
+                "admit_certified_staging: true,",
+            ),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
+            "the trusted route widens the staging discharge beyond git add",
+            lambda text: _replace_once(
+                text,
+                'argv.get(1).map(String::as_str) == Some("add");',
+                'argv.get(1).map(String::as_str) == Some("status");',
+            ),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
+            "the trusted route stops pinning system attributes off",
+            lambda text: _delete_line(text, 'cmd.env("GIT_ATTR_NOSYSTEM", "1".into());'),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
+            "the classifier stops requiring the filter capability for git add",
+            lambda text: _replace_once(
+                text,
+                '"add" => vec![GitExecutionCapability::CleanSmudgeFilter],',
+                '"add" => vec![],',
+            ),
+            "hostile-git-metadata-route-obligation-missing",
+        ),
+        (
             "the trusted route adds a dangerous key as a bare config argument",
             _insert_config_argument,
             "hostile-git-metadata-unsafe-literal",
@@ -1592,6 +1759,13 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "trusted-git-policy-incomplete",
         ),
         (
+            "the public async route stops delegating to the shape-carrying method",
+            lambda text: _delete_line(
+                text, "self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)"
+            ),
+            "trusted-git-policy-incomplete",
+        ),
+        (
             "the canonical Git process owner disappears",
             lambda text: None,
             "hostile-git-metadata-source-missing",
@@ -1602,23 +1776,44 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "hostile-git-metadata-source-empty",
         ),
         (
+            "the trusted route stops inspecting repository config in the async path",
+            lambda text: _delete_nth_line(
+                text, "inspect_repository_config_surface(&worktree);", 1
+            ),
+            "hostile-git-metadata-detector-call-missing",
+        ),
+        (
+            "the trusted route stops inspecting repository config in the sync path",
+            lambda text: _delete_nth_line(
+                text, "inspect_repository_config_surface(&worktree);", 2
+            ),
+            "hostile-git-metadata-detector-call-missing",
+        ),
+        (
             "the trusted route stops calling the hostile-config detector in the async path",
             lambda text: _delete_nth_line(
-                text, "ensure_repository_config_surface_is_contained(&worktree)?;", 1
+                text, "ensure_repository_config_surface_is_contained(&report)?;", 1
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
         (
             "the trusted route stops calling the hostile-config detector in the sync path",
             lambda text: _delete_nth_line(
-                text, "ensure_repository_config_surface_is_contained(&worktree)?;", 2
+                text, "ensure_repository_config_surface_is_contained(&report)?;", 2
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
         (
             "the trusted route stops calling the hostile-config detector at all",
             lambda text: _delete_all_lines(
-                text, "ensure_repository_config_surface_is_contained(&worktree)?;"
+                text, "ensure_repository_config_surface_is_contained(&report)?;"
+            ),
+            "hostile-git-metadata-detector-call-missing",
+        ),
+        (
+            "the trusted route stops inspecting repository config in both paths",
+            lambda text: _delete_all_lines(
+                text, "inspect_repository_config_surface(&worktree);"
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
@@ -1626,8 +1821,8 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "the trusted route only mentions the hostile-config detector in a comment",
             lambda text: _replace_once(
                 text,
-                "ensure_repository_config_surface_is_contained(&worktree)?;",
-                "// ensure_repository_config_surface_is_contained(&worktree)?;",
+                "ensure_repository_config_surface_is_contained(&report)?;",
+                "// ensure_repository_config_surface_is_contained(&report)?;",
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
@@ -1635,8 +1830,8 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "the trusted route only mentions the hostile-config detector in a block comment",
             lambda text: _replace_once(
                 text,
-                "ensure_repository_config_surface_is_contained(&worktree)?;",
-                "/* ensure_repository_config_surface_is_contained(&worktree)?; */",
+                "ensure_repository_config_surface_is_contained(&report)?;",
+                "/* ensure_repository_config_surface_is_contained(&report)?; */",
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
@@ -1645,9 +1840,9 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "block comment",
             lambda text: _replace_once(
                 text,
-                "ensure_repository_config_surface_is_contained(&worktree)?;",
+                "ensure_repository_config_surface_is_contained(&report)?;",
                 "/* the detector is called here:\n"
-                "           ensure_repository_config_surface_is_contained(&worktree)?;\n"
+                "           ensure_repository_config_surface_is_contained(&report)?;\n"
                 "        */",
             ),
             "hostile-git-metadata-detector-call-missing",
@@ -1656,8 +1851,8 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "the trusted route only mentions the hostile-config detector in a string literal",
             lambda text: _replace_once(
                 text,
-                "ensure_repository_config_surface_is_contained(&worktree)?;",
-                'let _note = "see ensure_repository_config_surface_is_contained(&worktree)?;";',
+                "ensure_repository_config_surface_is_contained(&report)?;",
+                'let _note = "see ensure_repository_config_surface_is_contained(&report)?;";',
             ),
             "hostile-git-metadata-detector-call-missing",
         ),
@@ -1665,8 +1860,8 @@ def _self_test_cases() -> List[Tuple[str, Callable[[str], Optional[str]], str]]:
             "the trusted route only mentions the hostile-config detector in a raw string literal",
             lambda text: _replace_once(
                 text,
-                "ensure_repository_config_surface_is_contained(&worktree)?;",
-                'let _note = r#"see ensure_repository_config_surface_is_contained(&worktree)?;"#;',
+                "ensure_repository_config_surface_is_contained(&report)?;",
+                'let _note = r#"see ensure_repository_config_surface_is_contained(&report)?;"#;',
             ),
             "hostile-git-metadata-detector-call-missing",
         ),

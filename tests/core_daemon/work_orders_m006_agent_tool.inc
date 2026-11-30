@@ -79,6 +79,7 @@ async fn factory_exposes_work_order_without_changing_task() {
         let id = codegg_core::workspace::WorkspaceId::new_unchecked("ws-m006".to_string());
         let record = std::sync::Arc::new(codegg_core::workspace::WorkspaceRecord {
             id,
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root.clone(),
             display_name: "m006".to_string(),
             created_at: chrono::Utc::now(),

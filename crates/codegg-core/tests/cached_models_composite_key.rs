@@ -99,6 +99,22 @@ async fn upgrading_from_the_single_key_shape_preserves_rows_and_lifts_the_constr
         .execute(&pool)
         .await
         .expect("seed version 69");
+    // v69 already includes the workspace table introduced by migration v22.
+    sqlx::query(
+        "CREATE TABLE workspace (id TEXT PRIMARY KEY, canonical_root TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, time_created INTEGER NOT NULL, time_last_opened INTEGER NOT NULL, time_archived INTEGER)",
+    )
+    .execute(&pool)
+    .await
+    .expect("create v69 workspace table");
+    // v69 already includes the todo table: its columns and primary key are the
+    // shape v97 extends, so the fixture must carry it rather than let the
+    // migration run against a table a real v69 database already has.
+    sqlx::query(
+        "CREATE TABLE todo (session_id TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL, position INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, PRIMARY KEY (session_id, position))",
+    )
+    .execute(&pool)
+    .await
+    .expect("create v69 todo table");
     sqlx::query("CREATE TABLE agent_run (run_id TEXT PRIMARY KEY)")
         .execute(&pool)
         .await

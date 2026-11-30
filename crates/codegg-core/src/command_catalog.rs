@@ -64,8 +64,7 @@ pub enum CommandCategory {
 
 /// The capability a daemon-effect form requires.
 ///
-/// `command.execute` is the only capability any daemon-effect form may name
-/// in this milestone (`plans/000-long-term-specification.md:217`).
+/// Daemon-effect forms currently use only `command.execute`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandCapability {
@@ -175,8 +174,7 @@ pub struct CommandCatalog {
     pub commands: &'static [CommandDescriptor],
 }
 
-/// The catalog's bounds. An over-bound catalog is **refused**, never
-/// silently truncated (`plans/000-long-term-specification.md:538`).
+/// Over-bound catalogs are refused, never silently truncated.
 pub mod bounds {
     /// Maximum commands in one catalog response.
     pub const MAX_COMMANDS: usize = 256;
@@ -331,6 +329,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "advisor",
+            name: "/advisor",
+            aliases: &[],
+            description: "Show bounded advisor configuration and forwarding disclosure",
+            category: CommandCategory::System,
+            domain: CommandDomain::Provider,
+            kind: CommandKind::DaemonEffect,
+            capability: Some(CommandCapability::CommandExecute),
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "policy",
             name: "/policy",
             aliases: &[],
@@ -445,24 +461,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Switch session",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "projects",
-            name: "/projects",
-            aliases: &["/project"],
-            description: "Open the project picker (Shift+F in Normal mode)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Project,
             kind: CommandKind::FrontendEffect,
             capability: None,
             forms: &[
@@ -917,24 +915,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "<name>",
                     argument_required: true,
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "workspaces",
-            name: "/workspaces",
-            aliases: &[],
-            description: "Manage workspaces",
-            category: CommandCategory::System,
-            domain: CommandDomain::Project,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "",
-                    argument_required: false,
                 },
             ],
         },
@@ -1686,6 +1666,24 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             // M007-H (D6): the log tail is permanently frontend-local. The
             // daemon discloses no log contents to a frontend, so the form is a
             // frontend effect and the declared action names it.
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                },
+            ],
+        },
+        CommandDescriptor {
+            command_id: "toast",
+            name: "/toast",
+            aliases: &[],
+            description: "Show the notification history without daemon log lines",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
             capability: None,
             forms: &[
@@ -3166,7 +3164,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "worktree",
             name: "/worktree",
             aliases: &[],
-            description: "List worktrees for the active workspace (/worktree)",
+            description: "Open a workspace or worktree in the workspace view (/worktree)",
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,

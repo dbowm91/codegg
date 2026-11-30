@@ -184,6 +184,36 @@ pub fn build_session_tool_registry(
     execution: Arc<ExecutionContext>,
     session_context: SessionToolContext,
 ) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
+    build_session_tool_registry_with_run_store_root(
+        config,
+        pool,
+        session_id,
+        task_tool_runtime,
+        task_state_policy,
+        parent_model,
+        execution,
+        session_context,
+        None,
+    )
+}
+
+/// Build the canonical session registry with an explicit optional run-store root.
+/// The execution node uses its own disposable scratch directory; ordinary sessions
+/// retain the workspace-local default above.
+// Keep this established public wiring signature explicit; bundling its resolved inputs would
+// churn the API and callers for this lint alone.
+#[allow(clippy::too_many_arguments)]
+pub fn build_session_tool_registry_with_run_store_root(
+    config: &Config,
+    pool: Option<SqlitePool>,
+    session_id: &str,
+    task_tool_runtime: Option<&crate::agent::task_tool_runtime::TaskToolRuntime>,
+    task_state_policy: TaskStatePolicy,
+    parent_model: Option<String>,
+    execution: Arc<ExecutionContext>,
+    session_context: SessionToolContext,
+    run_store_root: Option<std::path::PathBuf>,
+) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
     let SessionToolContext {
         working_directory,
         submission,
@@ -237,12 +267,10 @@ pub fn build_session_tool_registry(
         ))
     });
 
-    // Build the run store rooted at `<workspace_root>/.codegg/runs`.
-    // Phase 2: this is propagated from the execution context, never from
-    // process-global cwd. Tools that need `.codegg/runs` reads/writes
-    // should expect this layout.
+    // Bind run-store access to the execution workspace, never process-global cwd.
     let run_store: Option<Arc<dyn codegg_core::run_store::RunStore>> = {
-        let root = execution.workspace_root.join(".codegg").join("runs");
+        let root =
+            run_store_root.unwrap_or_else(|| execution.workspace_root.join(".codegg").join("runs"));
         let store = codegg_core::run_store::FsRunStore::new(root);
         Some(Arc::new(store) as Arc<dyn codegg_core::run_store::RunStore>)
     };
@@ -328,6 +356,9 @@ pub fn build_session_tool_registry(
         // pre-spawn check see the same authority.
         process_admission: process_admission.clone(),
     });
+    // This refusing stub is installed only on the owning session registry.
+    // Delegated loops build an independent narrowed registry and cannot advertise it.
+    tool_registry.register(crate::advisor::AdvisorTool);
 
     if let (Some(pool), Some(session_id), Some(root)) = (
         pool.clone(),
@@ -344,6 +375,27 @@ pub fn build_session_tool_registry(
             execution.workspace_id.as_str(),
             execution.workspace_root.clone(),
             crate::core::daemon_skills::default_habit_root(),
+        ));
+        // M003 (harness practice adoption): `present` verifies a declared
+        // deliverable against the turn's durable edit checkpoint before the
+        // declaration is recorded. It is registered here, in the daemon's
+        // per-turn registry, and deliberately NOT in
+        // `ToolRegistry::with_defaults`: a delegated child builds its registry
+        // through `with_options`, so this is the same denial mechanism that
+        // keeps every unreviewed tool out of a child. A child's result is
+        // machine-derived from Git state; a model-authored declaration about
+        // the same work would be a second, weaker claim.
+        tool_registry.register(crate::tool::present::PresentTool::new(
+            execution.workspace_root.clone(),
+            execution.workspace_id.as_str().to_owned(),
+            session_id.clone(),
+            turn_id.clone(),
+            Some(Arc::new(
+                crate::snapshot::checkpoint::EditCheckpointManager::new(
+                    pool.clone(),
+                    execution.workspace_root.clone(),
+                ),
+            )),
         ));
         tool_registry.register(
             crate::tool::session_working_directory::SessionWorkingDirectoryTool::new(
@@ -388,6 +440,7 @@ pub fn build_session_tool_registry(
             Some(session_id.to_string()),
             Vec::new(),
         )
+        .with_spawnable_agents(runtime.spawnable_agent_names())
         .with_parent_model(parent_model.clone())
         .with_default_working_directory(working_directory.clone())
         .with_orchestration_config(config.orchestration.clone())
@@ -399,6 +452,13 @@ pub fn build_session_tool_registry(
                 .as_ref()
                 .and_then(|s| s.max_depth)
                 .unwrap_or(3) as u32,
+        )
+        .with_max_wall_clock_secs(
+            config
+                .subagent
+                .as_ref()
+                .map(crate::config::schema::SubagentConfig::effective_wall_clock_timeout_secs)
+                .unwrap_or(crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS),
         );
         let task_tool = if let Some(submission) = submission {
             task_tool

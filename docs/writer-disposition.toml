@@ -619,6 +619,19 @@ kind = "module"
 note = "Creates and owns the user-level agent directory, outside every checkout."
 
 [[root]]
+id = "module.plan_corpus_repository_binding"
+path = "src/plan_corpus_repository_binding.rs"
+surface = "daemon"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "PlanCorpusRepositoryBinding"
+locator = "managed-root: project-isolated planning corpus under the user data directory"
+lifetime = "durable repository per project"
+kind = "module"
+note = "Owns the daemon-managed planning corpus root, bounded reads, initialization and attributable Git commits. The corpus is outside every checkout and is never added to writer, execution or sandbox-write grants."
+
+[[root]]
 id = "module.daemon_instance"
 path = "src/core/instance.rs"
 surface = "daemon"
@@ -942,6 +955,26 @@ kind = "process"
 note = "The human `!` shell. Human-originated rather than model-originated, and its principal and authority path are materially stronger, but it is still a process writer of the checkout."
 
 # ---------------------------------------------------------------------------
+# Local administrative SSH transport. The fixed R002 probe is read-only on
+# the remote host; trust writes only the explicit local known-hosts entry.
+# The SSH child can reach a host outside any local checkout and is not a
+# model-facing workspace writer.
+# ---------------------------------------------------------------------------
+
+[[root]]
+id = "module.remote_ssh_launcher"
+path = "src/remote/launcher.rs"
+surface = "process"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "RemoteConnectionManager"
+locator = "the explicit HostDescriptor and fixed probe target"
+lifetime = "bounded invocation; process-group cleanup on cancellation"
+kind = "process"
+note = "R002 local administrative transport only: a fixed read-only probe or an explicitly confirmed trust handshake. No workspace registration, remote CodeGG process, job, or model-driven command exists in this milestone."
+
+# ---------------------------------------------------------------------------
 # Explicitly out of contract. Recorded so the boundary is visible, not implied.
 # ---------------------------------------------------------------------------
 
@@ -1051,3 +1084,16 @@ locator = "managed-root: the user-scoped plugin install directory"
 lifetime = "daemon lifetime"
 kind = "module"
 note = "M007-G (ADR-0057): the plugin install directory holds installed plugin packages. It lives in the user-scoped local data directory, outside every checkout, so no checkout writer permit mediates it. The daemon's plugin registry performs the install and the removal under the narrow plugin.manage capability."
+
+[[root]]
+id = "module.execution_node"
+path = "src/node/unix.rs"
+surface = "process"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "LocalExecutionNode"
+locator = "private per-user node directory at the selected Unix socket parent"
+lifetime = "node listener survives proxy disconnects and exits after shutdown or bounded idle timeout"
+kind = "process"
+note = "R003a lifecycle-only node. Its detached child is the same CodeGG executable, it binds only a private Unix socket, and it constructs but never invokes the real tool registry; the only persistent state is node-local scratch, lock, and socket outside a checkout."

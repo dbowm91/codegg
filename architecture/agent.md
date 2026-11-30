@@ -151,6 +151,51 @@ No coordinator field reconstructs context-token policy, subprocess lifecycle,
 Git safety/provenance, provider transport, tool authorization, scheduler
 admission, or durable completion authority.
 
+The turn's watch-based cancel channel is mirrored to a `CancellationToken`
+threaded through `ToolExecutionContext` and the broker. On cancellation, the
+broker gives the active tool a bounded cleanup window instead of dropping its
+future immediately. Managed process owners then terminate and reap the child;
+foreground scheduler-backed test calls request cancellation for their exact
+job and wait for its terminal state. Explicit background jobs keep their
+durable lifetime beyond the submitting turn.
+
+### Bounded advisor consultation (advisor M001)
+
+`advisor` is the loop's third one-shot helper call, alongside the bounded
+provider reviewer (`src/permission/reviewer.rs`) and title runtime
+(`src/agent/title.rs`). `advisor_tool_available` in
+`src/agent/request_preparation.rs` advertises it only after `[advisor].model`
+resolves through the configured `ProviderRegistry`; `advisor_batch_context`
+projects the provider-visible messages and pins `original_user_prompt`. The
+refusing `AdvisorTool` stub is registered only by the owning session's
+`src/tool/factory.rs`; child registries do not register it.
+
+`execute_tool_calls_impl` in `src/agent/tool_batch.rs` intercepts the call
+before generic registry dispatch. The turn-scoped `AdvisorBatchContext`
+enforces one in-flight consultation and no per-turn count (ADR-0070): a run is bounded by the
+turn's `ExecutionLimits`, the per-call deadline and that one-in-flight guard, and a consultation
+whose advice changed is progress rather than a repeat.
+`crate::advisor::build_request` uses the resolved second model and its own
+reasoning selections, with `tools: None`; the advisor has no tool, permission,
+scheduler, writer, or configuration authority. `run_advisor_consultation`
+races the provider future against turn cancellation, a new operator message,
+and the deadline; timeout, cancellation, provider failure, empty output, and
+malformed output return explicit tool results without retrying or failing the
+main turn. Streaming output is bounded and a truncation note is appended when
+the cap is reached.
+
+`AdvisorConfig` in `crates/codegg-config/src/schema.rs` defaults the deadline
+to 300,000 ms (clamped to 30,000..=300,000), and output to 6,000 characters
+(clamped to 1,000..=16,384); it holds no consultation count. `account_advisor_usage` adds reported usage to in-memory turn totals
+and goal-accounting deltas. It writes no request-ledger row:
+`ProviderTurnAdapter::ledger_open_attempt` in
+`src/agent/provider_turn.rs` records a `TurnRequestAttempt` only for a
+turn-owned provider request, and the advisor call does not enter that seam;
+adding a non-turn ledger row would require a schema change. Logs contain only
+bounded metadata (provider/model ids, elapsed time, outcome class, and output
+character count). M001 does not supply the forwarding-disclosure surface;
+ADR-0067 assigns that point-of-selection disclosure to M002.
+
 ### Provider-turn attempt safety (execution-reliability M001)
 
 Each logical turn runs at most 3 attempts under one UUID-scoped attempt
@@ -176,6 +221,25 @@ chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
   `None` in `map_app_event_to_core_event` (diagnostic-only, older clients
   unaffected).
 
+### Request ledger at the attempt seam (harness-practice-adoption M002)
+
+- The seam records the request's identity **before** the provider stream is
+  consumed, so an attempt that fails at setup still has a row.
+- A ledger store failure is logged and the request proceeds. The record
+  serves the request, never the other way round.
+- `outcome = streaming` is the row a process that died mid-attempt leaves
+  behind; `ok`, `failed` and `cancelled` are written when the attempt
+  settles.
+- The section digests are threaded from the compile site
+  (`AgentLoop::set_prompt_section_digests`, set beside the compiler
+  fingerprint), never rebuilt here. The system, tool and message digests are
+  computed from the `ChatRequest` that reaches `provider.stream`.
+- The ledger only reads the request: no field, ordering, retry count or
+  provider selection changes.
+
+The table, the single writer, the 256-row retention bound, and the
+digest-versus-body rule are in [session.md](session.md).
+
 ### Agent Resolution (5-layer priority)
 
 1. Compiled built-in agents (from `assets/agents/*.toml` → generated.rs)
@@ -189,6 +253,58 @@ full replacement; `disable = true` removes an agent. TOML files support
 `extends = "<base>"` for inheritance. Config layers merge on top of existing
 agents. The safety envelope (`apply_safety_envelope`) bounds permissions by
 the most restrictive across agent, session, config, and hard-deny.
+
+### Agent roster axes
+
+Each resolved agent has three independent boolean axes: `selectable` controls
+user choice as a session agent, `subagent` controls whether the model may spawn
+it through `task`, and `default` selects the initial session agent.
+`Agent::resolved_axes()` is the common projection: legacy `mode` values supply
+`selectable`/`subagent` only when those fields are absent, while explicitly
+declared axes win, including in an `extends` overlay. `default` is independent
+of `mode`; a non-selectable agent may be the startup default. If no default is
+declared, startup falls back to the first selectable agent (or first resolved
+agent if none is selectable). Multiple declared defaults produce a diagnostic
+and the alphabetically first name wins deterministically.
+
+Enforcement follows the axis owner: the TUI cycle and agent picker, mention
+picker, `headless --agent`, and `exec --agent` use `selectable`;
+`AgentRegistry::list_spawnable()` supplies the one spawnable set to the task
+schema, prompt roster, and pre-creation refusal. `/agents` browsing continues to
+use `!hidden`; `hidden` changes presentation only and grants or removes no
+authority. Roster axes do not change tool permissions.
+
+The spawn refusal is a `TaskTool` boundary, not a daemon-wide one. A job the
+scheduler dispatches directly (`src/scheduler/executors.rs`) and a collaboration
+route's agent reference (`src/core/daemon.rs`, shape validation in
+`crates/codegg-core/src/collaboration/validation.rs`) are built from an
+already-resolved agent name and never pass through `TaskTool::execute`, so
+`subagent` is not re-checked there. Those paths are host- or operator-initiated
+rather than model-initiated, and the axis bounds what a *model* may spawn.
+Validating a scheduled job's agent at schedule-creation time is a named
+follow-up; it is a record of the boundary, not an exemption from it.
+
+### Delegated specialized runtimes
+
+A `research` or `security-review` child runs host preparation before the model
+is called: `prepare_delegated` builds the plan or bundle, `coordinate_research`
+submits the evidence children through the pool the worker already holds, and
+`finalize` maps the terminal outcome into the child's result. The ledger is
+host-supplied and reaches the child's prompt as evidence, not as instructions,
+so a model does not re-derive what the host already validated. The finalized
+validation evidence and artifacts travel on `SubAgentResult` and are recorded by
+the durable subagent executor (`src/scheduler/executors.rs`), so a parent reads a
+validated result rather than model prose.
+
+Preparation runs only on the **scheduler-admitted** route. An unscheduled worker
+holds a `SubAgentPool` semaphore permit for the whole of its run, and the
+coordinator's evidence children need permits from that same pool, so
+coordination there can deadlock under saturation. The specialized path therefore
+refuses an unscheduled run with a `SpecializedRuntimeStageError` naming the
+runtime and the stage, before provider entry; it never falls back to an ordinary
+loop. Machine-capacity ownership for the unscheduled route — `send_and_wait`
+against `send_and_wait_scheduled` — stays an open decision of its own, and this
+refusal records the boundary rather than exempting anything from it.
 
 ### Canonical Prompt Compilation
 
@@ -244,6 +360,42 @@ duplicate objective/progress projection. M004 activates durable rollover:
 (A-J) and `inject_installed_continuation_for_turn` restores the latest
 installed projection at turn start with newer-goal merge.
 
+Delegated role output contracts remain in force across follow-ups: a follow-up
+sets the task direction for that turn but does not cancel or replace the role
+output shape. When the two cannot both be satisfied, the child keeps the role
+format and reports the conflict within it. Before a delegated report makes a
+repository-behavior claim, it must inspect relevant source with bounded,
+read-only tools and distinguish source-established behavior from inference or
+unverified claims. This is an evidence-quality rule, not additional tool
+authority.
+
+Prompt compilation names its **subject**. `PromptSubject::Primary` is the
+principal that reads results — the session turn (`src/agent/turn_runtime.rs`)
+and the CLI's single-shot run (`crates/codegg-cli/src/main.rs`).
+`PromptSubject::Delegated` is the child run that returns one
+(`src/agent/worker.rs`). The subject is a required field on `PromptCompilerInput`
+and `PromptContext` with no `Default` and no `Option` form, so a new construction
+site fails to compile rather than inheriting a subject: a delegated contract
+reaching the session agent, and a contract vanishing from a child, are both
+silent failures otherwise.
+
+Exactly one block is gated on it: `agent:output:{role}`
+(`subagent_output_contract`), which is written for a run that *returns* a result
+and is now emitted only for `Delegated`. A declared `role` therefore buys an
+output contract only on the delegated path — the session agent is not told to
+return a summary to a parent it does not have. The adjacent follow-up contract
+(`agent:follow-up-output-precedence`) keeps its `role.is_some()` gate: "treat a
+follow-up as the current task direction" is true for any agent, and gating it on
+the subject would drop guidance from every primary turn.
+
+A literal that is really a property is not a name. Plan mode is
+`Agent::is_planner()` (`role == "planner"`), the session default is
+`file_agents::find_default_agent` (the declared `default` axis), and the few
+places that hold a name and nothing else — raw tool arguments, where no roster is
+in scope to resolve one against — read it from `src/agent/names.rs`.
+`scripts/check_agent_identity_literals.py` enforces both halves: no production
+comparison against a builtin name outside that module, and no prompt asset that
+nothing reads.
 ### Per-Turn Reasoning Capability
 
 The resolved model profile carries a per-model **reasoning capability
@@ -336,7 +488,7 @@ persists an `EditCheckpoint` with explicit
 `EditCheckpointManager`. A foreign workspace `FileChanged` event cannot
 contaminate another turn's checkpoint because durability no longer
 drains the unscoped global event stream. `FileChanged` remains an
-observational UI signal (`src/tui/file_diff.rs`, `projection`).
+observational UI signal (`crates/codegg-tui/src/file_diff.rs`, `projection`).
 
 Regular calls from one provider response also share a batch-local semaphore.
 Admission has a separate 30-second bound and emits `queued`, `admitted`, and
@@ -442,22 +594,31 @@ follows OpenCode's model-visible per-call timeout; like OpenCode and Codex,
 CodeGG has no total turn deadline (see below).
 
 Note there is still no *total turn deadline*: `ExecutionLimits.timeout`
-(default 600s) is only consulted after a turn completes, and the batch itself
-is awaited without an outer wrapper. Neither OpenCode nor Codex CLI imposes one
-either — Codex instead yields a `session_id` at `yield_time_ms` and lets the
-model poll. A hard turn deadline is deliberately not added: it kills exactly the
-long builds this section exists to protect. Closing that gap, if wanted, should
-adopt yield-and-resume rather than a wall-clock cut-off.
+(default 600s) is checked at the **provider-iteration boundary** — never around
+an in-flight tool batch — and the batch itself is awaited without an outer
+wrapper. A check that fires retains its reason and publishes it as the turn's
+`stop_reason`, after at most one tool-stripped summary call, so a turn that ran
+out of budget is not reported as an ordinary completion. The follow-up drain
+that processes queued continuation prompts calls the same check before each of
+its own provider calls, so a follow-up cannot outlive the turn that drains it.
+Neither OpenCode nor Codex CLI imposes a total deadline either — Codex instead
+yields a `session_id` at `yield_time_ms` and lets the model poll. A hard turn
+deadline is deliberately not added: it kills exactly the long builds this
+section exists to protect. Closing that gap, if wanted, should adopt
+yield-and-resume rather than a wall-clock cut-off.
 
 ### Durable run control
 
 `codegg_core::agent_run_control` owns the ordered, bounded mailbox and the
 stable-boundary journal. `src/agent/run_control.rs` is the daemon bridge: it
-authorizes the exact originating turn for a top-level run or the direct parent
-run for a child, persists a control, then feeds a live
-run's existing follow-up, steering, and cancellation channels. Live channels
-are an optimization; queued/delivered records are replayed when a run
-reattaches after disconnect or restart.
+authorizes the exact originating turn for mutating controls on a top-level run
+or the direct parent run for a child, persists a control, then feeds a live
+run's existing follow-up, steering, and cancellation channels. Read-only
+`status`, bounded `wait`, and journal observation use the durable originating
+session for a top-level run, so an owner can observe its child after the
+spawning turn ends; nested observers still need the direct parent run handle.
+Live channels are an optimization; queued/delivered records are replayed when
+a run reattaches after disconnect or restart.
 
 The same bridge keeps a bounded live-turn map keyed by the exact
 (session_id, turn_id) supplied by TurnRunInput. A top-level child completion
@@ -527,6 +688,9 @@ pub struct Agent {
     pub permissions: HashMap<String, String>,
     pub git_read_only: bool,
     pub hidden: bool,
+    pub selectable: bool,
+    pub subagent: bool,
+    pub default: bool,
     pub thinking_budget: Option<usize>,
     pub reasoning_effort: Option<String>,
     pub runtime_kind: Option<AgentRuntimeKind>,
@@ -548,21 +712,25 @@ pub enum AgentRuntimeKind {
 
 ### AgentLoop (`src/agent/loop.rs:90`)
 
-The loop has 42 direct fields. Service and policy handles are grouped in
+The loop has 50 direct fields. Service and policy handles are grouped in
 `AgentLoopServices` so the coordinator cannot accidentally initialize one
 canonical concern independently of the others.
 
 Full field list: `services`, `lifecycle`, `state`, `limits`, `steering`,
 `follow_up_tx`, `follow_up_rx`, `question_tx`, `question_rx`, `plugin_service`,
-`session_id`, `turn_id`, `workspace_id`, `workspace_locks`,
+`session_id`, `usage_session_id`, `turn_id`, `prompt_section_digests`,
+`inherited_execution_audit`, `workspace_id`, `workspace_locks`,
 `workspace_service_lease`, `workspace_path_policy`, `checkpoint_batch_seq`,
 `recent_findings`, `reviewer_denial_counts`, `original_user_prompt`,
-`current_user_prompt`, `subagent_pool`, `submission`, `workspace_root`,
-`max_tool_calls`, `goal_wall_clock`, `cancel_rx`, `steer_rx`, `pending_steer`,
-`local_paths`, `context_ledger`, `run_id`, `scratch_scope`,
-`peer_observation_rx`, `peer_observation_session_id`, `peer_group_members`,
-`peer_claim_targets`, `peer_observation_seen`, `peer_observation_gap`,
-`habit_project_namespace`, `habit_actions`, `habit_had_failure`.
+`current_user_prompt`, `incoming_prefix_identities`,
+`peer_observations_present_this_turn`, `frontend_user_controls_possible`,
+`compaction_chain_base`, `subagent_pool`, `submission`, `workspace_root`,
+`working_directory`, `max_tool_calls`, `goal_wall_clock`, `cancel_rx`,
+`steer_rx`, `pending_steer`, `local_paths`, `context_ledger`, `run_id`,
+`scratch_scope`, `peer_observation_rx`, `peer_observation_session_id`,
+`peer_group_members`, `peer_claim_targets`, `peer_observation_seen`,
+`peer_observation_gap`, `habit_project_namespace`, `habit_actions`,
+`habit_had_failure`.
 
 - **Coordinator state**: `state`, `limits`, `lifecycle`, `pending_steer`, and live control channels
 - **Identity**: `session_id`, `turn_id`, `run_id`, and immutable `workspace_root`
@@ -601,6 +769,28 @@ pub struct ExecutionLimits {
     pub timeout: Duration,     // Default: 600 seconds
 }
 ```
+
+`check_limits` retains the reason it returns. That reason is published on
+`CoreEvent::TurnCompleted.stop_reason` and `AppEvent::AgentFinished.stop_reason`
+instead of the previous provider finish (an interrupt or cancel still wins and
+publishes `interrupted`). The token cap reads `AgentLoopState::total_tokens`,
+which mirrors the run's provider-reported usage as each `Finish` arrives; a run
+that reports no usage never trips it. The capability bound is `max_turns`: each
+provider iteration consumes one turn, so a trajectory that needs hundreds of
+provider rounds still stops at 100 — visibly, and with a reason the next turn can
+read.
+
+Three tool-result classifications are part of the same contract:
+
+- An MCP `tools/call` response with `isError: true` is a failed tool result
+  (`ToolError`) with the server text retained and marked, not a successful result
+  carrying error text.
+- An exhausted `stop_reason=tool_calls` response with no parseable call fails the
+  turn with the existing bounded 600-character diagnostic; it does not publish a
+  completed turn.
+- A batch of `question` calls keeps one receiver per question, and cleanup is
+  scoped by each question id (`unregister_scoped`), so one answer cannot fill a
+  sibling's result.
 
 ### ResolvedAgentExecutionProfile (`src/agent/definition.rs` — re-exported via `mod.rs`)
 
@@ -642,6 +832,15 @@ matches. Completion, cancellation, submission failure, and startup
 recovery use first-terminal-wins semantics; scheduler-owned cancellation and
 generation recovery reconcile the durable run rather than relying only on a
 live `CancellationToken`.
+
+Each delegated attempt carries `AgentRunBudget.max_wall_clock_secs` through
+the scheduler into its worker. The worker applies the smaller of that budget
+and `subagent.wall_clock_timeout_secs`; an unset or zero config value uses the
+600-second default. When the deadline expires, the worker signals the child's
+existing cancellation channel, allows up to five seconds for tool and process
+cleanup, then records a typed timeout as `deadline_exceeded`. This bound is
+per delegated attempt; it does not impose a total deadline on a foreground
+agent turn.
 
 Mutation-capable durable children are automatically allocated a
 `WorktreeLease` during `Preparing`, before the child loop is built. The
@@ -974,8 +1173,11 @@ monotonic and supports intersection for parent ceiling enforcement.
 
 Central registry separating declarative sources from resolved runtime
 agents. API: `load_for_context()`, `get()`, `list()`, `list_visible()`,
-`list_primary()`, `list_spawnable()`, `diagnostics()`, `source_stack()`.
-Uses `BTreeMap` for deterministic iteration order.
+`list_primary()` (the selectable session-agent set), `list_spawnable()` (the
+model-spawnable set), `diagnostics()`, and `source_stack()`. The default
+startup agent is resolved by `find_default_agent()`. `list_visible()` remains
+a browse-only `!hidden` filter. Uses `BTreeMap` for deterministic iteration
+order.
 
 ## Configuration Surface
 
@@ -986,6 +1188,7 @@ Uses `BTreeMap` for deterministic iteration order.
 | `medium_model` | ModelRouter medium-tier model |
 | `auto_route_models` | Enable ModelRouter (default: false) |
 | `agent.<name>` | Per-agent overrides (model, prompt, permissions, etc.) |
+| `[advisor]` | Optional bounded second-model consultation; distinct from local `[tool_advisor]` ranking |
 | `mode.<name>` | Mode definitions applied to matching agents |
 | `compaction.*` | Compaction settings (mode, policy, thresholds) |
 | `server.max_parallel_tools` | Override max parallel tool executions |

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Static guard for project catalog invariants.
+"""Static guard for project catalog and remote-root path invariants.
 
-Checks that the catalog module in codegg-core enforces safety invariants
-for remote locators, migration schema, and module exports.
+Checks catalog storage, the migration version, and the boundary that prevents
+remote workspace roots or locators from becoming local filesystem paths.
 
 Exit code 0 if all checks pass, 1 if any fail.
 """
@@ -16,7 +16,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CATALOG_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "project_catalog.rs"
 SCHEMA_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "session" / "schema.rs"
+WORKSPACE_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "workspace.rs"
 STORAGE_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "storage" / "mod.rs"
+STORAGE_CATALOG = REPO_ROOT / "architecture" / "storage-catalog.md"
 LIB_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "lib.rs"
 
 
@@ -31,6 +33,24 @@ def _parse_storage_layout_version(path: Path) -> int:
     if not match:
         raise ValueError(f"STORAGE_LAYOUT_VERSION not found in {path}")
     return int(match.group(1))
+
+
+def _parse_catalog_layout_version(text: str) -> int:
+    """Parse the layout version the generated storage catalog declares."""
+    match = re.search(r"^- Layout version: \*\*(\d+)\*\*$", text, re.MULTILINE)
+    if not match:
+        raise ValueError("the storage catalog declares no layout version")
+    return int(match.group(1))
+
+
+def _catalog_version_matches(catalog_text: str, storage_module: Path) -> bool:
+    """True when the catalog's declaration equals `STORAGE_LAYOUT_VERSION`."""
+    try:
+        return _parse_catalog_layout_version(
+            catalog_text
+        ) == _parse_storage_layout_version(storage_module)
+    except ValueError:
+        return False
 
 
 def _highest_wired_migration(path: Path) -> int:
@@ -76,12 +96,7 @@ def _highest_wired_migration(path: Path) -> int:
 
 
 def _self_test() -> int:
-    """Exercise the layout/migration relationship against synthetic sources.
-
-    Proves the guard is future-proof (a matched future-number pair passes
-    without editing the guard) and still sensitive (any mismatch fails).
-    Uses only the standard library and temporary files.
-    """
+    """Exercise storage wiring and injected remote path accessors."""
     import tempfile
 
     failures = 0
@@ -125,6 +140,79 @@ def _self_test() -> int:
             if not passed:
                 failures += 1
 
+    catalog_cases = [
+        # (catalog version, layout, should_pass, description)
+        (56, 56, True, "storage catalog version equal to the marker passes"),
+        (55, 56, False, "storage catalog behind the marker fails"),
+        (57, 56, False, "storage catalog ahead of the marker fails"),
+        (None, 56, False, "storage catalog with no version line fails"),
+    ]
+    for declared, layout, should_pass, description in catalog_cases:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            storage, _ = write_pair(tmp, layout, layout)
+            catalog = tmp / "storage-catalog.md"
+            body = (
+                "# Storage Catalog\n\n"
+                if declared is None
+                else f"# Storage Catalog\n\n- Layout version: **{declared}**\n"
+            )
+            catalog.write_text(body, encoding="utf-8")
+            ok = _catalog_version_matches(catalog.read_text(encoding="utf-8"), storage)
+            passed = ok == should_pass
+            print(f"  [{'PASS' if passed else 'FAIL'}] self-test: {description}")
+            if not passed:
+                failures += 1
+
+    safe_workspace = "impl TargetRoot { pub fn as_str(&self) -> &str { &self.0 } }"
+    safe_catalog = "impl Locator { pub fn is_local(&self) -> bool { true } }"
+    boundary_cases = [
+        (
+            "text-only root and locator accessors pass",
+            safe_workspace,
+            safe_catalog,
+            [],
+            True,
+        ),
+        (
+            "TargetRoot path accessor injection is rejected",
+            "impl TargetRoot { pub fn as_path(&self) -> &Path { todo!() } }",
+            safe_catalog,
+            [],
+            False,
+        ),
+        (
+            "TargetRoot AsRef<Path> conversion injection is rejected",
+            "impl AsRef<Path> for TargetRoot { fn as_ref(&self) -> &Path { todo!() } }",
+            safe_catalog,
+            [],
+            False,
+        ),
+        (
+            "Locator remote path accessor injection is rejected",
+            safe_workspace,
+            "impl Locator { fn remote_path(&self) -> Option<&Path> { todo!() } }",
+            [],
+            False,
+        ),
+        (
+            "remote target materialization at a callsite is rejected",
+            safe_workspace,
+            safe_catalog,
+            [("src/remote.rs", "fn f(target_root: &TargetRoot) { let _ = PathBuf::from(target_root.as_str()); }")],
+            False,
+        ),
+    ]
+    for description, workspace_source, catalog_source, callsites, should_pass in boundary_cases:
+        problems = _remote_path_boundary_findings(
+            workspace_source, catalog_source, callsites
+        )
+        passed = (not problems) == should_pass
+        print(f"  [{'PASS' if passed else 'FAIL'}] self-test: {description}")
+        if not passed:
+            failures += 1
+            print(f"      problems: {problems}")
+
     if failures:
         print(f"{failures} self-test case(s) FAILED.")
         return 1
@@ -134,6 +222,82 @@ def _self_test() -> int:
 
 def check_catalog_module_exists() -> bool:
     return CATALOG_MODULE.is_file()
+
+
+def _strip_rust_comments(source: str) -> str:
+    """Remove comments before checking Rust declarations and expressions."""
+    return re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+
+
+def _braced_body(source: str, opening: int) -> str | None:
+    """Return the body at an opening brace, or None for an unclosed block."""
+    depth = 0
+    for index in range(opening, len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[opening + 1 : index]
+    return None
+
+
+def _remote_path_boundary_findings(
+    workspace_source: str, catalog_source: str, callsite_sources: list[tuple[str, str]] | None = None
+) -> list[str]:
+    """Find path accessors/conversions on remote-root domain types or values."""
+    failures: list[str] = []
+    path_type = re.compile(r"(?:std::path::)?(?:PathBuf|Path)\b")
+    impl_pattern = re.compile(r"\bimpl\b([^{};]*)\{")
+
+    for type_name, source in (("TargetRoot", workspace_source), ("Locator", catalog_source)):
+        source = _strip_rust_comments(source)
+        for match in impl_pattern.finditer(source):
+            header = match.group(1)
+            if not re.search(rf"\b{type_name}\b", header):
+                continue
+            if path_type.search(header):
+                failures.append(f"{type_name} has a path conversion impl")
+                continue
+            body = _braced_body(source, match.end() - 1)
+            if body is None:
+                failures.append(f"{type_name} has an unclosed impl block")
+                continue
+            if path_type.search(body) or re.search(
+                r"\b(?:as_path|into_path|into_path_buf|to_path_buf)\s*\(|"
+                r"\b(?:PathBuf|Path)\s*::\s*(?:from|new)\s*\(",
+                body,
+            ):
+                failures.append(f"{type_name} exposes or materializes a local path")
+
+    conversion = re.compile(
+        r"\b(?:std::path::)?(?:PathBuf|Path)\s*::\s*(?:from|new)\s*\([^;)]*"
+        r"\b(?:TargetRoot|target_root|remote_root|remote_working_directory)\b|"
+        r"\b(?:target_root|remote_root|remote_working_directory)\s*\.\s*"
+        r"(?:into|into_path|into_path_buf|to_path_buf|as_path)\b"
+    )
+    for path, source in callsite_sources or []:
+        if conversion.search(_strip_rust_comments(source)):
+            failures.append(f"{path} coerces a remote root to a local path")
+    return failures
+
+
+def check_remote_roots_never_become_paths() -> bool:
+    """Reject path accessors or conversions on TargetRoot, Locator, or their use."""
+    failures = _remote_path_boundary_findings(
+        _read(WORKSPACE_MODULE),
+        _read(CATALOG_MODULE),
+        [
+            (str(path.relative_to(REPO_ROOT)), _read(path))
+            for root in (REPO_ROOT / "src", REPO_ROOT / "crates")
+            if root.is_dir()
+            for path in root.rglob("*.rs")
+            if not ({"target", "node_modules"} & set(path.parts))
+        ],
+    )
+    for failure in failures:
+        print(f"  FAIL: {failure}")
+    return not failures
 
 
 def check_attach_locator_local_only() -> bool:
@@ -326,6 +490,44 @@ def check_storage_layout_tracks_wired_migrations() -> bool:
     return True
 
 
+def check_storage_catalog_tracks_layout_version(
+    catalog: Path = STORAGE_CATALOG, storage_module: Path = STORAGE_MODULE
+) -> bool:
+    """Verify the storage catalog exists and declares the current layout version.
+
+    `architecture/storage-catalog.md` is generated by running the migration
+    chain (M006). Its declared layout version is compared with
+    `STORAGE_LAYOUT_VERSION`, so a layout bump without a regenerated catalog
+    fails here even before the catalog's own freshness test runs.
+    """
+    if not catalog.is_file():
+        print(
+            f"  FAIL: {catalog} does not exist; regenerate it with "
+            "CODEGG_UPDATE_STORAGE_CATALOG=1 cargo test -p codegg-core "
+            "storage_catalog"
+        )
+        return False
+    try:
+        layout_version = _parse_storage_layout_version(storage_module)
+    except ValueError as exc:
+        print(f"  FAIL: {exc}")
+        return False
+    try:
+        declared = _parse_catalog_layout_version(_read(catalog))
+    except ValueError as exc:
+        print(f"  FAIL: {catalog.name}: {exc}")
+        return False
+    if declared != layout_version:
+        print(
+            f"  FAIL: {catalog.name} declares layout version {declared}, but "
+            f"STORAGE_LAYOUT_VERSION is {layout_version}; regenerate the "
+            "catalog with CODEGG_UPDATE_STORAGE_CATALOG=1 cargo test "
+            "-p codegg-core storage_catalog"
+        )
+        return False
+    return True
+
+
 def check_lib_reexport() -> bool:
     """Verify lib.rs has pub mod project_catalog."""
     source = _read(LIB_MODULE)
@@ -342,6 +544,10 @@ def main() -> int:
     checks: list[tuple[str, callable]] = [
         ("Catalog module file exists", check_catalog_module_exists),
         (
+            "remote roots and locators never become local paths",
+            check_remote_roots_never_become_paths,
+        ),
+        (
             "attach_locator only binds workspace for Local variant",
             check_attach_locator_local_only,
         ),
@@ -351,6 +557,10 @@ def main() -> int:
         (
             "storage layout marker tracks highest wired schema migration",
             check_storage_layout_tracks_wired_migrations,
+        ),
+        (
+            "storage catalog exists and declares the layout version",
+            check_storage_catalog_tracks_layout_version,
         ),
         ("lib.rs re-exports project_catalog", check_lib_reexport),
     ]
@@ -377,7 +587,7 @@ def main() -> int:
         print(f"{failed} check(s) FAILED.")
         return 1
 
-    print("All project catalog invariants verified.")
+    print("All project catalog and remote-root invariants verified.")
     return 0
 
 

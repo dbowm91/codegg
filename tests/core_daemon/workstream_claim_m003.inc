@@ -99,6 +99,8 @@ fn input(group: &AgentRunGroupId, run: &AgentRunId, key: &str, path: &str) -> Ne
         target: ClaimTarget::Path(path.into()),
         idempotency_key: key.into(),
         lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+        note: None,
+        instruction: None,
     }
 }
 
@@ -151,6 +153,8 @@ async fn isolated_rust_and_python_workers_claim_build_test_and_integrate_indepen
             target: ClaimTarget::Task(members[0].1.clone()),
             idempotency_key: "trajectory-rust-task".into(),
             lease_expires_at: None,
+            note: None,
+            instruction: None,
         })
         .await
         .expect("Rust worker claims its task");
@@ -163,6 +167,8 @@ async fn isolated_rust_and_python_workers_claim_build_test_and_integrate_indepen
             target: ClaimTarget::Task(members[1].1.clone()),
             idempotency_key: "trajectory-python-task".into(),
             lease_expires_at: None,
+            note: None,
+            instruction: None,
         })
         .await
         .expect("Python worker claims its task");
@@ -353,7 +359,7 @@ async fn simultaneous_overlapping_claims_have_one_winner_and_stale_cas_fails() {
                 lease_expires_at: None,
             })
             .await,
-        Err(WorkstreamClaimError::StaleRevision)
+        Err(WorkstreamClaimError::StaleRevision { .. })
     ));
 
     let handoff_source = members[0].0.clone();
@@ -522,7 +528,7 @@ async fn dependencies_reject_cycles_and_expiry_replacement_fences_old_claim() {
         .await
         .unwrap();
     let second = store
-        .claim(scoped_input(&pool, &group, &run, "second", "src/second.rs").await)
+        .claim(scoped_input(&pool, &group, &members[1].0, "second", "src/second.rs").await)
         .await
         .unwrap();
     let first = store
@@ -547,32 +553,86 @@ async fn dependencies_reject_cycles_and_expiry_replacement_fences_old_claim() {
         Err(WorkstreamClaimError::DependencyCycle)
     ));
 
+    let lease_deadline = chrono::Utc::now().timestamp_millis() + 40;
     sqlx::query("UPDATE workstream_claim SET lease_expires_at=? WHERE claim_id=?")
-        .bind(chrono::Utc::now().timestamp_millis() - 1)
+        .bind(lease_deadline)
         .bind(second.claim_id.as_str())
         .execute(&pool)
         .await
         .unwrap();
-    let replacement = store
-        .claim(scoped_input(&pool, &group, &run, "replacement", "src/second.rs").await)
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+    let replacement_input =
+        scoped_input(&pool, &group, &members[0].0, "replacement", "src/second.rs").await;
+    assert!(matches!(
+        store.claim(replacement_input.clone()).await,
+        Err(WorkstreamClaimError::Overlap)
+    ));
+    let still_live = store
+        .list_group(
+            &group,
+            &second.project_id,
+            &second.workspace_id,
+            &ClaimActor::Run(members[1].0.clone()),
+        )
         .await
         .unwrap();
+    let live_claim = still_live
+        .iter()
+        .find(|claim| claim.claim_id == second.claim_id)
+        .expect("expired claim remains while its run is live");
+    assert_eq!(
+        live_claim.state,
+        codegg_core::workstream_claim::ClaimState::Claimed
+    );
+    assert_eq!(live_claim.version, second.version);
+    assert_eq!(live_claim.lease_generation, second.lease_generation);
+    let renew_expired = store
+        .transition(ClaimCas {
+            claim_id: second.claim_id.clone(),
+            actor: ClaimActor::Run(members[1].0.clone()),
+            expected_version: second.version,
+            expected_lease_generation: second.lease_generation,
+            transition: ClaimTransition::Renew,
+            new_owner: None,
+            lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+        })
+        .await;
+    assert!(
+        matches!(
+            &renew_expired,
+            Err(WorkstreamClaimError::StaleRevision { current_version: 1 })
+        ),
+        "renewing an expired lease owned by a live run must be stale; got {renew_expired:?}"
+    );
+
+    sqlx::query("UPDATE agent_run SET status='completed' WHERE run_id=?")
+        .bind(members[1].0.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replacement = store.claim(replacement_input).await.unwrap();
     assert_ne!(replacement.claim_id, second.claim_id);
     assert_eq!(replacement.lease_generation, 1);
-    assert!(matches!(
-        store
-            .transition(ClaimCas {
-                claim_id: second.claim_id,
-                actor: ClaimActor::Run(run.clone()),
-                expected_version: 1,
-                expected_lease_generation: 1,
-                transition: ClaimTransition::Renew,
-                new_owner: None,
-                lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
-            })
-            .await,
-        Err(WorkstreamClaimError::StaleRevision)
-    ));
+    let released = store
+        .list_group(
+            &group,
+            &replacement.project_id,
+            &replacement.workspace_id,
+            &ClaimActor::Run(members[0].0.clone()),
+        )
+        .await
+        .unwrap();
+    let expired_claim = released
+        .iter()
+        .find(|claim| claim.claim_id == second.claim_id)
+        .expect("terminal owner's expired claim is released");
+    assert_eq!(
+        expired_claim.state,
+        codegg_core::workstream_claim::ClaimState::Released
+    );
+    assert_eq!(expired_claim.version, second.version + 1);
+    assert_eq!(expired_claim.lease_generation, second.lease_generation + 1);
     let dependencies = store
         .list_dependencies(
             &group,
@@ -656,6 +716,367 @@ async fn terminal_owner_cannot_transition_a_live_claim() {
 }
 
 #[tokio::test]
+async fn p002_note_instruction_bounds_and_lease_ceiling_round_trip() {
+    let (_dir, pool, group, members) = fixture().await;
+    let store = WorkstreamClaimStore::new(pool.clone());
+    let run = &members[0].0;
+    let mut valid = scoped_input(&pool, &group, run, "p002-fields", "src/p002.rs").await;
+    valid.note = Some("Waiting on the shared interface".into());
+    valid.instruction = Some(codegg_core::workstream_claim::ClaimInstructionRef {
+        document_path: "plans/implementation.md".into(),
+        anchor: "## Acceptance".into(),
+    });
+    valid.lease_expires_at = Some(chrono::Utc::now().timestamp_millis() + 60_000);
+    let claim = store.claim(valid).await.unwrap();
+    assert_eq!(
+        claim.note.as_deref(),
+        Some("Waiting on the shared interface")
+    );
+    assert_eq!(
+        claim
+            .instruction
+            .as_ref()
+            .map(|reference| (reference.document_path.as_str(), reference.anchor.as_str())),
+        Some(("plans/implementation.md", "## Acceptance"))
+    );
+    let read_back = store
+        .list_group(&group, &claim.project_id, &claim.workspace_id, &claim.owner)
+        .await
+        .unwrap();
+    let stored = read_back
+        .iter()
+        .find(|item| item.claim_id == claim.claim_id)
+        .unwrap();
+    assert_eq!(stored.note, claim.note);
+    assert_eq!(stored.instruction, claim.instruction);
+
+    let mut too_long = scoped_input(&pool, &group, run, "p002-note-too-long", "src/note.rs").await;
+    too_long.note = Some("x".repeat(codegg_core::workstream_claim::MAX_CLAIM_NOTE_CHARS + 1));
+    assert!(matches!(
+        store.claim(too_long).await,
+        Err(WorkstreamClaimError::InvalidTarget)
+    ));
+
+    let mut traversal = scoped_input(&pool, &group, run, "p002-ref-traversal", "src/ref.rs").await;
+    traversal.instruction = Some(codegg_core::workstream_claim::ClaimInstructionRef {
+        document_path: "../outside.md".into(),
+        anchor: "## Outside".into(),
+    });
+    assert!(matches!(
+        store.claim(traversal).await,
+        Err(WorkstreamClaimError::InvalidTarget)
+    ));
+
+    let mut excessive_lease =
+        scoped_input(&pool, &group, run, "p002-lease-too-long", "src/lease.rs").await;
+    excessive_lease.lease_expires_at = Some(
+        chrono::Utc::now().timestamp_millis()
+            + codegg_core::workstream_claim::MAX_CLAIM_LEASE_MS
+            + 5_000,
+    );
+    assert!(matches!(
+        store.claim(excessive_lease).await,
+        Err(WorkstreamClaimError::InvalidTarget)
+    ));
+}
+
+#[tokio::test]
+async fn p002_lifecycle_cas_records_actor_versions_and_lease_generations() {
+    let (_dir, pool, group, members) = fixture().await;
+    let store = WorkstreamClaimStore::new(pool.clone());
+    let owner = ClaimActor::Run(members[1].0.clone());
+    let claim = store
+        .claim(
+            scoped_input(
+                &pool,
+                &group,
+                &members[1].0,
+                "p002-lifecycle",
+                "src/lifecycle.rs",
+            )
+            .await,
+        )
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .transition(ClaimCas {
+                claim_id: claim.claim_id.clone(),
+                actor: ClaimActor::Run(members[2].0.clone()),
+                expected_version: 1,
+                expected_lease_generation: 1,
+                transition: ClaimTransition::Block,
+                new_owner: None,
+                lease_expires_at: None,
+            })
+            .await,
+        Err(WorkstreamClaimError::OwnedByAnother)
+    ));
+
+    let blocked = store
+        .transition_with_note(
+            ClaimCas {
+                claim_id: claim.claim_id.clone(),
+                actor: owner.clone(),
+                expected_version: 1,
+                expected_lease_generation: 1,
+                transition: ClaimTransition::Block,
+                new_owner: None,
+                lease_expires_at: None,
+            },
+            Some("Waiting for the prerequisite".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        blocked.state,
+        codegg_core::workstream_claim::ClaimState::Blocked
+    );
+    assert_eq!(blocked.version, 2);
+    assert_eq!(blocked.lease_generation, 1);
+
+    let unblocked = store
+        .transition(ClaimCas {
+            claim_id: claim.claim_id.clone(),
+            actor: owner.clone(),
+            expected_version: blocked.version,
+            expected_lease_generation: blocked.lease_generation,
+            transition: ClaimTransition::Unblock,
+            new_owner: None,
+            lease_expires_at: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        unblocked.state,
+        codegg_core::workstream_claim::ClaimState::Claimed
+    );
+    assert_eq!(unblocked.version, 3);
+
+    let completed = store
+        .transition_with_note(
+            ClaimCas {
+                claim_id: claim.claim_id.clone(),
+                actor: owner.clone(),
+                expected_version: unblocked.version,
+                expected_lease_generation: unblocked.lease_generation,
+                transition: ClaimTransition::Complete,
+                new_owner: None,
+                lease_expires_at: None,
+            },
+            Some("Finished".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        completed.state,
+        codegg_core::workstream_claim::ClaimState::Completed
+    );
+    assert_eq!(completed.version, 4);
+    assert_eq!(completed.lease_generation, 2);
+    assert_eq!(completed.note.as_deref(), Some("Finished"));
+
+    assert!(matches!(
+        store
+            .transition(ClaimCas {
+                claim_id: claim.claim_id.clone(),
+                actor: owner.clone(),
+                expected_version: 3,
+                expected_lease_generation: 1,
+                transition: ClaimTransition::Complete,
+                new_owner: None,
+                lease_expires_at: None,
+            })
+            .await,
+        Err(WorkstreamClaimError::StaleRevision { current_version: 4 })
+    ));
+    let events = store
+        .list_events(
+            &group,
+            &completed.project_id,
+            &completed.workspace_id,
+            &ClaimActor::Run(members[2].0.clone()),
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.claim_id == completed.claim_id)
+        .collect::<Vec<_>>();
+    assert_eq!(events.len(), 4);
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.action.as_str())
+            .collect::<Vec<_>>(),
+        ["claimed", "blocked", "unblocked", "completed"]
+    );
+    assert!(events.iter().skip(1).all(|event| event.actor == owner));
+    assert_eq!(
+        events.iter().map(|event| event.version).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.lease_generation)
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 2]
+    );
+
+    let child_claim = store
+        .claim(
+            scoped_input(
+                &pool,
+                &group,
+                &members[1].0,
+                "p002-parent-release",
+                "src/parent-release.rs",
+            )
+            .await,
+        )
+        .await
+        .unwrap();
+    let released = store
+        .transition(ClaimCas {
+            claim_id: child_claim.claim_id.clone(),
+            actor: ClaimActor::Run(members[0].0.clone()),
+            expected_version: child_claim.version,
+            expected_lease_generation: child_claim.lease_generation,
+            transition: ClaimTransition::Release,
+            new_owner: None,
+            lease_expires_at: None,
+        })
+        .await
+        .expect("the group owner can release a member claim");
+    assert_eq!(
+        released.state,
+        codegg_core::workstream_claim::ClaimState::Released
+    );
+}
+
+#[tokio::test]
+async fn p002_parent_builds_dependency_chain_and_projection_keeps_it_visible() {
+    let (_dir, pool, group, members) = fixture().await;
+    let store = WorkstreamClaimStore::new(pool.clone());
+    let run = &members[0].0;
+    let first = store
+        .claim(scoped_input(&pool, &group, run, "p002-dependency-a", "src/a.rs").await)
+        .await
+        .unwrap();
+    let second_input = scoped_input(&pool, &group, run, "p002-dependency-b", "src/b.rs").await;
+    let second_prerequisites = vec![ClaimPrerequisite::Claim(first.claim_id.clone())];
+    let second = store
+        .claim_with_prerequisites(second_input.clone(), second_prerequisites.clone())
+        .await
+        .unwrap();
+    let second_retry = store
+        .claim_with_prerequisites(second_input, second_prerequisites)
+        .await
+        .unwrap();
+    assert_eq!(second_retry.claim_id, second.claim_id);
+    assert_eq!(second_retry.version, second.version);
+    let third = store
+        .claim_with_prerequisites(
+            scoped_input(&pool, &group, run, "p002-dependency-c", "src/c.rs").await,
+            vec![ClaimPrerequisite::Claim(second.claim_id.clone())],
+        )
+        .await
+        .unwrap();
+    let edges = store
+        .list_dependencies(&group, &first.project_id, &first.workspace_id, &first.owner)
+        .await
+        .unwrap();
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().any(|edge| {
+        edge.claim_id == third.claim_id
+            && edge.prerequisite == ClaimPrerequisite::Claim(second.claim_id.clone())
+    }));
+    let before_completion = store
+        .list_group(&group, &first.project_id, &first.workspace_id, &first.owner)
+        .await
+        .unwrap();
+    assert!(before_completion.iter().any(|claim| {
+        claim.claim_id == first.claim_id
+            && claim.state == codegg_core::workstream_claim::ClaimState::Claimed
+    }));
+
+    let completed = store
+        .transition(ClaimCas {
+            claim_id: first.claim_id.clone(),
+            actor: first.owner.clone(),
+            expected_version: first.version,
+            expected_lease_generation: first.lease_generation,
+            transition: ClaimTransition::Complete,
+            new_owner: None,
+            lease_expires_at: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        completed.state,
+        codegg_core::workstream_claim::ClaimState::Completed
+    );
+    assert_eq!(
+        second.state,
+        codegg_core::workstream_claim::ClaimState::Claimed
+    );
+    assert_eq!(
+        third.state,
+        codegg_core::workstream_claim::ClaimState::Claimed
+    );
+    let current = store
+        .list_group(&group, &first.project_id, &first.workspace_id, &first.owner)
+        .await
+        .unwrap();
+    assert!(current.iter().any(|claim| {
+        claim.claim_id == completed.claim_id
+            && claim.state == codegg_core::workstream_claim::ClaimState::Completed
+    }));
+}
+
+#[tokio::test]
+async fn claim_with_invalid_prerequisite_rolls_back_the_new_claim() {
+    let (_dir, pool, group, members) = fixture().await;
+    let store = WorkstreamClaimStore::new(pool.clone());
+    let run = &members[0].0;
+    let candidate = scoped_input(
+        &pool,
+        &group,
+        run,
+        "p002-invalid-dependency",
+        "src/invalid.rs",
+    )
+    .await;
+    let project_id = candidate.project_id.clone();
+    let workspace_id = candidate.workspace_id.clone();
+    let result = store
+        .claim_with_prerequisites(
+            candidate,
+            vec![ClaimPrerequisite::Claim(
+                codegg_core::identity::WorkstreamClaimId::new(),
+            )],
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(WorkstreamClaimError::InvalidDependency)
+    ));
+    let claims = store
+        .list_group(
+            &group,
+            &project_id,
+            &workspace_id,
+            &ClaimActor::Run(run.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(!claims
+        .iter()
+        .any(|claim| claim.target == ClaimTarget::Path("src/invalid.rs".into())));
+}
+
+#[tokio::test]
 async fn renewed_claim_survives_reopen_and_rejects_pre_restart_cas() {
     let (dir, pool, group, members) = fixture().await;
     let (run, _) = &members[0];
@@ -704,7 +1125,7 @@ async fn renewed_claim_survives_reopen_and_rejects_pre_restart_cas() {
                 lease_expires_at: None,
             })
             .await,
-        Err(WorkstreamClaimError::StaleRevision)
+        Err(WorkstreamClaimError::StaleRevision { .. })
     ));
     let current = reopened_store
         .list_group(

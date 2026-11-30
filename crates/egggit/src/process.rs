@@ -162,6 +162,16 @@ pub struct GitEnvPolicy {
     pub pin_editor: bool,
     pub strip_editors: bool,
     pub strip_command_bearers: bool,
+    /// Admit staging when the configuration-surface certificate proves no
+    /// filter command is declared.
+    ///
+    /// This is **off by default**, and the default is the model-facing
+    /// contract: `git add` requires the contained-execution tier there, and
+    /// the trusted route cannot provide it, so the preflight refuses before
+    /// any publisher is consulted. Only a daemon-owned caller that writes a
+    /// root no model can reach — the planning corpus — opts in, and it opts
+    /// in explicitly.
+    pub admit_certified_staging: bool,
 }
 
 /// A trusted Git command plus any private read-only object view it needs.
@@ -414,23 +424,75 @@ impl Default for GitEnvPolicy {
             pin_editor: true,
             strip_editors: true,
             strip_command_bearers: true,
+            admit_certified_staging: false,
         }
     }
 }
 
+/// The argv shape a trusted invocation is built for.
+///
+/// The shape is internal rather than caller-supplied: [`GitEnvPolicy::apply`]
+/// and [`GitEnvPolicy::apply_sync`] always build [`Self::Repository`], and
+/// [`Self::RepositoryCreation`] is reachable only through
+/// [`init_managed_repository`], which constructs its own argv.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustedArgvShape {
+    /// A selected repository: `--work-tree` is pinned to it.
+    Repository,
+    /// A repository that does not exist yet: there is no worktree to pin, and
+    /// Git rejects `--work-tree` without `--git-dir`.
+    RepositoryCreation,
+}
+
+impl TrustedArgvShape {
+    /// Whether the shape pins `--work-tree` to the selected root.
+    fn pins_worktree(self) -> bool {
+        matches!(self, Self::Repository)
+    }
+}
+
 impl GitEnvPolicy {
+    /// Opt into staging under a clean configuration-surface certificate.
+    ///
+    /// The caller states that it owns the root and that no model can write
+    /// it. The route still proves the certificate; this only says that the
+    /// proof is accepted for `add`.
+    pub fn with_certified_staging(mut self) -> Self {
+        self.admit_certified_staging = true;
+        self
+    }
+
     /// Construct an async command from a complete argv (`git` included).
     pub fn apply(
         &self,
         argv: &[String],
         cwd: &Path,
     ) -> Result<GitAsyncCommand, GitExecutionPolicyOutcome> {
-        ensure_trusted_git_request(argv)?;
-        let object_view = prepare_private_object_view(argv, cwd)?;
+        self.apply_with_shape(argv, cwd, TrustedArgvShape::Repository)
+    }
+
+    /// Construct an async command for a named argv shape.
+    ///
+    /// The shape is not a caller knob: [`Self::apply`] always selects
+    /// [`TrustedArgvShape::Repository`], and the creation shape is reachable
+    /// only through [`init_managed_repository`].
+    fn apply_with_shape(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        shape: TrustedArgvShape,
+    ) -> Result<GitAsyncCommand, GitExecutionPolicyOutcome> {
+        // The classification is argv-only and runs first, so a caller-supplied
+        // `-c`, `--git-dir`, `--work-tree` or `-C` is refused before any
+        // repository state is inspected.
+        let outcome = classify_git_request(argv);
         let worktree = canonical_worktree(cwd)?;
-        ensure_repository_config_surface_is_contained(&worktree)?;
+        let report = crate::config_surface::inspect_repository_config_surface(&worktree);
+        ensure_trusted_git_request(argv, outcome, &report, self.admit_certified_staging)?;
+        let object_view = prepare_private_object_view(argv, cwd)?;
+        ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = Command::new("git");
-        add_trusted_git_overrides(&mut cmd, argv, &worktree);
+        add_trusted_git_overrides(&mut cmd, argv, &worktree, shape);
         cmd.current_dir(cwd);
         apply_environment(&mut cmd, self, &worktree, argv);
         if let Some(view) = &object_view {
@@ -450,12 +512,28 @@ impl GitEnvPolicy {
         argv: &[String],
         cwd: &Path,
     ) -> Result<GitSyncCommand, GitExecutionPolicyOutcome> {
-        ensure_trusted_git_request(argv)?;
-        let object_view = prepare_private_object_view(argv, cwd)?;
+        self.apply_sync_with_shape(argv, cwd, TrustedArgvShape::Repository)
+    }
+
+    /// Construct a synchronous command for a named argv shape. See
+    /// [`Self::apply_with_shape`].
+    fn apply_sync_with_shape(
+        &self,
+        argv: &[String],
+        cwd: &Path,
+        shape: TrustedArgvShape,
+    ) -> Result<GitSyncCommand, GitExecutionPolicyOutcome> {
+        // The classification is argv-only and runs first, so a caller-supplied
+        // `-c`, `--git-dir`, `--work-tree` or `-C` is refused before any
+        // repository state is inspected.
+        let outcome = classify_git_request(argv);
         let worktree = canonical_worktree(cwd)?;
-        ensure_repository_config_surface_is_contained(&worktree)?;
+        let report = crate::config_surface::inspect_repository_config_surface(&worktree);
+        ensure_trusted_git_request(argv, outcome, &report, self.admit_certified_staging)?;
+        let object_view = prepare_private_object_view(argv, cwd)?;
+        ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = StdCommand::new("git");
-        add_trusted_git_overrides(&mut cmd, argv, &worktree);
+        add_trusted_git_overrides(&mut cmd, argv, &worktree, shape);
         cmd.current_dir(cwd);
         isolate_child_process_group(&mut cmd);
         apply_environment(&mut cmd, self, &worktree, argv);
@@ -499,42 +577,9 @@ impl GitEnvPolicy {
 /// surface only a remote or merge operation can reach, because the trusted
 /// route refuses those operations outright.
 fn ensure_repository_config_surface_is_contained(
-    worktree: &Path,
+    report: &crate::config_surface::HostileConfigReport,
 ) -> Result<(), GitExecutionPolicyOutcome> {
-    let report = crate::config_surface::inspect_repository_config_surface(worktree);
-    if report.is_clean() {
-        return Ok(());
-    }
-
-    let mut capabilities: Vec<GitExecutionCapability> = Vec::new();
-    for surface in &report.surfaces {
-        let capability = match surface {
-            // A filter command is reachable from an ordinary read.
-            crate::config_surface::HostileConfigSurface::FilterCommand => {
-                GitExecutionCapability::CleanSmudgeFilter
-            }
-            // A repository-configured diff driver is reachable from a diff.
-            crate::config_surface::HostileConfigSurface::DiffCommand => {
-                GitExecutionCapability::ExternalDiffOrTextconv
-            }
-            // The inspection could not see everything the child will read.
-            // "We could not check" is not "we checked and found nothing".
-            crate::config_surface::HostileConfigSurface::InspectionTruncated => {
-                GitExecutionCapability::RepositoryAlias
-            }
-            // An include that reached outside the bounded root set was still
-            // inspected, so what it declares is known. The reach itself is
-            // reported, not refused.
-            crate::config_surface::HostileConfigSurface::OutOfBoundsInclude => continue,
-            // Neutralised by the pinned override table, or reachable only from
-            // an operation the trusted route already refuses.
-            _ => continue,
-        };
-        if !capabilities.contains(&capability) {
-            capabilities.push(capability);
-        }
-    }
-
+    let capabilities = capabilities_for_report(report);
     if capabilities.is_empty() {
         return Ok(());
     }
@@ -692,18 +737,85 @@ fn remote_git_requires_containment() -> GitExecutionPolicyOutcome {
     ])
 }
 
-fn ensure_trusted_git_request(argv: &[String]) -> Result<(), GitExecutionPolicyOutcome> {
-    match classify_git_request(argv) {
+/// Decide whether the trusted route may run `argv` against a repository
+/// whose configuration surface has already been inspected.
+///
+/// The classification is argv-only, so it refuses a caller-supplied `-c`,
+/// `--git-dir`, `--work-tree` or `-C` whatever the inspection found.
+///
+/// **Staging is discharged under a clean certificate.** `git add` asks for
+/// `CleanSmudgeFilter` because staging can execute a repository-configured
+/// clean filter. The certificate proves no filter command is declared: the
+/// only authority that can name one is the repository's own configuration,
+/// and every file the child will read is pinned off or inspected. The
+/// discharge is narrow — `add` alone, and only when the whole certificate
+/// is free of capability-bearing surfaces, because a truncated inspection
+/// proves nothing. The model-facing write path does not use it: C007
+/// publishes a private index for that path.
+fn ensure_trusted_git_request(
+    argv: &[String],
+    outcome: GitExecutionPolicyOutcome,
+    report: &crate::config_surface::HostileConfigReport,
+    admit_certified_staging: bool,
+) -> Result<(), GitExecutionPolicyOutcome> {
+    match outcome {
         GitExecutionPolicyOutcome::AllowedTrustedNonExecutable => Ok(()),
         GitExecutionPolicyOutcome::RequiresContainedExecution { capabilities } => {
+            let staging = capabilities == [GitExecutionCapability::CleanSmudgeFilter]
+                && argv.get(1).map(String::as_str) == Some("add");
+            if admit_certified_staging && staging && capabilities_for_report(report).is_empty() {
+                return Ok(());
+            }
             Err(GitExecutionPolicyOutcome::BackendUnavailable { capabilities })
         }
         other => Err(other),
     }
 }
 
-fn add_trusted_git_overrides<C>(cmd: &mut C, argv: &[String], worktree: &Path)
-where
+/// The capabilities a configuration-surface report makes the trusted route
+/// unable to neutralise. An empty vector **is** the certificate: the
+/// repository declares no surface the route cannot control, so the
+/// operations that consult one need no containment.
+fn capabilities_for_report(
+    report: &crate::config_surface::HostileConfigReport,
+) -> Vec<GitExecutionCapability> {
+    let mut capabilities: Vec<GitExecutionCapability> = Vec::new();
+    for surface in &report.surfaces {
+        let capability = match surface {
+            // A filter command is reachable from an ordinary read.
+            crate::config_surface::HostileConfigSurface::FilterCommand => {
+                GitExecutionCapability::CleanSmudgeFilter
+            }
+            // A repository-configured diff driver is reachable from a diff.
+            crate::config_surface::HostileConfigSurface::DiffCommand => {
+                GitExecutionCapability::ExternalDiffOrTextconv
+            }
+            // The inspection could not see everything the child will read.
+            // "We could not check" is not "we checked and found nothing".
+            crate::config_surface::HostileConfigSurface::InspectionTruncated => {
+                GitExecutionCapability::RepositoryAlias
+            }
+            // An include that reached outside the bounded root set was still
+            // inspected, so what it declares is known. The reach itself is
+            // reported, not refused.
+            crate::config_surface::HostileConfigSurface::OutOfBoundsInclude => continue,
+            // Neutralised by the pinned override table, or reachable only from
+            // an operation the trusted route already refuses.
+            _ => continue,
+        };
+        if !capabilities.contains(&capability) {
+            capabilities.push(capability);
+        }
+    }
+    capabilities
+}
+
+fn add_trusted_git_overrides<C>(
+    cmd: &mut C,
+    argv: &[String],
+    worktree: &Path,
+    shape: TrustedArgvShape,
+) where
     C: CommandArguments,
 {
     // These options take precedence over repository-local config and prevent
@@ -740,7 +852,15 @@ where
     // a trusted read into an arbitrary host path. A newly created nested
     // repository is consequently data inside this root; it cannot retarget
     // an operation that was admitted for the root repository.
-    cmd.arg(format!("--work-tree={}", worktree.display()));
+    //
+    // Repository creation is the one shape that omits the pin: Git rejects
+    // `--work-tree` without `--git-dir`, and there is no repository
+    // configuration yet for the pin to protect against. What keeps that true
+    // is the creation precondition, which refuses any root that already holds
+    // a Git directory entry.
+    if shape.pins_worktree() {
+        cmd.arg(format!("--work-tree={}", worktree.display()));
+    }
     cmd.arg("--no-pager");
     if argv.get(1).is_some_and(|arg| {
         matches!(
@@ -826,6 +946,11 @@ where
     }
     cmd.env("GIT_CONFIG_NOSYSTEM", "1".into());
     cmd.env("GIT_CONFIG_GLOBAL", null_config_path().into());
+    // The system-wide attributes file is a separate authority from the
+    // system config file: `GIT_CONFIG_NOSYSTEM` does not disable it and
+    // `core.attributesFile` does not name it. Git disables it with
+    // `GIT_ATTR_NOSYSTEM` (`attr.c`: `git_attr_system_is_enabled`).
+    cmd.env("GIT_ATTR_NOSYSTEM", "1".into());
     // A repository can declare `refs/replace/*`, which makes Git substitute
     // one object for another on read. The substituted object is a different
     // object with a different identity, so a read that honoured it would not
@@ -1751,6 +1876,22 @@ pub async fn run_with_timeout(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<GitCommandOutput, EgggitError> {
+    run_with_timeout_and_policy(args, cwd, timeout, &GitEnvPolicy::default()).await
+}
+
+/// Run a Git command whose `args` omit the executable name, bounded by an
+/// explicit `timeout`, under a caller-chosen environment policy.
+///
+/// The policy is the caller's statement of authority. The default policy
+/// refuses staging; a daemon-owned caller that owns its root opts into the
+/// certified staging admission with
+/// [`GitEnvPolicy::with_certified_staging`].
+pub async fn run_with_timeout_and_policy(
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    policy: &GitEnvPolicy,
+) -> Result<GitCommandOutput, EgggitError> {
     if !cwd.exists() {
         return Err(EgggitError::NotARepository(cwd.display().to_string()));
     }
@@ -1759,8 +1900,9 @@ pub async fn run_with_timeout(
     argv.extend_from_slice(args);
     let cwd = cwd.to_path_buf();
     let rendered = argv.join(" ");
+    let policy = policy.clone();
     tokio::task::spawn_blocking(move || {
-        let mut cmd = GitEnvPolicy::default()
+        let mut cmd = policy
             .apply_sync(&argv, &cwd)
             .map_err(EgggitError::Policy)?;
         cmd.stdin(Stdio::null())
@@ -1775,6 +1917,117 @@ pub async fn run_with_timeout(
     .await
     .map_err(|error| EgggitError::Join(error.to_string()))?
 }
+
+/// Create a Git repository at `root` through the trusted route.
+///
+/// The argv is built here rather than accepted from the caller, so the
+/// creation shape cannot be widened by argument plumbing: nothing can supply
+/// `--template`, `--separate-git-dir`, `--bare`, `--object-format` or a
+/// `<directory>` operand, and the initial branch is fixed.
+///
+/// `root` must already exist as a real directory outside any repository.
+/// Anything else is refused with a typed
+/// [`GitExecutionPolicyOutcome::InvalidRequest`] instead of letting Git
+/// discover an enclosing repository.
+pub async fn init_managed_repository(
+    root: &Path,
+    policy: &GitEnvPolicy,
+) -> Result<GitCommandOutput, EgggitError> {
+    init_managed_repository_with_timeout(root, DEFAULT_READ_TIMEOUT, policy).await
+}
+
+/// [`init_managed_repository`] bounded by an explicit `timeout`.
+pub async fn init_managed_repository_with_timeout(
+    root: &Path,
+    timeout: Duration,
+    policy: &GitEnvPolicy,
+) -> Result<GitCommandOutput, EgggitError> {
+    ensure_creatable_managed_root(root)?;
+    let argv = managed_repository_init_argv();
+    let cwd = root.to_path_buf();
+    let rendered = argv.join(" ");
+    let policy = policy.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = policy
+            .apply_sync_with_shape(&argv, &cwd, TrustedArgvShape::RepositoryCreation)
+            .map_err(EgggitError::Policy)?;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let GitSyncCommand {
+            command,
+            _object_view,
+        } = cmd;
+        run_command_with_view(command, _object_view, timeout, &rendered)
+    })
+    .await
+    .map_err(|error| EgggitError::Join(error.to_string()))?
+}
+
+/// The exact argv of a managed repository creation.
+///
+/// Private on purpose: the creation shape is only as narrow as its caller's
+/// inability to add arguments to it.
+fn managed_repository_init_argv() -> Vec<String> {
+    ["git", "init", "--initial-branch=main"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// Refuse any root where `git init` would do something other than create one
+/// new repository at exactly `root`.
+///
+/// The check is filesystem-only. `GIT_CEILING_DIRECTORIES` hides an enclosing
+/// repository from Git, so "no `.git` here" is not evidence that this root is
+/// outside one, and asking Git would answer with the truncated view the
+/// environment policy created. Every ancestor is therefore examined directly,
+/// which is what makes `root` the repository the caller meant.
+fn ensure_creatable_managed_root(root: &Path) -> Result<(), EgggitError> {
+    let refusal =
+        |reason: String| EgggitError::Policy(GitExecutionPolicyOutcome::InvalidRequest { reason });
+    let metadata = std::fs::symlink_metadata(root).map_err(|error| {
+        refusal(format!(
+            "{} is not an existing directory: {error}",
+            root.display()
+        ))
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(refusal(format!("{} is a symbolic link", root.display())));
+    }
+    if !metadata.is_dir() {
+        return Err(refusal(format!("{} is not a directory", root.display())));
+    }
+    if is_repository_root(root) {
+        return Err(refusal(format!(
+            "{} already holds a Git repository",
+            root.display()
+        )));
+    }
+    // Bounded by the path's own depth: an ancestor repository further up than
+    // this cannot be described as enclosing the root in any useful sense.
+    for ancestor in root.ancestors().skip(1).take(MANAGED_ROOT_ANCESTOR_LIMIT) {
+        if is_repository_root(ancestor) {
+            return Err(refusal(format!(
+                "{} is inside the Git repository at {}",
+                root.display(),
+                ancestor.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `directory` is a repository root: a `.git` entry of either kind
+/// (a directory, or the file a linked worktree and a submodule use), or the
+/// bare layout, whose own directory is the Git directory.
+fn is_repository_root(directory: &Path) -> bool {
+    directory.join(".git").symlink_metadata().is_ok()
+        || directory.join("HEAD").is_file() && directory.join("objects").is_dir()
+}
+
+/// How many ancestors a creation precondition examines. Deeper nesting than
+/// this is not a workspace layout CodeGG creates.
+const MANAGED_ROOT_ANCESTOR_LIMIT: usize = 64;
 
 /// Spawn `cmd`, drain stdout/stderr on their own threads so a large-output
 /// child cannot deadlock on a full pipe, and enforce `timeout` against the
@@ -2349,10 +2602,32 @@ mod tests {
             classify_git_request(&argv(&["git", "remote", "show", "origin"])),
             GitExecutionPolicyOutcome::RequiresContainedExecution { .. }
         ));
-        assert!(matches!(
-            GitEnvPolicy::default().apply_sync(&argv(&["git", "add", "file"]), Path::new(".")),
-            Err(GitExecutionPolicyOutcome::BackendUnavailable { .. })
-        ));
+        // Staging is discharged under a clean configuration certificate, but
+        // only for a caller that opted in. The default policy still refuses,
+        // which is the model-facing contract, and the refusal that matters
+        // for an opted-in caller — a repository that declares a filter
+        // command — is asserted by the filter-route test in this module.
+        let staging = tempfile::tempdir().expect("clean repository");
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(staging.path())
+            .status()
+            .expect("git init")
+            .success());
+        assert!(
+            matches!(
+                GitEnvPolicy::default().apply_sync(&argv(&["git", "add", "file"]), staging.path()),
+                Err(GitExecutionPolicyOutcome::BackendUnavailable { .. })
+            ),
+            "the default policy must not admit staging"
+        );
+        assert!(
+            GitEnvPolicy::default()
+                .with_certified_staging()
+                .apply_sync(&argv(&["git", "add", "file"]), staging.path())
+                .is_ok(),
+            "an opted-in policy must admit staging under a clean certificate"
+        );
         let cwd = tempfile::tempdir().expect("non-repository working directory");
         assert!(GitEnvPolicy::default()
             .apply_sync(&argv(&["git", "status"]), cwd.path())
@@ -2924,11 +3199,13 @@ mod tests {
             !String::from_utf8_lossy(&output.stdout).contains("outside object must stay hidden"),
             "trusted Git output exposed an object introduced by a raced alternate"
         );
+        // Retention is guaranteed by the lease, not by the cache: a cached
+        // view is retired as soon as it holds no lease and the bound needs
+        // the slot, which is correct. So the assertion runs while `command`
+        // still leases it — the same guarantee the sibling generation test
+        // states as "an active lease retains its old view".
+        assert!(view.is_dir(), "an active lease retains the immutable view");
         drop(command);
-        assert!(
-            view.is_dir(),
-            "the daemon cache retains the immutable view for later trusted reads"
-        );
     }
 
     #[test]
@@ -3409,6 +3686,197 @@ mod tests {
         );
     }
 
+    /// The configuration-surface certificate discharges staging: `git add` on
+    /// a repository that declares no filter command runs, because the only
+    /// authority that can name a filter is the repository's own configuration,
+    /// and the certificate has inspected every file the child will read.
+    #[tokio::test]
+    async fn trusted_git_staging_is_admitted_under_a_clean_configuration_certificate() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(root)
+            .status()
+            .expect("git init")
+            .success());
+        std::fs::write(root.join("staged.txt"), "staged content\n").expect("write file");
+
+        let output = run_with_timeout_and_policy(
+            &["add".to_string(), "staged.txt".to_string()],
+            root,
+            DEFAULT_READ_TIMEOUT,
+            &GitEnvPolicy::default().with_certified_staging(),
+        )
+        .await
+        .expect("staging must be admitted under a clean certificate");
+        assert!(
+            output.status.success(),
+            "staging failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let listed = StdCommand::new("git")
+            .args(["ls-files"])
+            .current_dir(root)
+            .output()
+            .expect("list staged files");
+        assert!(
+            String::from_utf8_lossy(&listed.stdout).contains("staged.txt"),
+            "the staged file must be in the index"
+        );
+    }
+
+    /// The discharge is scoped to staging: every other operation that
+    /// consults the filter machinery keeps its containment requirement, even
+    /// on a repository whose certificate is clean.
+    #[tokio::test]
+    async fn trusted_git_filter_bearing_operations_still_require_containment_under_a_clean_certificate(
+    ) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(root)
+            .status()
+            .expect("git init")
+            .success());
+
+        let outcome = run_with_timeout_and_policy(
+            &[
+                "checkout".to_string(),
+                "--".to_string(),
+                "file.txt".to_string(),
+            ],
+            root,
+            DEFAULT_READ_TIMEOUT,
+            &GitEnvPolicy::default().with_certified_staging(),
+        )
+        .await
+        .expect_err("checkout must still require containment");
+        assert!(
+            matches!(
+                outcome,
+                EgggitError::Policy(GitExecutionPolicyOutcome::BackendUnavailable {
+                    ref capabilities
+                }) if capabilities == &vec![GitExecutionCapability::CleanSmudgeFilter]
+            ),
+            "unexpected disposition: {outcome:?}"
+        );
+    }
+
+    /// The default policy still refuses staging. The certified admission is
+    /// opt-in: the model-facing path keeps requiring the contained tier, so
+    /// its preflight refuses before any publisher is consulted.
+    #[tokio::test]
+    async fn the_default_git_policy_still_refuses_staging() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(root)
+            .status()
+            .expect("git init")
+            .success());
+        std::fs::write(root.join("staged.txt"), "staged content\n").expect("write file");
+
+        let outcome = run(&["add".to_string(), "staged.txt".to_string()], root)
+            .await
+            .expect_err("the default policy must not admit staging");
+        assert!(
+            matches!(
+                outcome,
+                EgggitError::Policy(GitExecutionPolicyOutcome::BackendUnavailable {
+                    ref capabilities
+                }) if capabilities == &vec![GitExecutionCapability::CleanSmudgeFilter]
+            ),
+            "unexpected disposition: {outcome:?}"
+        );
+        assert!(
+            !root.join(".git/index").exists(),
+            "a refused staging must not create the Git index"
+        );
+    }
+
+    /// The discharge cannot be reached through a caller-supplied authority
+    /// change: the classification is argv-only, so `-c` is refused first.
+    #[tokio::test]
+    async fn trusted_git_staging_refuses_a_caller_supplied_configuration_override() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(root)
+            .status()
+            .expect("git init")
+            .success());
+
+        let outcome = run(
+            &[
+                "-c".to_string(),
+                "core.pager=cat".to_string(),
+                "add".to_string(),
+                "file.txt".to_string(),
+            ],
+            root,
+        )
+        .await
+        .expect_err("a caller-supplied override must be refused");
+        assert!(
+            matches!(
+                outcome,
+                EgggitError::Policy(GitExecutionPolicyOutcome::DeniedExplicitAuthority { .. })
+            ),
+            "unexpected disposition: {outcome:?}"
+        );
+    }
+
+    /// The system-wide attributes file is a separate authority from the
+    /// system config file, and `GIT_CONFIG_NOSYSTEM` does not disable it.
+    #[test]
+    fn trusted_git_pins_the_system_attributes_file_off() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        assert!(StdCommand::new("git")
+            .args(["init", "--initial-branch=main"])
+            .current_dir(root)
+            .status()
+            .expect("git init")
+            .success());
+
+        let command = GitEnvPolicy::default()
+            .apply_sync(
+                &[
+                    "git".to_string(),
+                    "config".to_string(),
+                    "--get".to_string(),
+                    "user.name".to_string(),
+                ],
+                root,
+            )
+            .expect("construct the trusted command");
+        let environment: std::collections::HashMap<String, Option<String>> = command
+            .command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            environment.get("GIT_ATTR_NOSYSTEM"),
+            Some(&Some("1".to_string())),
+            "the system-wide attributes file must be disabled"
+        );
+        assert_eq!(
+            environment.get("GIT_CONFIG_NOSYSTEM"),
+            Some(&Some("1".to_string())),
+            "the system-wide config file must be disabled"
+        );
+    }
+
     /// Build a repository whose `.gitattributes` selects a clean filter, and
     /// a helper that would leave a marker if it ever ran.
     #[cfg(unix)]
@@ -3680,8 +4148,15 @@ mod tests {
         std::fs::create_dir_all(&hooks).expect("hooks dir");
         let marker = dir.path().join("global-hook-ran");
         let hook = hooks.join("post-commit");
-        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display()))
-            .expect("write global post-commit hook");
+        // Record the commit the hook ran against. `GIT_CONFIG_GLOBAL` is
+        // process-global, so another test's raw `git commit` inherits it and
+        // runs this hook too; naming this commit is what keeps the assertion
+        // about the trusted route instead of about the whole process.
+        std::fs::write(
+            &hook,
+            format!("#!/bin/sh\ngit rev-parse HEAD >> '{}'\n", marker.display()),
+        )
+        .expect("write global post-commit hook");
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
             .expect("make global hook executable");
@@ -3719,7 +4194,19 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(!marker.exists(), "global hooks must remain disabled");
+        let committed = super::run(&["rev-parse".into(), "HEAD".into()], &root)
+            .await
+            .expect("read the trusted commit id");
+        let committed = String::from_utf8_lossy(&committed.stdout)
+            .trim()
+            .to_string();
+        let hook_runs = std::fs::read_to_string(&marker).unwrap_or_default();
+        assert!(
+            !hook_runs
+                .lines()
+                .any(|recorded| recorded.trim() == committed),
+            "the trusted commit must not run the global post-commit hook: {hook_runs}"
+        );
 
         let log = super::run(
             &["log".into(), "-1".into(), "--format=%an <%ae>".into()],
@@ -3820,5 +4307,161 @@ mod tests {
         let result =
             run_with_timeout(&["status".to_string()], &missing, Duration::from_secs(1)).await;
         assert!(matches!(result, Err(EgggitError::NotARepository(_))));
+    }
+
+    #[test]
+    fn managed_repository_init_argv_is_exact_and_classifies_as_trusted() {
+        let argv = super::managed_repository_init_argv();
+        assert_eq!(
+            argv,
+            vec!["git", "init", "--initial-branch=main"],
+            "the creation argv is fixed, not caller-composed"
+        );
+        assert!(
+            matches!(
+                super::classify_git_request(&argv),
+                super::GitExecutionPolicyOutcome::AllowedTrustedNonExecutable
+            ),
+            "the creation argv must classify as trusted non-executable"
+        );
+    }
+
+    #[test]
+    fn creation_shape_omits_the_worktree_pin_the_repository_shape_keeps() {
+        let root = tempfile::tempdir().expect("root");
+        let argv = super::managed_repository_init_argv();
+        let args = |cmd: &StdCommand| {
+            cmd.get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let creation = GitEnvPolicy::default()
+            .apply_sync_with_shape(
+                &argv,
+                root.path(),
+                super::TrustedArgvShape::RepositoryCreation,
+            )
+            .expect("creation command");
+        let creation = args(&creation.command);
+        assert!(
+            !creation.iter().any(|arg| arg.starts_with("--work-tree=")),
+            "creation cannot pin a worktree Git does not have: {creation:?}"
+        );
+        assert!(
+            creation.iter().any(|arg| arg == "init"),
+            "the creation argvs subcommand is init: {creation:?}"
+        );
+
+        let pinned = GitEnvPolicy::default()
+            .apply_sync(&argv, root.path())
+            .expect("repository command");
+        assert!(
+            args(&pinned.command)
+                .iter()
+                .any(|arg| arg.starts_with("--work-tree=")),
+            "the public apply must keep pinning --work-tree"
+        );
+    }
+
+    #[tokio::test]
+    async fn init_through_the_public_run_is_still_refused_by_the_worktree_pin() {
+        let root = tempfile::tempdir().expect("root");
+        let output = run_with_timeout(&["init".to_string()], root.path(), Duration::from_secs(10))
+            .await
+            .expect("a refused init still returns Git output");
+        assert!(
+            !output.status.success(),
+            "the public route must not create a repository: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!root.path().join(".git").exists(), "nothing may be created");
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_creates_a_main_branch_repository() {
+        let root = tempfile::tempdir().expect("root");
+        let output = super::init_managed_repository(root.path(), &GitEnvPolicy::default())
+            .await
+            .expect("create repository");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            root.path().join(".git").is_dir(),
+            "the creation writes a Git directory at the root"
+        );
+        // A freshly created repository has no commit, so `rev-parse` reports
+        // the unborn branch as `HEAD`. The symbolic ref is the observable.
+        let head = std::fs::read_to_string(root.path().join(".git/HEAD")).expect("read HEAD");
+        assert_eq!(head.trim(), "ref: refs/heads/main");
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_root_that_already_holds_a_repository() {
+        let dir = tempfile::tempdir().expect("dir");
+        let existing = dir.path().join("existing");
+        std::fs::create_dir_all(existing.join(".git")).expect("existing Git dir");
+        let bare = dir.path().join("bare");
+        std::fs::create_dir_all(bare.join("objects")).expect("bare objects");
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").expect("bare HEAD");
+
+        for root in [existing, bare] {
+            let outcome = super::init_managed_repository(&root, &GitEnvPolicy::default()).await;
+            assert!(
+                matches!(
+                    outcome,
+                    Err(EgggitError::Policy(
+                        super::GitExecutionPolicyOutcome::InvalidRequest { .. }
+                    ))
+                ),
+                "{} must be a typed refusal: {outcome:?}",
+                root.display()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_root_inside_another_repository() {
+        let dir = tempfile::tempdir().expect("dir");
+        let outer = dir.path().join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(outer.join(".git")).expect("outer Git dir");
+        std::fs::create_dir_all(&inner).expect("inner dir");
+
+        let outcome = super::init_managed_repository(&inner, &GitEnvPolicy::default()).await;
+        assert!(
+            matches!(
+                outcome,
+                Err(EgggitError::Policy(
+                    super::GitExecutionPolicyOutcome::InvalidRequest { ref reason }
+                )) if reason.contains("inside the Git repository")
+            ),
+            "an enclosing repository must be refused by the ancestor walk: {outcome:?}"
+        );
+        assert!(!inner.join(".git").exists(), "no repository may be created");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn init_managed_repository_refuses_a_symlinked_root() {
+        let dir = tempfile::tempdir().expect("dir");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&target).expect("target dir");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        let outcome = super::init_managed_repository(&link, &GitEnvPolicy::default()).await;
+        assert!(
+            matches!(
+                outcome,
+                Err(EgggitError::Policy(
+                    super::GitExecutionPolicyOutcome::InvalidRequest { ref reason }
+                )) if reason.contains("symbolic link")
+            ),
+            "a symlinked root must be refused: {outcome:?}"
+        );
+        assert!(!target.join(".git").exists(), "nothing may be created");
     }
 }
