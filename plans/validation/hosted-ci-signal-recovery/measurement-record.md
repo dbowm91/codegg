@@ -68,9 +68,20 @@ workflows, and no retired workflow was requested:
 
 Workflow files after the change: **9**.
 
-**Durations are pending.** The runs were still executing when this record was written, so no
-after-side duration, aggregate or saving is quoted. A later reader completes the table from those
-run ids rather than from an estimate.
+**Durations are pending, and this set is not the one to read them from.** The runs were still
+executing when this record was written, and the subsequent `docs(plans)` push on the same branch
+**cancelled** them: the lane groups use `cancel-in-progress: true`, so a later push supersedes an
+in-flight run set. `46533177200` (Windows process launcher) is recorded as `cancelled` for exactly
+that reason.
+
+Two consequences, both stated rather than worked around:
+
+- the definitive settled-tree evidence is the run set of the **final** head on the branch, which is
+  the last push this line makes; a reader should take that head's run list, not `c7f28b773`'s;
+- a docs-only push cancels qualification lanes that were already running. That is a real property of
+  the current concurrency configuration and is recorded here as **Low** — it wastes the runner time
+  already spent, and it means a measurement must be taken on the last push, not the first one after a
+  code change.
 
 ## 5. What the change is expected to move, stated before the numbers arrive
 
