@@ -131,3 +131,30 @@ The change landed as `45c1b865a`, and hosted CI run `46360207767` at that head r
 tests run, 18001 passed** (1 leaky, 13 skipped), with clippy and every guard green — the same
 18001 the previous green run `46353288206` reported at `4577b041f`, so the flip moved no test
 and broke none. Local `scripts/verify.sh quick` is green at the same head.
+
+### 6.4 The live frame
+
+The frame was captured with the `tui-test` skill against `target/debug/codegg` running **its own**
+daemon with `HOME=/tmp/cg-live2/home` and workspace `/tmp/cg-live2/ws` — an isolated environment
+that cannot reach the owner's daemon or configuration, 120x40. The frames are
+`/tmp/frames/agents-popup.{txt,svg}`, `/tmp/frames/agents-dialog.txt` with
+`/tmp/frames/agents-bare-dialog.svg`, and `/tmp/frames/agents-children.{txt,svg}`; they sit
+outside the repository as evidence for this record, not as checked-in fixtures. The isolated
+daemon was stopped afterwards and the owner's daemon was never touched.
+
+What they show, in the order the rule is read:
+
+- `/a` lists eight root rows — `/agent`, `/agents`, `/approval`, `/chat`, `/collaborators`,
+  `/compact`, `/edit-reapply`, `/expand-all` — so the popup does render candidate rows, and the
+  single row a narrower filter leaves is the command itself rather than an empty menu.
+- **Bare `/agents` opens the `Agents` dialog** — "Select Agent", listing `build`, `explore`,
+  `general`, `plan`, `research` and `security-review`, with the footer "Esc close · ↑/↓ navigate
+  · Enter select". The command ran on its bare spelling, which is the whole point of the
+  owner's decision, and it is the route the agent editor had no typed spelling for at all.
+- **`/agents ` (with the trailing space) opens the level instead**: the header reads `/agents ·
+  ↑↓ navigate · Tab complete · Enter run/open · Esc cancel` over the five child forms `--all`,
+  `diff`, `reload`, `show`, `validate`, alphabetically.
+
+What they do not show: a child's result. The dialog lists the agents the isolated daemon knows,
+and none of the five child forms is executed in the capture. That is the limit of a frame with
+no session bound, not a claim about the children's behaviour.
