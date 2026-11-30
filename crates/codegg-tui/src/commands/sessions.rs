@@ -516,11 +516,10 @@ pub(crate) fn start_empty_cleanup(app: &mut App) {
         start_bulk_delete(app, ids);
         return;
     }
-    match app.dialog_state.session_dialog.arm_empty_cleanup() {
-        Some(count) => app.messages_state.toasts.warning(&format!(
+    if let Some(count) = app.dialog_state.session_dialog.arm_empty_cleanup() {
+        app.messages_state.toasts.warning(&format!(
             "Press C again to delete {count} empty session(s); the active session is kept"
-        )),
-        None => {}
+        ));
     }
     app.refresh_sessions_dialog_pending_rows();
 }

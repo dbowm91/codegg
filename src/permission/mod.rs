@@ -1532,10 +1532,11 @@ impl PermissionChecker {
         // before every approval, persistent-decision and policy path, so the answer is a
         // refusal rather than an `ask`: a convergence verifier has no human attached, and
         // an `ask` would park on an answer that never arrives.
-        if self.agent_capability == AgentCapability::Verify && matches!(tool, "bash" | "terminal") {
-            if !args.is_some_and(verify_classifies_command_read_only) {
-                return PermissionResult::Deny;
-            }
+        if self.agent_capability == AgentCapability::Verify
+            && matches!(tool, "bash" | "terminal")
+            && !args.is_some_and(verify_classifies_command_read_only)
+        {
+            return PermissionResult::Deny;
         }
 
         if self.effective_policy_denies(tool, path, args).await

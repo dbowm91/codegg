@@ -214,19 +214,15 @@ impl AgentSpec {
         let mode_was_declared = self.mode.is_some();
         let mode = self.mode.clone().unwrap_or_else(|| base.mode.clone());
         let projected_axes = mode.projected_axes();
-        let selectable = self.selectable.unwrap_or_else(|| {
-            if mode_was_declared {
-                projected_axes.0
-            } else {
-                base.selectable
-            }
+        let selectable = self.selectable.unwrap_or(if mode_was_declared {
+            projected_axes.0
+        } else {
+            base.selectable
         });
-        let subagent = self.subagent.unwrap_or_else(|| {
-            if mode_was_declared {
-                projected_axes.1
-            } else {
-                base.subagent
-            }
+        let subagent = self.subagent.unwrap_or(if mode_was_declared {
+            projected_axes.1
+        } else {
+            base.subagent
         });
         let default = self.default.unwrap_or(base.default);
 
@@ -1813,10 +1809,7 @@ selectable = false
 
         let registry = load_project_registry(tmp.path());
         assert!(registry.get("bad-axis").is_none());
-        assert_eq!(
-            registry.get("good-axis").unwrap().agent.resolved_axes().0,
-            true
-        );
+        assert!(registry.get("good-axis").unwrap().agent.resolved_axes().0);
         assert!(registry.diagnostics().iter().any(|diagnostic| {
             diagnostic.agent_name == "bad-axis"
                 && diagnostic.source == Some(AgentSourceKind::ProjectFile)

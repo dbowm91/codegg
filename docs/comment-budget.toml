@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 141524
-max_comment_words = 1265288
+max_comment_lines = 141525
+max_comment_words = 1265302
 max_ratio = 0.1325
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -532,7 +532,7 @@ max_ratio = 0.1325
 "crates/eggsentry/src/scanner.rs" = { max_comment_lines = 34, max_ratio = 0.04 }
 "crates/eggwork-test-node/src/main.rs" = { max_comment_lines = 59, max_ratio = 0.2194 }
 "crates/eggwork-test-node/src/synthetic_provider.rs" = { max_comment_lines = 45, max_ratio = 0.2394 }
-"src/acp.rs" = { max_comment_lines = 82, max_ratio = 0.0356 }
+"src/acp.rs" = { max_comment_lines = 83, max_ratio = 0.036 }
 "src/agent/agent_loop_factory.rs" = { max_comment_lines = 42, max_ratio = 0.356 }
 "src/agent/asset_context.rs" = { max_comment_lines = 71, max_ratio = 0.263 }
 "src/agent/asset_refresh.rs" = { max_comment_lines = 23, max_ratio = 0.033 }
@@ -553,8 +553,8 @@ max_ratio = 0.1325
 "src/agent/prompt.rs" = { max_comment_lines = 115, max_ratio = 0.0902 }
 "src/agent/provider_qualification.rs" = { max_comment_lines = 37, max_ratio = 0.5 }
 "src/agent/provider_turn.rs" = { max_comment_lines = 112, max_ratio = 0.0759 }
-"src/agent/registry.rs" = { max_comment_lines = 92, max_ratio = 0.0535 }
-"src/agent/request_preparation.rs" = { max_comment_lines = 159, max_ratio = 0.0708 }
+"src/agent/registry.rs" = { max_comment_lines = 92, max_ratio = 0.0538 }
+"src/agent/request_preparation.rs" = { max_comment_lines = 159, max_ratio = 0.071 }
 "src/agent/run_control.rs" = { max_comment_lines = 104, max_ratio = 0.0673 }
 "src/agent/semantic_router.rs" = { max_comment_lines = 22, max_ratio = 0.0335 }
 "src/agent/snapshot_capture.rs" = { max_comment_lines = 26, max_ratio = 0.1245 }

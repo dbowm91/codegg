@@ -738,17 +738,17 @@ fn prompt_text(params: &Value) -> Result<String, crate::error::AppError> {
     Ok(out)
 }
 
+/// The agents, the names the caller may select, and the default agent name.
+type NativeAgents = (
+    Vec<crate::protocol::dto::Agent>,
+    Vec<String>,
+    Option<String>,
+);
+
 fn native_agents(
     _session_id: &str,
     project_root: Option<&Path>,
-) -> Result<
-    (
-        Vec<crate::protocol::dto::Agent>,
-        Vec<String>,
-        Option<String>,
-    ),
-    crate::error::AppError,
-> {
+) -> Result<NativeAgents, crate::error::AppError> {
     let config = crate::core::load_config_or_default();
     let agents = agent::resolve_agents_with_context(&config, project_root)
         .map_err(|e| crate::error::AppError::Other(anyhow::anyhow!(e.to_string())))?;

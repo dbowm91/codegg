@@ -944,14 +944,9 @@ impl AgentLoop {
         &self,
         messages: &[Message],
     ) -> Option<crate::advisor::AdvisorBatchContext> {
-        if self
-            .services
+        self.services
             .tool_registry
-            .get(crate::advisor::ADVISOR_TOOL_NAME)
-            .is_none()
-        {
-            return None;
-        }
+            .get(crate::advisor::ADVISOR_TOOL_NAME)?;
         let advisor = match self.advisor_resolution.as_ref()? {
             Ok(Some(advisor)) => advisor.clone(),
             Ok(None) | Err(_) => return None,

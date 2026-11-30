@@ -10,8 +10,8 @@ mod recorder {
     use std::cell::RefCell;
 
     thread_local! {
-        static WRITTEN: RefCell<Vec<String>> = RefCell::new(Vec::new());
-        static READABLE: RefCell<Option<String>> = RefCell::new(None);
+        static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static READABLE: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
     pub(super) fn record(text: &str) {
