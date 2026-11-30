@@ -97,7 +97,7 @@ impl FakeChatClient {
                 from_seq: number.unwrap_or(0),
                 limit: None,
             },
-            ("chat_read", "") => CoreRequest::ChatReadSet {
+            ("chat", "read") => CoreRequest::ChatReadSet {
                 channel_id,
                 last_read_seq: number.unwrap_or(0),
             },
@@ -848,7 +848,10 @@ async fn unread_badge_clears_on_read() {
             last_read_seq,
             error,
         } => {
-            assert!(error.is_none());
+            assert!(
+                error.is_none(),
+                "the daemon read marker must succeed, got: {error:?}"
+            );
             app.apply_chat_read(project_id, channel_id, last_read_seq, None);
         }
         other => panic!("expected ChatReadMarkerSet, got {other:?}"),
