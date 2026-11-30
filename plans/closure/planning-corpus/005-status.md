@@ -196,8 +196,8 @@ with the test's original `#[tokio::test]` flavor untouched.
 
 Hosted evidence is partial, and the earlier statement that no hosted run covers these commits needs
 that qualification. `.github/workflows/ci.yml` triggers on `push` only for `main`, so the routine CI
-job has **not** run on this branch. The five qualification workflows do trigger on a push to this
-ref, and they ran on `418215000`:
+job has **not** run on this branch by push. The five qualification workflows do trigger on a push to
+this ref, and they ran on `418215000`; the M004 lane ran again on `0217dc6ab`:
 
 | Workflow (hosted, `418215000`) | Result |
 |---|---|
@@ -205,7 +205,7 @@ ref, and they ran on `418215000`:
 | Linux sandbox grant qualification | success |
 | Linux C006 protected mount qualification | success |
 | Windows native probe contract | **failure** — `46321657262` |
-| Linux M004 process and IPC qualification | in progress at the time of writing — `46321657268` |
+| Linux M004 process and IPC qualification | **failure** — `46321657268`; the same outcome at `0217dc6ab` — `46352852139` |
 
 The Windows failure is a compile error in the root `codegg` library, not a probe assertion:
 `error[E0432]` at `src/security/sandbox.rs:18` reports `SANDBOX_ACK_FD` and `SANDBOX_STATUS_FD` as
@@ -213,6 +213,15 @@ unresolved, and two `error[E0425]` report that `libc` has no `SIGKILL` on Window
 `#[cfg(unix)]` in `crates/codegg-sandbox/src/lib.rs` and that re-export is unconditional, so the
 crate cannot build for a Windows target. `3b3c75cd9` is in the merge base, so the break predates
 both lanes; §10 records it rather than repairing it here.
+
+The M004 failure is a Linux-containment timeout, not a compile error: the lane's
+`interactive_process_attach_resume::m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant`
+member panics with `contained target and descendant started: Elapsed(())` — it waits for the
+contained target and its descendant to start. The lane has been red on this branch at every push
+since `eefbfa0fa` (2026-11-27); at `eefbfa0fa` and `af1632350` the failing member was the sibling
+`m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted` in the same family. It
+is a pre-existing red in the Linux containment qualification, not a consequence of the repair
+commits on this branch; §10 records it.
 
 §4 claims no more than these rows: this milestone's own tests are green, and the workspace sweep
 this line would land on is not.
@@ -352,9 +361,24 @@ build for a Windows target. `3b3c75cd9` arranged that surface and is in the merg
 defect is older than both lanes and is not a product of the merge. It is out of this closure's
 scope; it is recorded because the branch is now published and the failure is hosted.
 
+**Medium — the Linux M004 qualification is red on this branch, and the red predates the repair
+commits.** The hosted `Linux M004 process and IPC qualification` workflow fails at `418215000` and
+again at `0217dc6ab` on the member
+`interactive_process_attach_resume::m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant`,
+which panics with `contained target and descendant started: Elapsed(())` — it waits for the
+contained target and its descendant to start on the Linux runner. The lane has failed on this
+branch at every push since `eefbfa0fa` (2026-11-27), where the failing member was the sibling
+`m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted` in the same Linux
+containment family; `af1632350` fails the same way. It is therefore a pre-existing red in the
+Linux containment qualification and not a consequence of `1fd9307cd` or `0217dc6ab`. It is out of
+this closure's scope, and is recorded for the same reason as the Windows break: the branch is
+published and the failure is hosted.
+
 **Low — routine CI still does not cover this branch.** As corrected in §4: the `CI` workflow
-triggers on `push` only for `main` and on pull requests, so it has not run here; the five
-qualification workflows do run on a push to this ref, and four of the five have reported (§4).
+triggers on `push` only for `main` and on pull requests, so it has not run here **by push**; pull
+request #232 opens the pull-request trigger, so the bounded `verify` job runs on this line's head
+there. The five qualification workflows run on a push to this ref, and **all five have reported**
+(§4): three succeeded and two failed, and both failures predate the repair commits on this branch.
 
 P005's own surface has no open critical, high, or medium finding.
 
