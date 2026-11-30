@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery Roadmap
 
-Status: active (owner-directed 2026-11-30; M001 ready for handoff)
+Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002 implemented)
 
 Long-term references:
 
@@ -256,12 +256,27 @@ backend, so editing a planning document or a dependency version no longer reques
 
 Dependencies: M001.
 
-Deliverable boundary: nine workflow files are removed, with their plan-item status and disposition
-recorded. The two Windows **code** lanes, every Linux lane, the desktop lane and the macOS lane
-remain.
+Deliverable boundary: eight Windows research workflow files are removed, with their plan-item
+status and disposition recorded. The two Windows **code** lanes, every Linux lane, the desktop lane
+and the macOS lane remain. `command-authorization-macos-compile.yml` is deliberately **not** in
+this set: it is not a Windows lane, and M003 owns its disposition.
 
-Exit conditions: `ls .github/workflows` is nine files; a push touching `plans/**` or `research/**`
-requests no workflow; the surviving lanes are unchanged; `plans/registry.md` records the retirement.
+Exit conditions: `ls .github/workflows` is ten files; a `plans/**` edit requests no **Windows**
+lane; the surviving lanes are unchanged; `plans/registry.md` records the retirement.
+
+**Correction (2026-11-30, at implementation).** Two statements in this milestone's original text
+were wrong and are replaced here rather than quietly met:
+
+- the file count was written as nine. `command-authorization-macos-compile.yml` compiles the root
+  library for `x86_64-apple-darwin`; it answers no Windows question, and this roadmap's own M003
+  section assigns its disposition. M002 removes **eight** files and M003 owns the ninth, so the
+  line's target of nine surviving workflow files is unchanged.
+- the exit condition said a `plans/**` or `research/**` push requests **no workflow**. That is
+  unachievable without editing a survivor, and it is not what this line should want: `ci.yml`
+  keeps its `plans/**` filter because removing it would be exactly the change-scoped routine job
+  **I1** forbids, and `windows-process-launcher.yml` keeps
+  `research/windows-native-sandbox/**` because it consumes those fixtures. The condition that
+  matters is that a `plans/**` edit no longer requests a **Windows research** lane.
 
 ### M003 — Lane de-duplication and trigger hygiene
 
@@ -400,8 +415,8 @@ not verified.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 Windows build restoration | **ready for handoff** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | — | none |
-| M002 Retire closed Windows research lanes | not started | not yet written | — | M001 |
+| M001 Windows build restoration | **implemented — hosted evidence obtained** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | — (M005 writes it) | none |
+| M002 Retire closed Windows research lanes | **implemented** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | — (M005 writes it) | M001 (satisfied: runs `46525977947`, `46525978165`) |
 | M003 Lane de-duplication and trigger hygiene | not started | not yet written | — | M001 |
 | M004 Timing-dependent qualification hardening | not started | not yet written | — | none (soft: before M005) |
 | M005 Hosted evidence and closure | not started | not yet written | — | M001–M004 |
