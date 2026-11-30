@@ -156,3 +156,60 @@ outside the milestone's authority.
 
 Recording either as "served" would make the catalog claim something the daemon cannot do,
 which is the defect this workstream exists to remove.
+
+## 6. The owner's disposition for `start_turn` (2026-11-29)
+
+**Decision: serve `/start` as a daemon effect.** This supersedes §2.4 and §3.2 for this form.
+
+The two facts that made the form look unserveable are both true and neither blocks it:
+
+- The draft text is composer state, so it cannot be *discovered* by the daemon — but it can be
+  **carried**: `CommandContext.argument` is the form's argument, and the TUI can put the draft
+  there. The argument is the payload channel the effect table already uses (the turn id travels
+  as `stop`'s argument the same way), so the draft needs no new field.
+- `SessionPromptSubmit` cannot carry the handler's effect, but it is the wrong carrier for a
+  different reason than the one recorded above: `resolve_prompt_submit_composition`
+  (`src/core/daemon_turns.rs:3079`) builds `messages` as the single user prompt, and its own doc
+  comment says the client owns no history to replay. `/start` means *carry on after a stopped
+  turn*, so the turn's context is the whole point: a carrier that sends only
+  "Continue where you left off." with no transcript is not a carry-on. The daemon owns the
+  transcript — `MessageStore::list` is how `SessionMessagesLoad` already reads it
+  (`src/core/daemon_sessions.rs:266-288`) — so the daemon can and must compose it.
+
+### 6.1 The design the implementation must satisfy
+
+- **No new protocol variant and no new `CoreRequest` family** (plan §4 invariant 1). The
+  multi-step effect is a daemon-internal `CommandEffect` variant, the `Research` / `ChatSend`
+  precedent M007 already established.
+- The TUI keeps its local guards — `stopped_turn`, `SessionStatus::Working`, and the
+  no-session case that begins a new session — and the *effect* goes through `send_command`,
+  the `/stop` pattern at `crates/codegg-tui/src/commands/turn_control.rs:91-114`.
+- The draft travels as `CommandContext.argument`; the TUI still adds the user message to its own
+  transcript, because `send_prompt` owned that and the daemon's turn does not write the UI's
+  transcript.
+- The daemon composes the turn from **its own** state: the model and the agents from the durable
+  session selection (reusing `resolve_prompt_submit_composition`'s resolution and validation),
+  and the context from the session's stored transcript plus the draft as the final user message.
+  `TurnRunInput` (`src/agent/turn_runtime.rs:106`) has no prompt field, so the provider context
+  must carry the draft itself — the same shape the TUI produces, where `send_prompt` adds the
+  user message to the transcript *before* `build_provider_context` reads it
+  (`crates/codegg-tui/src/app/prompt_turn.rs:325` then `:355`).
+- The row, the `EFFECT_TABLE` entry and the removal of the `start_turn` exemption from
+  `docs/command-surface-exemptions.toml` land **in the same change**: the guard rejects a stale
+  exemption as firmly as a missing one.
+- `catalog_version` does not move — the catalog's text does not change.
+
+### 6.2 Acceptance criteria
+
+| Criterion | State |
+|---|---|
+| The `("start_turn", "")` row builds the effect and the effect table stays closed in both directions | **not met — implementation in flight** |
+| The daemon's composed turn carries the stored transcript plus the draft as its last user message | **not met — implementation in flight** |
+| The TUI's `/start` sends `command.execute` for `start_turn` with the draft as the argument, keeping its local guards | **not met — implementation in flight** |
+| The `start_turn` exemption is gone and the census reports no unserved daemon effect form | **not met — implementation in flight** |
+| `scripts/check_command_catalog_ownership.py` and its `--self-test` pass | **not met — implementation in flight** |
+| Hosted CI is green | **met, and it is the only criterion this milestone can already claim** — run `46353288206` at head `4577b041f`: 18001 tests run, 18001 passed (1 leaky, 13 skipped), clippy and every guard green |
+
+Until the five implementation rows are met, `chat_send` stays owned by M007 and this milestone
+remains open. The hosted CI run above qualifies the tree the decision was taken on; it does not
+close this milestone.
