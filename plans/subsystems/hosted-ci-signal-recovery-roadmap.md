@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery Roadmap
 
-Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002 implemented)
+Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002 and M003 implemented)
 
 Long-term references:
 
@@ -296,6 +296,28 @@ must be recorded, not assumed.
 Exit conditions: no workflow contains two identical `run:` commands; no trigger names a nonexistent
 branch; the surviving lanes still pass.
 
+**Implemented 2026-11-30 on `debb6b77a`**, with three changes and two decisions recorded rather than
+assumed:
+
+- `windows-process-launcher.yml` ran `--test windows_sandbox_test_support` twice in two identically
+  configured steps. They are now one step. The pair had been *used* as an in-run control
+  (`plans/closure/ci-test-throughput-recovery/008-merge-and-absorption-status.md:871–879`), but two
+  identical steps are also an always-on retry, which **D2** does not permit; a first-run failure is
+  the signal a second run was hiding.
+- `shared-checkout-macos-qualification.yml` push-triggered on `work/agent-workstream-m005-writer-audit`,
+  which does not exist on origin. Removed; `main` remains.
+- `command-authorization-macos-compile.yml` is retired under **D3**.
+
+Two deliverables were **decided against**, with reasons:
+
+- `linux-m004-native.yml` builds `codegg-sandbox-helper` once per job (three jobs). That is per-job
+  setup, not a duplicate invocation: each job is an isolated runner, each job compiles the workspace
+  anyway, and sharing the trusted helper through an artifact adds a binary-transfer step to the one
+  path whose trust is the point.
+- root `Cargo.toml`/`Cargo.lock` stay in the path filters of `shared-checkout-macos-qualification`,
+  `windows-native-probe-contract` and `windows-process-launcher`. A dependency change is exactly when
+  a platform lane should run; narrowing the filter would trade a real signal for a few minutes.
+
 ### M004 — Timing-dependent qualification hardening
 
 Class: **polish** with a correctness obligation.
@@ -396,6 +418,14 @@ surviving lane performs; repointing it at `main`/`pull_request` restores a trigg
 every `src/**` change, which is exactly the cost this line is reducing. The decision belongs to M003
 and must be recorded either way.
 
+**Decided 2026-11-30 (M003): retired.** The lane is removed. Its push trigger named two `planning/`
+branches that do not exist on origin and it had no `pull_request` trigger, so it has not run
+automatically. Repointing it at `src/**` would add a macOS lane to nearly every pull request, which is
+the cost this line exists to reduce. **The loss is stated rather than hidden:** no surviving lane
+performs `cargo check -p codegg --lib --target x86_64-apple-darwin`, so a regression that breaks only
+the `x86_64` macOS build would no longer be caught by an automated gate. If `x86_64` macOS support
+must be guaranteed, that is a new line with its own decision, not a silent continuation of this one.
+
 **D4 — a retired lane's evidence may still be cited.** A closure record may link a hosted run produced
 by a lane that is now gone. That is legitimate: the run is historical evidence. The retirement must
 not be read as withdrawing it, and M002's closure record says so.
@@ -417,6 +447,6 @@ not verified.
 |---|---|---|---|---|
 | M001 Windows build restoration | **implemented — hosted evidence obtained** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | — (M005 writes it) | none |
 | M002 Retire closed Windows research lanes | **implemented** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | — (M005 writes it) | M001 (satisfied: runs `46525977947`, `46525978165`) |
-| M003 Lane de-duplication and trigger hygiene | not started | not yet written | — | M001 |
+| M003 Lane de-duplication and trigger hygiene | **implemented** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | — (M005 writes it) | M001 (satisfied) |
 | M004 Timing-dependent qualification hardening | not started | not yet written | — | none (soft: before M005) |
 | M005 Hosted evidence and closure | not started | not yet written | — | M001–M004 |
