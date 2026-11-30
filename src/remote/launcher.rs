@@ -482,10 +482,17 @@ async fn read_capped<R: AsyncRead + Unpin>(mut reader: R) -> io::Result<Vec<u8>>
     Ok(kept)
 }
 
+/// A process-group signal expressed as intent, so no call site names a platform constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupSignal {
+    Terminate,
+    Kill,
+}
+
 async fn terminate_child(child: &mut Child, pid: Option<u32>) {
-    signal_group(pid, libc::SIGTERM);
+    signal_group(pid, GroupSignal::Terminate);
     let _ = timeout(Duration::from_millis(100), child.wait()).await;
-    signal_group(pid, libc::SIGKILL);
+    signal_group(pid, GroupSignal::Kill);
     if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
         let _ = child.start_kill();
         let _ = timeout(Duration::from_secs(1), child.wait()).await;
@@ -499,20 +506,24 @@ struct ProcessGroupDropGuard {
 impl Drop for ProcessGroupDropGuard {
     fn drop(&mut self) {
         if self.armed {
-            signal_group(self.pid, libc::SIGKILL);
+            signal_group(self.pid, GroupSignal::Kill);
         }
     }
 }
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn signal_group(pid: Option<u32>, signal: libc::c_int) {
+fn signal_group(pid: Option<u32>, intent: GroupSignal) {
+    let signal = match intent {
+        GroupSignal::Terminate => libc::SIGTERM,
+        GroupSignal::Kill => libc::SIGKILL,
+    };
     if let Some(pid) = pid {
         let _ = unsafe { libc::kill(-(pid as libc::pid_t), signal) };
     }
 }
 #[cfg(not(unix))]
-fn signal_group(_pid: Option<u32>, _signal: i32) {}
+fn signal_group(_pid: Option<u32>, _signal: GroupSignal) {}
 
 #[cfg(unix)]
 fn create_private_dir(path: &Path) -> Result<(), RemoteFailure> {
