@@ -208,7 +208,7 @@ The two facts that made the form look unserveable are both true and neither bloc
 | The TUI's `/start` sends `command.execute` for `start_turn` with the draft as the argument, keeping its local guards | **met** — `turn_control::start` keeps the `stopped_turn`, `SessionStatus::Working` and no-session guards, sends the draft as the command's argument through `send_command` (the `/stop` pattern), and still adds the user's message to the view's own transcript. `the_start_command_carries_the_draft_as_its_argument` and `the_start_command_refuses_a_session_that_is_not_stopped` pin both halves. |
 | The `start_turn` exemption is gone and the census reports no unserved daemon effect form | **met** — `docs/command-surface-exemptions.toml` carries no entry, and the census reports `unserved_daemon_effect_forms=0` (was 1), with effect rows 85 → 86 over 45 ids. Catalog ids, composer rows and catalog version are unchanged. |
 | `scripts/check_command_catalog_ownership.py` and its `--self-test` pass | **met** — the guard reports "command catalog ownership: clean" on the tree, and its `--self-test` still rejects an injected defect. |
-| Hosted CI is green | **met** — run `46353288206` at head `4577b041f`: 18001 tests run, 18001 passed (1 leaky, 13 skipped), clippy and every guard green. |
+| Hosted CI is green | **met** — two runs. `46353288206` at head `4577b041f`: 18001 tests run, 18001 passed (1 leaky, 13 skipped). `46364325635` at head `1837a56bf`, the head this change lands on: **18004 tests run, 18004 passed** (1 leaky, 13 skipped) — the three added tests are the three this change brought. Clippy and every guard green in both. |
 
 ### 6.3 What the implementation changed, and one delta it could not carry
 
@@ -250,6 +250,14 @@ no `route` (B2) or a milestone that does not exist. A self-test that needs the r
 in one particular state stops proving anything the moment the repository moves on, which is
 exactly what serving `/start` did.
 
-Until the five implementation rows are met, `chat_send` stays owned by M007 and this milestone
-remains open. The hosted CI run above qualifies the tree the decision was taken on; it does not
-close this milestone.
+All five implementation rows are now met, and `chat_send` stays owned by M007, which is itself
+conditionally closed. This milestone is therefore **conditionally closed**: the tree is qualified
+by hosted CI, and this record is the evidence rather than the claim.
+
+**The Linux M004 auxiliary lane the push also triggered is red, and it is not this work.** It
+failed on the same two steps — `M004 daemon-authorized PTY routing and descendant cleanup` and
+`Constrained PTY route refuses before target under host userns policy` — and it has failed that
+way on every run of this branch: `46319143832` (d05e24016), `46322236582` (dee5df306),
+`46338308613` (16ad71991) and `46364322110` (1837a56bf), four heads apart, as well as on
+`feat/auto-20261126-cae46b00`. A lane that fails identically across four unrelated heads is a
+lane failure, so it is recorded here rather than attributed to the change.
