@@ -20,6 +20,7 @@ pub mod checkout_reservation;
 pub mod eggwork_node;
 pub mod isolated_env;
 pub mod linked_worktree;
+pub mod lsp;
 pub mod pool;
 pub mod projection_replay;
 pub mod replay_recorder;

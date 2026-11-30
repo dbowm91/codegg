@@ -26,16 +26,14 @@ use codegg::tool::{ToolCategory, ToolRegistry, ToolRegistryOptions};
 ///
 /// The palette is a set of **tool types** that may declare a read-only effect
 /// class, so it has to be read from a catalog where those tools are *live*.
-/// A profile that requires filesystem containment attaches a disabled stub for
-/// the LSP tools unless the daemon supplies an M004-scoped service, and a
-/// disabled stub carries no contract of its own — its effect class is the
-/// conservative legacy default, not `ReadOnly`. Reading the palette from a
-/// constrained registry would make the reviewed set flip with the profile,
-/// and `lsp_read` would read as "no longer read-only" when it is exactly as
-/// read-only as it was.
+/// Without an attached service the LSP tools are disabled stubs whose effect
+/// class is the conservative legacy default, not `ReadOnly`: reading the
+/// palette from such a registry would make `lsp_read` read as "no longer
+/// read-only" when it is exactly as read-only as it was.
 fn reviewed_catalog() -> (ToolRegistry, ToolBroker) {
     let registry = ToolRegistry::with_options(ToolRegistryOptions {
         sandbox_profile: Some(codegg_core::approval::SandboxProfile::FullHost),
+        lsp_service: Some(super::common::lsp::fixture_service()),
         ..Default::default()
     });
     let broker = ToolBroker::new(&registry);
