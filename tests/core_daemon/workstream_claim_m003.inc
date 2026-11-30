@@ -553,14 +553,15 @@ async fn dependencies_reject_cycles_and_expiry_replacement_fences_old_claim() {
         Err(WorkstreamClaimError::DependencyCycle)
     ));
 
-    let lease_deadline = chrono::Utc::now().timestamp_millis() + 40;
+    // Expired by construction, not by a sleep: an expired claim must still fence
+    // a replacement while its run is live.
+    let lease_deadline = chrono::Utc::now().timestamp_millis() - 1_000;
     sqlx::query("UPDATE workstream_claim SET lease_expires_at=? WHERE claim_id=?")
         .bind(lease_deadline)
         .bind(second.claim_id.as_str())
         .execute(&pool)
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
 
     let replacement_input =
         scoped_input(&pool, &group, &members[0].0, "replacement", "src/second.rs").await;

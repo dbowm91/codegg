@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery Roadmap
 
-Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002 and M003 implemented)
+Status: active (owner-directed 2026-11-30; M001 implemented with hosted evidence; M002, M003 and M004 implemented)
 
 Long-term references:
 
@@ -198,14 +198,25 @@ Exactly four fixtures encode a sub-second margin of this shape:
 
 Larger margins in the same files are written with an underscore (`+ 60_000`) and are not at risk.
 
-### 4.7 The Linux containment red is the same class
+### 4.7 The Linux containment red is **not** one class (corrected at M004)
 
-`restricted-userns-fails-closed` fails on
-`m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted`, and on `main` also on its
-sibling `m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant`, which panics with
-`contained target and descendant started: Elapsed(())`. Both wait on a bounded deadline for a
-contained child to reach a state on a loaded runner. They are not sub-second constants; they are the
-same failure mode, and M004 treats them together.
+This section originally said the two members were the same failure mode. The hosted log says
+otherwise, and M004 records the correction rather than treating them together:
+
+- `m004_daemon_constrained_pty_fails_closed_when_user_namespaces_restricted` panicked at
+  `tests/interactive_process_attach_resume/interactive_process_attach_resume.inc:1261:9` and finished
+  in **0.20 s** (`46509924827`). That member contains no start wait; it asserts that creation returns
+  an error, that the marker does not exist, that no session was created, and that no audit event was
+  emitted. A 0.2 s failure is a **state** result.
+- `m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant` panicked with
+  `contained target and descendant started: Elapsed(())` at `:1146:10` after **15.27 s** — the fixed
+  `POLL_TIMEOUT = Duration::from_secs(15)` (`:32`) elapsing while polling every 10 ms for a marker the
+  contained child writes.
+
+So one is a bounded wait and the other is not a wait at all. **D5** applies to the first: widening
+15 s would hide a containment that genuinely does not start, and no Linux host is available to this
+worktree, so M004 escalates it instead of widening. The second is a product-or-host finding about the
+refusal path and is escalated unchanged.
 
 ## 5. Target state
 
@@ -336,6 +347,22 @@ product defect and escalated instead of widened. No assertion is removed.
 Exit conditions: the four fixtures no longer contain a sub-second margin; the M003 queue member
 passes repeatedly under load; the two contained-PTY members pass or carry a recorded defect.
 
+**Implemented 2026-11-30 on `b352ed491`.** The four fixtures decide on facts, not elapsed time:
+
+- the `+30` member now seeds a **far-future** entry for the "never early" direction and an
+  **already-due** entry for the "when due" direction, and states the sweep's effect as a written
+  sentinel (`updated_at_ms = 0` → must advance) instead of sleeping past a due instant. Both
+  directions were falsified by injection before being accepted: a future "due" entry fails
+  `the advance tick must have reached an entry whose due time has passed (updated_at_ms sentinel 0 -> 0)`,
+  and a past "not-yet" entry fails `a not-yet-due entry must be left untouched by the sweep`.
+- the `+60` wake seed is 1 s with a 5 s poll budget; the `+250` latency seed is 2 s, so a stall up to
+  ~2.9 s cannot inflate the measured latency past its 900 ms bound; the `+40` lease is expired by
+  construction (`now - 1 s`) and its 60 ms sleep is gone.
+
+**The two contained-PTY members are escalated, not widened.** `POLL_TIMEOUT` is unchanged at 15 s.
+Both need a Linux host to distinguish "containment is slow" from "containment does not start"; D5's
+stop condition forbids buying a green with a longer deadline.
+
 ### M005 — Hosted evidence and closure
 
 Class: **infrastructure**.
@@ -448,5 +475,5 @@ not verified.
 | M001 Windows build restoration | **implemented — hosted evidence obtained** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | — (M005 writes it) | none |
 | M002 Retire closed Windows research lanes | **implemented** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | — (M005 writes it) | M001 (satisfied: runs `46525977947`, `46525978165`) |
 | M003 Lane de-duplication and trigger hygiene | **implemented** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | — (M005 writes it) | M001 (satisfied) |
-| M004 Timing-dependent qualification hardening | not started | not yet written | — | none (soft: before M005) |
-| M005 Hosted evidence and closure | not started | not yet written | — | M001–M004 |
+| M004 Timing-dependent qualification hardening | **implemented — contained-PTY members escalated** | `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md` | — (M005 writes it) | none (soft: before M005) |
+| M005 Hosted evidence and closure | **ready for handoff** | `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md` | — (this milestone writes all five) | M001–M004 (implemented; settled-tree run pending) |
