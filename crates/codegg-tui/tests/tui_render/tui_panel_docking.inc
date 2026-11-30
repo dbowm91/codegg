@@ -364,8 +364,8 @@ async fn an_unknown_handle_does_not_stop_the_panel_from_starting_one() {
     assert!(app.panel_host.is_focused());
 }
 
-/// The reported defect: selecting the Terminal panel must leave a live shell
-/// able to take the next key, without a second `i`.
+/// Selecting a live terminal loads it in NOR; `i` is the explicit typing
+/// gesture.
 #[tokio::test(flavor = "current_thread")]
 async fn selecting_the_terminal_panel_leaves_a_live_shell_ready_for_typing() {
     let mut app = test_app();
@@ -375,8 +375,13 @@ async fn selecting_the_terminal_panel_leaves_a_live_shell_ready_for_typing() {
 
     assert_eq!(app.panel_host.terminal_handle(), Some("t-ready"));
     assert!(
+        !app.interactive_terminals.is_focused("t-ready"),
+        "selecting a loaded terminal leaves it in NOR"
+    );
+    app.on_key(plain('i'));
+    assert!(
         app.interactive_terminals.is_focused("t-ready"),
-        "a live attached terminal is the panel's content; loading it is asking to type"
+        "`i` is the deliberate gesture that focuses the loaded terminal"
     );
 
     // The key is the receipt: it must be queued as PTY input rather than
@@ -403,6 +408,7 @@ async fn escaping_a_loaded_terminal_and_pressing_i_returns_to_input() {
     app.ui_state.sidebar_visible = true;
     attach_terminal(&mut app, "t-return", &["$ "]);
     choose_by_label(&mut app, SidePanelId::Terminal);
+    app.on_key(plain('i'));
     assert!(app.interactive_terminals.is_focused("t-return"));
 
     app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
@@ -1337,14 +1343,12 @@ async fn panels_with_no_content_keep_their_placeholder_and_the_composer() {
 ///
 /// Research opens its browser and *then* fetches the run list. Adopting
 /// the loading spinner would freeze it there (and cancel the fetch), so
-/// the selection leaves the box live and keeps the current panel. `L`
-/// docks it once it has something to show.
+/// selection records a loading placeholder and leaves the modal live.
 #[tokio::test(flavor = "current_thread")]
 async fn a_live_loading_box_stays_open_instead_of_docking_frozen() {
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
     to_normal_mode(&mut app);
-    let before = app.panel_host.active();
     choose_by_label(&mut app, SidePanelId::Research);
     assert!(
         app.focus_manager.has_dialog(DialogType::ResearchBrowser),
@@ -1352,8 +1356,8 @@ async fn a_live_loading_box_stays_open_instead_of_docking_frozen() {
     );
     assert_eq!(
         app.panel_host.active(),
-        before,
-        "the panel must not switch to a box that has not loaded"
+        SidePanelId::Research,
+        "selection records the loading panel without freezing its live box"
     );
     assert_eq!(
         app.panel_host
@@ -1586,11 +1590,9 @@ async fn resize_mode_is_a_normal_mode_gesture() {
     );
 }
 
-/// The reported failure, on the panel: `/terminal`, dock it with `Shift+H`,
-/// and the box appears in the left column — but typing does nothing.
+/// Selecting the terminal leaves the PTY in NOR; `i` explicitly focuses it.
 ///
-/// Loading the panel is a request to type, so the PTY owns the first key with
-/// no second `i`. The test app has no `CoreClient`, so the daemon-bound send
+/// The test app has no `CoreClient`, so the daemon-bound send
 /// puts the bytes back in the controller's queue: that queue is the proof the
 /// keystroke reached the input seam instead of being eaten as panel
 /// navigation.
@@ -1612,9 +1614,11 @@ async fn a_docked_terminal_panel_accepts_typing_as_soon_as_it_loads() {
     choose_by_label(&mut app, SidePanelId::Terminal);
 
     assert!(
-        app.interactive_terminals.is_focused("t-type"),
-        "a live attached terminal is input-ready when its panel loads"
+        !app.interactive_terminals.is_focused("t-type"),
+        "selecting a loaded terminal leaves it in NOR"
     );
+    app.on_key(plain('i'));
+    assert!(app.interactive_terminals.is_focused("t-type"));
     app.on_key(plain('l'));
     assert_eq!(
         typed(&mut app, "t-type"),

@@ -11,14 +11,13 @@
 //! These drive the real key path — `/`, the characters, Enter — because the
 //! recursion started at submit time, not at open time.
 //!
-//! Bare `/agents` now opens the **agent dialog** (`Dialog::Agent`), the same
-//! surface `/agent` opens. It used to open the "Send agents to panel" picker,
-//! which answered a placement question the user had not asked; that picker is
-//! gone from this path and panel *placement* lives on `/panels` instead. The
-//! recursion below is pinned by driving `/panels` — the entry point that now
-//! owns placement — through the same `/`, characters, Enter path. The picker
-//! cursor addressed `SidePanelId::ALL` (filtering never re-aimed it), so the
-//! walk below is computed from the registry, not hand-numbered.
+//! Bare `/agents` is a **parent**: Enter narrows to its children rather than
+//! opening a dialog. It used to open the "Send agents to panel" picker, which
+//! answered a placement question the user had not asked; that picker is gone
+//! and panel *placement* lives on `/panels` instead. The recursion below is
+//! pinned by driving `/panels` — the entry point that now owns placement —
+//! through the same `/`, characters, Enter path, with the walk computed from
+//! the registry rather than hand-numbered.
 
 use codegg_tui::app::App;
 use codegg_tui::components::component::DialogType;
@@ -41,16 +40,26 @@ fn type_command(app: &mut App, command: &str) {
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 }
 
-/// Bare `/agents` must open **agents**.
+/// Bare `/agents` is a **parent**: Enter completes the level and narrows to
+/// its children, so it opens no dialog.
 #[test]
-fn bare_agents_opens_the_agent_dialog() {
+fn bare_agents_narrows_to_its_children_instead_of_opening_a_dialog() {
     let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().to_string());
     type_command(&mut app, "/agents");
     assert_eq!(
         app.focus_manager.active_dialog_type(),
-        DialogType::Agent,
-        "bare /agents asks to see agents, so it must open agents — \
-         not a question about which panel should hold them"
+        DialogType::None,
+        "a parent is a navigation step, not an executable choice: /agents must \
+         open no dialog"
+    );
+    assert_eq!(
+        app.prompt_state.prompt.get_text(),
+        "/agents ",
+        "Enter on a parent completes the level so the child menu can open"
+    );
+    assert!(
+        app.prompt_state.show_completions,
+        "the child menu stays open for the user to choose from"
     );
 }
 

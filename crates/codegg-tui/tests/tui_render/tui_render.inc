@@ -2392,34 +2392,34 @@ fn text_above_prompt(buffer: &Buffer, prompt_top: u16) -> String {
 #[test]
 fn command_palette_shows_single_exact_match() {
     let mut app = test_app();
-    app.ui_state.command_mode = true;
-    // Drive the real key path so this exercises the same transition the user
-    // hits, then narrow to exactly one result — the `max_h == 1` state that
-    // previously rendered zero rows. `fuzzy_score` matches subsequences, so no
-    // short query collapses to one result on its own; truncating reproduces the
-    // exact-match state deterministically.
-    for c in "/plugin-doctor".chars() {
+    // The hierarchical completion path is /plugin doctor; its exact child
+    // query narrows the live popup without mutating retired palette state.
+    for c in "/plugin doctor".chars() {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
-    app.dialog_state.command_palette.filtered.truncate(1);
-    app.dialog_state.command_palette.cursor = 0;
-    app.dialog_state.command_palette.scroll = 0;
-    assert_eq!(
-        app.dialog_state.command_palette.filtered.len(),
-        1,
-        "fixture must produce exactly one match to exercise the off-by-one"
-    );
-    let expected = app.dialog_state.command_palette.filtered[0].name.clone();
+    assert!(app.prompt_state.show_completions);
+    let expected = "doctor";
 
     let buf = assert_render_ok(&mut app, 100, 32);
+    // The premise is a popup holding **exactly one** row: the off-by-one this
+    // test was written for rendered zero rows at that height. The render pass
+    // counts the filtered rows it drew, so the count is read off the surface.
+    assert_eq!(
+        app.completion_visible_rows, 1,
+        "fixture must produce exactly one match to exercise the off-by-one"
+    );
     // Assert above the prompt band only: the prompt echoes the typed query, so
     // a whole-buffer search would pass even when the popup renders nothing.
     let prompt_top = app.frame_plan.prompt.y;
     let above = text_above_prompt(&buf, prompt_top);
     assert!(
-        above.to_lowercase().contains(&expected.to_lowercase()),
-        "the single exact match {expected:?} must be rendered in the popup; \
-         rows above the prompt were {:?}",
+        above.to_lowercase().contains(expected),
+        "the exact child {expected:?} must be rendered in the popup; rows above the prompt were {:?}",
+        above
+    );
+    assert!(
+        !above.to_lowercase().contains("disable"),
+        "the exact query must not leave sibling matches in the popup: {:?}",
         above
     );
 }
