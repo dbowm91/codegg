@@ -1578,7 +1578,21 @@ async fn run_subagent_task_with_cancel(
         }
         result = async {
             let (child_cancel_tx, child_cancel_rx) = tokio::sync::watch::channel(false);
-            let execution = execute_agent_task(
+            // The delegated task's future is boxed, and that is a stack
+            // decision rather than a style one. This async fn is the whole
+            // agent loop, so in an **unoptimized** build its generator's poll
+            // frame is roughly 158 KB — rustc keeps a yielded local in a stack
+            // slot and copies it into the generator state. The worker's stack
+            // is 2 MiB (libtest's thread, and tokio's worker and blocking
+            // threads alike), and the delegated chain from the worker loop down
+            // to the transcript redaction is long enough that the unboxed
+            // frame tipped it over: the delegated transcript test aborted with
+            // a stack overflow.
+            //
+            // Boxing moves the state to the heap and leaves the poll frame
+            // small, so the chain fits on a stock 2 MiB thread. The task's
+            // behaviour is unchanged — a boxed future is polled identically.
+            let execution = Box::pin(execute_agent_task(
                 &request,
                 &session_id,
                 agents,
@@ -1591,7 +1605,7 @@ async fn run_subagent_task_with_cancel(
                 child_cancel_rx,
                 scheduled,
                 specialized_cancellation.clone(),
-            );
+            ));
             let configured_timeout = config
                 .subagent
                 .as_ref()

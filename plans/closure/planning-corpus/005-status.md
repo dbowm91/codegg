@@ -154,24 +154,34 @@ Verified on the merged tree after the repair: `codegg-tui --lib` 3,357 passed / 
 `tui_render` 1,257 passed / 0 failed, `host::tests` 13, `exec_workspace_path_policy` 2,
 `core_daemon storage_migrations` 5, and `scripts/verify.sh quick` passed.
 
-**One red remains, and it is diagnosed rather than fixed.**
-`delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` aborts
-with a stack overflow inside `regex-automata`'s Thompson compiler (`c_at_least`). The faulting
-stack under `lldb` runs `capture_transcript` → `prepare_transcript_row` → `redact_transcript_body`
-→ `ProjectionFieldRedactor::redact_text` → `compiled_for` → `Regex::new`, so the pattern is a
-redactor rule and not the `grep` tool's own pattern. It is not payload-dependent (a 1/16 payload
-overflows identically), and the `include_ignored` hypothesis was tried and disproved.
+**The 36th is fixed too, and the cause was not the one the fault pointed at.**
+`delegated_transcript::a_delegated_run_records_a_bounded_tool_result_with_truncation_marked` aborted
+with a stack overflow, and the faulting frame was inside `regex-automata`'s Thompson compiler
+(`c_at_least`), reached from `capture_transcript` → `prepare_transcript_row` →
+`redact_transcript_body` → `ProjectionFieldRedactor::redact_text` → `compiled_for` → `Regex::new`.
+The compiler is where the stack **ran out**, not what consumed it, and three measurements say so:
 
-The bound was then measured, and it changes the finding. `RUST_MIN_STACK=3145728` passes, as do 4
-and 6 MB, so the requirement is a **bounded** 2–3 MB rather than unbounded recursion — and every rule
-set stays shallow (the largest is a five-way alternation), which is why an isolated
-`cargo test -p codegg-core --lib -- redactor` (11 passed) and the sibling delegated-transcript test
-(1 passed) are both green on the default stack. What overflows is one unoptimized-build
-`regex-automata` compile against libtest's 2 MB spawned-thread stack; production runs the same
-compile on the main thread, and an optimized build needs far less. `RUST_MIN_STACK` was a
-**diagnostic** and is not the fix: the prohibition exists to stop a real recursion bug being hidden,
-and that bug is now excluded by measurement, so what remains is a choice between reducing the
-redactor's compile cost and recording the harness limit — not a decision this closure takes.
+- every redactor rule pattern compiles inside a **128 KB** thread on its own;
+- compiling **every** rule set at the test's shallow depth first changes nothing — the abort is identical;
+- the payload size is irrelevant: a 1/16 payload aborts identically, and the depth from the test's
+  future to the redaction is the same 1.87 MB either way.
+
+What actually consumes the stack is the **delegated task's own future**. `execute_agent_task` is the
+whole agent loop, so in an unoptimized build rustc keeps a yielded local in a stack slot and copies
+it into the generator state, and its poll frame measures **~158 KB**. The delegated chain from the
+worker loop down to the transcript redaction is long enough that the unboxed frame tipped a stock
+2 MiB thread over: the abort reproduced on libtest's thread, on tokio's worker thread and on tokio's
+blocking thread alike, so this was not a harness artifact. The requirement measured ~2.06 MiB against
+the 2 MiB available.
+
+The fix is to **box that future** (`Box::pin(execute_agent_task(…))` in `run_subagent_task_with_cancel`):
+the state moves to the heap, the poll frame shrinks, and the chain fits on a stock 2 MiB thread. A boxed
+future is polled identically, so the task's behaviour is unchanged. `RUST_MIN_STACK` was a
+**diagnostic** throughout and is not the fix; the prohibition exists to stop a real recursion bug being
+hidden, and the measurement excludes that bug rather than papering over it.
+
+Verified after the fix: `agent_loop` 573 passed / 0 failed, and the red is green on the default stack
+with the test's original `#[tokio::test]` flavor untouched.
 
 Hosted evidence is partial, and the earlier statement that no hosted run covers these commits needs
 that qualification. `.github/workflows/ci.yml` triggers on `push` only for `main`, so the routine CI
@@ -258,11 +268,11 @@ its exact text was updated with it rather than loosened.
 
 ## 10. Unresolved findings
 
-**Correction — the merged-tree sweep group below is 35/36 repaired.** The findings are kept as they
-were recorded; §4 carries the repair (`1fd9307cd`) and the measurement that confirms it. Only the
-`delegated_transcript` stack overflow is still outstanding, with its diagnosis rather than a fix:
-the pattern that exhausts the compiler stack is a `codegg_core::projection_replay::redactor` rule
-compiled from `capture_transcript`, not the `grep` tool's pattern, and it is not payload-dependent.
+**Correction — the merged-tree sweep group below is fully repaired.** The findings are kept as they
+were recorded; §4 carries the repair (`1fd9307cd` and the boxed delegated-task future after it) and
+the measurement that confirms it. The `delegated_transcript` stack overflow was the last one: it was
+not the redactor's regex but the delegated task's own ~158 KB unoptimized-build poll frame, and it is
+fixed by boxing that future.
 
 **Low — an early `egggit` batch reported failures I could not name.** While verifying, one background
 batch of ten `cargo test -p egggit --lib` runs reported 3 of 7 completed runs failing with exactly one
