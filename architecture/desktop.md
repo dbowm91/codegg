@@ -318,14 +318,28 @@ dependencies. The visible-window trajectory itself had been **skipped** in that
 run, because the host step failed first, so the lane's red was never in the
 trajectory.
 
-The lane is now a **compile-and-lint gate**: the production boundary guard and
-`cargo clippy --all-targets` against `apps/desktop/src-tauri` in the pinned
-1.90.0 toolchain, plus the root daemon build and staging the Tauri build script
-requires. What stops running, with the loss stated:
+The lane is now a **compile-and-lint gate**: the production boundary guard,
+`cargo fmt --check` and `cargo clippy --all-targets` against
+`apps/desktop/src-tauri` in the pinned 1.90.0 toolchain, plus the renderer
+build, the root daemon build, and the daemon staging the Tauri build script
+requires. Measured on run `46590280230`, the reduced lane's first green run:
+**596 s**, being 280 s the root daemon build, 205 s the host lint, 26 s the
+Tauri system dependencies, 22 s the renderer, 21 s the rust-cache save, and 1 s
+each for the boundary guard and the formatting check. The reduction therefore
+halved the lane and, more to the point, turned it green: the 718 s host step
+was the failing one, no step that remains depends on it, and the one that did —
+the visible-window trajectory, which the reduction removed — had been skipping
+behind that failure anyway.
 
-- the renderer checks (`verify-desktop.sh renderer`): npm ci, typecheck, unit
-  tests, `bindings:check`, build;
-- the host test suite (`cargo test --lib`, `fmt --check`);
+The renderer checks stay even though the renderer is not what the lint checks:
+`tauri.conf.json` sets `frontendDist: "../dist"` and
+`tauri::generate_context!()` embeds that directory at compile time, and
+`dist/` is gitignored — so without `verify-desktop.sh renderer` the desktop
+host does not compile at all, and the lint has nothing to lint.
+
+What stops running, with the loss stated:
+
+- the host test suite (`cargo test --lib`);
 - the built-app visible-window trajectory and the xvfb display it needed.
 
 The host's

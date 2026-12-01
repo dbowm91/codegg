@@ -1,6 +1,7 @@
 # Hosted CI Signal Recovery — Measurement Record
 
-Status: recorded 2026-11-30, after side filled 2026-12-01 from the completed run set of `ba3462d22`.
+Status: recorded 2026-11-30; after side filled 2026-12-01 from the completed run set of `ba3462d22`;
+§4.2 added 2026-12-01 from the later push that reshaped two of the nine lanes.
 
 Line: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 
@@ -84,6 +85,10 @@ The two failures are the ones this line does not own, and both are recorded else
   line began, and main's run `46478456148` fails the same job and step. Test-level identity with main
   is **unverified** because main's log body could not be retrieved.
 
+Both lanes were reshaped *after* this measurement: the desktop lane no longer runs that test suite,
+and M004 lost a duplicated step. §4.2 holds the shape to read as current; this section stays exactly
+as measured.
+
 ### 4.1 What the M004 run settles
 
 `46534026607` adds a fact the earlier run could not give:
@@ -125,6 +130,44 @@ Three consequences, all stated rather than worked around:
 - the measured push is a documentation commit, and it still requested all nine lanes. That is `ci.yml`
   keeping its `plans/**` filter (I1), and it is why the after-side set is comparable to the before-side
   set even though no source file changed in that commit.
+
+### 4.2 The lane set changed again after this measurement
+
+Two of the nine lanes were reshaped after §4's set, by the follow-up directives that acted on this
+line's recommendations rather than by its own milestones. §4's table stays exactly as measured; this
+is the shape to read as current, taken from the next complete push (`925ff5dee`).
+
+| Lane | Commits | New shape | Run | Conclusion | Duration |
+|---|---|---|---|---|---|
+| Desktop E2E | `a480e75f3`, `925ff5dee` | compile-and-lint gate only | `46590280230` | **success** | 596 s |
+| Linux M004 | `16a43c9c3` | one duplicated step removed | `46590280221` | failure | 1437 s |
+
+That push started the same **nine** lanes: **7 223 s ≈ 2.0 h**, **eight of nine green**, against
+§4's 7 611 s and seven of nine.
+
+**Desktop E2E is green because the failing check stopped running, not because it was fixed.** The
+inherited red was `tests::production_tui_and_desktop_adapters_share_one_live_lsp_service` in the
+host **test suite**, which the reduced gate does not run at all. The 596 s is the cost of the smaller
+gate — 280 s root daemon build, 205 s host lint, 26 s Tauri system dependencies, 22 s renderer, 21 s
+rust-cache save, 1 s each for the boundary guard and the formatting check — not an improvement claim
+about the desktop product. The reduction's *first* attempt failed in 49 s (`46586093242`) because
+`ripgrep` was dropped from the apt list together with `xvfb`, and the boundary guard greps with
+`rg`; `925ff5dee` restores the package. Per-step detail is in `architecture/desktop.md`
+§"The hosted lane is reduced while the desktop is paused (2026-12-01)", together with why the
+renderer phase had to stay.
+
+**Linux M004 is red on the same two members, in the same shape.** The restricted-userns member still
+returns `InteractiveProcessCreated` with a live `child_pid` and fails in **0.19 s** (§4.1 recorded
+0.18 s), and the process-ipc member still times out waiting for the contained target and its
+descendant, panicking with `Elapsed(())` after 15.14 s. The step `16a43c9c3` removed duplicated
+`linux-c006-native.yml`'s protected-mount suite — green as `46534026556` in §4's set — so it was a
+removal, not a fix, and neither finding in §4.1 is softened by the narrower lane. **No deadline was
+widened and no assertion was relaxed.**
+
+`CI` on this push ran 1284 s of workspace tests and 200 s of clippy against §4's 859 s and 129 s, on
+a push that changed only workflows and documents. The two samples differ by half on effectively the
+same code, which is the dispersion §4 and §6 warned about, measured a second time — and the reason
+neither sample is quoted as an effect of the change.
 
 ## 5. What the change is expected to move, stated before the numbers arrive
 

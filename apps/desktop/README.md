@@ -29,13 +29,16 @@ It prints which steps it skipped and why, and the hosted lane calls the same
 script, so the local gate and the hosted lane cannot drift. Individual
 phases are invocable: `boundary`, `renderer`, `stage-daemon`, `host`, `e2e`.
 
-**The hosted lane currently runs only `boundary` and the host lint.** Desktop
-development is paused, so `.github/workflows/desktop-e2e.yml` was reduced to a
-compile-and-lint gate on 2026-12-01; the renderer checks, the host test suite
-and the built-app trajectory do not run there until it is restored. The local
-entry point above is unchanged and still runs every phase, so it remains the
-way to exercise them. See `architecture/desktop.md` §"The hosted lane is
-reduced while the desktop is paused (2026-12-01)".
+**The hosted lane currently runs `boundary`, `renderer`, the root daemon
+build, `stage-daemon`, formatting and the host lint.** Desktop development is
+paused, so `.github/workflows/desktop-e2e.yml` was reduced to a
+compile-and-lint gate on 2026-12-01: 596 s on its first green run, down from
+1190 s. The renderer phase stays because `tauri.conf.json`'s `frontendDist`
+is embedded at compile time, so the host would not build without it. The host
+test suite and the built-app trajectory do not run there until the lane is
+restored; the local entry point above is unchanged and still runs every phase,
+so it remains the way to exercise them. See `architecture/desktop.md` §"The
+hosted lane is reduced while the desktop is paused (2026-12-01)".
 
 For local Tauri development, set `CODEGG_DAEMON_EXECUTABLE` to a built root
 `codegg` executable and run `npm run tauri dev`. The host uses that explicit

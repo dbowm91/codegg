@@ -13,6 +13,10 @@ name: Desktop compile and lint gate
 # visible-window trajectory itself was *skipped* because the host step failed
 # first, so it had not run on any recent push.
 #
+# Measured again on run 46590280230, this reduced lane's first green run: 596 s
+# total, of which 280 s the root daemon build, 205 s the host lint, 26 s the
+# Tauri system dependencies, 22 s the renderer and 1 s the boundary guard.
+#
 # ── What still runs, and why it is not nothing ─────────────────────────────
 #
 #   - the production boundary guard, which the desktop's authority split rests

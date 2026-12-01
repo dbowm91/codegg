@@ -1103,12 +1103,14 @@ ships the root daemon: `.github/workflows/desktop-e2e.yml` builds it with
 That workflow builds the root workspace's binary and runs no suite of it, so
 it has no double compile to reclaim. **Since 2026-12-01 it is a
 compile-and-lint gate**, because the desktop line's development is paused: it
-runs the production boundary guard and `cargo clippy --all-targets` against
-`apps/desktop/src-tauri` in the pinned 1.90.0 toolchain, and nothing else. The
-renderer checks, the host test suite and the built-app visible-window
+runs the production boundary guard, the renderer build (`tauri.conf.json`'s
+`frontendDist` is embedded at compile time, so the host does not build without
+it), the root daemon build, the daemon staging, `cargo fmt --check` and
+`cargo clippy --all-targets` against `apps/desktop/src-tauri` in the pinned
+1.90.0 toolchain. The host test suite and the built-app visible-window
 trajectory no longer run there; see `desktop.md` §"The hosted lane is reduced
-while the desktop is paused (2026-12-01)" for what the loss is and how to
-restore it.
+while the desktop is paused (2026-12-01)" for what the loss is, what the
+reduced lane measured, and how to restore it.
 
 Release artifacts are unaffected: `[profile.release]` already had
 `strip = true`, and it is a separate profile.
