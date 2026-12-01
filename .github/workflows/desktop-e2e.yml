@@ -116,8 +116,13 @@ jobs:
         with:
           toolchain: 1.90.0
 
-      # The system libraries the Tauri host links against. `xvfb` is gone with
-      # the trajectory: nothing left in this lane opens a display.
+      # The system libraries the Tauri host links against, plus `ripgrep`: the
+      # production boundary guard is a shell script that greps the desktop tree
+      # with `rg`, so the lane does not run at all without it. (`xvfb` went with
+      # the trajectory: nothing left in this lane opens a display.) Removing
+      # `ripgrep` here failed the lane in 49 s on 2026-12-01 with
+      # `rg: command not found`, which is why the list is commented rather than
+      # assumed.
       - name: Tauri Linux dependencies
         run: |
           sudo apt-get update
@@ -130,7 +135,8 @@ jobs:
             libxdo-dev \
             libssl-dev \
             libayatana-appindicator3-dev \
-            librsvg2-dev
+            librsvg2-dev \
+            ripgrep
 
       - uses: Swatinem/rust-cache@v2
         with:
