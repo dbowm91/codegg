@@ -66,6 +66,7 @@ pub mod session_summary;
 pub mod session_tool_contracts;
 pub mod transport;
 pub mod work_order_coordinator;
+pub mod worktree_session_bindings;
 pub mod writer_fence;
 pub mod writer_permit;
 

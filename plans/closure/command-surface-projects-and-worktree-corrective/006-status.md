@@ -1,9 +1,9 @@
 # M006 — Deleting a worktree: implemented, awaiting owner acceptance
 
 Status: **implemented — awaiting owner acceptance.** Branch `feat/auto-20261128-eff72923`,
-on top of `M001`–`M005`. Not self-closed. **One invariant is not held, and it is a
-pre-existing daemon property this milestone is not authorized to change — see "The
-daemon-side standing-on refusal does not exist" below.**
+on top of `M001`–`M005`. Not self-closed. **§4's daemon half is now held**, by a rule the
+owner chose after this record first reported it missing — see "The daemon-side
+standing-on refusal is now the daemon's own rule" below.
 
 ## Work package A — the writer disposition: it already exists
 
@@ -74,34 +74,62 @@ Catalog version is unchanged at 18, as §9 allows when no form is added.
   lock (`worktree_service.rs` `cleanup`). This milestone added no second rule for any of
   them.
 
-## The daemon-side standing-on refusal does not exist
+## The daemon-side standing-on refusal is now the daemon's own rule
 
 §4 requires that the worktree backing the current session be refused "in the frontend
-**and again in the daemon's own check**". The second half is not there, and it cannot be
-expressed with the request this milestone was told not to change:
+**and again in the daemon's own check**". This record first reported the second half as
+missing, because it cannot be expressed the way §4 words it:
 
 - `CoreRequest::ManagedWorktreeCleanup { worktree_id, lease_generation }` carries no
   session or caller identity, so the daemon cannot compare the target with "the
   checkout this caller is standing on".
-- The daemon's refusals are the **lease**, not the session: a checkout whose agent run
+- The daemon's refusals were the **lease**, not the session: a checkout whose agent run
   is live holds `owner_run_id` and is refused, but a session that is merely open holds no
-  lease — `session_launch.rs` records that a launch deliberately does not take one — so
-  an idle session's checkout is removable by any client.
+  lease — `session_launch.rs` records that a launch deliberately does not take one.
 
-This is a pre-existing property of the daemon, not a regression this line introduced, and
-§14 makes it a stop-and-report rather than something to work around in the frontend. Two
-expressible answers exist and both are the owner's to choose:
+Two expressible answers were put to the owner. On 2026-12-01, in this session, the owner
+chose the second: **a daemon-side rule refusing the cleanup of any checkout whose
+`workspace_id` is bound to an open session.** That is the decision this section records;
+it is the owner's, not this line's. It is implemented as:
 
-1. **A protocol field** carrying the requesting session id on `ManagedWorktreeCleanup`,
-   so the daemon can refuse the caller's own checkout. §6 forbids a protocol change in
-   this milestone; this is the direct answer to §4.
-2. **A daemon-internal rule** refusing the cleanup of any checkout whose `workspace_id`
-   is bound to an open session, needing no wire change but changing what deletion means
-   for every client, including cleanup of an abandoned checkout whose session is still
-   open.
+- `WorktreeSessionBindings` — a `codegg-core` seam the daemon supplies from its own
+  pool (`src/core/worktree_session_bindings.rs`), the same shape
+  `WorktreeOwnerResolver` already uses for the run store.
+- `WorktreeService::open_session_gate`, called by `cleanup` **after** the lease check (an
+  active writer outranks a standing one) and **before** the repository lock (the answer
+  needs no Git work, so a refusal costs nothing).
+- `SELECT COUNT(*) FROM session WHERE workspace_id = ? AND time_archived IS NULL AND
+  time_deleted IS NULL` — the predicate delegated reuse already applies in
+  `scheduler/executors.rs`, plus the soft-delete filter.
 
-Until one of them lands, the invariant is held by the frontend only, which §6 itself
-calls "a UI behaviour, not a guarantee". No record in this line claims otherwise.
+Three properties are load-bearing:
+
+- **It is broader than §4's wording, deliberately.** The request has no caller identity,
+  so a rule about "this caller's checkout" could only stop a caller from removing its
+  own and would leave every *other* client free to remove it. Asking about the checkout
+  instead of the caller closes the case the owner cares about, and it needs no wire
+  change, so §6 is not bent.
+- **Missing or unreadable session authority is a refusal.** An unwired seam, or a store
+  that answers with an error, refuses with its own message rather than reading as zero:
+  "we could not find out" is not "nobody is there". Five tests hold this, including
+  `an_unwired_session_store_refuses_instead_of_assuming_nobody_is_there` and
+  `an_unreadable_session_store_refuses_instead_of_reading_as_empty`, and
+  `cleanup_consults_the_gate_before_touching_the_checkout` proves the **call site**
+  rather than only the method.
+- **The accepted cost is the owner's to own.** An abandoned checkout whose session is
+  still open cannot be removed until that session is archived. The refusal names the
+  count and the remedy, and archiving is reachable from the TUI
+  (`TuiCommand::ArchiveSession`), so the way out is on screen.
+
+The plan does not fully agree with itself here, and the record says which line moved.
+§4 requires the daemon-side refusal, while §6's *Core/domain* says "no change beyond
+whatever the declaration question resolves" and its *Protocol and DTOs* says "None.
+`ManagedWorktreeCleanup` is unchanged". The owner's decision resolves that conflict in
+favour of §4's invariant. The protocol line is honoured exactly — nothing on the wire
+moved — and *Core/domain* is the line this corrective departs from.
+
+The frontend's refusal remains as a refinement — it answers before anything is sent and
+names the row — but it is no longer the only thing holding the invariant.
 
 ## Not done
 
@@ -109,16 +137,31 @@ calls "a UI behaviour, not a guarantee". No record in this line claims otherwise
   session shows a real worktree removed, its row gone after the re-read, or any refusal
   reproduced. Nothing here claims one.
 - Archiving stays out of scope, as `ManagedWorktreeArchive` is a separate non-destructive
-  action.
+  action. It is also the remedy the new refusal names, which is why the refusal points at
+  it rather than at this box.
 
 ## Commands run
 
 ```
 cargo test -p codegg-tui --lib -- worktree                          # 33 passed
 cargo test -p codegg-tui --lib                                     # 3380 passed, 1 ignored
+cargo test -p codegg-core --lib                                    # 1122 passed
+cargo test -p codegg-core --lib -- worktree_service                # 17 passed
+cargo test -p codegg --lib -- worktree_session_bindings            # 2 passed
+cargo test -p codegg --lib                                         # 5314 passed, 5 ignored
+cargo test -p codegg --test core_daemon -- \
+  a_managed_worktree_cleanup_of_a_reserved_checkout_is_refused     # passed
+cargo clippy -p codegg-core --lib --tests -- -D warnings           # clean
+cargo clippy -p codegg --lib --tests -- -D warnings                # clean
 python3 scripts/check_writer_disposition.py                         # ok, 66 roots
 python3 scripts/check_frontend_action_set.py                       # clean
 python3 scripts/check_command_catalog_ownership.py                 # clean
+python3 scripts/check_comment_budget.py --bank                     # re-banked
 cargo fmt --all && git diff --check                                # clean
 scripts/verify.sh quick                                            # passed
 ```
+
+`cargo test -p codegg --lib` loads the trusted sandbox helper from the profile
+directory. Without `cargo build -p codegg-sandbox-helper` first, fifteen sandboxed
+tests fail on a missing binary — which is what happened on the first run of this
+section, and is an environment prerequisite rather than a result.

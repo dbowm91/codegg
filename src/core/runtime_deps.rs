@@ -510,7 +510,19 @@ impl CoreRuntimeDeps {
         .with_owner_resolver(Arc::new(DurableWorktreeOwnerResolver {
             runs: agent_run_store.clone(),
             groups: Some(run_group_service.clone()),
-        }));
+        }))
+        // Removing a managed checkout is not releasing a lease. A lease is held
+        // by a running agent run; an idle session holds none, so without this
+        // seam the checkout a session's working directory points at stays
+        // removable and that session's next turn starts in a directory that no
+        // longer exists. The service refuses while any non-archived session is
+        // bound to the checkout's workspace, and refuses when it cannot find
+        // out — an unreadable session store is not an empty one.
+        .with_session_bindings(Arc::new(
+            crate::core::worktree_session_bindings::SqliteWorktreeSessionBindings::new(
+                pool.clone(),
+            ),
+        ));
         // C008: the daemon owns the contained managed-worktree creation path.
         //
         // Without it, `WorktreeService::create_reserved` reaches `git worktree

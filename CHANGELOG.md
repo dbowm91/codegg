@@ -139,6 +139,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Deleting a worktree now refuses while a session still stands on it.** The
+  picker already refused the checkout it was running in, but that was a
+  frontend behaviour: `ManagedWorktreeCleanup` carries no caller identity, and
+  the lease the daemon checks belongs to a *running* agent run — an idle
+  session deliberately holds none — so a session’s checkout stayed removable
+  by any other client and that session’s next turn started in a directory that
+  no longer existed. The daemon now refuses while any non-archived session is
+  bound to the checkout’s workspace, names the count and the remedy, and
+  refuses when it cannot read the session store at all: an unreadable store is
+  not an empty one. This is the deletion-side use of the rule delegated reuse
+  already applies to a bound checkout. No wire change — the request is
+  unchanged, so every client inherits the refusal.
 - **`/worktree new [<name>]` creates a worktree and switches to it.** The
   worktree manager grew the verb it was missing: `/worktree new` asks the
   daemon for a checkout on its own generated `codegg/worktree/<id>` branch and

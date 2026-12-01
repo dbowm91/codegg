@@ -351,6 +351,29 @@ pub trait WorktreeOwnerResolver: Send + Sync {
     async fn is_terminal(&self, owner: &AgentRunId) -> Result<bool, String>;
 }
 
+/// Answers how many sessions still stand on a workspace.
+///
+/// A lease is held by a **running** agent run, and an idle session
+/// deliberately holds none (`session_launch.rs`), so the lease alone leaves a
+/// checkout whose directory a session's working directory points at removable
+/// while that session is open — and the session's next turn then starts in a
+/// directory that no longer exists. The core worktree domain does not depend
+/// on the session store, so the daemon supplies this adapter, exactly as it
+/// supplies [`WorktreeOwnerResolver`] from its run store.
+///
+/// This is the deletion-side use of the rule `scheduler/executors.rs` already
+/// applies to delegated reuse: a non-archived session is a potential writer
+/// even when no turn is running at this instant.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait WorktreeSessionBindings: Send + Sync {
+    /// Count the sessions bound to `workspace_id` that are neither archived
+    /// nor deleted.
+    ///
+    /// A failure is reported, never read as zero: an unreadable session store
+    /// is not an empty one.
+    async fn open_sessions(&self, workspace_id: &WorkspaceId) -> Result<usize, String>;
+}
 /// Default bound for one contained worktree creation.
 ///
 /// A contained child launches a sandbox, a namespace setup and a Git checkout.
@@ -1042,6 +1065,7 @@ pub struct WorktreeService {
     locks: Arc<WorkspaceLockTable>,
     managed_root: PathBuf,
     owner_resolver: Option<Arc<dyn WorktreeOwnerResolver>>,
+    session_bindings: Option<Arc<dyn WorktreeSessionBindings>>,
     contained_creator: Option<Arc<dyn ContainedWorktreeCreator>>,
 }
 
@@ -1056,6 +1080,7 @@ impl WorktreeService {
             locks,
             managed_root,
             owner_resolver: None,
+            session_bindings: None,
             contained_creator: None,
         })
     }
@@ -1069,6 +1094,7 @@ impl WorktreeService {
             locks: self.locks.clone(),
             managed_root: self.managed_root.clone(),
             owner_resolver: Some(owner_resolver),
+            session_bindings: self.session_bindings.clone(),
             contained_creator: self.contained_creator.clone(),
         })
     }
@@ -1088,7 +1114,25 @@ impl WorktreeService {
             locks: self.locks.clone(),
             managed_root: self.managed_root.clone(),
             owner_resolver: self.owner_resolver.clone(),
+            session_bindings: self.session_bindings.clone(),
             contained_creator: Some(contained_creator),
+        })
+    }
+
+    /// Install the session-store seam the deletion path consults. Without it
+    /// `cleanup` refuses: a checkout nobody can be shown to have left is not a
+    /// checkout that is safe to remove.
+    pub fn with_session_bindings(
+        self: Arc<Self>,
+        session_bindings: Arc<dyn WorktreeSessionBindings>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store: self.store.clone(),
+            locks: self.locks.clone(),
+            managed_root: self.managed_root.clone(),
+            owner_resolver: self.owner_resolver.clone(),
+            session_bindings: Some(session_bindings),
+            contained_creator: self.contained_creator.clone(),
         })
     }
 
@@ -1520,8 +1564,46 @@ impl WorktreeService {
         Ok(record)
     }
 
+    /// Refuse to remove a checkout a session still stands on.
+    ///
+    /// This is the daemon-side half of the rule the picker applies in the
+    /// frontend: the frontend refuses the session's own checkout, and this
+    /// refuses **any** checkout a non-archived session is still bound to.
+    /// That is deliberately broader than "this caller's checkout", because
+    /// the request carries no caller identity — a rule that needed one could
+    /// only stop a caller from removing its own, leaving every other client
+    /// free to remove it.
+    ///
+    /// Missing or unreadable session authority is a refusal, never a pass:
+    /// "we could not find out" is not "nobody is there".
+    async fn open_session_gate(&self, record: &WorktreeRecord) -> Result<(), WorktreeServiceError> {
+        let Some(bindings) = self.session_bindings.as_ref() else {
+            return Err(WorktreeServiceError::UnsafeCleanup(
+                "session bindings are not available, so this checkout cannot be proven unused"
+                    .into(),
+            ));
+        };
+        match bindings.open_sessions(&record.workspace_id).await {
+            Ok(0) => Ok(()),
+            Ok(1) => Err(WorktreeServiceError::UnsafeCleanup(
+                "checkout is still in use by 1 open session; archive that session before \
+                 removing the checkout"
+                    .into(),
+            )),
+            Ok(count) => Err(WorktreeServiceError::UnsafeCleanup(format!(
+                "checkout is still in use by {count} open sessions; archive them before \
+                 removing the checkout"
+            ))),
+            Err(error) => Err(WorktreeServiceError::UnsafeCleanup(format!(
+                "session bindings could not be read, so this checkout cannot be proven \
+                 unused: {error}"
+            ))),
+        }
+    }
+
     /// Remove only a released, clean, still-managed worktree. The owner and
-    /// generation are checked before and after the final status refresh.
+    /// generation are checked before and after the final status refresh, and
+    /// the checkout is not removed while a session still stands on it.
     pub async fn cleanup(
         &self,
         id: &WorktreeId,
@@ -1544,6 +1626,10 @@ impl WorktreeService {
                 "worktree is still leased".into(),
             ));
         }
+        // After the lease, because an active writer outranks a standing one,
+        // and before the repository lock, because this answer needs no Git
+        // work and a refusal should cost nothing.
+        self.open_session_gate(&record).await?;
         let _guard = self.locks.acquire_repository(&record.repository_root).await;
         record = self.refresh(id).await?;
         if record.owner_run_id.is_some() || record.lease_generation != expected_generation {
@@ -1890,6 +1976,156 @@ mod tests {
             WorkspaceId::new(),
             AgentRunId::new(),
         )
+    }
+
+    /// A binding answer the tests control.
+    struct StubBindings {
+        answer: Result<usize, String>,
+    }
+
+    #[async_trait]
+    impl WorktreeSessionBindings for StubBindings {
+        async fn open_sessions(&self, _workspace_id: &WorkspaceId) -> Result<usize, String> {
+            self.answer.clone()
+        }
+    }
+
+    fn record_on(workspace: WorkspaceId) -> WorktreeRecord {
+        WorktreeRecord {
+            worktree_id: WorktreeId::new(),
+            project_id: ProjectId::new(),
+            repository_id: RepositoryId::new(),
+            workspace_id: workspace,
+            node_id: None,
+            repository_root: PathBuf::from("/repo"),
+            path: PathBuf::from("/managed/wt"),
+            branch: Some("codegg/worktree/x".into()),
+            base_commit: "a".repeat(40),
+            managed: true,
+            state: ManagedWorktreeState::Ready,
+            health: WorktreeHealth::Clean,
+            lease_generation: 0,
+            owner_run_id: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    /// A service whose session store answers exactly what a test asks.
+    fn service_with(answer: Result<usize, String>) -> Arc<WorktreeService> {
+        WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(StubBindings { answer }))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_checkout_an_open_session_stands_on_is_not_removable() {
+        let service = service_with(Ok(1));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("an open session must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("1 open session"),
+            "the refusal must say how many sessions stand on the checkout: {message}"
+        );
+        assert!(
+            message.contains("archive"),
+            "the refusal must name the remedy the picker cannot: {message}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_refusal_counts_every_open_session() {
+        let service = service_with(Ok(4));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("four open sessions must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("4 open sessions"),
+            "the count must reach the operator rather than a generic refusal: {message}"
+        );
+        assert!(
+            !message.contains("1 open session"),
+            "a plural count must not be reported as one: {message}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_checkout_no_session_stands_on_is_allowed() {
+        let service = service_with(Ok(0));
+        assert!(
+            service
+                .open_session_gate(&record_on(WorkspaceId::new()))
+                .await
+                .is_ok(),
+            "zero open sessions is not a refusal"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unwired_session_store_refuses_instead_of_assuming_nobody_is_there() {
+        let service = WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        );
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("missing session authority is not an empty store");
+        assert!(
+            error.to_string().contains("cannot be proven unused"),
+            "the refusal must say the checkout is unproven, not that it is free: {error}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unreadable_session_store_refuses_instead_of_reading_as_empty() {
+        let service = service_with(Err("database is locked".into()));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("a failed lookup must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("could not be read"),
+            "the refusal must distinguish a failed read from an empty one: {message}"
+        );
+        assert!(
+            message.contains("database is locked"),
+            "the store's own reason must survive to the operator: {message}"
+        );
+    }
+
+    /// The gate is only worth having where it is called. `cleanup` must
+    /// refuse before it touches Git, so a stored record whose path is not even
+    /// a worktree is enough to prove the call site.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cleanup_consults_the_gate_before_touching_the_checkout() {
+        let store = Arc::new(InMemoryWorktreeStore::new());
+        let record = record_on(WorkspaceId::new());
+        let id = record.worktree_id.clone();
+        store.insert_reserved(record).await.unwrap();
+        let service = WorktreeService::with_store(
+            store,
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(StubBindings { answer: Ok(2) }));
+
+        let error = service
+            .cleanup(&id, 0)
+            .await
+            .expect_err("a checkout two sessions stand on must not be removed");
+        assert!(
+            error.to_string().contains("2 open sessions"),
+            "cleanup must reach the session gate, not the Git work behind it: {error}"
+        );
     }
 
     #[test]

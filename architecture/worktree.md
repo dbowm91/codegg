@@ -102,7 +102,16 @@ marking a record ready. Refresh and restart reconciliation use structured
 `egggit` status and operation-state reads. Missing, dirty, conflicted,
 unknown, or unregistered worktrees become attention/orphan states. Cleanup
 refreshes immediately before removal, checks the expected generation and
-managed-root/symlink boundary, and never uses `--force`.
+managed-root/symlink boundary, and never uses `--force`. It also refuses
+while any non-archived session is still bound to the checkout's workspace.
+That check is not redundant with the lease: a lease is held by a *running*
+agent run, and an idle session deliberately holds none, so without it the
+directory a session's working directory points at stays removable and the
+session's next turn starts somewhere that no longer exists. Missing or
+unreadable session authority is a refusal, never a pass — "we could not find
+out" is not "nobody is there". The rule reaches every client because it sits
+in the service rather than in a handler, and it needs no wire field because
+it asks about the checkout rather than about the caller.
 
 SQLite-backed daemons start a bounded reconciliation task. An active durable
 run remains leased until its run record is terminal; a terminal run is
