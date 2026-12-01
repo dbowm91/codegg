@@ -181,3 +181,104 @@ Measured in §3.
 daemon's "Launched session … in … on …" never reaches a surface. Recorded as context for
 §2, not as a decision: whether the frontend should open the launched session is M004
 §6's switch contract, and the landing needs a model in any case.
+
+## 7. The corrective (b), landed: the same store, the three cases re-captured
+
+The owner chose (b) — key on the checkout path — after F1. This section re-drives the
+cases §6 recorded as unreachable, on the corrected build, **against the same database**
+§6 measured. Nothing about the fixture was reset, so the comparison is like for like.
+
+Two rigging facts decide whether the drive means anything, so they are recorded:
+
+- The daemon serving this database from the §6 run was **still listening** on the default
+  socket, running the pre-corrective binary. It was stopped (`daemon stop`, PID 37574,
+  generation `f579e169`) and a daemon started from the corrected `target/debug/codegg`
+  (`codegg-21a4cffd`, PID 18331). A drive that attached to the old process would have
+  measured the old code and read exactly like the defect.
+- The TUI ran attached to that daemon with `CODEGG_DATA_HOME` pointed at the §6 data
+  home, standing in `wt-b6383d096458` (`--cwd` and session `c4b04a67`), 150×45 and then
+  240×45 where a refusal had to be read in full.
+
+### 7.1 M006 §7E — the box lists the project's checkouts from inside one
+
+§6 recorded an empty box from this position. Standing in `wt-b6383d096458`, `/worktree`
+at 150×45:
+
+```
+┌ Worktrees ──────────────────────────────────────────────┐
+│ 4 worktrees                                             │
+│▸ receipt-a  clean                                       │
+│…81eece66-…/wt-5d000dde7c3b                              │
+│receipt-b  orphaned                                      │
+│…81eece66-…/wt-6688be35eb08                              │
+│codegg/worktree/b6383d096458  clean                      │
+│…81eece66-…/wt-b6383d096458                              │
+│codegg/worktree/83f12e98b724  clean                      │
+│…81eece66-…/wt-83f12e98b724                              │
+│j/k navigate · Enter switch · n new · d remove · Esc close│
+└─────────────────────────────────────────────────────────┘
+```
+
+Four rows, from a session standing in one of them. `receipt-b` reads `orphaned` because
+its checkout is dirty from the §2 presses, which is the store's own health and not this
+corrective's.
+
+### 7.2 M006 §7E — the daemon refuses a checkout with open sessions
+
+§6's third symptom was that the daemon permitted this. `d`, then `d`, on `receipt-a`
+(four open sessions per §Finding F1's table). At 240×45, so the sentence is not clipped:
+
+```
+could not remove receipt-a: managed_worktree_cleanup_failed:
+unsafe worktree cleanup: checkout is still in use by 4 open sessions;
+archive the[m before removing the checkout]
+```
+
+The bracketed tail is the part the box still clips at this width; the wording is
+`crates/codegg-core/src/worktree_service.rs:1611`. The count is the measured one — 4 —
+not the source workspace's.
+
+### 7.3 M006 §7E — the frontend refuses the row this session stands in
+
+`d` on `codegg/worktree/b6383d096458`, the checkout the TUI was running in. No arm and
+no daemon round trip — the refusal is the frontend's, and it names the row:
+
+```
+cannot remove codegg/worktree/b6383d096458: this session is running in it
+```
+
+Standing on that row and on no other is what the path comparison bought: under §6's
+workspace comparison every row was refused at once while the session stood on the
+project root, and none was refused here.
+
+### 7.4 What the store reads before and after
+
+Both predicates, run against the same database that produced §Finding F1's table:
+
+```
+checkout                       old: workspace_id = record's   new: directory = path
+                               (or its workspace rooted there)
+wt-5d000dde7c3b                0                              4
+wt-6688be35eb08                0                              1
+wt-83f12e98b724                0                              1
+wt-b6383d096458                0                              1
+```
+
+And the list, from each open session's own workspace: 0 rows under the workspace filter
+for every one of the seven sessions, 4 rows under the project filter for every one of
+them. The box above is that answer, not a re-derivation of it.
+
+All four checkouts were still on disk and `ready`/`orphaned`/`ready`/`ready` in the
+store after the drive: every refusal above refused, and nothing was removed.
+
+### 7.5 Still not captured, and why
+
+- **A successful removal.** Every checkout in this fixture has an open session, so the
+  gate refuses all four. Exercising the success path needs a session archived first
+  (the remedy the refusal names), and the archive was not driven in this pass. Recorded
+  as uncaptured rather than simulated with a hand-edited store: a receipt of an effect
+  whose precondition a person did not actually create is not a receipt of the app.
+- **A stale lease generation and a live lease.** Both need a concurrent agent run to
+  hold or advance a lease. This data home has no model, so no run can hold one.
+- **The switch's landing** (§2) and **`/worktree <name>`** (§3, §4) are unchanged by this
+  corrective: the landing still needs a model, and F2 is still open.

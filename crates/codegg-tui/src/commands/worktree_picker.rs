@@ -27,6 +27,7 @@ use crate::async_cmd::spawn_registered_tui_task;
 use crate::components::dialogs::worktree_picker::WorktreePickerDialog;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The most rows the box will ever paint, mirroring the daemon's own list
@@ -257,11 +258,13 @@ pub(crate) fn begin_delete(app: &mut App) {
         return;
     };
     // The checkout this session is running in cannot be removed from under it.
-    // A session is bound to one workspace, so this is a comparison and not a
-    // guess; the daemon’s own checks are the authority for everything else.
+    // The comparison is by **path**: a worktree records the workspace its launch
+    // started *from*, so the ids never agree for the checkout the session stands
+    // in (`live-receipts-2026-12-01.md`, finding F1). The daemon’s own checks are
+    // the authority for everything else.
     let standing_on = app
-        .active_workspace_id()
-        .is_some_and(|active| active == row.workspace_id);
+        .active_workspace_root()
+        .is_some_and(|active| same_checkout(&active, Path::new(&row.path)));
     if standing_on {
         notice(
             app,
@@ -298,6 +301,21 @@ pub(crate) fn begin_delete(app: &mut App) {
         return;
     }
     send_cleanup(app, &row);
+}
+
+/// Whether two paths name the same checkout.
+///
+/// In the common case both sides are the same directory, but a daemon-recorded
+/// checkout and a session's bound directory can differ in symlink form (`/tmp`
+/// against `/private/tmp`). An unresolvable pair falls back to inequality: this
+/// answer decides whether a removal is refused, and the daemon's own checks are
+/// the authority the fallback hands the question to.
+fn same_checkout(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
 }
 
 /// The cleanup request one row produces.
@@ -592,9 +610,8 @@ mod tests {
             path: format!("/checkouts/{label}"),
             state: state.to_string(),
             health: "healthy".to_string(),
-            // Not the active workspace (`ws-1` in `app_with_channel`), so a row
-            // is removable unless a test says otherwise.
-            workspace_id: format!("ws-other-{id}"),
+            // Not the checkout `App::new_for_testing` stands on, so a row is
+            // removable unless a test moves it there.
             lease_generation: 3,
         }
     }
@@ -997,8 +1014,13 @@ mod tests {
     async fn the_checkout_this_session_stands_on_is_refused() {
         let (mut app, mut rx) = app_with_channel();
         dispatch(&mut app, "");
+        let root = app
+            .active_workspace_root()
+            .expect("the test app stands on a checkout")
+            .display()
+            .to_string();
         let mut here = row("wt-a", "feature-x", "ready");
-        here.workspace_id = "ws-1".to_string();
+        here.path = root;
         seed(&mut app, vec![here]);
         handle_key(&mut app, key(KeyCode::Char('d')));
         handle_key(&mut app, key(KeyCode::Char('d')));

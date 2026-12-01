@@ -169,8 +169,10 @@ The route does not create a second chat buffer.
   lists the `new` subcommand first and one row per worktree under it, and
   `/worktree <name>` switches directly. `/worktree new` creates a worktree on the
   daemon's generated branch and switches to it; `/worktree new <name>` uses the name you
-  typed. The rows are one bounded `ManagedWorktreeList` answer for the active workspace;
-  an unknown name is refused in the box when the box is open and as a toast when it is
+  typed. The rows are one bounded `ManagedWorktreeList` answer for the session's
+  **project** — the daemon resolves the workspace to its project and lists every checkout
+  of it, so the box lists them from inside any checkout rather than only from the
+  workspace a launch happened to start in. An unknown name is refused in the box when the box is open and as a toast when it is
   not, so a refusal typed at the prompt is never silent. `d` removes the selected
   worktree after a second `d` confirms it; the row this session is running in is
   refused, the confirmation is cancelled by `Esc`, and any other refusal is the

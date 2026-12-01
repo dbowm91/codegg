@@ -181,8 +181,15 @@ pub struct CreateWorktreeRequest {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorktreeQuery {
+    /// The workspace a record was **created from**. Not the checkout's identity:
+    /// a launch fills it with its source workspace, so every checkout of one
+    /// project can share it.
     pub workspace_id: Option<WorkspaceId>,
     pub repository_id: Option<RepositoryId>,
+    /// The project whose worktrees are wanted. This is the identity a list asks
+    /// by: worktrees belong to a project, so the answer does not depend on which
+    /// checkout the caller is standing in.
+    pub project_id: Option<ProjectId>,
     pub owner_run_id: Option<AgentRunId>,
     pub include_removed: bool,
 }
@@ -367,12 +374,18 @@ pub trait WorktreeOwnerResolver: Send + Sync {
 #[async_trait]
 #[allow(clippy::double_must_use)]
 pub trait WorktreeSessionBindings: Send + Sync {
-    /// Count the sessions bound to `workspace_id` that are neither archived
-    /// nor deleted.
+    /// Count the sessions standing on `checkout` that are neither archived nor
+    /// deleted.
+    ///
+    /// The checkout's **path** identifies it, not a workspace id. A launch
+    /// records the workspace it started *from* on the worktree record, while the
+    /// session it creates is bound to the checkout's own workspace, so the two
+    /// ids never agree (`plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`,
+    /// finding F1).
     ///
     /// A failure is reported, never read as zero: an unreadable session store
     /// is not an empty one.
-    async fn open_sessions(&self, workspace_id: &WorkspaceId) -> Result<usize, String>;
+    async fn open_sessions(&self, checkout: &Path) -> Result<usize, String>;
 }
 /// Default bound for one contained worktree creation.
 ///
@@ -512,6 +525,10 @@ impl WorktreeStore for InMemoryWorktreeStore {
                     .workspace_id
                     .as_ref()
                     .is_none_or(|id| &record.workspace_id == id)
+                    && query
+                        .project_id
+                        .as_ref()
+                        .is_none_or(|id| &record.project_id == id)
                     && query
                         .repository_id
                         .as_ref()
@@ -807,6 +824,9 @@ impl WorktreeStore for SqliteWorktreeStore {
         }
         if let Some(id) = &query.repository_id {
             builder.push(" AND repository_id = ").push_bind(id.as_str());
+        }
+        if let Some(id) = &query.project_id {
+            builder.push(" AND project_id = ").push_bind(id.as_str());
         }
         if let Some(id) = &query.owner_run_id {
             builder.push(" AND owner_run_id = ").push_bind(id.as_str());
@@ -1583,7 +1603,7 @@ impl WorktreeService {
                     .into(),
             ));
         };
-        match bindings.open_sessions(&record.workspace_id).await {
+        match bindings.open_sessions(&record.path).await {
             Ok(0) => Ok(()),
             Ok(1) => Err(WorktreeServiceError::UnsafeCleanup(
                 "checkout is still in use by 1 open session; archive that session before \
@@ -1985,8 +2005,30 @@ mod tests {
 
     #[async_trait]
     impl WorktreeSessionBindings for StubBindings {
-        async fn open_sessions(&self, _workspace_id: &WorkspaceId) -> Result<usize, String> {
+        async fn open_sessions(&self, _checkout: &Path) -> Result<usize, String> {
             self.answer.clone()
+        }
+    }
+
+    /// A binding that records what the gate asked about.
+    struct PathRecordingBindings {
+        seen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    }
+
+    #[async_trait]
+    impl WorktreeSessionBindings for PathRecordingBindings {
+        async fn open_sessions(&self, checkout: &Path) -> Result<usize, String> {
+            *self.seen.lock().expect("record the checkout") = Some(checkout.to_path_buf());
+            Ok(1)
+        }
+    }
+
+    fn record_of(project: ProjectId, workspace: WorkspaceId, path: &str) -> WorktreeRecord {
+        WorktreeRecord {
+            project_id: project,
+            workspace_id: workspace,
+            path: PathBuf::from(path),
+            ..record_on(WorkspaceId::new())
         }
     }
 
@@ -2068,6 +2110,29 @@ mod tests {
         );
     }
 
+    /// The gate asks about the **checkout**, not the workspace its record was
+    /// made from. A launch fills that field with its source workspace, so a gate
+    /// keyed on the workspace counts zero for every launch-created checkout and
+    /// permits a removal it was written to refuse.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_gate_asks_about_the_checkout_and_not_its_source_workspace() {
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let service = WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(PathRecordingBindings {
+            seen: Arc::clone(&seen),
+        }));
+        let record = record_on(WorkspaceId::new());
+        let _ = service.open_session_gate(&record).await;
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some(record.path.as_path()),
+            "the checkout path is what the gate asks about, not the workspace id"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn an_unwired_session_store_refuses_instead_of_assuming_nobody_is_there() {
         let service = WorktreeService::memory(
@@ -2125,6 +2190,60 @@ mod tests {
         assert!(
             error.to_string().contains("2 open sessions"),
             "cleanup must reach the session gate, not the Git work behind it: {error}"
+        );
+    }
+
+    /// A list asks by **project**. Two checkouts of one project share the
+    /// workspace their launches started from, so a workspace filter cannot
+    /// select them; the project can, whichever checkout the caller stands in.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_list_by_project_returns_every_checkout_of_the_project() {
+        let store = Arc::new(InMemoryWorktreeStore::new());
+        let project = ProjectId::new();
+        let shared_workspace = WorkspaceId::new();
+        store
+            .insert_reserved(record_of(
+                project.clone(),
+                shared_workspace.clone(),
+                "/managed/a",
+            ))
+            .await
+            .unwrap();
+        store
+            .insert_reserved(record_of(project.clone(), shared_workspace, "/managed/b"))
+            .await
+            .unwrap();
+        store
+            .insert_reserved(record_of(
+                ProjectId::new(),
+                WorkspaceId::new(),
+                "/managed/c",
+            ))
+            .await
+            .unwrap();
+        let service = WorktreeService::with_store(
+            store,
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        );
+
+        let listed = service
+            .list(WorktreeQuery {
+                project_id: Some(project),
+                ..Default::default()
+            })
+            .await
+            .expect("list the project's checkouts");
+        assert_eq!(
+            listed.len(),
+            2,
+            "both of the project's checkouts are listed"
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|record| record.path != Path::new("/managed/c")),
+            "another project's checkout is not this project's"
         );
     }
 

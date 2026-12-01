@@ -145,19 +145,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the lease the daemon checks belongs to a *running* agent run — an idle
   session deliberately holds none — so a session’s checkout stayed removable
   by any other client and that session’s next turn started in a directory that
-  no longer existed. The daemon now refuses while any non-archived session is
-  bound to the checkout’s workspace, names the count and the remedy, and
-  refuses when it cannot read the session store at all: an unreadable store is
-  not an empty one. This is the deletion-side use of the rule delegated reuse
-  already applies to a bound checkout. No wire change — the request is
-  unchanged, so every client inherits the refusal.
+  no longer existed. The daemon now refuses while any open session still stands
+  on the checkout, names the count and the remedy, and refuses when it cannot
+  read the session store at all: an unreadable store is not an empty one. This
+  is the deletion-side use of the rule delegated reuse already applies to a
+  checkout a session is bound to. No wire change — the request is unchanged, so
+  every client inherits the refusal.
 
-  **Live receipt, 2026-12-01: the rule does not yet fire, so this entry must not be read
-  as protecting a checkout.** A managed worktree records the *source* workspace a launch
-  started from (`src/core/session_launch.rs:564`), while the launch binds its session to
-  the checkout's own workspace, so the count reads zero for every launch-created checkout.
-  The seam, the call site and the fail-closed answers are in place and tested; the identity
-  they compare is not the checkout's. Evidence:
+  **The identity is the checkout's path, and the first cut had it wrong.** A managed
+  worktree records the *source* workspace a launch started from
+  (`src/core/session_launch.rs:564`), never the checkout's own, so a rule keyed on
+  `managed_worktree.workspace_id` reads zero for every launch-created checkout. The live
+  receipt measured that before this entry could be trusted. The gate now asks by path —
+  an open session whose `directory` is the checkout, or whose workspace is rooted there —
+  and reads 4/1/1/1 where it read 0/0/0/0. The list keys on the project instead, because
+  a worktree list has to show every checkout of the project rather than the one row the
+  caller stands in: the same store's box went from empty to four rows from inside a
+  checkout. Evidence:
   `plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`.
 - **`/worktree new [<name>]` creates a worktree and switches to it.** The
   worktree manager grew the verb it was missing: `/worktree new` asks the

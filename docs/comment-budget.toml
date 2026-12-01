@@ -13,9 +13,9 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 142166
-max_comment_words = 1272618
-max_ratio = 0.1325
+max_comment_lines = 142227
+max_comment_words = 1273198
+max_ratio = 0.1326
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
@@ -78,7 +78,7 @@ max_ratio = 0.1325
 "crates/codegg-core/src/project_catalog.rs" = { max_comment_lines = 226, max_ratio = 0.1081 }
 "crates/codegg-core/src/project_discovery.rs" = { max_comment_lines = 60, max_ratio = 0.0558 }
 "crates/codegg-core/src/project_discovery_service.rs" = { max_comment_lines = 28, max_ratio = 0.0253 }
-"crates/codegg-core/src/project_storage.rs" = { max_comment_lines = 73, max_ratio = 0.0457 }
+"crates/codegg-core/src/project_storage.rs" = { max_comment_lines = 86, max_ratio = 0.0532 }
 "crates/codegg-core/src/projection_replay/agent_runs.rs" = { max_comment_lines = 88, max_ratio = 0.1261 }
 "crates/codegg-core/src/projection_replay/artifact_registry.rs" = { max_comment_lines = 53, max_ratio = 0.1082 }
 "crates/codegg-core/src/projection_replay/artifacts.rs" = { max_comment_lines = 38, max_ratio = 0.1152 }
@@ -151,7 +151,7 @@ max_ratio = 0.1325
 "crates/codegg-core/src/workspace_services.rs" = { max_comment_lines = 153, max_ratio = 0.2177 }
 "crates/codegg-core/src/workstream_claim.rs" = { max_comment_lines = 24, max_ratio = 0.016 }
 "crates/codegg-core/src/worktree.rs" = { max_comment_lines = 39, max_ratio = 0.26 }
-"crates/codegg-core/src/worktree_service.rs" = { max_comment_lines = 238, max_ratio = 0.1097 }
+"crates/codegg-core/src/worktree_service.rs" = { max_comment_lines = 258, max_ratio = 0.1141 }
 "crates/codegg-core/src/writer_permit.rs" = { max_comment_lines = 243, max_ratio = 0.2326 }
 "crates/codegg-core/tests/cached_models_composite_key.rs" = { max_comment_lines = 20, max_ratio = 0.1177 }
 "crates/codegg-core/tests/project_catalog.rs" = { max_comment_lines = 28, max_ratio = 0.0253 }
@@ -235,7 +235,7 @@ max_ratio = 0.1325
 "crates/codegg-tui/src/app/project_session.rs" = { max_comment_lines = 125, max_ratio = 0.6128 }
 "crates/codegg-tui/src/app/prompt_turn.rs" = { max_comment_lines = 96, max_ratio = 0.3128 }
 "crates/codegg-tui/src/app/render.rs" = { max_comment_lines = 798, max_ratio = 0.2308 }
-"crates/codegg-tui/src/app/slash_completion_tests.rs" = { max_comment_lines = 28, max_ratio = 0.0928 }
+"crates/codegg-tui/src/app/slash_completion_tests.rs" = { max_comment_lines = 28, max_ratio = 0.0931 }
 "crates/codegg-tui/src/app/state/async_request.rs" = { max_comment_lines = 64, max_ratio = 0.3299 }
 "crates/codegg-tui/src/app/state/center_tabs.rs" = { max_comment_lines = 415, max_ratio = 0.3361 }
 "crates/codegg-tui/src/app/state/change_review.rs" = { max_comment_lines = 77, max_ratio = 0.1965 }
@@ -266,7 +266,7 @@ max_ratio = 0.1325
 "crates/codegg-tui/src/app/state/work_orders.rs" = { max_comment_lines = 200, max_ratio = 0.1785 }
 "crates/codegg-tui/src/app/state/workspace_dashboard.rs" = { max_comment_lines = 91, max_ratio = 0.2036 }
 "crates/codegg-tui/src/app/state/workspace_view.rs" = { max_comment_lines = 55, max_ratio = 0.382 }
-"crates/codegg-tui/src/app/state/worktree_picker.rs" = { max_comment_lines = 77, max_ratio = 0.3131 }
+"crates/codegg-tui/src/app/state/worktree_picker.rs" = { max_comment_lines = 74, max_ratio = 0.3046 }
 "crates/codegg-tui/src/app/turn_submit.rs" = { max_comment_lines = 144, max_ratio = 0.2454 }
 "crates/codegg-tui/src/app/types.rs" = { max_comment_lines = 323, max_ratio = 0.5738 }
 "crates/codegg-tui/src/async_cmd.rs" = { max_comment_lines = 27, max_ratio = 0.157 }
@@ -313,7 +313,7 @@ max_ratio = 0.1325
 "crates/codegg-tui/src/commands/work_orders.rs" = { max_comment_lines = 330, max_ratio = 0.079 }
 "crates/codegg-tui/src/commands/workspace_dashboard.rs" = { max_comment_lines = 244, max_ratio = 0.1054 }
 "crates/codegg-tui/src/commands/workspace_view.rs" = { max_comment_lines = 39, max_ratio = 0.0275 }
-"crates/codegg-tui/src/commands/worktree_picker.rs" = { max_comment_lines = 160, max_ratio = 0.1664 }
+"crates/codegg-tui/src/commands/worktree_picker.rs" = { max_comment_lines = 169, max_ratio = 0.1736 }
 "crates/codegg-tui/src/components/change_review.rs" = { max_comment_lines = 27, max_ratio = 0.0834 }
 "crates/codegg-tui/src/components/component.rs" = { max_comment_lines = 76, max_ratio = 0.229 }
 "crates/codegg-tui/src/components/component/focus.rs" = { max_comment_lines = 21, max_ratio = 0.0647 }
@@ -608,7 +608,7 @@ max_ratio = 0.1325
 "src/core/daemon_lsp_completion.rs" = { max_comment_lines = 91, max_ratio = 0.2615 }
 "src/core/daemon_ops.rs" = { max_comment_lines = 66, max_ratio = 0.0708 }
 "src/core/daemon_projection.rs" = { max_comment_lines = 77, max_ratio = 0.0978 }
-"src/core/daemon_projects.rs" = { max_comment_lines = 34, max_ratio = 0.0351 }
+"src/core/daemon_projects.rs" = { max_comment_lines = 41, max_ratio = 0.0411 }
 "src/core/daemon_queue_delivery.rs" = { max_comment_lines = 270, max_ratio = 0.6324 }
 "src/core/daemon_reads.rs" = { max_comment_lines = 125, max_ratio = 0.1991 }
 "src/core/daemon_refresh.rs" = { max_comment_lines = 170, max_ratio = 0.0978 }
@@ -641,6 +641,7 @@ max_ratio = 0.1325
 "src/core/transport/projection.rs" = { max_comment_lines = 69, max_ratio = 0.0916 }
 "src/core/transport/socket.rs" = { max_comment_lines = 24, max_ratio = 0.0721 }
 "src/core/work_order_coordinator.rs" = { max_comment_lines = 164, max_ratio = 0.1369 }
+"src/core/worktree_session_bindings.rs" = { max_comment_lines = 33, max_ratio = 0.2261 }
 "src/core/writer_fence.rs" = { max_comment_lines = 206, max_ratio = 0.4704 }
 "src/core/writer_permit.rs" = { max_comment_lines = 152, max_ratio = 0.27 }
 "src/directory_listing.rs" = { max_comment_lines = 128, max_ratio = 0.4523 }
@@ -933,7 +934,7 @@ max_ratio = 0.1325
 "tests/core_daemon/model_preference_convergence.inc" = { max_comment_lines = 21, max_ratio = 0.0388 }
 "tests/core_daemon/presence_m001_leases.inc" = { max_comment_lines = 29, max_ratio = 0.0424 }
 "tests/core_daemon/provider_reconnect_e2e.inc" = { max_comment_lines = 58, max_ratio = 0.2368 }
-"tests/core_daemon/session_launch_service.inc" = { max_comment_lines = 94, max_ratio = 0.1401 }
+"tests/core_daemon/session_launch_service.inc" = { max_comment_lines = 94, max_ratio = 0.1399 }
 "tests/core_daemon/shell_projection_harness.inc" = { max_comment_lines = 39, max_ratio = 0.051 }
 "tests/core_daemon/shell_projection_phase10.inc" = { max_comment_lines = 90, max_ratio = 0.1046 }
 "tests/core_daemon/single_daemon_lifecycle.inc" = { max_comment_lines = 63, max_ratio = 0.0858 }

@@ -385,6 +385,7 @@ async fn a_launch_fails_closed_when_the_managed_git_backend_is_unavailable() {
         .list(WorktreeQuery {
             workspace_id: None,
             repository_id: None,
+            project_id: None,
             owner_run_id: None,
             include_removed: false,
         })

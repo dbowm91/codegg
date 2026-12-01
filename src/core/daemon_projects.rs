@@ -160,11 +160,45 @@ impl CoreDaemon {
                     },
                     None => None,
                 };
+                // The list is the project's, not the caller's workspace. A
+                // worktree records the workspace its launch started *from*, so
+                // filtering rows by the workspace a caller stands in hides every
+                // checkout they are standing in
+                // (live-receipts-2026-12-01.md, finding F1). A workspace the
+                // catalog does not know belongs to no project, which is an empty
+                // list rather than every project's worktrees.
+                let project_id = match workspace_id.as_ref() {
+                    Some(workspace) => {
+                        let Some(pool) = self.pool.clone() else {
+                            return Ok(CoreResponse::Error {
+                                code: "managed_worktree_list_failed".into(),
+                                message: "daemon has no database pool".into(),
+                            });
+                        };
+                        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+                        match storage.project_for_workspace(workspace).await {
+                            Ok(Some(project_id)) => Some(project_id),
+                            Ok(None) => {
+                                return Ok(CoreResponse::ManagedWorktrees {
+                                    worktrees: Vec::new(),
+                                })
+                            }
+                            Err(error) => {
+                                return Ok(CoreResponse::Error {
+                                    code: "managed_worktree_list_failed".into(),
+                                    message: error.to_string(),
+                                })
+                            }
+                        }
+                    }
+                    None => None,
+                };
                 match self
                     .worktree_service
                     .list(codegg_core::worktree_service::WorktreeQuery {
-                        workspace_id,
+                        workspace_id: None,
                         repository_id,
+                        project_id,
                         owner_run_id,
                         include_removed,
                     })

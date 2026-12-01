@@ -3352,7 +3352,8 @@ that owns the keyboard (ADR-0042).
 
 **Tree and reveal.** Project -> workspace -> managed worktree. A project's workspaces
 come from one bounded `ProjectGet`; a workspace's worktrees from one bounded
-`ManagedWorktreeList { workspace_id }`. Both are cached per identity. `Space`
+`ManagedWorktreeList { workspace_id }`, which the daemon answers with the checkouts of
+that workspace's project. Both are cached per identity. `Space`
 expands/collapses tree nodes; `Enter` on a project opens its tab, while `Enter` on
 a workspace or worktree reveals its worktrees and row-project membership in the main
 panel. Membership fetches and add-member requests carry that row's project ID; denied
@@ -3412,8 +3413,11 @@ another project's rows.
 
 **The worktree manager.** `/worktree` is a worktree manager for the active project and
 **never** navigates to this route; `/projects` is how the route is reached. Bare
-`/worktree` opens its own box over one bounded `ManagedWorktreeList` for the active
-workspace — the same answer, and the same one-read rule, as the tree above. `Enter` on a
+`/worktree` opens its own box over one bounded `ManagedWorktreeList` — the same answer,
+and the same one-read rule, as the tree above. The request names a workspace, and the
+daemon answers with that workspace's **project's** checkouts: a managed worktree's record
+carries the workspace its launch started *from*, so a workspace filter would show the box
+only while the session stood on that one. `Enter` on a
 `ready` row launches onto it through `SessionLaunch { ExistingManagedWorktree }`, so the
 launch path's own admission stays the authority; `Esc` closes. `/worktree ` lists one
 row per worktree beside the form's own subcommands (ADR-0077's argument source), and
@@ -3426,9 +3430,9 @@ refusal is recorded on a surface that is not on screen.
 `ManagedWorktreeCleanup` carrying the lease generation the row reported, and `Esc`
 cancels the arm without closing the box. A single keypress never destroys a checkout.
 The frontend refuses two cases before sending — the checkout this session is standing
-on (the row's `workspace_id` is the active session's) and a row the daemon is not
-calling `ready` — and every other refusal is the daemon's own words, shown verbatim:
-stale generation, a live lease, unclean health, a path that is not a CodeGG checkout.
+on (the row's path is the session's own checkout root, compared after canonicalizing
+both) and a row the daemon is not calling `ready` — and every other refusal is the
+daemon's own words, shown verbatim: stale generation, a live lease, unclean health, a path that is not a CodeGG checkout.
 A successful removal starts a fresh `ManagedWorktreeList` read instead of deleting the
 row locally, so the box shows the store's answer, and the confirmation is written
 *after* that read because `begin_load` clears the notice.

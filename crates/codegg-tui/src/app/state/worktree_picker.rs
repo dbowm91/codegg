@@ -22,10 +22,6 @@ pub struct WorktreeRow {
     pub state: String,
     /// The daemon's health verdict.
     pub health: String,
-    /// The workspace whose checkout this is. A session is bound to one
-    /// workspace, so this is what makes "the checkout I am standing on" a
-    /// comparison rather than a guess.
-    pub workspace_id: String,
     /// The lease generation the daemon reported for this row. A cleanup carries
     /// the generation the user actually saw, so a stale one is refused instead
     /// of being interpreted as permission.
@@ -52,7 +48,6 @@ impl WorktreeRow {
             path: dto.path.clone(),
             state: dto.state.clone(),
             health: dto.health.clone(),
-            workspace_id: dto.workspace_id.clone(),
             lease_generation: dto.lease_generation,
         }
     }
@@ -210,7 +205,6 @@ mod tests {
             path: format!("/checkouts/{label}"),
             state: state.to_string(),
             health: "healthy".to_string(),
-            workspace_id: format!("ws-{id}"),
             lease_generation: 1,
         }
     }
@@ -254,10 +248,10 @@ mod tests {
             "detached-head"
         );
         // Removal needs two more fields, and a row built without them would
-        // fail silently rather than loudly: an empty workspace never equals the
-        // active one, so the standing-on refusal would never fire.
+        // fail silently rather than loudly: a path that never equals the active
+        // checkout means the standing-on refusal never fires.
         let mapped = WorktreeRow::from_dto(&dto(Some("feature-x"), "/c/feature-x"));
-        assert_eq!(mapped.workspace_id, "w", "the workspace is carried");
+        assert_eq!(mapped.path, "/c/feature-x", "the checkout path is carried");
         assert_eq!(mapped.lease_generation, 0, "the generation is carried");
         assert_eq!(
             WorktreeRow::from_dto(&dto(Some("   "), "/c/blank-branch")).label,

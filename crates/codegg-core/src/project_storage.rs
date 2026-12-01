@@ -403,6 +403,38 @@ impl ProjectStorage {
             .ok_or_else(|| ProjectStorageError::NotFound(format!("session {session_id}")))
     }
 
+    /// The project a checkout belongs to.
+    ///
+    /// The inverse of [`Self::project_repository`], and the answer a worktree
+    /// list needs: a managed worktree records the workspace its launch started
+    /// *from*, never the checkout's own, so its rows cannot be selected by the
+    /// workspace a caller is standing in
+    /// (`plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`,
+    /// finding F1). The project is the identity that does not move when the
+    /// caller switches checkout.
+    ///
+    /// `None` when the workspace has no resolved binding: a checkout the catalog
+    /// does not know belongs to no project, which is an empty list rather than
+    /// every project's worktrees.
+    pub async fn project_for_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<ProjectId>, ProjectStorageError> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM workspace_project_binding \
+             WHERE workspace_id = ? AND status = 'resolved' \
+             ORDER BY time_created ASC, workspace_id ASC LIMIT 1",
+        )
+        .bind(workspace_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let Some(project_id) = row else {
+            return Ok(None);
+        };
+        Ok(ProjectId::parse(&project_id).ok())
+    }
+
     /// M006: resolve a project's primary repository and the workspace it
     /// is bound to.
     ///
