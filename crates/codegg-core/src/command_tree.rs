@@ -436,9 +436,11 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(candidate_names, catalog_names);
         // 88 in main's hierarchy plus the two commands this line adds
-        // (`/advisor`, `/toast`); the count is the catalog's, so it moves with
-        // the catalog rather than being a second source of truth.
-        assert_eq!(top_level().len(), 90);
+        // (`/advisor`, `/toast`), less the `/models-refresh` identity folded
+        // into `/models refresh` (90 before the fold); the count is the
+        // catalog's, so it moves with the catalog rather than being a second
+        // source of truth.
+        assert_eq!(top_level().len(), 89);
 
         for command in the_catalog().commands {
             assert_eq!(

@@ -22,11 +22,6 @@ catalog_id = "expand_all_disclosures"
 reason = "Expands or collapses transcript disclosures as one operation; it is not a sub-command of an /expand command."
 
 [[allowlisted_name]]
-name = "/models-refresh"
-catalog_id = "models_refresh"
-reason = "Refreshes model discovery, whereas /models opens model selection; these are separate operations rather than a form path."
-
-[[allowlisted_name]]
 name = "/review-change"
 catalog_id = "review"
 reason = "Reviews pending changes and their patch; /lsp review file is a distinct workflow, and there is no /review top-level command."

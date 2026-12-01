@@ -780,8 +780,8 @@ fn slash_segment_order(left: &str, right: &str) -> std::cmp::Ordering {
 ///
 /// An exact canonical name wins; failing that, a candidate whose identity
 /// carries the typed spelling as an alias wins. Anything else is a prefix
-/// match and stays with the completion list, so `/mod` still narrows while
-/// `/models` runs even though `/models-refresh` shares its prefix.
+/// match and stays with the completion list, so `/tas` still only narrows
+/// while `/connect` runs even though `/connections` shares its prefix.
 fn exact_slash_candidate(
     filter: &str,
     candidates: &[&'static codegg_core::command_tree::Node],
@@ -5913,7 +5913,26 @@ impl App {
             B::Thinking => transcript::dispatch_thinking(self),
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
             B::Reasoning => reasoning::dispatch_reasoning(self),
-            B::ModelsRefresh => session_selection::dispatch_models_refresh(self),
+            B::Models => {
+                // One identity, two kinds: the bare form is the frontend picker
+                // and the refresh form is the daemon effect, so the row has to
+                // read the form rather than assume one.
+                let (form, rest) = crate::command_route::split_form("models", argument);
+                match (form, rest.is_empty()) {
+                    ("", true) => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenModelsDialog,
+                        "",
+                    ),
+                    ("refresh", true) => session_selection::dispatch_models_refresh(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /models [refresh]".to_string()],
+                        );
+                    }
+                }
+            }
             B::Worktree => workspace_dashboard::dispatch_worktree(self, argument),
             B::Editor => editor::dispatch_editor(self),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
@@ -11881,8 +11900,8 @@ impl App {
     pub fn refresh_models(&mut self) {
         let core_client = self.core_client.clone();
         let cmd_tx = self.tui_cmd_tx.clone();
-        // M007-D: the daemon owns the effect. The refresh is the
-        // catalog's `models_refresh` command.
+        // M007-D: the daemon owns the effect. The refresh is the `refresh`
+        // form of the catalog's `models` command.
         let scope = crate::command_route::scope_for(self);
         if let (Some(core_client), Some(tx)) = (core_client, cmd_tx) {
             self.task_registry
@@ -11890,8 +11909,8 @@ impl App {
                     match crate::command_route::send_command(
                         &core_client,
                         scope,
-                        "models_refresh",
-                        "",
+                        "models",
+                        "refresh",
                         "",
                     )
                     .await

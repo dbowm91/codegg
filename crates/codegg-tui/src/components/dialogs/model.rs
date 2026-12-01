@@ -1513,7 +1513,7 @@ impl Component for ModelDialog {
                     // idea what to do next, which is why switching models read
                     // as a broken dialog on a fresh install.
                     let message = if self.filter.is_empty() {
-                        "  No models — connect a provider first (/connect), then /models-refresh"
+                        "  No models — connect a provider first (/connect), then /models refresh"
                     } else {
                         "  (no matches)"
                     };

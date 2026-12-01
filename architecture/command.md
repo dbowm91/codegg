@@ -70,7 +70,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 90 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 89 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -356,10 +356,13 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (90 total)
+### Built-in Commands (89 total)
 
-The **90** is the length of the TUI's cached built-in rows, one row per
-catalog identity. The daemon's catalog is the definition and carries **90**
+The **89** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **89**.
+Both were **90** until M002 of `command-surface-projects-and-worktree-corrective`
+folded `/models-refresh` into `/models refresh`: a fold removes an identity
+without removing a behaviour.
 command identities over **149** argument forms — **87** daemon-effect forms
 and **62** frontend-effect forms — served by **84** `BuiltinSlashAction`
 variants. The census guards the catalog, composer rows and effect routes.
@@ -416,8 +419,7 @@ Representative built-ins:
 | `/thinking` | `toggle-thinking` | Toggle thinking display |
 | `/expand-all` | `expand-disclosures`, `collapse-all` | Expand or collapse every tool-call and reasoning disclosure in the transcript; the same gesture as the `Ctrl+Alt+O` chord |
 | `/reasoning` | `reasoning-effort`, `thinking-budget` | Cycle extended thinking: default / effort / off |
-| `/models` | `/model` | Switch model |
-| `/models-refresh` | `refresh-models` | Refresh model list |
+| `/models` | `/model` | Switch model, or refresh model discovery; forms: `refresh` |
 | `/agents` | | Open the "which panel?" box, then load the agent list into it; `Enter` in the list opens the agent's config editor |
 | `/mcps` | | Manage MCP servers |
 | `/plugin` | `/plugin-list`, `/plugin-ls` | List and manage plugins; forms: `disable`, `doctor`, `enable`, `info`, `install`, `remove` |
@@ -544,7 +546,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 90**: Guarded by
+- **Built-in count is 89**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test

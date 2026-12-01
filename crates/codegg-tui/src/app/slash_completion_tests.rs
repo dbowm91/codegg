@@ -187,15 +187,16 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
 /// Every spelling whose name is a proper prefix of another catalog name.
 ///
 /// The list is derived from the catalog's own name set: `/agent`, `/connect`,
-/// `/models`, `/stop`, `/task` and `/test` each share their prefix with at
+/// `/models`, `/stop`, `/task` and `/test` each shared their prefix with at
 /// least one other top-level name, so each one used to be unreachable from
-/// the composer.
+/// the composer. `/models` left the list when M002 folded `/models-refresh`
+/// into `/models refresh`: it now names a single candidate, and its dispatch
+/// is covered by `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
 #[test]
 fn an_exact_name_selects_its_own_identity_despite_a_shared_prefix() {
     for (query, command_id) in [
         ("/agent", "agent_select"),
         ("/connect", "connect"),
-        ("/models", "models"),
         ("/stop", "stop"),
         ("/task", "task"),
         ("/test", "test"),

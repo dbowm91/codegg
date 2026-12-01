@@ -314,7 +314,7 @@ pub fn build_inner_request(
         // ── the daemon's own catalogues ──
         //
         // M007-017: `skills`, `worktree` and `tool_contracts` are frontend effects.
-        ("models_refresh", "") => json!({ "type": "models_refresh" }),
+        ("models", "refresh") => json!({ "type": "models_refresh" }),
         ("nodes", "") => json!({ "type": "node_telemetry", "node_id": null }),
         ("research", "") => {
             let Ok((question, mode, depth)) = parse_research_argument(argument) else {
@@ -2486,7 +2486,7 @@ mod tests {
         ("reasoning", "", ""),
         ("network", "", "offline 7"),
         ("sandbox", "", "workspace-write"),
-        ("models_refresh", "", ""),
+        ("models", "refresh", ""),
         ("nodes", "", ""),
         ("share", "", "session-1"),
         ("unshare", "", "session-1"),

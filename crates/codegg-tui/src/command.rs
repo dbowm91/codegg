@@ -173,7 +173,7 @@ pub enum BuiltinSlashAction {
     /// Expand every tool call and every reasoning block in the transcript, or
     /// collapse every one of them.
     ExpandAllDisclosures,
-    ModelsRefresh,
+    Models,
     Worktree,
     Editor,
     /// M006-A: open one workspace-relative document in the
@@ -571,12 +571,15 @@ impl CommandRegistry {
             Command::new("/expand-all", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::ExpandAllDisclosures))
                 .with_aliases(&["expand-disclosures", "collapse-all"])
                 .with_description("Expand every tool call and reasoning block (or collapse every one)"),
-            Command::new("/models", CommandCategory::System, CommandAction::Dialog(Dialog::Model))
-                .with_aliases(&["/model"])
-                .with_description("Switch model (/models, alias /model)"),
-            Command::new("/models-refresh", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::ModelsRefresh))
-                .with_aliases(&["refresh-models"])
-                .with_description("Refresh model list"),
+            Command::new(
+                "/models",
+                CommandCategory::System,
+                CommandAction::Builtin(BuiltinSlashAction::Models),
+            )
+            .with_aliases(&["/model"])
+            .with_description(
+                "Switch model, or refresh model discovery (/models [refresh], alias /model)",
+            ),
             Command::new("/reload", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Reload))
                 .with_aliases(&["reload", "/skills-refresh", "/agents-refresh"])
                 .with_description("Refresh project runtime assets (/reload skills|agents)"),
@@ -1045,8 +1048,9 @@ mod tests {
         // Keep the builtin cache length in sync with its architecture/command.md
         // pin; dialog and template rows are outside this count. The
         // reconciliation restores the two rows M003's fold could not have known
-        // about — `/advisor` and `/toast` — on top of its 88.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 90);
+        // about — `/advisor` and `/toast` — on top of its 88. The count was 90
+        // until M002 folded `/models-refresh` into `/models refresh`.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 89);
     }
 
     /// WP5: the duplicate identity was two rows, and the fix is one row plus
@@ -1319,7 +1323,7 @@ mod tests {
             B::Thinking,
             B::Reasoning,
             B::ExpandAllDisclosures,
-            B::ModelsRefresh,
+            B::Models,
             B::Worktree,
             B::Editor,
             B::OpenDocument,
@@ -1501,7 +1505,13 @@ mod tests {
             .find_by_name_or_alias("/model")
             .expect("/model resolves");
         assert_eq!(models.name, "/models");
-        assert!(matches!(models.action, CommandAction::Dialog(_)));
+        // `/models` is form-aware since the `/models-refresh` fold: the bare
+        // form opens the picker and the `refresh` form is a daemon effect,
+        // so one built-in arm reads the form instead of a dialog action.
+        assert!(matches!(
+            models.action,
+            CommandAction::Builtin(BuiltinSlashAction::Models)
+        ));
         let checkpoints = registry
             .find_by_name_or_alias("/checkpoints")
             .expect("/checkpoints resolves");
@@ -1556,8 +1566,10 @@ mod tests {
         // `ui_state.dialog` swallowed the next keypress. It now routes to
         // the built-in action — see `stats_command_reaches_a_mountable_action`.
         // The review dialog is now the `/review-change files` form;
-        // `/files` is the remaining fourth dialog authority.
-        for name in ["/models", "/mcps", "/keybinds", "/files"] {
+        // `/files` is the remaining third dialog authority. `/models` left
+        // this list when the fold made it a two-kind family: its picker is
+        // reached through the form-aware built-in arm, not a dialog row.
+        for name in ["/mcps", "/keybinds", "/files"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),

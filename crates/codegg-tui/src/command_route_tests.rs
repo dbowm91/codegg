@@ -54,6 +54,9 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     ("approval", "", "System"),
     ("network", "", "System"),
     ("team", "", "System"),
+    // The `/models-refresh` fold put the refresh under `models`, whose
+    // catalog domain is System, so the row moved to this family.
+    ("models", "refresh", "System"),
     // Execution
     ("goal", "", "Execution"),
     ("task_del", "", "Execution"),
@@ -77,7 +80,7 @@ const MIGRATED: &[(&str, &str, &str)] = &[
     ("plugin", "remove", "System"),
     ("plugin", "install", "System"),
     // Provider
-    ("models_refresh", "", "Provider"),
+    ("advisor", "", "Provider"),
     // Session
     ("edit_undo", "", "Session"),
     ("edit_reapply", "", "Session"),
@@ -987,18 +990,52 @@ async fn the_agent_family_is_executed_by_the_daemon() {
     );
 }
 
-/// The Provider family: the model refresh is executed by the daemon.
+/// The Provider family: the advisor status read is executed by the daemon.
+///
+/// `/models-refresh` used to be this family's migrated command. Folding it
+/// under `/models` moved that identity into the System family, so the family
+/// is covered by the other Provider-domain daemon effect the TUI dispatches.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_provider_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());
-    let mut app = app_with_project(recorder.clone());
+    let mut app = app_with_recorder(recorder.clone());
 
-    app.refresh_models();
-    wait_for_command(&recorder, "models_refresh").await;
+    crate::commands::diagnostics::dispatch_advisor_status(&mut app, "");
+    wait_for_command(&recorder, "advisor").await;
     assert_eq!(
-        recorded_for(&recorder, "models_refresh"),
-        Some(("models_refresh".to_string(), String::new(), String::new())),
-        "the model refresh must be executed as the catalog's models_refresh command"
+        recorded_for(&recorder, "advisor"),
+        Some(("advisor".to_string(), String::new(), String::new())),
+        "the advisor status must be executed as the catalog's advisor command"
+    );
+}
+
+/// The fold: one identity, two kinds. The bare form opens the picker in the
+/// frontend and issues no command; the refresh form is executed by the daemon
+/// under that same identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_models_fold_gives_each_form_its_own_kind() {
+    let picker_recorder = Arc::new(RecordingClient::default());
+    let mut picker = app_with_recorder(picker_recorder.clone());
+    picker.dispatch_builtin_command(crate::command::BuiltinSlashAction::Models, Some(""));
+    assert_eq!(
+        picker.focus_manager.active_dialog_type(),
+        crate::components::component::DialogType::Model,
+        "the bare form opens the model picker"
+    );
+    assert_eq!(
+        recorded_for(&picker_recorder, "models"),
+        None,
+        "the bare form is a frontend effect and must not reach the daemon"
+    );
+
+    let refresh_recorder = Arc::new(RecordingClient::default());
+    let mut refresh = app_with_recorder(refresh_recorder.clone());
+    refresh.dispatch_builtin_command(crate::command::BuiltinSlashAction::Models, Some("refresh"));
+    wait_for_command(&refresh_recorder, "models").await;
+    assert_eq!(
+        recorded_for(&refresh_recorder, "models"),
+        Some(("models".to_string(), "refresh".to_string(), String::new())),
+        "the refresh form is the catalog's `models` command with form `refresh`"
     );
 }
 

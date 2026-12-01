@@ -128,6 +128,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/models-refresh` is now `/models refresh`.** The refresh is a form of the
+  model command rather than a separate top-level name, so one command carries
+  both jobs: bare `/models` opens the picker, `refresh` re-reads provider
+  discovery. The hyphenated spelling and its `refresh-models` alias are
+  retired, and the daemon still executes the refresh as the same
+  `CommandExecute` request. The catalog moves to version 15, which is how a
+  frontend pinned to the old spelling is refused instead of silently
+  spelling a name that no longer exists.
 - **The inline editor's prompt is a full-width band under the cursor, not a box
   in the middle of the screen.** `space q a` now opens the prompt on the row
   directly below the cursor's line, spanning the editor's whole width. The code

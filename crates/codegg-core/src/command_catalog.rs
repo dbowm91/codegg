@@ -268,9 +268,10 @@ impl std::error::Error for CatalogBoundError {}
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Versions 3–11 captured earlier catalog compatibility breaks; version 12
     // completed M003's two-level family migration, version 13 records M004's
-    // regrouping of the LSP forms into nested paths, and version 14 records the
-    // reconciliation that restored `/advisor` and `/toast` onto that catalog.
-    version: 14,
+    // regrouping of the LSP forms into nested paths, version 14 records the
+    // reconciliation that restored `/advisor` and `/toast` onto that catalog,
+    // and version 15 folds `/models-refresh` into `/models refresh`.
+    version: 15,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -829,36 +830,34 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "models",
             name: "/models",
             aliases: &["/model"],
-            description: "Switch model (/models, alias /model)",
+            description: "Switch model, or refresh model discovery (/models [refresh], alias /model)",
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[CommandForm {
-                form: "",
-                kind: CommandKind::FrontendEffect,
-                argument_hint: "",
-                argument_required: false,
-                summary: "Open the model picker",
-                capability: None,
-            }],
-        },
-        CommandDescriptor {
-            command_id: "models_refresh",
-            name: "/models-refresh",
-            aliases: &["refresh-models"],
-            description: "Refresh model list",
-            category: CommandCategory::System,
-            domain: CommandDomain::Provider,
-            kind: CommandKind::DaemonEffect,
+            // The descriptor is no longer wholly frontend-effect: its
+            // `refresh` form is a daemon effect, so the command names the
+            // capability that form requires. The bare form still carries
+            // none of its own.
             capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
                     form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Open the model picker",
+                    capability: None,
+                },
+                // The refresh is a daemon effect and the picker is not, which
+                // is exactly why the kind lives on the form: one identity now
+                // carries two kinds.
+                CommandForm {
+                    form: "refresh",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
-                    ..CommandForm::DEFAULT
+                    summary: "Refresh the model list",
+                    capability: Some(CommandCapability::CommandExecute),
                 },
             ],
         },
@@ -2885,6 +2884,8 @@ mod tests {
     /// built against either parent's version is refused.
     #[test]
     fn the_catalog_version_includes_the_two_level_family_migration() {
-        assert_eq!(catalog_version(), 14);
+        // 14 was the `/advisor` + `/toast` reconciliation; 15 is the
+        // `/models-refresh` fold into `/models refresh`.
+        assert_eq!(catalog_version(), 15);
     }
 }

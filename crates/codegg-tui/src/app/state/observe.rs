@@ -527,6 +527,9 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "habit" => Some(matches!(form.as_str(), "" | "ready")),
         "plugin" => Some(matches!(form.as_str(), "" | "info" | "doctor")),
         "research" => Some(matches!(form.as_str(), "open" | "runs" | "show")),
+        // The fold moved the refresh under `/models`. Only the refresh form
+        // was ever allowed here, so the bare picker stays blocked.
+        "models" => Some(form == "refresh"),
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -561,8 +564,7 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "tui-stats" |
         // Eggwork M002: a read-only operator read of remote node host
         // telemetry. It observes hosts; it creates no work.
-        "nodes" |
-        "models-refresh" | "refresh-models"
+        "nodes"
     )
 }
 
