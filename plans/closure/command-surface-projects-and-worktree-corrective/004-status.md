@@ -115,3 +115,16 @@ cargo fmt --all && git diff --check                              # clean
 **Not verified:** §7 work package F's live receipt (an isolated 150×45 session showing
 the box over real worktrees and a switch landing on the target) has **not** been
 captured. Nothing in this record should be read as claiming it.
+
+## Corrective (M005)
+
+M004 deleted `dispatch_worktree`, which was the only production caller of the
+dashboard's name selector. The selector's chain survived, so `cargo check` reported
+`begin_selector` as never used — a warning `verify.sh full`'s `clippy -D warnings`
+denies, which means this record's "clean" receipts covered `quick` only and this was
+red at `full` all along. Removed in the M005 follow-up: `begin_selector`, `finish_selector`,
+`selector_matches`, `select_workspace_target`, `resolve_pending_selector`, the
+`pending_selector` / `selector_project_index` / `selector_worktree_probes` state and its
+reset, both completion-applier hooks that fed them, six tests, their `cache_workspace`
+helper, and an unused `Widget` import in the picker marker. Nothing replaced it: the
+dashboard selects by keyboard, and `/worktree <name>` is the picker's own selector now.

@@ -13,9 +13,9 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 142030
-max_comment_words = 1271178
-max_ratio = 0.1324
+max_comment_lines = 142028
+max_comment_words = 1271163
+max_ratio = 0.1325
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
@@ -265,7 +265,7 @@ max_ratio = 0.1324
 "crates/codegg-tui/src/app/state/view_switch.rs" = { max_comment_lines = 53, max_ratio = 0.1445 }
 "crates/codegg-tui/src/app/state/work_orders.rs" = { max_comment_lines = 200, max_ratio = 0.1785 }
 "crates/codegg-tui/src/app/state/workspace_dashboard.rs" = { max_comment_lines = 91, max_ratio = 0.2036 }
-"crates/codegg-tui/src/app/state/workspace_view.rs" = { max_comment_lines = 55, max_ratio = 0.3667 }
+"crates/codegg-tui/src/app/state/workspace_view.rs" = { max_comment_lines = 55, max_ratio = 0.382 }
 "crates/codegg-tui/src/app/state/worktree_picker.rs" = { max_comment_lines = 56, max_ratio = 0.2617 }
 "crates/codegg-tui/src/app/turn_submit.rs" = { max_comment_lines = 144, max_ratio = 0.2454 }
 "crates/codegg-tui/src/app/types.rs" = { max_comment_lines = 323, max_ratio = 0.5738 }
@@ -311,8 +311,8 @@ max_ratio = 0.1324
 "crates/codegg-tui/src/commands/transcript_follow.rs" = { max_comment_lines = 339, max_ratio = 0.197 }
 "crates/codegg-tui/src/commands/turn_control.rs" = { max_comment_lines = 84, max_ratio = 0.4353 }
 "crates/codegg-tui/src/commands/work_orders.rs" = { max_comment_lines = 330, max_ratio = 0.079 }
-"crates/codegg-tui/src/commands/workspace_dashboard.rs" = { max_comment_lines = 244, max_ratio = 0.0989 }
-"crates/codegg-tui/src/commands/workspace_view.rs" = { max_comment_lines = 41, max_ratio = 0.0245 }
+"crates/codegg-tui/src/commands/workspace_dashboard.rs" = { max_comment_lines = 244, max_ratio = 0.1054 }
+"crates/codegg-tui/src/commands/workspace_view.rs" = { max_comment_lines = 39, max_ratio = 0.0275 }
 "crates/codegg-tui/src/commands/worktree_picker.rs" = { max_comment_lines = 112, max_ratio = 0.177 }
 "crates/codegg-tui/src/components/change_review.rs" = { max_comment_lines = 27, max_ratio = 0.0834 }
 "crates/codegg-tui/src/components/component.rs" = { max_comment_lines = 76, max_ratio = 0.229 }

@@ -1349,235 +1349,6 @@ fn arm_or_run_archive(app: &mut App, row: &TreeRow) {
     }
 }
 
-/// Bounded exact-match `/worktree` selector lookup.
-pub(crate) fn begin_selector(app: &mut App, selector: &str) {
-    let selector = selector.trim();
-    if selector.is_empty() {
-        return;
-    }
-    if selector.chars().count() > 256 {
-        finish_selector(
-            app,
-            Some("/worktree selector is limited to 256 characters".to_string()),
-        );
-        return;
-    }
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.pending_selector = Some(selector.to_string());
-        dashboard.view.selector_project_index = 0;
-        dashboard.view.selector_worktree_probes = 0;
-        dashboard.view.notice = Some(format!("Looking for workspace or worktree {selector}…"));
-    }
-    resolve_pending_selector(app);
-}
-
-fn finish_selector(app: &mut App, notice: Option<String>) {
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.pending_selector = None;
-        dashboard.view.selector_project_index = 0;
-        dashboard.view.selector_worktree_probes = 0;
-        dashboard.view.notice = notice;
-    }
-}
-
-fn selector_matches(selector: &str, value: &str) -> bool {
-    selector.eq_ignore_ascii_case(value.trim())
-}
-
-fn select_workspace_target(
-    app: &mut App,
-    project_id: &str,
-    workspace_id: &str,
-    worktree_id: Option<&str>,
-) {
-    let workspace = app
-        .dialog_state
-        .workspace_dashboard
-        .as_ref()
-        .and_then(|dashboard| dashboard.view.workspaces.get(project_id))
-        .and_then(|workspaces| {
-            workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == workspace_id)
-        })
-        .cloned();
-    let Some(workspace) = workspace else {
-        return;
-    };
-    if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-        dashboard.view.expanded.insert(project_id.to_string());
-        dashboard.view.expanded.insert(workspace_id.to_string());
-    }
-    finish_selector(app, None);
-    let row = TreeRow {
-        kind: TreeKind::Workspace,
-        id: workspace.workspace_id.clone(),
-        project_id: project_id.to_string(),
-        workspace_id: Some(workspace.workspace_id.clone()),
-        depth: 1,
-        label: workspace.display_name,
-        note: workspace.canonical_root.unwrap_or_default(),
-        expandable: true,
-        expanded: true,
-    };
-    reveal_workspace(app, &row);
-    let rows = visible_rows(app);
-    let target = rows.iter().position(|row| {
-        if let Some(worktree_id) = worktree_id {
-            row.kind == TreeKind::Worktree && row.id == worktree_id
-        } else {
-            row.kind == TreeKind::Workspace && row.id == workspace_id
-        }
-    });
-    if let Some(index) = target {
-        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-            dashboard.view.selected = index;
-        }
-        sync_selected_project(app);
-    }
-}
-
-/// Resolve the pending `/worktree` selector against cached projections.
-pub(crate) fn resolve_pending_selector(app: &mut App) {
-    let Some((selector, mut project_index, project_ids, loading, truncated)) = app
-        .dialog_state
-        .workspace_dashboard
-        .as_ref()
-        .and_then(|dashboard| {
-            dashboard.view.pending_selector.as_ref().map(|selector| {
-                (
-                    selector.clone(),
-                    dashboard.view.selector_project_index,
-                    dashboard
-                        .rows
-                        .iter()
-                        .take(crate::app::state::workspace_dashboard::MAX_DASHBOARD_ROWS)
-                        .map(|row| row.summary.project_id.clone())
-                        .collect::<Vec<_>>(),
-                    dashboard.loading,
-                    dashboard.truncated,
-                )
-            })
-        })
-    else {
-        return;
-    };
-    if project_ids.is_empty() {
-        if loading {
-            return;
-        }
-        finish_selector(
-            app,
-            Some(format!(
-                "No projects are available to resolve /worktree {selector}"
-            )),
-        );
-        return;
-    }
-
-    while project_index < project_ids.len() {
-        let project_id = project_ids[project_index].clone();
-        let workspaces = app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .and_then(|dashboard| dashboard.view.workspaces.get(&project_id).cloned());
-        let Some(workspaces) = workspaces else {
-            let loading = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .is_some_and(|dashboard| dashboard.view.workspaces_loading.contains(&project_id));
-            if !loading {
-                if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                    dashboard.view.selector_project_index = project_index;
-                }
-                fetch_project_workspaces(app, project_id);
-            }
-            return;
-        };
-
-        if let Some(workspace) = workspaces.iter().find(|workspace| {
-            selector_matches(&selector, &workspace.workspace_id)
-                || selector_matches(&selector, &workspace.display_name)
-        }) {
-            let workspace_id = workspace.workspace_id.clone();
-            select_workspace_target(app, &project_id, &workspace_id, None);
-            return;
-        }
-
-        for workspace in workspaces.iter().take(MAX_TREE_ROWS) {
-            let worktrees = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .and_then(|dashboard| {
-                    dashboard
-                        .view
-                        .worktrees
-                        .get(&workspace.workspace_id)
-                        .cloned()
-                });
-            let Some(worktrees) = worktrees else {
-                let loading =
-                    app.dialog_state
-                        .workspace_dashboard
-                        .as_ref()
-                        .is_some_and(|dashboard| {
-                            dashboard
-                                .view
-                                .worktrees_loading
-                                .contains(&workspace.workspace_id)
-                        });
-                if loading {
-                    return;
-                }
-                let probes = app
-                    .dialog_state
-                    .workspace_dashboard
-                    .as_ref()
-                    .map(|dashboard| dashboard.view.selector_worktree_probes)
-                    .unwrap_or(MAX_TREE_ROWS);
-                if probes >= MAX_TREE_ROWS {
-                    finish_selector(app, Some(format!(
-                        "Could not resolve /worktree {selector}: search reached the {MAX_TREE_ROWS}-workspace limit"
-                    )));
-                    return;
-                }
-                if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                    dashboard.view.selector_project_index = project_index;
-                    dashboard.view.selector_worktree_probes += 1;
-                }
-                fetch_worktrees(app, workspace.workspace_id.clone());
-                return;
-            };
-            if let Some(worktree) = worktrees.iter().find(|worktree| {
-                selector_matches(&selector, &worktree.worktree_id)
-                    || worktree
-                        .branch
-                        .as_deref()
-                        .is_some_and(|branch| selector_matches(&selector, branch))
-            }) {
-                let workspace_id = workspace.workspace_id.clone();
-                let worktree_id = worktree.worktree_id.clone();
-                select_workspace_target(app, &project_id, &workspace_id, Some(&worktree_id));
-                return;
-            }
-        }
-        project_index += 1;
-        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-            dashboard.view.selector_project_index = project_index;
-        }
-    }
-
-    let note = if truncated {
-        format!("No match for /worktree {selector} in the loaded project page (more projects are available)")
-    } else {
-        format!("No workspace or worktree matched /worktree {selector}")
-    };
-    finish_selector(app, Some(note));
-}
-
 // -- Completion appliers ----------------------------------------------
 
 pub(crate) fn apply_project_loaded(
@@ -1586,7 +1357,6 @@ pub(crate) fn apply_project_loaded(
     project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
     error: Option<String>,
 ) {
-    let failed = project.is_none();
     let error = error.unwrap_or_else(|| "project lookup returned no data".to_string());
     {
         let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
@@ -1614,19 +1384,6 @@ pub(crate) fn apply_project_loaded(
             }
         }
     }
-    if failed {
-        let selector_error = app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .and_then(|dashboard| dashboard.view.pending_selector.as_ref())
-            .map(|selector| format!("Could not resolve /worktree {selector}: {error}"));
-        if let Some(notice) = selector_error {
-            finish_selector(app, Some(notice));
-        }
-    } else {
-        resolve_pending_selector(app);
-    }
 }
 
 pub(crate) fn apply_worktrees_loaded(
@@ -1635,7 +1392,6 @@ pub(crate) fn apply_worktrees_loaded(
     worktrees: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
     error: Option<String>,
 ) {
-    let failure = error.clone();
     {
         let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() else {
             return;
@@ -1656,27 +1412,6 @@ pub(crate) fn apply_worktrees_loaded(
             }
             dashboard.view.worktrees.insert(workspace_id, worktrees);
         }
-    }
-    if let Some(error) = failure {
-        if app
-            .dialog_state
-            .workspace_dashboard
-            .as_ref()
-            .is_some_and(|dashboard| dashboard.view.pending_selector.is_some())
-        {
-            let selector = app
-                .dialog_state
-                .workspace_dashboard
-                .as_ref()
-                .and_then(|dashboard| dashboard.view.pending_selector.as_deref())
-                .unwrap_or_default();
-            finish_selector(
-                app,
-                Some(format!("Could not resolve /worktree {selector}: {error}")),
-            );
-        }
-    } else {
-        resolve_pending_selector(app);
     }
 }
 
