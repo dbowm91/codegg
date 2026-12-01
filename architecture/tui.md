@@ -3422,6 +3422,17 @@ and refused in words rather than launched onto; an unknown name is refused in th
 when the box is open and as a toast when the refusal came from the prompt, so no
 refusal is recorded on a surface that is not on screen.
 
+**Removal takes two presses.** `d` arms the selected row and names it; `d` again sends
+`ManagedWorktreeCleanup` carrying the lease generation the row reported, and `Esc`
+cancels the arm without closing the box. A single keypress never destroys a checkout.
+The frontend refuses two cases before sending — the checkout this session is standing
+on (the row's `workspace_id` is the active session's) and a row the daemon is not
+calling `ready` — and every other refusal is the daemon's own words, shown verbatim:
+stale generation, a live lease, unclean health, a path that is not a CodeGG checkout.
+A successful removal starts a fresh `ManagedWorktreeList` read instead of deleting the
+row locally, so the box shows the store's answer, and the confirmation is written
+*after* that read because `begin_load` clears the notice.
+
 **Creation is the same launch.** `/worktree new [<name>]` and the box's `n` reach one
 creation path: `SessionLaunch { NewManagedCheckout }`, with `target_branch: None`
 asking the daemon for its own `codegg/worktree/<id>` branch rather than standing up a

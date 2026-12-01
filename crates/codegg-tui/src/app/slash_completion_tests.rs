@@ -290,6 +290,8 @@ fn the_worktree_listing_puts_new_above_the_worktrees() {
             path: "/checkouts/feature-x".to_string(),
             state: "ready".to_string(),
             health: "healthy".to_string(),
+            workspace_id: "ws-1".to_string(),
+            lease_generation: 1,
         }],
         None
     ));

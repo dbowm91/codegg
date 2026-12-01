@@ -239,6 +239,148 @@ pub(crate) fn create(app: &mut App, name: &str) {
     }
 }
 
+/// Arm, then perform, the removal of the selected worktree.
+///
+/// Two presses, because this is the one destructive verb in the box. The first
+/// arms and changes nothing; the second sends the cleanup carrying the lease
+/// generation the user actually saw, so a checkout that moved underneath them is
+/// refused by the daemon rather than removed on a stale reading.
+pub(crate) fn begin_delete(app: &mut App) {
+    let Some(row) = app
+        .dialog_state
+        .worktree_picker
+        .as_ref()
+        .and_then(|picker| picker.selected_row())
+        .cloned()
+    else {
+        notice(app, "no worktree is selected".to_string());
+        return;
+    };
+    // The checkout this session is running in cannot be removed from under it.
+    // A session is bound to one workspace, so this is a comparison and not a
+    // guess; the daemon’s own checks are the authority for everything else.
+    let standing_on = app
+        .active_workspace_id()
+        .is_some_and(|active| active == row.workspace_id);
+    if standing_on {
+        notice(
+            app,
+            format!("cannot remove {}: this session is running in it", row.label),
+        );
+        return;
+    }
+    if !row.is_ready() {
+        notice(
+            app,
+            format!(
+                "{} is {} \u{2014} nothing was removed",
+                row.label, row.state
+            ),
+        );
+        return;
+    }
+    let armed = app
+        .dialog_state
+        .worktree_picker
+        .as_ref()
+        .and_then(|picker| picker.confirm_delete.clone());
+    if armed.as_deref() != Some(row.worktree_id.as_str()) {
+        if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
+            picker.confirm_delete = Some(row.worktree_id.clone());
+        }
+        notice(
+            app,
+            format!(
+                "press d again to remove {} ({}) \u{2014} Esc cancels",
+                row.label, row.path
+            ),
+        );
+        return;
+    }
+    send_cleanup(app, &row);
+}
+
+/// The cleanup request one row produces.
+///
+/// Factored out so the property that matters is assertable without a daemon: the
+/// generation in the request is the generation the row reported, which is what
+/// makes a checkout that moved underneath the confirmation a refusal rather than
+/// a removal on a stale reading.
+fn cleanup_request(row: &WorktreeRow) -> CoreRequest {
+    CoreRequest::ManagedWorktreeCleanup {
+        worktree_id: row.worktree_id.clone(),
+        lease_generation: row.lease_generation,
+    }
+}
+
+/// Send the cleanup and keep the box open until its answer lands.
+fn send_cleanup(app: &mut App, row: &WorktreeRow) {
+    let request_id = match app.dialog_state.worktree_picker.as_mut() {
+        Some(picker) => picker.begin_cleanup(),
+        None => return,
+    };
+    let request = cleanup_request(row);
+    let label = row.label.clone();
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Workspace,
+        "worktree_picker_cleanup",
+        async move {
+            let Some(core_client) = core_client else {
+                return Some(TuiCommand::WorktreeCleanupFinished {
+                    request_id,
+                    label,
+                    error: Some("no daemon connection".to_string()),
+                });
+            };
+            let error = match core_client
+                .request(codegg::core::new_request(
+                    format!("worktree-cleanup-{request_id}"),
+                    request,
+                ))
+                .await
+            {
+                Ok(CoreResponse::ManagedWorktreeCleaned { .. }) => None,
+                Ok(CoreResponse::Error { code, message }) => Some(format!("{code}: {message}")),
+                Ok(other) => Some(format!("unexpected response: {other:?}")),
+                Err(error) => Some(error.to_string()),
+            };
+            Some(TuiCommand::WorktreeCleanupFinished {
+                request_id,
+                label,
+                error,
+            })
+        },
+    );
+}
+
+/// Apply one cleanup answer: the daemon’s refusal is shown verbatim, and a
+/// successful removal is followed by a re-read rather than a local row removal,
+/// so the box shows the store’s answer.
+pub(crate) fn apply_cleanup(app: &mut App, request_id: u64, label: &str, error: Option<String>) {
+    let applied = app
+        .dialog_state
+        .worktree_picker
+        .as_mut()
+        .is_some_and(|picker| picker.apply_cleanup(request_id));
+    if !applied {
+        return;
+    }
+    match error {
+        Some(error) => notice(app, format!("could not remove {label}: {error}")),
+        None => {
+            // The re-read first, the outcome second: `begin_load` clears the
+            // notice, so writing the confirmation before it would erase the
+            // only line that says the removal happened.
+            load(app);
+            notice(app, format!("removed {label}"));
+        }
+    }
+}
+
 /// Launch a session onto one worktree.
 fn switch(app: &mut App, worktree_id: &str) {
     if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
@@ -275,12 +417,27 @@ fn notice(app: &mut App, message: String) {
 pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Esc => {
+            // An armed deletion is the first thing `Esc` cancels: closing the
+            // box while a confirmation is standing would leave the next `d`
+            // reading as a first press on a row the user is no longer looking at.
+            let armed = app
+                .dialog_state
+                .worktree_picker
+                .as_mut()
+                .is_some_and(|picker| picker.confirm_delete.take().is_some());
+            if armed {
+                notice(app, "removal cancelled".to_string());
+                return;
+            }
             app.close_dialog();
             app.dialog_state.worktree_picker = None;
         }
         // Creation was not reachable from the box until it worked end to end;
         // an affordance that does nothing is the defect this line removes.
         KeyCode::Char('n') => create(app, ""),
+        // M006: removal. One press arms and names the target, the second one
+        // sends; a single keypress never destroys a checkout.
+        KeyCode::Char('d') => begin_delete(app),
         KeyCode::Up | KeyCode::Char('k') => {
             if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
                 picker.select_up();
@@ -391,12 +548,21 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), chunks[1]);
 
-    let footer = match picker.notice.as_deref() {
-        Some(notice) => Span::styled(notice.to_string(), Style::default().fg(theme.error)),
-        None => Span::styled(
-            "j/k navigate · Enter switch · n new · Esc close",
-            Style::default().fg(theme.muted),
-        ),
+    // An armed removal outranks the notice: the line the user needs while the
+    // confirmation is standing is the one that says what the next `d` will do.
+    let footer = if picker.confirm_delete.is_some() {
+        Span::styled(
+            "press d again to remove this worktree · Esc cancels",
+            Style::default().fg(theme.error),
+        )
+    } else {
+        match picker.notice.as_deref() {
+            Some(notice) => Span::styled(notice.to_string(), Style::default().fg(theme.error)),
+            None => Span::styled(
+                "j/k navigate · Enter switch · n new · d remove · Esc close",
+                Style::default().fg(theme.muted),
+            ),
+        }
     };
     frame.render_widget(Paragraph::new(footer), chunks[2]);
 }
@@ -426,6 +592,10 @@ mod tests {
             path: format!("/checkouts/{label}"),
             state: state.to_string(),
             health: "healthy".to_string(),
+            // Not the active workspace (`ws-1` in `app_with_channel`), so a row
+            // is removable unless a test says otherwise.
+            workspace_id: format!("ws-other-{id}"),
+            lease_generation: 3,
         }
     }
 
@@ -757,6 +927,225 @@ mod tests {
         );
     }
 
+    /// The cleanup carries the generation the row reported, which is what makes
+    /// a checkout that moved underneath the confirmation a refusal.
+    #[test]
+    fn the_cleanup_carries_the_generation_the_row_reported() {
+        let mut seeded = row("wt-a", "feature-x", "ready");
+        seeded.lease_generation = 7;
+        match cleanup_request(&seeded) {
+            CoreRequest::ManagedWorktreeCleanup {
+                worktree_id,
+                lease_generation,
+            } => {
+                assert_eq!(worktree_id, "wt-a");
+                assert_eq!(
+                    lease_generation, 7,
+                    "the observed generation, not a fresh one"
+                );
+            }
+            other => panic!("expected a cleanup, got {other:?}"),
+        }
+    }
+
+    /// One press arms and names the target. It removes nothing: destruction
+    /// takes two deliberate presses.
+    #[tokio::test]
+    async fn the_first_delete_press_arms_and_removes_nothing() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_eq!(picker.confirm_delete.as_deref(), Some("wt-a"));
+        assert_eq!(picker.cleanup_request, None, "nothing was sent");
+        assert!(
+            picker
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("press d again to remove feature-x")),
+            "the arm must name what the next press removes"
+        );
+        assert!(
+            !matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::WorktreeCleanupFinished { .. })
+            ),
+            "a first press must not send a cleanup"
+        );
+    }
+
+    /// The second press sends and disarms, so a third press arms again rather
+    /// than removing something else.
+    #[tokio::test]
+    async fn the_second_delete_press_sends_and_disarms() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert!(
+            picker.cleanup_request.is_some(),
+            "the second press is the one that sends"
+        );
+        assert_eq!(picker.confirm_delete, None, "the arm is spent, not kept");
+    }
+
+    /// The checkout this session runs in is refused, and nothing is sent.
+    #[tokio::test]
+    async fn the_checkout_this_session_stands_on_is_refused() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "");
+        let mut here = row("wt-a", "feature-x", "ready");
+        here.workspace_id = "ws-1".to_string();
+        seed(&mut app, vec![here]);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_eq!(picker.confirm_delete, None, "it is never even armed");
+        assert_eq!(picker.cleanup_request, None, "and nothing is sent");
+        assert!(
+            picker
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("this session is running in it")),
+            "the refusal must say why"
+        );
+        assert!(
+            !matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::WorktreeCleanupFinished { .. })
+            ),
+            "a standing-on refusal dispatches no cleanup"
+        );
+    }
+
+    /// A row the daemon is not calling ready is refused in words, like a
+    /// launch onto one.
+    #[tokio::test]
+    async fn an_unready_row_is_refused_rather_than_removed() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "removing")]);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_eq!(picker.confirm_delete, None);
+        assert!(
+            picker.notice.as_deref().is_some_and(
+                |notice| notice.contains("removing") && notice.contains("nothing was removed")
+            ),
+            "the refusal names the state and says nothing happened"
+        );
+    }
+
+    /// `Esc` while armed cancels and leaves the box open, so the confirmation is
+    /// not dismissed by the same key that leaves the box.
+    #[tokio::test]
+    async fn escape_cancels_an_armed_removal_and_keeps_the_box() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        handle_key(&mut app, key(KeyCode::Char('d')));
+        handle_key(&mut app, key(KeyCode::Esc));
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_eq!(picker.confirm_delete, None, "the arm is cancelled");
+        assert_eq!(picker.cleanup_request, None, "and nothing was sent");
+        assert!(
+            app.ui_state.dialog.is_open(),
+            "cancelling a confirmation is not closing the box"
+        );
+    }
+
+    /// The daemon's refusal is shown in its own words and the row stays: a
+    /// refusal that quietly removed the row would report a deletion that did not
+    /// happen.
+    #[tokio::test]
+    async fn a_refused_removal_keeps_the_row_and_shows_the_daemons_words() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        let request_id = app
+            .dialog_state
+            .worktree_picker
+            .as_mut()
+            .expect("the box")
+            .begin_cleanup();
+        apply_cleanup(
+            &mut app,
+            request_id,
+            "feature-x",
+            Some("stale_generation: expected 3, actual 4".to_string()),
+        );
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_eq!(picker.rows.len(), 1, "the row is still there");
+        assert!(
+            picker
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("stale_generation")),
+            "the daemon's own wording is what the operator needs"
+        );
+    }
+
+    /// A successful removal re-reads the list rather than removing the row
+    /// locally, so the box shows the store's answer.
+    #[tokio::test]
+    async fn a_successful_removal_starts_a_re_read() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        let before = app
+            .dialog_state
+            .worktree_picker
+            .as_ref()
+            .expect("the box")
+            .request_id;
+        let request_id = app
+            .dialog_state
+            .worktree_picker
+            .as_mut()
+            .expect("the box")
+            .begin_cleanup();
+        apply_cleanup(&mut app, request_id, "feature-x", None);
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert_ne!(
+            picker.request_id, before,
+            "the answer is a fresh read, not the one the row came from"
+        );
+        assert!(picker.loading, "the re-read is in flight");
+        assert!(
+            picker
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("removed feature-x")),
+            "the operator is told what happened"
+        );
+    }
+
+    /// An answer for a cleanup the box has moved past is dropped.
+    #[tokio::test]
+    async fn a_stale_cleanup_answer_is_dropped() {
+        let (mut app, _rx) = app_with_channel();
+        dispatch(&mut app, "");
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        let request_id = app
+            .dialog_state
+            .worktree_picker
+            .as_mut()
+            .expect("the box")
+            .begin_cleanup();
+        apply_cleanup(&mut app, request_id + 1, "feature-x", None);
+        let picker = app.dialog_state.worktree_picker.as_ref().expect("the box");
+        assert!(
+            picker.notice.is_none(),
+            "a superseded answer must not repaint the box"
+        );
+        assert!(
+            picker.cleanup_request.is_some(),
+            "nor clear the live request"
+        );
+    }
     /// The box's `n` reaches the same creation path the command does.
     #[tokio::test]
     async fn the_box_create_key_reaches_the_same_path() {

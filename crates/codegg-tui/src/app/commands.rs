@@ -1762,6 +1762,13 @@ pub enum TuiCommand {
         rows: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
         error: Option<String>,
     },
+    /// M006: one cleanup answer. `error` is the daemon's own refusal text, so
+    /// the box can say which condition applied instead of inventing a reason.
+    WorktreeCleanupFinished {
+        request_id: u64,
+        label: String,
+        error: Option<String>,
+    },
     /// M011: one workspace's managed worktrees.
     WorkspaceWorktreesLoaded {
         request_id: u64,

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`d` removes a worktree from `/worktree`.** Two presses, because it is the
+  box’s only destructive verb: the first arms and names the checkout, the second
+  sends `ManagedWorktreeCleanup` carrying the lease generation the row reported,
+  and `Esc` cancels the arm without leaving the box. The row this session is
+  running in is refused before anything is sent, and every other refusal is the
+  daemon’s own — a stale generation, a live lease, a checkout whose health
+  forbids removal — shown in its own words rather than translated into a guess. A
+  successful removal re-reads the list instead of dropping the row locally, so the
+  box shows what the store says. No catalog form and no new frontend action: the
+  box issues the request the daemon already serves, and the writer disposition
+  that covers it was already recorded for `module.worktree_service`.
 - **The editor now has its own command palette.** `space ?` opens a centred
   box with a filter bar, a match count and the editor's commands — the same
   shape as Helix's, for the same reason: a list you have to scroll is a list

@@ -2108,6 +2108,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             super::super::commands::worktree_picker::apply_rows(app, request_id, rows, error);
         }
+        TuiCommand::WorktreeCleanupFinished {
+            request_id,
+            label,
+            error,
+        } => {
+            super::super::commands::worktree_picker::apply_cleanup(app, request_id, &label, error);
+        }
         TuiCommand::WorkspaceWorktreesLoaded {
             request_id: _,
             workspace_id,

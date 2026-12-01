@@ -22,6 +22,14 @@ pub struct WorktreeRow {
     pub state: String,
     /// The daemon's health verdict.
     pub health: String,
+    /// The workspace whose checkout this is. A session is bound to one
+    /// workspace, so this is what makes "the checkout I am standing on" a
+    /// comparison rather than a guess.
+    pub workspace_id: String,
+    /// The lease generation the daemon reported for this row. A cleanup carries
+    /// the generation the user actually saw, so a stale one is refused instead
+    /// of being interpreted as permission.
+    pub lease_generation: u64,
 }
 
 impl WorktreeRow {
@@ -44,6 +52,8 @@ impl WorktreeRow {
             path: dto.path.clone(),
             state: dto.state.clone(),
             health: dto.health.clone(),
+            workspace_id: dto.workspace_id.clone(),
+            lease_generation: dto.lease_generation,
         }
     }
 
@@ -77,6 +87,14 @@ pub struct WorktreePickerState {
     /// `/worktree <name>` works on a cold start instead of refusing a name
     /// the daemon was about to report.
     pub pending_selector: Option<String>,
+    /// The worktree the `d` key has armed, awaiting the second press.
+    ///
+    /// Destruction takes two deliberate presses, the same cadence as leaving
+    /// the program: one keypress never removes a checkout.
+    pub confirm_delete: Option<String>,
+    /// The cleanup request whose answer may still arrive. A late answer is
+    /// dropped rather than repainting a box that has moved on.
+    pub cleanup_request: Option<u64>,
 }
 
 impl WorktreePickerState {
@@ -108,6 +126,35 @@ impl WorktreePickerState {
         self.error = error;
         self.rows = rows;
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        // An arm whose row is gone has nothing left to confirm. Rearmed rather
+        // than carried, so a second `d` can never remove a row the user did not
+        // see when they aimed.
+        if self
+            .confirm_delete
+            .as_ref()
+            .is_some_and(|armed| !self.rows.iter().any(|row| &row.worktree_id == armed))
+        {
+            self.confirm_delete = None;
+        }
+        true
+    }
+
+    /// Start a cleanup. Returns the request ID its answer must carry.
+    pub fn begin_cleanup(&mut self) -> u64 {
+        let request_id = self.next_request.wrapping_add(1);
+        self.next_request = request_id;
+        self.cleanup_request = Some(request_id);
+        self.confirm_delete = None;
+        request_id
+    }
+
+    /// Apply one cleanup answer. Returns false for one this state has moved
+    /// past.
+    pub fn apply_cleanup(&mut self, request_id: u64) -> bool {
+        if self.cleanup_request != Some(request_id) {
+            return false;
+        }
+        self.cleanup_request = None;
         true
     }
 
@@ -163,6 +210,8 @@ mod tests {
             path: format!("/checkouts/{label}"),
             state: state.to_string(),
             health: "healthy".to_string(),
+            workspace_id: format!("ws-{id}"),
+            lease_generation: 1,
         }
     }
 
@@ -204,6 +253,12 @@ mod tests {
             WorktreeRow::from_dto(&dto(None, "/c/detached-head")).label,
             "detached-head"
         );
+        // Removal needs two more fields, and a row built without them would
+        // fail silently rather than loudly: an empty workspace never equals the
+        // active one, so the standing-on refusal would never fire.
+        let mapped = WorktreeRow::from_dto(&dto(Some("feature-x"), "/c/feature-x"));
+        assert_eq!(mapped.workspace_id, "w", "the workspace is carried");
+        assert_eq!(mapped.lease_generation, 0, "the generation is carried");
         assert_eq!(
             WorktreeRow::from_dto(&dto(Some("   "), "/c/blank-branch")).label,
             "blank-branch",
