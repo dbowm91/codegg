@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery M005 — Hosted Evidence and Closure
 
-Status: conditionally closed (recommended; owner acceptance outstanding)
+Status: closed (recommended; owner acceptance outstanding)
 
 Milestone plan: `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md`
 Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
@@ -18,7 +18,7 @@ Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 | Every quoted figure is labelled hosted or local | §2 "Before (hosted)", §4 "After (hosted)" with run ids, §6 lists what is unverified |
 | One closure record per milestone | `001-status.md` … `005-status.md` in this directory |
 | The registry matches the records | `plans/registry.md` rows for this line and the five implementation-plan rows |
-| No figure is inferred | The after-side durations are marked **pending**, with the run ids that carry them |
+| No figure is inferred | Every after-side duration is quoted with the run id that carries it (`46534026565`, `46534026607`, `46534026803`, `46534026619`, `46534026556`, `46534026590`, `46534026819`, `46534026605`, `46534026588`); the one-sample caveat is stated beside them |
 
 ## 3. Tests and guards run
 
@@ -43,12 +43,12 @@ The measurement record and five closure records; roadmap §12; registry.
 
 ## 7. Known limitations
 
-- **No after-side duration is quoted.** The settled-tree runs had not finished. The record names their
-  ids so a later reader completes the table from fact.
-- The "after" lane count (nine) **is** verified, from the run list of `c7f28b773`.
-- The line's own completion definition is met for lane count, duplicate invocation, fixture margins and
-  the existence of a measurement, and **not** met for "both Windows lanes report test results" as a
-  final state — that was verified for M001's own run, not for the settled tree.
+- ~~No after-side duration is quoted.~~ **Filled 2026-12-01** from the completed runs of the last push
+  `ba3462d22`: nine lanes, 7 611 s ≈ 2.1 h, seven green. It is **one push**, not a distribution, and
+  the record says so.
+- The "after" lane count (nine) is verified from the run list.
+- "Both Windows lanes report test results" is verified on the settled tree as well as on M001's own run:
+  probe `46534026590` and launcher `46534026803` are both **green**.
 
 ## 8. Unresolved findings
 
@@ -57,6 +57,6 @@ The measurement record and five closure records; roadmap §12; registry.
 
 ## 9. Recommendation
 
-**conditionally closed.** The records exist and are honest; the missing condition is the completed
-hosted run of the settled tree, which is a fact a later reader can obtain from the run ids rather than
-from an estimate.
+**closed.** The records exist, every figure is labelled and traceable to a run id, the measured tree is
+named, and the two findings this line carries forward (Medium contained-PTY premise, Low
+cross-target-compile gap) are recorded with owners rather than absorbed into a green claim.

@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery M003 — Lane De-duplication and Trigger Hygiene
 
-Status: conditionally closed (recommended; owner acceptance outstanding)
+Status: closed (recommended; owner acceptance outstanding)
 
 Milestone plan: `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md`
 Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
@@ -26,7 +26,11 @@ Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 - Branch-resolution scan (`/tmp/check_branches.py`) — 0 unresolvable.
 - `check_desktop_gate_wiring.py`, the planning guards, `check_comment_budget.py` — pass.
 - `scripts/verify.sh quick` — **passed** (local).
-- Hosted: push `c7f28b773` started the nine surviving lanes (run ids in the measurement record).
+- Hosted: the settled tree `ba3462d22` started the **nine** surviving lanes; **seven are green**
+  (`CI` `46534026565`, Windows launcher `46534026803`, Windows probe `46534026590`, C006
+  `46534026556`, grants `46534026819`, shared-checkout macOS `46534026605`, CoW `46534026588`). The
+  two reds are recorded in `004-status.md` and in the measurement record §4 — neither was changed by
+  this milestone.
 
 ## 4. Migration and compatibility
 
@@ -49,8 +53,9 @@ Roadmap §7 M003 (implementation record), §10 D3 (decision), §12; registry row
 - **The `x86_64-apple-darwin` cross-target compile is no longer automated.** No surviving lane performs
   `cargo check -p codegg --lib --target x86_64-apple-darwin`. Stated in the roadmap and registry; if
   that target must be guaranteed, it needs its own decision.
-- **"The surviving lanes still pass" is not yet verified.** The settled-tree runs were in progress when
-  this record was written; their ids are in the measurement record. That is the missing condition.
+- ~~"The surviving lanes still pass" is not yet verified.~~ **Discharged 2026-12-01:** the settled tree
+  `ba3462d22` ran all nine lanes and seven are green; the two reds are the contained-PTY members
+  (M004's escalated finding) and the inherited Desktop E2E failure, both present before this line.
 
 ## 8. Unresolved findings
 
@@ -58,6 +63,5 @@ Low — the cross-target compile gap above, by design and recorded.
 
 ## 9. Recommendation
 
-**conditionally closed.** Every locally verifiable exit condition holds; the surviving-lane pass is a
-hosted fact that had not completed. Discharge it by reading the run ids in
-`plans/validation/hosted-ci-signal-recovery/measurement-record.md` §4.
+**closed.** Every exit condition holds locally, and the surviving-lane pass is now a hosted fact
+(`ba3462d22`, seven of nine green, the two reds attributable outside this line).

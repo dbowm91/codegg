@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery Roadmap
 
-Status: active (owner-directed 2026-11-30; all five milestones implemented; M001/M002 recommended closed, M003–M005 conditionally closed)
+Status: active (owner-directed 2026-11-30; all five milestones implemented and **recommended closed**, owner acceptance outstanding)
 
 Long-term references:
 
@@ -363,6 +363,13 @@ passes repeatedly under load; the two contained-PTY members pass or carry a reco
 Both need a Linux host to distinguish "containment is slow" from "containment does not start"; D5's
 stop condition forbids buying a green with a longer deadline.
 
+The settled-tree run `46534026607` then answered half of that question in the direction that matters:
+`_fails_closed_` failed because the runner **did** start a constrained PTY
+(`InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597) }`).
+The member's premise — that this runner restricts user namespaces — is false on that host, so the
+assertion cannot mean what it says there. That is the containment line's job premise to fix; it is not
+a deadline this line may lengthen.
+
 ### M005 — Hosted evidence and closure
 
 Class: **infrastructure**.
@@ -474,6 +481,6 @@ not verified.
 |---|---|---|---|---|
 | M001 Windows build restoration | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/001-windows-build-restoration.md` | `plans/closure/hosted-ci-signal-recovery/001-status.md` | none |
 | M002 Retire closed Windows research lanes | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/002-retire-closed-windows-research-lanes.md` | `plans/closure/hosted-ci-signal-recovery/002-status.md` | M001 (satisfied: runs `46525977947`, `46525978165`) |
-| M003 Lane de-duplication and trigger hygiene | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | `plans/closure/hosted-ci-signal-recovery/003-status.md` | M001 (satisfied); condition: surviving-lane pass pending |
-| M004 Timing-dependent qualification hardening | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md` | `plans/closure/hosted-ci-signal-recovery/004-status.md` | condition: hosted repeat-under-load; contained-PTY members escalated |
-| M005 Hosted evidence and closure | **conditionally closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md` | `plans/closure/hosted-ci-signal-recovery/005-status.md` | condition: settled-tree hosted durations |
+| M003 Lane de-duplication and trigger hygiene | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/003-lane-de-duplication-and-trigger-hygiene.md` | `plans/closure/hosted-ci-signal-recovery/003-status.md` | M001 (satisfied); surviving lanes: seven of nine green on `ba3462d22`, the two reds attributable elsewhere |
+| M004 Timing-dependent qualification hardening | **closed (recommended; contained-PTY finding carried)** | `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md` | `plans/closure/hosted-ci-signal-recovery/004-status.md` | none; hosted repeat under load discharged by `CI` `46534026565` |
+| M005 Hosted evidence and closure | **closed (recommended)** | `plans/implementation/hosted-ci-signal-recovery/005-hosted-evidence-and-closure.md` | `plans/closure/hosted-ci-signal-recovery/005-status.md` | none; durations filled from `ba3462d22` |

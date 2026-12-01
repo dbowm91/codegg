@@ -15,7 +15,7 @@ Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 | Requirement | Evidence |
 |---|---|
 | A Windows target compiles the two probe test binaries | Hosted probe lane `46525977947` is **green**: `security_permission` 283 passed / 0 failed, `windows_sandbox_test_support` 10 passed / 0 failed |
-| The launcher lane reaches test execution | Hosted launcher lane `46525978165`, step 8 "Windows managed process launcher tests" = `success`, where the previous run died compiling |
+| The launcher lane reaches test execution | Hosted launcher lane `46525978165` **completed `success`, 22/22 steps**, including step 8 "Windows managed process launcher tests", where the previous run died compiling. Corroborated on the settled tree by `46534026803` (**success**, 1432 s) |
 | The constants stay Unix-only (I1) | `src/security/sandbox.rs` re-export is `#[cfg(unix)]`; the definitions are unchanged |
 | No fabricated value (I2) | `GroupSignal`'s `#[cfg(not(unix))]` arm is the same explicit no-op; no signal number is invented |
 | Windows behaviour unchanged (I3) | The non-Unix arm was already a no-op; only the argument type changed |
@@ -29,7 +29,7 @@ Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 - `cargo check -p codegg --all-targets --locked` — pass (1 m 09 s, local).
 - `cargo clippy --workspace --all-targets --locked -- -D warnings` — pass (local).
 - `scripts/verify.sh quick` — **passed** (local).
-- Hosted: runs `46525977947` (green) and `46525978165` (launcher suite passed).
+- Hosted: `46525977947` (green) and `46525978165` (completed success, 22/22 steps); settled tree `46534026590` and `46534026803` both green.
 
 ## 4. Migration and compatibility
 

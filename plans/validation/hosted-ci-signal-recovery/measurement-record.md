@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery — Measurement Record
 
-Status: recorded 2026-11-30; the settled-tree durations are still running and are marked pending.
+Status: recorded 2026-11-30, after side filled 2026-12-01 from the completed run set of `ba3462d22`.
 
 Line: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
 
@@ -51,37 +51,73 @@ clippy 261 s, sandbox-helper build 135 s, and all ~100 guard steps ≈417 s toge
 
 ## 4. After (hosted)
 
-One push at `c7f28b773` on `feat/auto-20261128-eff72923-reconcile-main`. It started **exactly nine**
-workflows, and no retired workflow was requested:
+One push at `ba3462d22` on `feat/auto-20261128-eff72923-reconcile-main` — the **last** commit on the
+branch, and a `docs(plans)` one; the last source commit is `c7f28b773`. It started **exactly nine**
+workflows, and no retired workflow was requested.
 
-| Lane | Run id | Status at record time |
-|---|---|---|
-| `CI` | `46533177168` | in progress |
-| Desktop E2E | `46533177174` | in progress |
-| Linux C006 protected mount | `46533177165` | in progress |
-| Linux Git object CoW | `46533177309` | in progress |
-| Linux M004 process and IPC | `46533177178` | in progress |
-| Linux sandbox grants | `46533177388` | in progress |
-| Shared checkout macOS | `46533177227` | in progress |
-| Windows native probe contract | `46533177107` | in progress |
-| Windows process launcher | `46533177200` | in progress |
+| Lane | Run id | Conclusion | Duration |
+|---|---|---|---|
+| `CI` | `46534026565` | **success** | 1349 s |
+| Linux M004 process and IPC | `46534026607` | failure | 2010 s |
+| Windows process launcher | `46534026803` | **success** | 1432 s |
+| Desktop E2E | `46534026619` | failure | 1190 s |
+| Linux C006 protected mount | `46534026556` | **success** | 359 s |
+| Windows native probe contract | `46534026590` | **success** | 373 s |
+| Linux sandbox grants | `46534026819` | **success** | 350 s |
+| Shared checkout macOS | `46534026605` | **success** | 319 s |
+| Linux Git object CoW | `46534026588` | **success** | 229 s |
 
-Workflow files after the change: **9**.
+Workflow files after the change: **9**. Per-push request: **7 611 s ≈ 2.1 h**. Seven of nine green.
 
-**Durations are pending, and this set is not the one to read them from.** The runs were still
-executing when this record was written, and the subsequent `docs(plans)` push on the same branch
-**cancelled** them: the lane groups use `cancel-in-progress: true`, so a later push supersedes an
-in-flight run set. `46533177200` (Windows process launcher) is recorded as `cancelled` for exactly
-that reason.
+`CI`'s `Workspace tests` step ran 859 s (`23:17:45Z`→`23:32:04Z`) and clippy 129 s, against the before
+side's 1179 s and 261 s. That is **one sample** and is not claimed as an effect: the before figures are
+means over seventeen runs on a different host population, and the predecessor line already recorded
+that hosted host-speed dispersion is the same order as the effects measured on these lanes.
 
-Two consequences, both stated rather than worked around:
+The two failures are the ones this line does not own, and both are recorded elsewhere:
 
-- the definitive settled-tree evidence is the run set of the **final** head on the branch, which is
-  the last push this line makes; a reader should take that head's run list, not `c7f28b773`'s;
+- **Linux M004** — the two contained-PTY members, unchanged in character; §4.1 states what the new
+  evidence adds.
+- **Desktop E2E** — `tests::production_tui_and_desktop_adapters_share_one_live_lsp_service` panicked at
+  `apps/desktop/src-tauri/src/lib.rs:1712` with `opening a Rust document must warm the configured
+  fixture server` (119 passed, 1 failed). The same test and message failed on this branch before this
+  line began, and main's run `46478456148` fails the same job and step. Test-level identity with main
+  is **unverified** because main's log body could not be retrieved.
+
+### 4.1 What the M004 run settles
+
+`46534026607` adds a fact the earlier run could not give:
+
+```text
+restricted user namespaces unexpectedly started a constrained PTY:
+InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597), ... }
+```
+
+The `_fails_closed_` member fails in **0.18 s** because the runner **does** start a user-namespace
+constrained PTY. Its premise — that this runner restricts user namespaces enough to refuse containment —
+is false on that host. The sibling's `Elapsed(())` at `:1146:10` after **15.28 s** is therefore not
+evidence that containment fails to start; containment starts. Both belong to the containment line,
+whose job premise needs checking before either assertion can mean anything. **No deadline was widened
+here**, and this record does not claim the lane can be made green by one.
+
+**The set to read durations from is the last push, and this record learnt that the hard way.** The
+runs of `c7f28b773` were still executing when this section was first written, and the `docs(plans)`
+push that followed **cancelled** them: the lane groups use `cancel-in-progress: true`, so a later push
+supersedes an in-flight run set. `46533177200` (Windows process launcher) is recorded as `cancelled`
+for exactly that reason. The table above is taken from `ba3462d22`, the last push, after its own set
+finished — not from the first push after the change.
+
+Three consequences, all stated rather than worked around:
+
+- a reader must take the run list of the **last** push on the branch, never the first one after a code
+  change; the ids in this section are that set;
 - a docs-only push cancels qualification lanes that were already running. That is a real property of
   the current concurrency configuration and is recorded here as **Low** — it wastes the runner time
   already spent, and it means a measurement must be taken on the last push, not the first one after a
-  code change.
+  code change;
+- the measured push is a documentation commit, and it still requested all nine lanes. That is `ci.yml`
+  keeping its `plans/**` filter (I1), and it is why the after-side set is comparable to the before-side
+  set even though no source file changed in that commit.
 
 ## 5. What the change is expected to move, stated before the numbers arrive
 
@@ -99,5 +135,6 @@ Two consequences, both stated rather than worked around:
 - The eight retired lanes had almost no push history, so **their retirement has no measured
   per-push duration saving**. Anyone quoting "2.7 h → X" must say whether X includes a lane that
   never ran on a push.
-- The settled-tree durations are unverified here; §4 names the run ids that carry them.
+- The after-side durations are a **single push** (`ba3462d22`), not a distribution. The before side is
+  a mean over seventeen runs. The two are not the same statistic.
 - Local `scripts/verify.sh quick` passes are local, not hosted.

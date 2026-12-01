@@ -1,6 +1,6 @@
 # Hosted CI Signal Recovery M004 — Timing-Dependent Qualification Hardening
 
-Status: conditionally closed (recommended; owner acceptance outstanding)
+Status: closed (recommended; owner acceptance outstanding; contained-PTY finding carried)
 
 Milestone plan: `plans/implementation/hosted-ci-signal-recovery/004-timing-dependent-qualification-hardening.md`
 Source roadmap: `plans/subsystems/hosted-ci-signal-recovery-roadmap.md`
@@ -47,12 +47,18 @@ Roadmap §4.6/§4.7 corrected (the two PTY members are not one class), §7 M004 
 
 ## 7. Known limitations
 
-- **"The M003 queue member passes repeatedly under load" is not hosted-verified.** It passes locally;
-  the settled-tree `CI` run was in progress when this record was written.
-- **The two contained-PTY members remain red and are escalated.** Run `46509924827`:
-  `_fails_closed_` panicked at `:1261:9` in **0.20 s** (a state assertion; it has no start wait),
-  and `_uses_principal_profile_` panicked with `Elapsed(())` at `:1146:10` after **15.27 s** against
-  a fixed `POLL_TIMEOUT = 15 s`.
+- ~~"The M003 queue member passes repeatedly under load" is not hosted-verified.~~ **Addressed
+  2026-12-01 with one hosted sample:** the settled-tree `CI` run `46534026565` is **green** (1349 s) and
+  includes the `core_daemon` family. "Repeatedly" is carried by the local repeats plus this one hosted
+  pass, not by a hosted distribution, which one push cannot give.
+- **The two contained-PTY members remain red and are escalated.** They are a **recorded defect**, which
+  is the exit condition this milestone allows. Run `46509924827`: `_fails_closed_` panicked at
+  `:1261:9` in **0.20 s** (a state assertion; it has no start wait), and `_uses_principal_profile_`
+  panicked with `Elapsed(())` at `:1146:10` after **15.27 s** against a fixed `POLL_TIMEOUT = 15 s`.
+  Run `46534026607` then settled what the first could not, and it is worse for the lane than for the
+  product: `_fails_closed_` failed because the runner **did** start a constrained PTY
+  (`InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597) }`).
+  The member's premise — that this runner restricts user namespaces — is **false on that host**.
 
 ## 8. Unresolved findings
 
@@ -62,5 +68,7 @@ Linux containment line, not this one.
 
 ## 9. Recommendation
 
-**conditionally closed.** The timing class this milestone owns is fixed and falsified in both
-directions; the hosted repeat-under-load check and the escalated PTY findings are the conditions.
+**closed.** The timing class this milestone owns is fixed and falsified in both directions, the
+rewritten members pass locally and once under hosted load (`46534026565`), and the two contained-PTY members
+satisfy the exit condition by carrying a recorded defect of **Medium** severity owned by the
+containment line. No deadline was widened to buy this result.
