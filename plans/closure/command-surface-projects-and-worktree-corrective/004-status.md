@@ -112,9 +112,23 @@ python3 scripts/check_first_party_skills.py                       # pass
 cargo fmt --all && git diff --check                              # clean
 ```
 
-**Not verified:** §7 work package F's live receipt (an isolated 150×45 session showing
-the box over real worktrees and a switch landing on the target) has **not** been
-captured. Nothing in this record should be read as claiming it.
+**§7 work package F — captured in part, blocked in part.** The evidence is
+`live-receipts-2026-12-01.md` in this directory.
+
+- **Captured:** the box listing real worktrees at 150×45, two `ready` managed checkouts,
+  with the footer's verbs.
+- **Captured, dispatch half only:** `Enter` on a row emits the launch, and the store shows
+  three new sessions in the selected checkout (3 → 6) with `existing_managed_worktree`
+  placements. The **landing** half needs a model to open a session, and this isolated data
+  home has none (`No last-used model`) — the same limit
+  `tui-workspace-central-surface-corrective/live-receipt-006-010.md:82` recorded.
+- **Blocked:** `/worktree <name>` and the unknown-name refusal. Both are unreachable from
+  the composer: the argument menu offers the literal `new` row, `Esc` clears the line, and
+  `Enter` runs `new`. Measured — `/worktree definitely-not-a-worktree` created
+  `codegg/worktree/83f12e98b724`. That is finding F2 in the evidence file, a defect this
+  milestone does not own a fix for.
+- The live receipt also found that the box lists **nothing** once the session stands on a
+  worktree checkout (F1), so "switching back" from the box is unreachable in this build.
 
 ## Corrective (M005)
 

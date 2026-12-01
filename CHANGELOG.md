@@ -151,6 +151,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not an empty one. This is the deletion-side use of the rule delegated reuse
   already applies to a bound checkout. No wire change — the request is
   unchanged, so every client inherits the refusal.
+
+  **Live receipt, 2026-12-01: the rule does not yet fire, so this entry must not be read
+  as protecting a checkout.** A managed worktree records the *source* workspace a launch
+  started from (`src/core/session_launch.rs:564`), while the launch binds its session to
+  the checkout's own workspace, so the count reads zero for every launch-created checkout.
+  The seam, the call site and the fail-closed answers are in place and tested; the identity
+  they compare is not the checkout's. Evidence:
+  `plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`.
 - **`/worktree new [<name>]` creates a worktree and switches to it.** The
   worktree manager grew the verb it was missing: `/worktree new` asks the
   daemon for a checkout on its own generated `codegg/worktree/<id>` branch and

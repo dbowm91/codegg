@@ -1,9 +1,10 @@
 # M006 — Deleting a worktree: implemented, awaiting owner acceptance
 
 Status: **implemented — awaiting owner acceptance.** Branch `feat/auto-20261128-eff72923`,
-on top of `M001`–`M005`. Not self-closed. **§4's daemon half is now held**, by a rule the
-owner chose after this record first reported it missing — see "The daemon-side
-standing-on refusal is now the daemon's own rule" below.
+on top of `M001`–`M005`. Not self-closed. **§4's daemon half is implemented, and the live receipt shows it does
+not yet fire**: the gate compares a workspace id that the launch path fills with the
+*source* workspace. The rule is the owner's, chosen after this record first reported the
+daemon check missing — see the daemon-rule section below, which the live receipts amend.
 
 ## Work package A — the writer disposition: it already exists
 
@@ -121,6 +122,37 @@ Three properties are load-bearing:
   count and the remedy, and archiving is reachable from the TUI
   (`TuiCommand::ArchiveSession`), so the way out is on screen.
 
+### The live receipt: the rule is implemented and does not fire
+
+`live-receipts-2026-12-01.md` (finding F1) measures the predicate against a store with
+four managed checkouts and seven open sessions bound to them:
+
+```
+branch                        workspace_id                          open_sessions
+receipt-a                     065db0ef-39d0-49db-817a-fb3d91e0bad6  0
+receipt-b                     065db0ef-39d0-49db-817a-fb3d91e0bad6  0
+codegg/worktree/b6383d096458  065db0ef-39d0-49db-817a-fb3d91e0bad6  0
+codegg/worktree/83f12e98b724  065db0ef-39d0-49db-817a-fb3d91e0bad6  0
+```
+
+`065db0ef` is the project root the launches started from. Every row carries it because
+`src/core/session_launch.rs:564` fills a new checkout's record with
+`context.source_workspace_id`, while the launch binds its session to the checkout's own
+newly registered workspace. The gate therefore counts the *source* workspace's sessions:
+zero here, and a false refusal whenever the root checkout is busy.
+
+The same field is what the picker lists by and what the frontend's standing-on check
+compares, so the receipt shows three symptoms with one cause: `/worktree` lists rows only
+while the user stands on the source workspace and shows none from inside a worktree; the
+frontend refuses every row at once; and the daemon permits removing a checkout with live
+sessions.
+
+This record therefore **withdraws** "§4's daemon half is now held". What holds is the
+seam, the call site, the fail-closed answers and the tests. What does not is the identity.
+Two correctives are available and the choice is the owner's: record the checkout's own
+workspace at reservation, or key the list, the frontend check and the gate on the
+checkout path. Until one lands, M006 §7E cannot be captured and the rule protects nothing.
+
 The plan does not fully agree with itself here, and the record says which line moved.
 §4 requires the daemon-side refusal, while §6's *Core/domain* says "no change beyond
 whatever the declaration question resolves" and its *Protocol and DTOs* says "None.
@@ -129,13 +161,18 @@ favour of §4's invariant. The protocol line is honoured exactly — nothing on 
 moved — and *Core/domain* is the line this corrective departs from.
 
 The frontend's refusal remains as a refinement — it answers before anything is sent and
-names the row — but it is no longer the only thing holding the invariant.
+names the row — but the live receipt shows it is mis-keyed the same way: with no session
+open and the status bar naming the project root, it refused both rows with "this session
+is running in it", because every row carries the source workspace id and the check
+compares nothing else. It holds the invariant no better than the daemon does.
 
 ## Not done
 
-- **The live receipt (§7 work package E) has not been captured.** No isolated 150×45
-  session shows a real worktree removed, its row gone after the re-read, or any refusal
-  reproduced. Nothing here claims one.
+- **The live receipt (§7 work package E) is captured only as a blocked surface.**
+  `live-receipts-2026-12-01.md` §6 records the two refusals the box produced and why both
+  are spurious, and the zero-row box a session standing in a worktree sees. A successful
+  removal, a stale generation and a live lease were left uncaptured rather than
+  simulated, and finding F1 explains why none of them is reachable in this build.
 - Archiving stays out of scope, as `ManagedWorktreeArchive` is a separate non-destructive
   action. It is also the remedy the new refusal names, which is why the refusal points at
   it rather than at this box.

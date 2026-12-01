@@ -113,6 +113,13 @@ out" is not "nobody is there". The rule reaches every client because it sits
 in the service rather than in a handler, and it needs no wire field because
 it asks about the checkout rather than about the caller.
 
+**Live correction (2026-12-01):** the workspace a managed checkout's record carries is the
+one the launch *started from* (`src/core/session_launch.rs:564`), not the checkout's own,
+so this check reads zero for every launch-created checkout and the rule does not yet fire.
+The same field is what `ManagedWorktreeList` filters by and what the picker's standing-on
+check compares, which is why the box lists nothing while the session stands in a worktree.
+See `plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`.
+
 SQLite-backed daemons start a bounded reconciliation task. An active durable
 run remains leased until its run record is terminal; a terminal run is
 released but not destructively cleaned up during reconciliation.

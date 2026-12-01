@@ -148,9 +148,12 @@ platform change was needed; this paragraph is the report the condition asks for.
 
 ## Not done
 
-- **The live receipt (§7 work package E) has not been captured.** No isolated 150×45
-  session showing `/worktree new` creating and switching, and `/worktree new <name>`
-  doing the same, exists. Nothing in this record claims one.
+- **The live receipt (§7 work package E) is captured in part.** Evidence:
+  `live-receipts-2026-12-01.md` §5. Creation is live: `/worktree new` minted
+  `codegg/worktree/83f12e98b724`, a real linked checkout in state `ready` with a session
+  bound to it. "…and switching" is not: opening a launched session needs a model this
+  data home does not have, exactly as M004 §7F's switch. `/worktree new <name>` was not
+  driven separately; it is the same call with `target_branch = Some(name)`.
 - **Deletion is M006**, and the box still shows no delete affordance.
 
 ## Commands run
