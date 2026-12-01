@@ -1,4 +1,5 @@
-use super::{slash_segment_order, App};
+use super::{exact_slash_candidate, slash_segment_order, App};
+use crate::components::component::DialogType;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::cmp::Ordering;
 
@@ -164,6 +165,10 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
         missing_argument.prompt_state.prompt.get_text(),
         "/agents show"
     );
+    assert!(
+        !missing_argument.prompt_state.show_completions,
+        "the required-argument hint must not sit under an open popup"
+    );
     assert!(missing_argument
         .messages_state
         .messages
@@ -177,4 +182,91 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
     press(&mut ambiguous, KeyCode::Enter);
     assert_eq!(ambiguous.prompt_state.prompt.get_text(), unchanged);
     assert!(ambiguous.ui_state.command_mode);
+}
+
+/// Every spelling whose name is a proper prefix of another catalog name.
+///
+/// The list is derived from the catalog's own name set: `/agent`, `/connect`,
+/// `/models`, `/stop`, `/task` and `/test` each share their prefix with at
+/// least one other top-level name, so each one used to be unreachable from
+/// the composer.
+#[test]
+fn an_exact_name_selects_its_own_identity_despite_a_shared_prefix() {
+    for (query, command_id) in [
+        ("/agent", "agent_select"),
+        ("/connect", "connect"),
+        ("/models", "models"),
+        ("/stop", "stop"),
+        ("/task", "task"),
+        ("/test", "test"),
+    ] {
+        let app = app_with_query(query);
+        let candidates = app.slash_candidate_nodes();
+        assert!(
+            candidates.len() > 1,
+            "{query} must be the prefix-sharing case this arm exists for"
+        );
+        let selected = exact_slash_candidate(&app.slash_level().filter, &candidates)
+            .unwrap_or_else(|| panic!("{query} names a catalog identity exactly"));
+        assert_eq!(
+            selected.command_id, command_id,
+            "{query} selects its own identity"
+        );
+    }
+}
+
+/// The alias half of the same rule: `/model` is declared by the `models`
+/// identity, and typing it must reach that identity rather than the pair of
+/// names that share the prefix.
+#[test]
+fn an_exact_alias_selects_the_identity_that_declares_it() {
+    let app = app_with_query("/model");
+    let selected = exact_slash_candidate(&app.slash_level().filter, &app.slash_candidate_nodes())
+        .expect("/model is declared as an alias by a candidate identity");
+    assert_eq!(selected.command_id, "models");
+}
+
+/// End-to-end: Enter on an exact name reaches that command's own effect, not
+/// merely a closed popup. The dialog type is the identity's observable.
+#[test]
+fn an_exact_name_dispatches_its_own_dialog_from_the_composer() {
+    for (query, dialog) in [
+        ("/models", DialogType::Model),
+        ("/connect", DialogType::Connect),
+    ] {
+        let mut app = app_with_query(query);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            dialog,
+            "{query} opens its own dialog"
+        );
+        assert!(!app.ui_state.command_mode, "{query} leaves command mode");
+        assert!(
+            app.prompt_state.prompt.get_text().is_empty(),
+            "{query} clears the composer"
+        );
+    }
+}
+
+/// `/agent` names its identity exactly and its form requires an argument, so
+/// its own outcome is the `<name>` hint rather than a dialog. Before the
+/// exact-match arm the popup swallowed the key and no hint appeared at all.
+#[test]
+fn an_exact_argument_required_name_reaches_its_own_hint() {
+    let mut app = app_with_query("/agent");
+    press(&mut app, KeyCode::Enter);
+    let hints: Vec<String> = app
+        .messages_state
+        .messages
+        .messages
+        .iter()
+        .map(|message| message.text_content())
+        .filter(|text| text.contains("accepted args: <name>"))
+        .collect();
+    assert_eq!(hints.len(), 1, "the agent form's own hint is printed once");
+    assert!(
+        !app.prompt_state.show_completions,
+        "the hint must not sit under an open popup"
+    );
 }

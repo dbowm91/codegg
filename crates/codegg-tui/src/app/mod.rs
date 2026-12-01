@@ -776,6 +776,46 @@ fn slash_segment_order(left: &str, right: &str) -> std::cmp::Ordering {
         .then_with(|| left.cmp(right))
 }
 
+/// The candidate a filtered level names exactly, if any.
+///
+/// An exact canonical name wins; failing that, a candidate whose identity
+/// carries the typed spelling as an alias wins. Anything else is a prefix
+/// match and stays with the completion list, so `/mod` still narrows while
+/// `/models` runs even though `/models-refresh` shares its prefix.
+fn exact_slash_candidate(
+    filter: &str,
+    candidates: &[&'static codegg_core::command_tree::Node],
+) -> Option<&'static codegg_core::command_tree::Node> {
+    let needle = filter.trim().trim_start_matches('/');
+    if needle.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|node| {
+            node.segment
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(needle)
+        })
+        .or_else(|| {
+            candidates.iter().copied().find(|node| {
+                codegg_core::command_catalog::the_catalog()
+                    .commands
+                    .iter()
+                    .find(|command| command.command_id == node.command_id)
+                    .is_some_and(|command| {
+                        command.aliases.iter().any(|alias| {
+                            alias
+                                .trim()
+                                .trim_start_matches('/')
+                                .eq_ignore_ascii_case(needle)
+                        })
+                    })
+            })
+        })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingTurnSubmission {
     pub session_id: String,
@@ -9547,11 +9587,17 @@ impl App {
             return;
         }
         let candidates = self.slash_candidate_nodes();
-        if !level.filter.is_empty() && candidates.len() > 1 {
+        // An exact spelling is that command, even when a second identity
+        // shares its prefix. Selecting the node is all this arm does: the
+        // group-versus-form decision below still decides narrow or run.
+        let exact = exact_slash_candidate(&level.filter, &candidates);
+        if exact.is_none() && !level.filter.is_empty() && candidates.len() > 1 {
             return;
         }
 
-        let Some(node) = candidates.get(self.prompt_state.completion_sel).copied() else {
+        let Some(node) =
+            exact.or_else(|| candidates.get(self.prompt_state.completion_sel).copied())
+        else {
             let query = self.prompt_state.prompt.get_text();
             self.finish_slash_resolution(&query);
             return;
@@ -9591,6 +9637,9 @@ impl App {
 
         if argument_required && argument.trim().is_empty() {
             self.add_assistant_text(format!("accepted args: {argument_hint}"));
+            // The hint asks for an argument, so nothing may sit over the
+            // composer while the user types it.
+            self.prompt_state.show_completions = false;
             return;
         }
         if !self.ui_state.command_mode {

@@ -267,6 +267,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A command whose name another command starts with now runs.** `/models`,
+  `/agent`, `/connect`, `/stop`, `/task` and `/test` were unreachable from the
+  composer: the resolver counted an exact name as one of several prefix
+  matches and swallowed Enter, so the popup stayed open and a second Enter did
+  the same thing. An exact name, or a candidate's own alias, now outranks its
+  prefix-sharing neighbours, while a genuine partial filter still only narrows.
+  A command that requires an argument also no longer leaves the popup sitting
+  over the hint it prints.
 - **Inline editor generation works against OpenCode Go.** The request left the
   provider's session context empty, and OpenCode Go refuses such a request
   locally before any network I/O; the refusal reached the editor as a generic
