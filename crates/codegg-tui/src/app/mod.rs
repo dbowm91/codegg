@@ -9527,9 +9527,14 @@ impl App {
         let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
             return Vec::new();
         };
+        // The level's own filter applies to a value row exactly as it applies
+        // to a subcommand row: a list that ignored what the user typed would
+        // offer every worktree while they were naming one.
+        let needle = self.slash_level().filter.to_ascii_lowercase();
         picker
             .rows
             .iter()
+            .filter(|row| needle.is_empty() || row.label.to_ascii_lowercase().contains(&needle))
             .map(|row| CompletionItem {
                 label: row.label.clone(),
                 description: Some(if row.is_ready() {

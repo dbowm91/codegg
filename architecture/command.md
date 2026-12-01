@@ -53,9 +53,24 @@ spend the bare spelling on the hint. `scripts/check_command_catalog_ownership.py
 enforces the hint rule and self-tests it.
 
 The resolver has one arm that exists for this field: an unmatched token at a declared
-form whose `argument_source` is set is that form's argument, not `Unknown`. Without
-it, `/worktree <name>` would resolve only while `/worktree` had no child of its own,
-and the form's first `new` subcommand would make every name unreachable.
+form whose `argument_source` is set is that form's argument, not `Unknown`. It is what
+lets one form be both a list and a selector once it has a child of its own:
+`/worktree new` resolves to the `new` form and `/worktree <name>` to the bare form's
+argument. Without the arm the `new` child would make every worktree name unreachable.
+
+**A frontend effect that requests a daemon effect (ADR-0052 rule 5).** `/worktree new`
+creates a checkout and the session on it, which no frontend can do itself, so the
+frontend submits `SessionLaunch` and the daemon authorizes the checkout under
+`worktree_create`. The form stays a frontend effect because the frontend dispatches it
+and the daemon's command executor does not serve `worktree` at all
+(`serves_form("worktree", ..)` is false since M007-017); rule 5 is what makes that
+coherent — a frontend effect that requests a daemon effect's precondition goes through
+the daemon like any other request. The declared set therefore carries
+`CreateWorktree` for it. The declaration records **who dispatches the form**, not who
+performs the effect: the daemon still refuses a caller without `worktree_create`, and a
+form with no declared action could not be dispatched by anybody —
+`scripts/check_frontend_action_set.py` rejects it, which is how this form was caught
+when it was first added without one.
 
 **Desktop parity obligation (2026-11-29).** Before the desktop exposes this command
 hierarchy, it must read the daemon-owned `command_tree`, hold no command list of its
@@ -466,7 +481,7 @@ Representative built-ins:
 | `/logs` | | Show recent daemon log lines and past toast notifications |
 | `/toast` | | Show the retained notification history without the daemon log lines |
 | `/nodes` | | Eggwork M002: show the configured remote nodes' host telemetry |
-| `/worktree` | | Manage and switch between this project's worktrees |
+| `/worktree` | | Manage, create and switch between this project's worktrees; `new [<name>]` creates one and launches onto it |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
 | `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache status`, `cache clear`, `context diagnostics [path]`, `repair local <path[:line]>`, `repair test <test-file> [failure-text]`, `repair cross <primary> [related...]`, `review file <path>`, `impact <path:line:col>`, `interface <path[:symbol]>`, `call-neighbors <path:line:col> [incoming/outgoing/both]`. `cache`, `context`, `repair`, and `review` are navigation-only groups, not executable forms. |

@@ -41,6 +41,21 @@ pub(crate) fn dispatch(app: &mut App, argument: &str) {
         open(app);
         return;
     }
+    // `new` is a declared form, so it is recognised before any name is looked
+    // up. The tree resolver matches a form's segment case-insensitively, so
+    // this must agree with it rather than disagree on spelling: `/worktree NEW`
+    // already resolved to this form and must not now be read as a worktree
+    // name. Only the whole first token counts, so a worktree whose name merely
+    // begins with `new` is still a name.
+    let mut tokens = argument.splitn(2, char::is_whitespace);
+    if tokens
+        .next()
+        .unwrap_or_default()
+        .eq_ignore_ascii_case("new")
+    {
+        create(app, tokens.next().unwrap_or_default().trim());
+        return;
+    }
     // A name typed before the list exists must not be refused on the
     // frontend's ignorance: the answer that is already in flight resolves it.
     let known = app
@@ -194,6 +209,36 @@ pub(crate) fn apply_rows(
     }
 }
 
+/// Create a worktree and launch onto it.
+///
+/// `name` empty asks the daemon for its own generated branch: the frontend
+/// mints nothing (D5), so there is one name generator and it is the daemon's.
+/// The launch and the checkout are one request, so "create then switch" is
+/// the launch landing on the checkout it asked for — and a refusal leaves no
+/// worktree behind for the frontend to report as a half-success.
+pub(crate) fn create(app: &mut App, name: &str) {
+    // A second create while one is in flight would mint two worktrees for one
+    // gesture. The evidence that a gesture is still running belongs to the
+    // launch tracker, not to this box: `create` closes the box, so a marker
+    // kept in the box's state is destroyed at exactly the moment it has to
+    // hold. The tracker is armed by the launch and cleared by the launch's own
+    // answer, whichever way that answer goes, so one answered create never
+    // disables the next.
+    if app.dialog_state.session_mutation_request.is_loading() {
+        notice(
+            app,
+            "a session change is still in progress — wait for it, then create".to_string(),
+        );
+        return;
+    }
+    let name = Some(name.trim().to_string()).filter(|name| !name.is_empty());
+    app.process_msg(TuiMsg::WorktreeCreate { name });
+    if matches!(app.ui_state.dialog, Dialog::WorktreePicker) {
+        app.close_dialog();
+        app.dialog_state.worktree_picker = None;
+    }
+}
+
 /// Launch a session onto one worktree.
 fn switch(app: &mut App, worktree_id: &str) {
     if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
@@ -212,9 +257,18 @@ fn switch(app: &mut App, worktree_id: &str) {
 /// A refusal the picker owns. Never a toast: the box is the surface the user is
 /// looking at, and the worktree line's notices already live there.
 fn notice(app: &mut App, message: String) {
-    if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
-        picker.notice = Some(message);
+    // The box paints its own notice line, but a refusal reached from the
+    // composer has no box to paint into: `/worktree <unknown>` typed at the
+    // prompt would otherwise record a notice nobody ever sees. The toast is
+    // the surface that exists whether or not the box is open, so a refusal is
+    // never silently swallowed.
+    if matches!(app.ui_state.dialog, Dialog::WorktreePicker) {
+        if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
+            picker.notice = Some(message);
+            return;
+        }
     }
+    app.messages_state.toasts.error(&message);
 }
 
 /// The box's keys.
@@ -224,6 +278,9 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             app.close_dialog();
             app.dialog_state.worktree_picker = None;
         }
+        // Creation was not reachable from the box until it worked end to end;
+        // an affordance that does nothing is the defect this line removes.
+        KeyCode::Char('n') => create(app, ""),
         KeyCode::Up | KeyCode::Char('k') => {
             if let Some(picker) = app.dialog_state.worktree_picker.as_mut() {
                 picker.select_up();
@@ -337,7 +394,7 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let footer = match picker.notice.as_deref() {
         Some(notice) => Span::styled(notice.to_string(), Style::default().fg(theme.error)),
         None => Span::styled(
-            "j/k navigate · Enter switch · Esc close",
+            "j/k navigate · Enter switch · n new · Esc close",
             Style::default().fg(theme.muted),
         ),
     };
@@ -456,20 +513,25 @@ mod tests {
         }
     }
 
-    /// An unknown name is a typed notice that dispatches nothing: the picker
-    /// never guesses at a row the daemon did not report.
+    /// An unknown name is a typed refusal that dispatches nothing: the picker
+    /// never guesses at a row the daemon did not report. It is refused at the
+    /// prompt, where no box is open, so the refusal has to reach a surface that
+    /// exists without the box.
     #[tokio::test]
     async fn an_unknown_name_is_a_notice_and_launches_nothing() {
         let (mut app, mut rx) = app_with_channel();
         seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
         dispatch(&mut app, "nope");
         assert!(
-            app.dialog_state
-                .worktree_picker
-                .as_ref()
-                .and_then(|picker| picker.notice.clone())
-                .is_some_and(|notice| notice.contains("no worktree named nope")),
-            "the refusal must name the value"
+            app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("no worktree named nope")),
+            "the refusal must name the value on a surface the prompt can reach"
+        );
+        assert!(
+            !app.ui_state.dialog.is_open(),
+            "a refusal must not open the box as a side effect"
         );
         assert!(
             rx.try_recv().is_err(),
@@ -495,6 +557,13 @@ mod tests {
     #[tokio::test]
     async fn enter_launches_a_ready_row_and_refuses_an_unready_one() {
         let (mut app, mut rx) = app_with_channel();
+        // The box is what `Enter` belongs to, so the fixture opens it. It is
+        // pushed directly rather than through `dispatch("")`, whose read would
+        // put a command in the channel the assertions below read from.
+        app.push_dialog(
+            Dialog::WorktreePicker,
+            Box::new(WorktreePickerDialog::new(Arc::clone(&app.ui_state.theme))),
+        );
         seed(
             &mut app,
             vec![
@@ -553,6 +622,159 @@ mod tests {
                 .as_ref()
                 .is_some_and(|picker| picker.pending_selector.is_none()),
             "the pending name is consumed exactly once"
+        );
+    }
+    /// `/worktree new` asks the daemon for its own generated branch: the
+    /// frontend mints no name (D5), so there is exactly one generator.
+    #[tokio::test]
+    async fn new_creates_with_the_daemons_generated_name() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "new");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch {
+                    placement: SessionLaunchPlacementDto::NewManagedCheckout {
+                        base_ref: None,
+                        target_branch: None
+                    },
+                    ..
+                })
+            ),
+            "a generated name is the daemon's to mint"
+        );
+    }
+
+    /// `/worktree new <name>` asks for the branch the user typed.
+    #[tokio::test]
+    async fn new_with_a_name_asks_for_that_branch() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "new  release/2 ");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch { placement: SessionLaunchPlacementDto::NewManagedCheckout { base_ref: None, target_branch: Some(branch) }, .. })
+                if branch == "release/2"
+            ),
+            "the typed name reaches the daemon, which stays the authority on it"
+        );
+    }
+
+    /// A second create while the first one's launch is still in flight is
+    /// refused, rather than minting two worktrees for one gesture — and the
+    /// refusal is on a surface that exists when the box does not.
+    #[tokio::test]
+    async fn a_second_create_while_one_is_in_flight_is_refused() {
+        let (mut app, mut rx) = app_with_channel();
+        app.dialog_state.session_mutation_request.begin();
+        dispatch(&mut app, "new second");
+        assert!(
+            rx.try_recv().is_err(),
+            "the second create must not reach the daemon"
+        );
+        assert!(
+            app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("still in progress")),
+            "the refusal must say why on a surface the composer can reach"
+        );
+    }
+
+    /// The regression this milestone found: a create marker that only a list
+    /// answer cleared refused every create after the first, because the
+    /// composer path never asks for a list. The launch's own answer must be the
+    /// thing that frees the next create.
+    #[tokio::test]
+    async fn a_create_after_the_launch_answered_is_not_refused() {
+        let (mut app, mut rx) = app_with_channel();
+        // The dispatch loop arms the tracker when it runs the command, then the
+        // daemon's answer clears it; both steps are simulated, in that order.
+        let request_id = app.dialog_state.session_mutation_request.begin();
+        dispatch(&mut app, "new blocked");
+        assert!(rx.try_recv().is_err(), "the in-flight create is refused");
+        crate::commands::sessions::apply_session_mutation_finished(
+            &mut app,
+            request_id,
+            crate::app::SessionMutationOp::Launch,
+            Vec::new(),
+            String::new(),
+            false,
+            None,
+        );
+        dispatch(&mut app, "new");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch {
+                    placement: SessionLaunchPlacementDto::NewManagedCheckout {
+                        target_branch: None,
+                        ..
+                    },
+                    ..
+                })
+            ),
+            "one answered launch must not disable the next create"
+        );
+    }
+
+    /// The tree resolver matches a form's segment case-insensitively, so the
+    /// dispatcher must not read `/worktree NEW` as a worktree name.
+    #[tokio::test]
+    async fn the_new_form_is_matched_the_way_the_resolver_matched_it() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "NEW");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch {
+                    placement: SessionLaunchPlacementDto::NewManagedCheckout {
+                        target_branch: None,
+                        ..
+                    },
+                    ..
+                })
+            ),
+            "the resolver lowercases the segment, so the dispatcher must too"
+        );
+    }
+
+    /// `new` is a subcommand, not a prefix rule: a worktree whose name merely
+    /// begins with it is still a name, and selecting it switches rather than
+    /// creating.
+    #[tokio::test]
+    async fn a_name_that_merely_starts_with_new_is_not_a_create() {
+        let (mut app, mut rx) = app_with_channel();
+        seed(&mut app, vec![row("wt-n", "new-feature", "ready")]);
+        dispatch(&mut app, "new-feature");
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch { placement: SessionLaunchPlacementDto::ExistingManagedWorktree { worktree_id }, .. })
+                if worktree_id == "wt-n"
+            ),
+            "a name beginning with `new` must switch, not create"
+        );
+    }
+
+    /// The box's `n` reaches the same creation path the command does.
+    #[tokio::test]
+    async fn the_box_create_key_reaches_the_same_path() {
+        let (mut app, mut rx) = app_with_channel();
+        dispatch(&mut app, "");
+        handle_key(&mut app, key(KeyCode::Char('n')));
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(TuiCommand::SessionLaunch {
+                    placement: SessionLaunchPlacementDto::NewManagedCheckout {
+                        target_branch: None,
+                        ..
+                    },
+                    ..
+                })
+            ),
+            "n is the same creation path as /worktree new"
         );
     }
 }

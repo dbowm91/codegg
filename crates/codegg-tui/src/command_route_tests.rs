@@ -1223,7 +1223,9 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
             }
         }
     }
-    assert_eq!(checked, 62, "62 forms are frontend effects");
+    // 62 until `/worktree new` added one: the count is pinned so a form that
+    // stops routing to a frontend effect cannot hide behind a lower total.
+    assert_eq!(checked, 63, "63 forms are frontend effects");
 }
 
 // ── The projection consumption (M007-H, D3/D4) ─────────────────────────────

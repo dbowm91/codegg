@@ -63,6 +63,12 @@ pub enum FrontendAction {
     ShowStatus,
     ShowToolContracts,
     ShowWorktrees,
+    /// Request a new managed worktree. The frontend submits `SessionLaunch`
+    /// and performs no effect of its own; the daemon authorizes the checkout
+    /// under `worktree_create` (ADR-0052 rule 5: a frontend effect that
+    /// requests a daemon effect's precondition goes through the daemon like
+    /// any other request).
+    CreateWorktree,
     ShowShellRuns,
     ShowTerminal,
     ShowPlugins,
@@ -128,6 +134,7 @@ impl FrontendAction {
             Self::ShowStatus => "show_status",
             Self::ShowToolContracts => "show_tool_contracts",
             Self::ShowWorktrees => "show_worktrees",
+            Self::CreateWorktree => "create_worktree",
             Self::ShowShellRuns => "show_shell_runs",
             Self::ShowTerminal => "show_terminal",
             Self::ShowPlugins => "show_plugins",
@@ -189,6 +196,7 @@ impl FrontendAction {
         FrontendAction::ShowStatus,
         FrontendAction::ShowToolContracts,
         FrontendAction::ShowWorktrees,
+        FrontendAction::CreateWorktree,
         FrontendAction::ShowShellRuns,
         FrontendAction::ShowTerminal,
         FrontendAction::ShowPlugins,
@@ -400,6 +408,16 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowWorktrees,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("worktree", "")],
+    },
+    // `/worktree new [<name>]` requests a checkout and the session on it. The
+    // frontend dispatches it, but it mutates nothing itself: the launch is a
+    // daemon request and the daemon refuses it without `worktree_create`. That
+    // is ADR-0052 rule 5, and it is why this action carries the non-mutating
+    // disposition the set requires while its effect is a real creation.
+    FrontendActionDeclaration {
+        action: FrontendAction::CreateWorktree,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("worktree", "new")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowShellRuns,

@@ -271,3 +271,83 @@ fn an_exact_argument_required_name_reaches_its_own_hint() {
         "the hint must not sit under an open popup"
     );
 }
+
+/// `/worktree ` lists the form's own `new` subcommand first and this
+/// project's worktrees after it — the order the owner asked for, so the verb
+/// is discoverable above a list that may be long enough to scroll.
+#[test]
+fn the_worktree_listing_puts_new_above_the_worktrees() {
+    use crate::app::state::worktree_picker::{WorktreePickerState, WorktreeRow};
+    let mut app = app_with_query("/worktree ");
+    // One answered read is the whole of what this list may contain.
+    let mut state = WorktreePickerState::default();
+    let request_id = state.begin_load(Some("ws-1".to_string()));
+    assert!(state.apply_answer(
+        request_id,
+        vec![WorktreeRow {
+            worktree_id: "wt-a".to_string(),
+            label: "feature-x".to_string(),
+            path: "/checkouts/feature-x".to_string(),
+            state: "ready".to_string(),
+            health: "healthy".to_string(),
+        }],
+        None
+    ));
+    app.dialog_state.worktree_picker = Some(state);
+    let labels: Vec<String> = app
+        .completion_rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect();
+    assert_eq!(
+        labels.first().map(String::as_str),
+        Some("new"),
+        "the subcommand is the first row"
+    );
+    assert!(
+        labels.contains(&"feature-x".to_string()),
+        "the project's worktrees follow it"
+    );
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|label| label.as_str() == "new")
+            .count(),
+        1,
+        "the subcommand is listed once, not once per worktree"
+    );
+}
+/// `/worktree new` typed at the prompt creates; it does not open the box.
+///
+/// The picker's own tests call its dispatcher directly, so they cannot catch
+/// the resolver handing the handler a stripped or whole form: an empty
+/// argument opens the box, which would look like a success while no checkout
+/// was ever requested. This drives the real funnel — typed line, Enter,
+/// resolution, dispatch — so the argument the handler receives is the
+/// argument the user's line produces.
+#[tokio::test]
+async fn a_typed_worktree_new_creates_instead_of_opening_its_box() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let mut app = app_with_query("/worktree new mine");
+    app.tui_cmd_tx = Some(tx);
+    if let Some(tab) = app.active_tab_mut() {
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some("ws-1".to_string());
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        !matches!(app.ui_state.dialog, crate::app::Dialog::WorktreePicker),
+        "the typed form creates; it must not open the box"
+    );
+    match rx.try_recv() {
+        Ok(crate::app::TuiCommand::SessionLaunch { placement, .. }) => assert_eq!(
+            placement,
+            codegg::protocol::core::SessionLaunchPlacementDto::NewManagedCheckout {
+                base_ref: None,
+                target_branch: Some("mine".to_string()),
+            },
+            "the name the user typed is the branch the daemon is asked for"
+        ),
+        other => panic!("expected a create launch, got {other:?}"),
+    }
+}

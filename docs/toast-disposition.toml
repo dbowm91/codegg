@@ -5783,3 +5783,12 @@ disposition = "removed"
 rule = "Duplicate: set_models updates the models surface; remove the confirmation toast."
 messages = ["Toast::success(\"Models list updated\")"]
 
+[[site]]
+path = "crates/codegg-tui/src/commands/worktree_picker.rs"
+symbol = "notice"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A refusal that explains why the key did nothing. The box paints its own notice line, so this call is reached only when no box is open and nothing else would carry the refusal: /worktree <unknown> at the prompt, or a create refused because a launch is still in flight."
+messages = ["&message"]
+

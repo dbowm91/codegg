@@ -8,6 +8,45 @@
 use super::*;
 
 impl App {
+    /// Send one session launch. The placement decides whether the daemon
+    /// reuses a checkout or mints one; every creation and every switch in the
+    /// worktree line arrives here, so there is one launch construction and not
+    /// one per caller.
+    fn launch_placement(
+        &mut self,
+        parent_session_id: Option<String>,
+        placement: codegg::protocol::core::SessionLaunchPlacementDto,
+    ) {
+        let Some(project_id) = self
+            .active_project_id()
+            .map(str::to_string)
+            .or_else(|| self.active_project_key())
+        else {
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No project is active — pick one before launching a session".to_string()],
+            );
+            return;
+        };
+        let intent = if parent_session_id.is_some() {
+            codegg::protocol::core::SessionLaunchIntentDto::Fork
+        } else {
+            codegg::protocol::core::SessionLaunchIntentDto::New
+        };
+        if let Some(ref tx) = self.tui_cmd_tx {
+            let _ = send_tui(
+                tx,
+                TuiCommand::SessionLaunch {
+                    project_id,
+                    intent,
+                    parent_session_id,
+                    placement,
+                    idempotency_key: format!("tui-launch-{}", uuid::Uuid::new_v4()),
+                },
+            );
+        }
+    }
+
     pub fn process_msg(&mut self, msg: TuiMsg) {
         tracing::debug!(target: "codegg::tui::app", "process_msg: {:?}", msg);
         match msg {
@@ -462,23 +501,6 @@ impl App {
                 parent_session_id,
                 worktree_id,
             } => {
-                let Some(project_id) = self
-                    .active_project_id()
-                    .map(str::to_string)
-                    .or_else(|| self.active_project_key())
-                else {
-                    self.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::Usage,
-                        vec!["No project is active — pick one before launching a session"
-                            .to_string()],
-                    );
-                    return;
-                };
-                let intent = if parent_session_id.is_some() {
-                    codegg::protocol::core::SessionLaunchIntentDto::Fork
-                } else {
-                    codegg::protocol::core::SessionLaunchIntentDto::New
-                };
                 let placement = match worktree_id {
                     Some(worktree_id) => {
                         codegg::protocol::core::SessionLaunchPlacementDto::ExistingManagedWorktree {
@@ -490,18 +512,17 @@ impl App {
                         target_branch: None,
                     },
                 };
-                if let Some(ref tx) = self.tui_cmd_tx {
-                    let _ = send_tui(
-                        tx,
-                        TuiCommand::SessionLaunch {
-                            project_id,
-                            intent,
-                            parent_session_id,
-                            placement,
-                            idempotency_key: format!("tui-launch-{}", uuid::Uuid::new_v4()),
-                        },
-                    );
-                }
+                self.launch_placement(parent_session_id, placement);
+            }
+            // M005: `/worktree new [name]`. The same launch path, with the
+            // placement chosen for the caller — one creation path, not two.
+            TuiMsg::WorktreeCreate { name } => {
+                let placement =
+                    codegg::protocol::core::SessionLaunchPlacementDto::NewManagedCheckout {
+                        base_ref: None,
+                        target_branch: name,
+                    };
+                self.launch_placement(None, placement);
             }
             TuiMsg::LaunchNeedsCheckout => {
                 self.show_short_or_info(

@@ -3418,7 +3418,19 @@ workspace — the same answer, and the same one-read rule, as the tree above. `E
 launch path's own admission stays the authority; `Esc` closes. `/worktree ` lists one
 row per worktree beside the form's own subcommands (ADR-0077's argument source), and
 `/worktree <name>` switches directly. A row the daemon does not call `ready` is listed
-and refused in words rather than launched onto; an unknown name is a notice in the box.
+and refused in words rather than launched onto; an unknown name is refused in the box
+when the box is open and as a toast when the refusal came from the prompt, so no
+refusal is recorded on a surface that is not on screen.
+
+**Creation is the same launch.** `/worktree new [<name>]` and the box's `n` reach one
+creation path: `SessionLaunch { NewManagedCheckout }`, with `target_branch: None`
+asking the daemon for its own `codegg/worktree/<id>` branch rather than standing up a
+second name generator in the frontend. There is no create-then-switch pair to leave
+half done — the launch is one request, and the daemon's own stage machine owns what
+happens if the checkout cannot be made. A second create while a launch is already in
+flight is refused on `session_mutation_request`'s evidence, not on a flag kept in the
+box: the box closes on a create, so a marker stored there would be destroyed at exactly
+the moment it had to hold.
 
 ### The session list: scoped, counted and grouped (M005, M012)
 

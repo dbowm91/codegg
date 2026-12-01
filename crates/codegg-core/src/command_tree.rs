@@ -652,6 +652,29 @@ mod tests {
                 ..
             } if argument == "feature-x"
         ));
+        // The `new` form is a path segment: it wins over a name, and it takes
+        // the rest of the line as the name the user chose.
+        assert!(matches!(
+            resolve("/worktree new"),
+            Resolution::Exact { form: "new", argument, .. } if argument.is_empty()
+        ));
+        assert!(matches!(
+            resolve("/worktree new mine"),
+            Resolution::Exact { form: "new", argument, .. } if argument == "mine"
+        ));
+        // A name that merely begins with the subcommand is still a name.
+        assert!(matches!(
+            resolve("/worktree new-feature"),
+            Resolution::Exact { form: "", argument, .. } if argument == "new-feature"
+        ));
+        // And the listing the user types into has the subcommand as its row.
+        assert_eq!(
+            children_of("worktree", "")
+                .iter()
+                .map(|node| node.segment)
+                .collect::<Vec<_>>(),
+            vec!["new"]
+        );
     }
 
     /// A declared source outlives the form gaining a child of its own.

@@ -754,7 +754,7 @@ impl CommandRegistry {
                 CommandCategory::System,
                 CommandAction::Builtin(BuiltinSlashAction::Worktree),
             )
-            .with_description("Manage and switch between this project's worktrees (/worktree)"),
+            .with_description("Manage, create and switch between this project's worktrees (/worktree)"),
         ]
     }
 

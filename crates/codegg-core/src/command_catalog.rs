@@ -305,9 +305,9 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // regrouping of the LSP forms into nested paths, version 14 records the
     // reconciliation that restored `/advisor` and `/toast` onto that catalog,
     // version 15 folds `/models-refresh` into `/models refresh`, version 16
-    // renames `/workspace` to `/projects`, and version 17 declares
-    // `/worktree`'s argument source (ADR-0077).
-    version: 17,
+    // renames `/workspace` to `/projects`, version 17 declares `/worktree`'s
+    // argument source (ADR-0077), and version 18 adds its `new` form.
+    version: 18,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -2546,7 +2546,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "worktree",
             name: "/worktree",
             aliases: &[],
-            description: "Manage and switch between this project's worktrees (/worktree)",
+            description: "Manage, create and switch between this project's worktrees (/worktree)",
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
@@ -2561,6 +2561,13 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_hint: "<name>",
                     summary: "Switch to a worktree of the current project",
                     argument_source: Some(ArgumentSource::WorktreeNames),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "new",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<name>",
+                    summary: "Create a worktree and switch to it",
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -2991,8 +2998,8 @@ mod tests {
         // 14 was the `/advisor` + `/toast` reconciliation; 15 is the
         // `/models-refresh` fold into `/models refresh`; 16 is the
         // `/workspace` rename to `/projects`; 17 declares `/worktree`'s
-        // argument source (ADR-0077).
-        assert_eq!(catalog_version(), 17);
+        // argument source (ADR-0077); 18 adds `/worktree new`.
+        assert_eq!(catalog_version(), 18);
     }
 
     /// `/worktree` is the one form whose values the catalog cannot hold, so
@@ -3002,13 +3009,11 @@ mod tests {
     #[test]
     fn the_worktree_form_declares_an_argument_source_and_still_accepts_bare() {
         let worktree = find_by_command_id("worktree").expect("the worktree command");
-        let [form] = worktree.forms else {
-            panic!(
-                "worktree must keep exactly one form, got {:?}",
-                worktree.forms
-            );
-        };
-        assert_eq!(form.form, "");
+        let form = worktree
+            .forms
+            .iter()
+            .find(|form| form.form.is_empty())
+            .expect("the bare form");
         assert_eq!(form.argument_source, Some(ArgumentSource::WorktreeNames));
         assert_eq!(form.argument_hint, "<name>");
         assert!(
@@ -3016,6 +3021,21 @@ mod tests {
             "bare /worktree opens the picker, so the form cannot require an argument"
         );
         assert_eq!(worktree.kind, CommandKind::FrontendEffect);
+
+        // `new` is a static form: it needs no runtime value, only an optional
+        // name, so it declares no source of its own.
+        let create = worktree
+            .forms
+            .iter()
+            .find(|form| form.form == "new")
+            .expect("the new form");
+        assert_eq!(create.argument_source, None);
+        assert_eq!(create.argument_hint, "<name>");
+        assert!(
+            !create.argument_required,
+            "/worktree new takes a generated name when none is given"
+        );
+        assert_eq!(create.kind, CommandKind::FrontendEffect);
 
         // And the declaration is the only one: no other form names a source,
         // so an accidental copy is caught here rather than by a reader.

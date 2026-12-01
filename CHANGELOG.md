@@ -128,6 +128,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/worktree new [<name>]` creates a worktree and switches to it.** The
+  worktree manager grew the verb it was missing: `/worktree new` asks the
+  daemon for a checkout on its own generated `codegg/worktree/<id>` branch and
+  lands you on the session in it, and `/worktree new <name>` uses the branch
+  name you typed. The box gained `n` for the same gesture, and `/worktree `
+  lists `new` above the project's worktrees so the verb is the first row
+  rather than a spelling to remember. There is one creation path —
+  `SessionLaunch { NewManagedCheckout }`, the launch the session tree already
+  uses — so the launch path's admission and the daemon's authorization stay
+  the only authorities, and the frontend mints no name of its own. The catalog
+  moves to version 18.
+- **A refusal from the prompt is now visible.** `/worktree <unknown>` typed at
+  the prompt recorded its notice on the picker's own line, which is only
+  painted when the box is open — so a refusal from the composer said nothing at
+  all. The box keeps its own line; a refusal with no box open is a toast. This
+  also fixes the in-flight guard: it was a flag in the box, cleared only by a
+  list answer the composer path never asks for, so one create disabled every
+  later create for the rest of the session, and closing the box discarded the
+  flag exactly when it had to hold. The guard now reads the launch tracker,
+  which is armed by the launch and cleared by its own answer.
+- **A frontend effect may request a daemon effect.** ADR-0052 rule 5 always
+  said so; the declared action set had no way to express it, so a form that
+  creates daemon state could not be declared at all. `CreateWorktree` is the
+  first such declaration, serving `/worktree new`. It records who dispatches
+  the form, not who performs the effect: the daemon still refuses a caller
+  without `worktree_create`.
 - **`/worktree` is a worktree manager, not an opener.** Bare `/worktree` now
   opens its own box listing the current project's managed worktrees; `Enter`
   switches by launching a session onto the selected one, `Esc` closes. It no

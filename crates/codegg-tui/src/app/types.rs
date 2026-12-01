@@ -641,6 +641,12 @@ pub enum TuiMsg {
     WorktreeSwitch {
         worktree_id: String,
     },
+    /// `/worktree new [name]`: create a managed worktree and launch onto it.
+    /// `None` asks the daemon for its own generated branch name, so the
+    /// frontend mints nothing (D5).
+    WorktreeCreate {
+        name: Option<String>,
+    },
     /// Switch to the next project tab.
     NextProjectTab,
     /// Switch to the previous project tab.
