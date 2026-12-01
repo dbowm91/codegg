@@ -680,8 +680,10 @@ both count-guard tests pass at each pass; the current numbers are those in
 the header, and every `(\d+)\s+(hardcoded|built-in|total)` plus
 `[Cc]ount is (\d+)` match in this document resolves to the header's count.
 The 2026-11-26 pass then removed `/projects` (alias `/project`) and
-`/workspaces`, which is why the current count is two lower than the
-number this paragraph recorded at the time.
+`/workspaces`. The `command-surface-projects-and-worktree-corrective` line
+then renamed `/workspace` back to `/projects` and folded `/models-refresh`
+into `/models refresh`, which is why the current count is three lower than
+the number this paragraph recorded at the time.
 Also verified the built-in registry length, `BuiltinSlashAction`
 (the header's variant count, `command.rs:112`), `CommandDomain` (11, `command.rs:22`),
 `CommandScope` (2, `command.rs:56`), `CommandSource` (4, `command.rs:76`),

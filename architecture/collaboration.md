@@ -229,7 +229,7 @@ Chat focus owns per-project draft editing/Enter send; prompt focus
 keeps Session/Task input. Denied/unsupported chat renders the generic
 unavailable state; revocation clears the dashboard row plus that
 project's chat cache. Narrow terminals hide the sidebar (clean degrade).
-`/workspace` + `Ctrl+O` open the view; `/chat` focuses the side panel
+`/projects` + `Ctrl+O` open the view; `/chat` focuses the side panel
 while the view is active.
 
 ### Team membership and device-token administration (team-collaboration M003)

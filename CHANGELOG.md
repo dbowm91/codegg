@@ -128,6 +128,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/workspace` is now `/projects`.** `workspace` and `worktree` read as near
+  synonyms sitting beside each other as two commands, and `workspace` was
+  standing in for the thing this project calls a **project**. The dashboard,
+  the hotkey (`Ctrl+O` / `Shift+W`) and the route are unchanged; only the
+  spelling moved, and `/workspace` is retired rather than kept as an alias,
+  so a stale habit fails loudly instead of half working. The catalog moves to
+  version 16. Internal identifiers keep the word where it still means one
+  concrete checkout — `WorkspaceId`, `workspace_root` and `Route::Workspace`
+  are untouched.
 - **`/models-refresh` is now `/models refresh`.** The refresh is a form of the
   model command rather than a separate top-level name, so one command carries
   both jobs: bare `/models` opens the picker, `refresh` re-reads provider

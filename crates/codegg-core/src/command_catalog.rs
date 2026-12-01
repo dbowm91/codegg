@@ -270,8 +270,9 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // completed M003's two-level family migration, version 13 records M004's
     // regrouping of the LSP forms into nested paths, version 14 records the
     // reconciliation that restored `/advisor` and `/toast` onto that catalog,
-    // and version 15 folds `/models-refresh` into `/models refresh`.
-    version: 15,
+    // version 15 folds `/models-refresh` into `/models refresh`, and version 16
+    // renames `/workspace` to `/projects`.
+    version: 16,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1317,10 +1318,10 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "workspace",
-            name: "/workspace",
+            command_id: "projects",
+            name: "/projects",
             aliases: &[],
-            description: "Global Workspace dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
+            description: "Global project dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
             category: CommandCategory::System,
             domain: CommandDomain::Project,
             kind: CommandKind::FrontendEffect,
@@ -2885,7 +2886,8 @@ mod tests {
     #[test]
     fn the_catalog_version_includes_the_two_level_family_migration() {
         // 14 was the `/advisor` + `/toast` reconciliation; 15 is the
-        // `/models-refresh` fold into `/models refresh`.
-        assert_eq!(catalog_version(), 15);
+        // `/models-refresh` fold into `/models refresh`; 16 is the
+        // `/workspace` rename to `/projects`.
+        assert_eq!(catalog_version(), 16);
     }
 }

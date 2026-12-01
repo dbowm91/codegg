@@ -1119,7 +1119,7 @@ impl App {
         let snapshot = {
             let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
                 frame.render_widget(
-                    Paragraph::new("Workspace closed — /workspace to open")
+                    Paragraph::new("Workspace closed — /projects to open")
                         .style(Style::default().fg(theme.muted)),
                     area,
                 );
@@ -1667,7 +1667,7 @@ impl App {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
-            let paragraph = Paragraph::new("Workspace closed — /workspace to open")
+            let paragraph = Paragraph::new("Workspace closed — /projects to open")
                 .style(Style::default().fg(theme.muted));
             frame.render_widget(paragraph, inner);
             return;

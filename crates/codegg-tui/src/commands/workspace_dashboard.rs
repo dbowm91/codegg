@@ -55,7 +55,7 @@ pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionCo
         .dialog_state
         .workspace_dashboard
         .as_ref()
-        .ok_or_else(|| "Workspace view is not open; open /workspace first".to_string())?;
+        .ok_or_else(|| "Workspace view is not open; open /projects first".to_string())?;
     let selected = dashboard
         .selected_project_id()
         .ok_or_else(|| "No project selected in Workspace; select a project first".to_string())?;
@@ -987,7 +987,7 @@ fn legacy_workspace_view_key(app: &mut App, key: crossterm::event::KeyEvent) -> 
     false
 }
 
-pub(crate) fn dispatch_workspace(app: &mut App) {
+pub(crate) fn dispatch_projects(app: &mut App) {
     open_workspace_dashboard(app);
 }
 
@@ -1754,7 +1754,7 @@ mod tests {
     /// route, preserves the active project tab and session, mounts no
     /// `FocusManager` modal, and leaves the ordinary composer as the focus.
     ///
-    /// The *convergence* of the `/workspace` command with its hotkeys is a
+    /// The *convergence* of the `/projects` command with its hotkeys is a
     /// separate claim owned by `workspace_entry_convergence_tests` in
     /// `app/mod.rs`, which drives both entry points for real. This test calls
     /// the handler directly and only says what the handler itself guarantees.

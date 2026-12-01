@@ -453,7 +453,7 @@ One bounded daemon-owned aggregate for every authorized project
   composer-mode owned); `Enter` with text submits Session/Task for the
   selection while empty `Enter` descends to the Task view. Event hints
   mark rows dirty without focus theft; reconnect resyncs; revocation
-  clears the row plus that project's chat cache. `/workspace` and the
+  clears the row plus that project's chat cache. `/projects` and the
   configurable `OpenWorkspaceDashboard` action (`Ctrl+O`) open the same
   view; collision audit and help entries cover it.
 

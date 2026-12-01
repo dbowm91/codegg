@@ -182,7 +182,7 @@ pub enum BuiltinSlashAction {
     Loop,
     Tasks,
     Task,
-    Workspace,
+    Projects,
     Schedules,
     TaskDel,
     Memory,
@@ -641,9 +641,9 @@ impl CommandRegistry {
             Command::new("/task", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Task))
                 .with_aliases(&["/task-view"])
                 .with_description("Open the project Task view (WorkOrders)"),
-            Command::new("/workspace", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Workspace))
+            Command::new("/projects", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Projects))
                 .with_description(
-                    "Global Workspace dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
+                    "Global project dashboard: every authorized project with running, future, and attention state (hotkey Ctrl+O / W)",
                 ),
             Command::new("/schedules", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Schedules))
                 .with_description(
@@ -1330,7 +1330,7 @@ mod tests {
             B::Loop,
             B::Tasks,
             B::Task,
-            B::Workspace,
+            B::Projects,
             B::Schedules,
             B::TaskDel,
             B::Memory,
@@ -1462,22 +1462,24 @@ mod tests {
     /// `Ctrl+\\`; only the duplicate command spellings were removed.
     #[test]
     fn duplicate_project_commands_are_gone() {
+        // M003 renamed the survivor to `/projects`: that spelling used to be
+        // one of the removed duplicates, and `/workspace` is the retirement.
         let registry = CommandRegistry::new();
-        for removed in ["/projects", "/project", "/workspaces"] {
+        for removed in ["/workspace", "/project", "/workspaces"] {
             assert!(
                 registry.find_by_name_or_alias(removed).is_none(),
-                "{removed} must not be registered: /workspace is the only project surface"
+                "{removed} must not be registered: /projects is the only project surface"
             );
         }
         let survivor = registry
-            .find_by_name_or_alias("/workspace")
-            .expect("/workspace must remain registered");
+            .find_by_name_or_alias("/projects")
+            .expect("/projects must remain registered");
         assert!(
             matches!(
                 survivor.action,
-                CommandAction::Builtin(BuiltinSlashAction::Workspace)
+                CommandAction::Builtin(BuiltinSlashAction::Projects)
             ),
-            "/workspace must open the workspace view"
+            "/projects must open the workspace view"
         );
     }
 

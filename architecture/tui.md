@@ -3334,7 +3334,7 @@ keeps its labelled empty state (`" no output — press i to type"`) and the box
 
 ### The Workspace whole view (M007-M011)
 
-`/workspace` is a **route-owned whole view**, not a viewport inside the session
+`/projects` is a **route-owned whole view**, not a viewport inside the session
 frame. While the route is active the ordinary transcript frame is not painted; the
 Workspace frame has a title row, a left main-panel region, the existing Chat panel on
 the right, a route footer, and the shared bottom composer. Entry docks Chat Right and
@@ -5825,7 +5825,7 @@ Composer routing resolves the selected project through an open tab and
 fails visibly without cwd/hidden-session fallback; chat focus owns
 draft editing/Enter send per project. Event hints mark rows dirty
 without focus theft; reconnect resyncs; revocation clears the row plus
-that project's chat cache. Opened by `/workspace` and the configurable
+that project's chat cache. Opened by `/projects` and the configurable
 `OpenWorkspaceDashboard` action (`Ctrl+O`). The obsolete
 `Dialog::WorkspaceDashboard` modal is retained only as a compatibility
 shim and is never pushed for normal navigation.

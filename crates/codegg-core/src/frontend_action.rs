@@ -365,7 +365,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::OpenWorkspaceDashboard,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("workspace", "")],
+        forms: &[("projects", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowToolBackends,

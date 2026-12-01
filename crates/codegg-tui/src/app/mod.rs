@@ -5939,7 +5939,7 @@ impl App {
             B::Loop => tasks::dispatch_loop(self, argument),
             B::Tasks => work_orders::dispatch_tasks(self),
             B::Task => work_orders::open_task_view(self, "task"),
-            B::Workspace => workspace_dashboard::dispatch_workspace(self),
+            B::Projects => workspace_dashboard::dispatch_projects(self),
             B::Schedules => tasks::dispatch_schedules(self),
             B::TaskDel => tasks::dispatch_task_del(self, argument),
             B::Memory => {
@@ -16709,14 +16709,14 @@ mod workspace_entry_convergence_tests {
     use crate::command::{BuiltinSlashAction, CommandAction, CommandRegistry};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    /// M005 P1: `/workspace` and the Workspace hotkeys must reach **one**
+    /// M005 P1: `/projects` and the Workspace hotkeys must reach **one**
     /// handler (`commands::workspace_dashboard::open_workspace_dashboard`).
     ///
     /// Each entry point is driven through its own production seam — the
     /// command registry for the slash command, `App::on_key` for the hotkeys —
     /// rather than by calling the handler directly. A test that calls the
     /// handler three times asserts only that the handler works; it would keep
-    /// passing after `/workspace` was re-pointed at a different builtin, or
+    /// passing after `/projects` was re-pointed at a different builtin, or
     /// after the hotkey was rebound, which is precisely the drift P1 exists to
     /// rule out.
     #[test]
@@ -16725,27 +16725,27 @@ mod workspace_entry_convergence_tests {
         //    alias or rebinding would be caught here.
         let registry = CommandRegistry::new();
         let command = registry
-            .find_by_name_or_alias("/workspace")
-            .expect("/workspace must stay registered");
-        let CommandAction::Builtin(BuiltinSlashAction::Workspace) = command.action else {
+            .find_by_name_or_alias("/projects")
+            .expect("/projects must stay registered");
+        let CommandAction::Builtin(BuiltinSlashAction::Projects) = command.action else {
             panic!(
-                "/workspace must stay Builtin(Workspace), got {:?}",
+                "/projects must stay Builtin(Projects), got {:?}",
                 command.action
             );
         };
 
         let mut via_command = App::new_for_testing("/tmp".into());
-        via_command.dispatch_builtin_command(BuiltinSlashAction::Workspace, None);
+        via_command.dispatch_builtin_command(BuiltinSlashAction::Projects, None);
         assert!(
             matches!(
                 via_command.ui_state.routes.current(),
                 crate::route::Route::Workspace
             ),
-            "/workspace must open the Workspace view"
+            "/projects must open the Workspace view"
         );
         assert!(
             via_command.dialog_state.workspace_dashboard.is_some(),
-            "/workspace must mount the dashboard"
+            "/projects must mount the dashboard"
         );
 
         // 2. Every bound hotkey for the same action, through the real key
@@ -16764,11 +16764,11 @@ mod workspace_entry_convergence_tests {
                     via_key.ui_state.routes.current(),
                     crate::route::Route::Workspace
                 ),
-                "Ctrl+O must open the same Workspace view as /workspace in {mode:?}"
+                "Ctrl+O must open the same Workspace view as /projects in {mode:?}"
             );
             assert!(
                 via_key.dialog_state.workspace_dashboard.is_some(),
-                "Ctrl+O must mount the same dashboard as /workspace in {mode:?}"
+                "Ctrl+O must mount the same dashboard as /projects in {mode:?}"
             );
         }
 
@@ -16782,11 +16782,11 @@ mod workspace_entry_convergence_tests {
                 vim_app.ui_state.routes.current(),
                 crate::route::Route::Workspace
             ),
-            "Shift+W (vim Normal) must open the same Workspace view as /workspace"
+            "Shift+W (vim Normal) must open the same Workspace view as /projects"
         );
         assert!(
             vim_app.dialog_state.workspace_dashboard.is_some(),
-            "Shift+W (vim Normal) must mount the same dashboard as /workspace"
+            "Shift+W (vim Normal) must mount the same dashboard as /projects"
         );
 
         // 3. The normal-only gate is the contract, not an accident of the key

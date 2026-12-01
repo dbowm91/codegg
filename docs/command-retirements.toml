@@ -234,4 +234,8 @@ milestone = "command-surface-consolidation-corrective/M004"
 name = "/models-refresh"
 milestone = "command-surface-projects-and-worktree-corrective/M002"
 
+[[retirement]]
+name = "/workspace"
+milestone = "command-surface-projects-and-worktree-corrective/M003"
+
 
