@@ -1756,6 +1756,12 @@ pub enum TuiCommand {
         project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
         error: Option<String>,
     },
+    /// The `/worktree` picker's list answer.
+    WorktreeRowsLoaded {
+        request_id: u64,
+        rows: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
+        error: Option<String>,
+    },
     /// M011: one workspace's managed worktrees.
     WorkspaceWorktreesLoaded {
         request_id: u64,

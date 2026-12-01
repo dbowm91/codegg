@@ -3410,12 +3410,15 @@ and there is no project-scoped sandbox, approval or network policy row. A succes
 refreshes the inline member list; an owner-gated denial renders as a refusal, never as
 another project's rows.
 
-**Worktree navigation.** `/worktree [selector]` navigates directly to this route; it
-does not open a toast or dialog. The optional exact, case-insensitive selector matches a
-workspace ID/name or a worktree ID/branch. Resolution walks the bounded dashboard
-project page sequentially, loading `ProjectGet` and `ManagedWorktreeList` only as
-needed; the worktree-read search is capped at 512 workspace lists. A match expands the
-lineage and selects the target; a miss or read error stays as an in-panel notice.
+**The worktree manager.** `/worktree` is a worktree manager for the active project and
+**never** navigates to this route; `/projects` is how the route is reached. Bare
+`/worktree` opens its own box over one bounded `ManagedWorktreeList` for the active
+workspace — the same answer, and the same one-read rule, as the tree above. `Enter` on a
+`ready` row launches onto it through `SessionLaunch { ExistingManagedWorktree }`, so the
+launch path's own admission stays the authority; `Esc` closes. `/worktree ` lists one
+row per worktree beside the form's own subcommands (ADR-0077's argument source), and
+`/worktree <name>` switches directly. A row the daemon does not call `ready` is listed
+and refused in words rather than launched onto; an unknown name is a notice in the box.
 
 ### The session list: scoped, counted and grouped (M005, M012)
 

@@ -2101,6 +2101,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, project_id, project, error,
             );
         }
+        TuiCommand::WorktreeRowsLoaded {
+            request_id,
+            rows,
+            error,
+        } => {
+            super::super::commands::worktree_picker::apply_rows(app, request_id, rows, error);
+        }
         TuiCommand::WorkspaceWorktreesLoaded {
             request_id: _,
             workspace_id,

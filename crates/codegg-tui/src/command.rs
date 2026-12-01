@@ -754,7 +754,7 @@ impl CommandRegistry {
                 CommandCategory::System,
                 CommandAction::Builtin(BuiltinSlashAction::Worktree),
             )
-            .with_description("Open a workspace or worktree in the workspace view (/worktree)"),
+            .with_description("Manage and switch between this project's worktrees (/worktree)"),
         ]
     }
 

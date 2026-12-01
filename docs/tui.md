@@ -134,7 +134,7 @@ The project picker and panel manager have their own key hints. Press `?` or `Spa
 
 ## Workspace view
 
-`/workspace` is the central full-frame project → workspace → worktree surface.
+`/projects` is the central full-frame project → workspace → worktree surface.
 It keeps the existing Chat panel docked on the right and paints the shared composer
 at the bottom; the composer badge names its destination before typing. From the tree
 in NOR, `Shift+H` focuses that composer, `Shift+L` focuses Chat, and `Shift+X` leaves
@@ -164,10 +164,11 @@ The route does not create a second chat buffer.
   step lives in the global Project Picker (`Shift+F` / `Ctrl+\\`): `Tab` includes
   archived projects, then `d` opens the counted destroy confirmation. The route has
   no archived-list mode of its own. These lifecycle forms remain in the main panel.
-- `/worktree [selector]` navigates to this route. An exact, case-insensitive workspace ID,
-  workspace name, worktree ID, or branch selects the matching row. Lookup is lazy and
-  bounded to the loaded project page and 512 workspace worktree reads; misses and
-  lookup errors stay as in-panel notices, with no toast or dialog.
+- `/worktree` manages this project's worktrees and never opens this route. On its own
+  it opens a box listing them; `Enter` switches, `Esc` closes. `/worktree ` lists one
+  row per worktree (plus `new`, once creation lands), and `/worktree <name>` switches
+  directly. The rows are one bounded `ManagedWorktreeList` answer for the active
+  workspace; an unknown name is an in-box notice, with no toast and no dialog.
 
 The **Workspace** panel (`/panels`) lists the project catalog for a quick switch
 without opening the whole view.

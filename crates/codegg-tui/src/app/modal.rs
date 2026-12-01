@@ -453,6 +453,9 @@ impl App {
             Dialog::ProjectPicker => {
                 self.open_project_picker();
             }
+            Dialog::WorktreePicker => {
+                crate::commands::worktree_picker::open(self);
+            }
             Dialog::Import => {
                 if self.dialog_state.import_dialog.is_none() {
                     self.dialog_state.import_dialog =

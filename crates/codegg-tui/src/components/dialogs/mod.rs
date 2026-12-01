@@ -39,3 +39,4 @@ pub mod tree;
 pub mod trigger_secret;
 pub mod ui_node;
 pub mod workspace_dashboard;
+pub mod worktree_picker;

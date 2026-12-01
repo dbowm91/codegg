@@ -1,6 +1,14 @@
 # ADR-0077 — Command Forms Declare Argument Sources, and Frontends Supply the Values
 
-Status: proposed — awaiting owner decision. M004 may not hand off until this ADR is accepted.
+Status: **accepted** — 2026-12-01, on the decision owner's instruction to implement
+M001–M006 of `command-surface-projects-and-worktree-corrective` in full. The
+instruction is the owner's acceptance; it is recorded here with that attribution and
+was not self-accepted by this document's author.
+
+Two amendments were made at acceptance, both recorded below rather than folded
+silently into the text above: the guard's rule became "the form must *accept* an
+argument", and the resolver gained an arm so a declared source keeps working once
+its form has children of its own.
 Date: 2026-12-01
 Decision owners: repository owner (David Bowman)
 
@@ -74,7 +82,45 @@ A frontend that knows `/worktree` takes worktree names has a private command cat
 
 ### Schema and guard
 
-One field on `CommandForm`, defaulted to `None`. `check_command_catalog_ownership.py` must be taught that the field exists and that a declared source requires `argument_required: true` — a source that supplies values for a form that requires none is a contradiction and should fail the guard rather than render an unused list. The guard's parse of the catalog is arm-based and fails on an unrecognized arm, so the new field must be handled explicitly rather than skipped.
+One field on `CommandForm`, defaulted to `None`. `check_command_catalog_ownership.py` must be taught that the field exists and must fail a declared source on a form that accepts no argument. The guard's parse of the catalog is arm-based and fails on an unrecognized arm, so the new field must be handled explicitly rather than skipped.
+
+**Amendment at acceptance — the rule is "accepts", not "requires".** As proposed,
+this section required `argument_required: true`. That is wrong for the interaction
+the source exists to serve, for two independent reasons:
+
+1. A required argument spends the bare spelling. `finish_slash_resolution` prints
+   `accepted args: <hint>` and dispatches nothing when a required argument is empty,
+   so `/worktree` alone would print a hint and never open the picker — the exact
+   opposite of the requested behaviour.
+2. A name form cannot be a second declared form. A `CommandForm`'s `form` is a
+   literal path (`insert_form_path` tokenises it into fixed segments), and a worktree
+   name is not a known literal; two bare forms are ambiguous, because `build_tree`
+   takes the *first* entry whose path is empty. So there is one form, and the only
+   thing that can distinguish "opens the picker" from "takes a name" is whether the
+   argument is required.
+
+The guard therefore requires a non-empty `argument_hint` — the form *accepts* an
+argument — and its self-test injects a source on a hint-less form and requires the
+injection to be rejected.
+
+### Resolver
+
+`command_tree::resolve_in` has one arm that answers `Exact` for a trailing token
+that matched no child: a form whose `children` are empty, or which requires an
+argument. Neither covers a declared source with children, so the arm gained
+`|| current.argument_source.is_some()`.
+
+**This amendment is not optional for any later source.** The arm was correct while
+`/worktree` had no child. The moment the form gains its first subcommand (`new`),
+`/worktree <name>` stops matching the children-are-empty arm, finds no child named `<name>`,
+and answers `Unknown` — every worktree name unreachable, with no test failing unless
+one is written for it. A fixture test in `command_tree.rs` now builds a form with both
+a declared source and a declared child and asserts that a name still resolves, so the
+next milestone cannot land that regression quietly.
+
+A genuine *prefix* of a child stays a `Prefix`: the resolver cannot know whether
+`/worktree n` means the child `new` or a worktree called `n`, and it must not guess.
+The frontend's exact-name rule is what keeps the name selectable.
 
 ### Frontends
 
@@ -97,4 +143,4 @@ It does not decide switching semantics (whether a switch relaunches a session or
 
 ## Open question for acceptance
 
-One item remains for the owner rather than for this ADR's author: whether a *second* frontend is required to implement `WorktreeNames` before M004 closes. This ADR takes the position that it is not — rule 3 makes non-implementation conformant — but the owner may decide that the desktop must implement it, which would widen M004 and is not assumed here.
+**Answered at acceptance: no.** The owner's instruction did not widen M004 to a second frontend, so rule 3 stands and the desktop is conformant without implementing `WorktreeNames`. The wire's `CommandFormDto` does not carry the field: that DTO already projects a subset of the catalog's form (it carries neither `summary` nor the form's `capability`), so omitting a third field is the existing shape rather than a new omission. The desktop therefore renders the hint and the daemon stays the authority for the value — which is rule 3's degrade path and rule 4's ownership, unchanged.

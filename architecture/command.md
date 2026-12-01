@@ -29,13 +29,33 @@ definitions and is not a second catalog. An intermediate node with children but 
 declared form is a navigation group, not a form and not an executable command.
 
 At level zero, `top_level()` has exactly one candidate per catalog command: a bare
-`/` lists the **88 command names**, alphabetically, never a form or an intermediate
+`/` lists the **89 command names**, alphabetically, never a form or an intermediate
 group. A trailing space after a parent resolves to that parent's first form level.
-Measured with `top_level().len()` (88), cross-checked against the 88 names in
-`the_catalog().commands` and `catalog_ids: 88` from
+Measured with `top_level().len()` (89), cross-checked against the 89 names in
+`the_catalog().commands` and `catalog_ids: 89` from
 `scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
 a form path may have multiple segments, and navigation groups are prefixes within
 that path rather than additional command identities.
+
+**Declared argument sources (ADR-0077).** A form's `argument_source` names the *kind*
+of value the form takes when the catalog cannot name the values themselves —
+`/worktree`'s worktree names, which the daemon mints at runtime. The field is
+`Option<ArgumentSource>` and defaults to `None`, so no existing entry changed shape.
+Two rules make it safe: the catalog never holds the values and never changes at
+runtime (a mutable catalog would be a second source of truth for what commands
+exist), and a declared source never authorizes anything — the daemon's handler stays
+the authority for whether a supplied value exists. A frontend that implements the
+source renders one selectable row per value beneath the form; one that does not
+renders the form as it renders any other argument form. Because the source supplies a
+*value*, the form must accept an argument (`argument_hint` non-empty) but need not
+require one: `/worktree` alone opens the picker, and `argument_required: true` would
+spend the bare spelling on the hint. `scripts/check_command_catalog_ownership.py`
+enforces the hint rule and self-tests it.
+
+The resolver has one arm that exists for this field: an unmatched token at a declared
+form whose `argument_source` is set is that form's argument, not `Unknown`. Without
+it, `/worktree <name>` would resolve only while `/worktree` had no child of its own,
+and the form's first `new` subcommand would make every name unreachable.
 
 **Desktop parity obligation (2026-11-29).** Before the desktop exposes this command
 hierarchy, it must read the daemon-owned `command_tree`, hold no command list of its
@@ -446,7 +466,7 @@ Representative built-ins:
 | `/logs` | | Show recent daemon log lines and past toast notifications |
 | `/toast` | | Show the retained notification history without the daemon log lines |
 | `/nodes` | | Eggwork M002: show the configured remote nodes' host telemetry |
-| `/worktree` | | Open a workspace or worktree in the workspace view |
+| `/worktree` | | Manage and switch between this project's worktrees |
 | `/pr` | | GitHub pull requests |
 | `/issue` | `bugs`, `features` | GitHub issues |
 | `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache status`, `cache clear`, `context diagnostics [path]`, `repair local <path[:line]>`, `repair test <test-file> [failure-text]`, `repair cross <primary> [related...]`, `review file <path>`, `impact <path:line:col>`, `interface <path[:symbol]>`, `call-neighbors <path:line:col> [incoming/outgoing/both]`. `cache`, `context`, `repair`, and `review` are navigation-only groups, not executable forms. |

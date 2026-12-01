@@ -1167,6 +1167,7 @@ impl App {
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
+                worktree_picker: None,
                 question_dialog: None,
                 command_palette: CommandPalette::new_with_registry(&command_registry),
                 question_session_id: None,
@@ -1748,6 +1749,7 @@ impl App {
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
+                worktree_picker: None,
                 question_dialog: None,
                 command_palette: CommandPalette::new(),
                 question_session_id: None,
@@ -4725,6 +4727,10 @@ impl App {
                 self.handle_project_picker_key(key);
                 return;
             }
+            DialogType::WorktreePicker => {
+                crate::commands::worktree_picker::handle_key(self, key);
+                return;
+            }
             DialogType::WorkspaceDashboard => {
                 crate::commands::workspace_dashboard::handle_workspace_dashboard_key(self, key);
                 return;
@@ -5933,7 +5939,7 @@ impl App {
                     }
                 }
             }
-            B::Worktree => workspace_dashboard::dispatch_worktree(self, argument),
+            B::Worktree => crate::commands::worktree_picker::dispatch(self, argument),
             B::Editor => editor::dispatch_editor(self),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
             B::Loop => tasks::dispatch_loop(self, argument),
@@ -9191,6 +9197,10 @@ impl App {
                 // implementation in every mode, so command mode uses it too.
                 self.prompt_state.show_completions = true;
                 debug_log!("update_completions: slash completion - show_completions=true");
+                // A declared argument source is a list the frontend has to
+                // read before it can show rows, and `/worktree ` is where
+                // it is first wanted — before any box is open.
+                crate::commands::worktree_picker::ensure_source_rows(self);
                 self.prompt_state.completion_sel = 0;
                 return;
             }
@@ -9459,7 +9469,11 @@ impl App {
             }
         }
 
-        if !filter.is_empty() && !current.children.is_empty() {
+        // A form that declares an argument source takes values the catalog
+        // cannot list, so a filter that matches no child is a *name*, not a
+        // miss. Without this, adding a `new` child to `/worktree` would make
+        // every worktree name read as unresolved and Enter would do nothing.
+        if !filter.is_empty() && !current.children.is_empty() && current.argument_source.is_none() {
             let needle = filter.to_ascii_lowercase();
             unresolved = !current.children.iter().any(|node| {
                 let name = node.segment.to_ascii_lowercase();
@@ -9490,6 +9504,42 @@ impl App {
             unresolved,
             replace_start,
         }
+    }
+
+    /// Whether the slash level the composer sits on declares an argument
+    /// source (ADR-0077). The level's node carries the declaration; the
+    /// values behind it are the frontend's to read.
+    pub(crate) fn slash_level_declares_argument_source(&self) -> bool {
+        self.slash_level()
+            .current
+            .is_some_and(|node| node.argument_source.is_some())
+    }
+
+    /// The values a declared source offers at this level, one row each.
+    ///
+    /// These are the daemon's own rows, read once for the box and reused
+    /// here rather than fetched a second time: one read, two renderings.
+    fn argument_source_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
+        use crate::components::completion_overlay::CompletionItem;
+        if !self.slash_level_declares_argument_source() {
+            return Vec::new();
+        }
+        let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
+            return Vec::new();
+        };
+        picker
+            .rows
+            .iter()
+            .map(|row| CompletionItem {
+                label: row.label.clone(),
+                description: Some(if row.is_ready() {
+                    format!("ready · {}", row.path)
+                } else {
+                    format!("{} · {}", row.state, row.path)
+                }),
+                kind: Default::default(),
+            })
+            .collect()
     }
 
     fn slash_candidate_nodes(&self) -> Vec<&'static codegg_core::command_tree::Node> {
@@ -9529,15 +9579,23 @@ impl App {
     fn completion_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
         use crate::components::completion_overlay::CompletionItem;
         match self.prompt_state.completion_type {
-            CompletionType::Slash => self
-                .slash_candidate_nodes()
-                .into_iter()
-                .map(|node| CompletionItem {
-                    label: node.segment.to_string(),
-                    description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
-                    kind: Default::default(),
-                })
-                .collect(),
+            CompletionType::Slash => {
+                // The form's own subcommands first, then one row per value a
+                // declared argument source offers. Both are rows of the same
+                // list, so `j`/`k`, the selection index and the hit test
+                // cannot disagree about which row is where.
+                let mut rows: Vec<CompletionItem> = self
+                    .slash_candidate_nodes()
+                    .into_iter()
+                    .map(|node| CompletionItem {
+                        label: node.segment.to_string(),
+                        description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
+                        kind: Default::default(),
+                    })
+                    .collect();
+                rows.extend(self.argument_source_rows());
+                rows
+            }
             CompletionType::File => self.prompt_state.file_completions.clone(),
             CompletionType::Agent => self.prompt_state.agent_completions.clone(),
         }
@@ -9606,6 +9664,19 @@ impl App {
             return;
         }
         let candidates = self.slash_candidate_nodes();
+        // A row from a declared argument source is a *value*, not a path
+        // level: it sits after the form's own subcommands, and selecting it
+        // runs the form with the row's name as the argument.
+        if self.slash_level_declares_argument_source()
+            && self.prompt_state.completion_sel >= candidates.len()
+        {
+            let index = self.prompt_state.completion_sel - candidates.len();
+            if let Some(row) = self.argument_source_rows().get(index) {
+                let name = row.label.clone();
+                self.run_sourced_argument(&name);
+                return;
+            }
+        }
         // An exact spelling is that command, even when a second identity
         // shares its prefix. Selecting the node is all this arm does: the
         // group-versus-form decision below still decides narrow or run.
@@ -9637,6 +9708,20 @@ impl App {
             return;
         }
         let query = self.prompt_state.prompt.get_text();
+        self.finish_slash_resolution(&query);
+    }
+
+    /// Run a form with a value its declared source supplied.
+    ///
+    /// The value is fed through the same resolver every typed spelling goes
+    /// through, so a row and the typed name reach the daemon identically and
+    /// there is no second dispatch path to keep in step.
+    fn run_sourced_argument(&mut self, name: &str) {
+        let Some(level) = self.slash_level().current else {
+            return;
+        };
+        let command = level.segment.to_string();
+        let query = format!("{command} {name}");
         self.finish_slash_resolution(&query);
     }
 

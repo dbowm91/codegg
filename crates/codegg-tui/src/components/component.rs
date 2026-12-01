@@ -70,6 +70,8 @@ pub enum DialogType {
     Control,
     TeamTokenSecret,
     ProjectPicker,
+    /// `/worktree`: the current project's worktrees, for switching.
+    WorktreePicker,
     TaskSchedule,
     TaskView,
     TriggerSecret,
@@ -91,6 +93,7 @@ impl From<DialogType> for Dialog {
         match dialog_type {
             DialogType::Share => Dialog::Share,
             DialogType::Model => Dialog::Model,
+            DialogType::WorktreePicker => Dialog::WorktreePicker,
             DialogType::Agent => Dialog::Agent,
             DialogType::Session => Dialog::Session,
             DialogType::Help => Dialog::Help(
@@ -156,6 +159,7 @@ impl From<Dialog> for DialogType {
         match dialog {
             Dialog::None => DialogType::None,
             Dialog::Model => DialogType::Model,
+            Dialog::WorktreePicker => DialogType::WorktreePicker,
             Dialog::Agent => DialogType::Agent,
             Dialog::Session => DialogType::Session,
             Dialog::Help(_) => DialogType::Help,

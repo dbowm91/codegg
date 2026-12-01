@@ -128,6 +128,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`/worktree` is a worktree manager, not an opener.** Bare `/worktree` now
+  opens its own box listing the current project's managed worktrees; `Enter`
+  switches by launching a session onto the selected one, `Esc` closes. It no
+  longer navigates into the project surface — `/projects` is how that route
+  is reached, and the deep link it used to be is gone. `/worktree <name>`
+  switches directly, and a name the daemon does not report is refused in the
+  box rather than launched at. The rows are one bounded
+  `ManagedWorktreeList` answer: no cache, no second list, and the launch
+  path's own admission remains the only authority. Rows the daemon does not
+  call `ready` are listed and refused in words rather than launched onto.
+- **The catalog can now declare where a form's argument values come from.**
+  `CommandForm` gains `argument_source: Option<ArgumentSource>`
+  (ADR-0077), defaulted to `None` so no entry changed shape, with
+  `WorktreeNames` as its first variant. `/worktree`'s form declares it, which
+  is what lets `/worktree ` list one row per worktree before any box is open.
+  The catalog still holds no runtime data and still changes only with a build;
+  the guard fails a declared source on a form with no argument hint — the form
+  must *accept* an argument, not require one, or the bare spelling would be
+  spent on the hint and could never open the picker. The catalog moves to
+  version 17.
+- **`check_command_catalog_ownership.py`'s self-test no longer names a
+  retired command.** Three of its injections looked for `/models-refresh`'s
+  catalog name, TUI row and description, which the fold into `/models refresh`
+  had removed, so the self-test could not run at all while normal mode stayed
+  green. The injections are now anchored on catalog structure — the last
+  descriptor, the first described row, the last builtin row — so a rename
+  cannot silently disarm them again.
 - **`/workspace` is now `/projects`.** `workspace` and `worktree` read as near
   synonyms sitting beside each other as two commands, and `workspace` was
   standing in for the thing this project calls a **project**. The dashboard,

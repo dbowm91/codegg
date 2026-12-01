@@ -53,6 +53,8 @@ pub enum Dialog {
     RunDetail,
     JobDetail,
     ProjectPicker,
+    /// `/worktree`: the current project's worktrees, for switching.
+    WorktreePicker,
     Collaborators,
     ProjectChat,
     /// Team Collaboration Corrective M003: project team administration
@@ -139,6 +141,7 @@ impl Dialog {
                 | Self::RunDetail
                 | Self::JobDetail
                 | Self::ProjectPicker
+                | Self::WorktreePicker
                 | Self::Collaborators
                 | Self::ProjectChat
                 | Self::Team
@@ -633,6 +636,11 @@ pub enum TuiMsg {
     },
     /// Open the project picker dialog.
     OpenProjectPicker,
+    /// Switch to a worktree the `/worktree` picker offered. The App resolves
+    /// it to a launch; the picker itself never launches anything.
+    WorktreeSwitch {
+        worktree_id: String,
+    },
     /// Switch to the next project tab.
     NextProjectTab,
     /// Switch to the previous project tab.

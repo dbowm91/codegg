@@ -168,6 +168,9 @@ pub struct DialogState {
     pub terminal_request: crate::app::state::AsyncUiRequestState,
     /// Project picker dialog state.
     pub project_picker: Option<crate::app::state::ProjectPickerState>,
+    /// `/worktree` picker state. `None` when the box is closed; the rows are a
+    /// rendering of one `ManagedWorktreeList` answer and never a cache.
+    pub worktree_picker: Option<crate::app::state::WorktreePickerState>,
     /// Cached global Workspace dashboard
     /// projection (`None` = dashboard closed). Daemon-owned truth;
     /// this is a bounded display cache only. Entering/leaving never

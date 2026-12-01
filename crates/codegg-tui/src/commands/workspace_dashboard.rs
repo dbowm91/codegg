@@ -991,11 +991,6 @@ pub(crate) fn dispatch_projects(app: &mut App) {
     open_workspace_dashboard(app);
 }
 
-pub(crate) fn dispatch_worktree(app: &mut App, selector: &str) {
-    open_workspace_dashboard_inner(app, false);
-    crate::commands::workspace_view::begin_selector(app, selector);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3752,6 +3752,12 @@ impl App {
             return;
         }
 
+        // `/worktree`: the App owns the rows, so the App paints them.
+        if self.focus_manager.active_dialog_type() == DialogType::WorktreePicker {
+            crate::commands::worktree_picker::render(self, frame, popup_area);
+            return;
+        }
+
         self.focus_manager
             .render(frame, popup_area, &self.ui_state.theme);
     }
@@ -3951,8 +3957,17 @@ impl App {
             let empty_message = slash_level
                 .as_ref()
                 .and_then(|level| level.current)
-                .filter(|node| node.argument_required)
-                .map(|node| format!(" accepted args: {} ", node.argument_hint))
+                .and_then(|node| {
+                    if node.argument_source.is_some() {
+                        // An empty list from a declared source is an empty
+                        // *project*, not an unmatched filter, and saying so
+                        // is the difference between "type more" and "there
+                        // is nothing here yet".
+                        return Some(" no worktrees in this project ".to_string());
+                    }
+                    node.argument_required
+                        .then(|| format!(" accepted args: {} ", node.argument_hint))
+                })
                 .unwrap_or_else(|| " No results ".to_string());
             frame.render_widget(
                 Paragraph::new(empty_message)
