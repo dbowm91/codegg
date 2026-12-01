@@ -164,6 +164,10 @@ evidence, on the same store:
 - The list asks by **project**, not by path, because a worktree list has to show every
   checkout of the project; `ManagedWorktreeList` still carries a workspace and the daemon
   resolves it. The same box reads 4 rows from inside a checkout where it read none.
+  That last line is a **narrowing this record makes, not the owner's instruction**: (b)
+  named the list alongside the gate, and a path filter cannot answer "this project's
+  checkouts" — it returns the single row the caller stands in. The deviation is recorded
+  here so the plan's wording and the code are not read as the same claim.
 
 So the claim this record withdrew on the strength of the identity is restored — as an
 identity the receipt measured, not only as a seam. The protocol did not move: no request
