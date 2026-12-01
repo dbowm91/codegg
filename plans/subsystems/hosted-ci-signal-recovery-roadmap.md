@@ -363,12 +363,19 @@ passes repeatedly under load; the two contained-PTY members pass or carry a reco
 Both need a Linux host to distinguish "containment is slow" from "containment does not start"; D5's
 stop condition forbids buying a green with a longer deadline.
 
-The settled-tree run `46534026607` then answered half of that question in the direction that matters:
-`_fails_closed_` failed because the runner **did** start a constrained PTY
-(`InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597) }`).
-The member's premise — that this runner restricts user namespaces — is false on that host, so the
-assertion cannot mean what it says there. That is the containment line's job premise to fix; it is not
-a deadline this line may lengthen.
+The settled-tree run `46534026607` then answered half of that question, and the answer corrects an
+earlier reading of this record. `_fails_closed_` failed because the create returned
+`InteractiveProcessCreated` (`command: "/usr/bin/python3", state: "running", child_pid: Some(3597)`),
+**not** because the runner permits user namespaces: that job verifies `user.max_user_namespaces`
+reads **0** before the tests, and `bwrap` is mode `755 0` in the sibling job that records it. Under
+those facts a launch cannot have obtained a user namespace, yet the daemon reported the session
+created. Either the PTY route does not require a user namespace — its "constrained" claim is then
+weaker than the member assumes — or it spawns before containment is established.
+`ProductionLinuxLaunchAdapter::plan` (`crates/codegg-sandbox/src/linux_launch.rs:205-240`) checks
+trusted bubblewrap, Landlock and seccomp and never `probe_user_namespace_creation` (`:441-449`),
+which its own doc comment makes diagnostic-only, so a host that cannot create user namespaces still
+plans `ProtectedProcessIsolation`. That is a product finding for the containment line, not a false
+test premise and not a deadline this line may lengthen.
 
 ### M005 — Hosted evidence and closure
 

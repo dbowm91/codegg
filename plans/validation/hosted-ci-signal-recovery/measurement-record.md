@@ -93,12 +93,19 @@ restricted user namespaces unexpectedly started a constrained PTY:
 InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597), ... }
 ```
 
-The `_fails_closed_` member fails in **0.18 s** because the runner **does** start a user-namespace
-constrained PTY. Its premise — that this runner restricts user namespaces enough to refuse containment —
-is false on that host. The sibling's `Elapsed(())` at `:1146:10` after **15.28 s** is therefore not
-evidence that containment fails to start; containment starts. Both belong to the containment line,
-whose job premise needs checking before either assertion can mean anything. **No deadline was widened
-here**, and this record does not claim the lane can be made green by one.
+The `_fails_closed_` member fails in **0.18 s**, and the log settles what that means: the restricted
+job verifies `user.max_user_namespaces` reads **0** before the tests, and the runner's `bwrap` is mode
+`755 0` — not setuid — in the sibling job that records it. Under those facts a launch cannot have
+obtained a user namespace, yet the create returned `InteractiveProcessCreated` with a child pid. So
+either the PTY route does not require a user namespace (its "constrained" claim is then weaker than
+the member assumes) or it spawns before containment is established.
+`ProductionLinuxLaunchAdapter::plan` (`crates/codegg-sandbox/src/linux_launch.rs:205-240`) checks
+trusted bubblewrap, Landlock and seccomp and never `probe_user_namespace_creation` (`:441-449`),
+which its own doc comment makes diagnostic-only, so a host that cannot create user namespaces still
+plans `ProtectedProcessIsolation`. The refusal is **late, not absent** — a product finding, not a
+false test premise. The sibling job shows the same shape from the other side: with AppArmor relaxed
+and userns permitted, the contained target still never wrote its marker in 15 s. Both halves need a
+Linux host. **No deadline was widened here.**
 
 **The set to read durations from is the last push, and this record learnt that the hard way.** The
 runs of `c7f28b773` were still executing when this section was first written, and the `docs(plans)`

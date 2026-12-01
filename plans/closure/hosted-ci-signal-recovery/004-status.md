@@ -55,10 +55,16 @@ Roadmap §4.6/§4.7 corrected (the two PTY members are not one class), §7 M004 
   is the exit condition this milestone allows. Run `46509924827`: `_fails_closed_` panicked at
   `:1261:9` in **0.20 s** (a state assertion; it has no start wait), and `_uses_principal_profile_`
   panicked with `Elapsed(())` at `:1146:10` after **15.27 s** against a fixed `POLL_TIMEOUT = 15 s`.
-  Run `46534026607` then settled what the first could not, and it is worse for the lane than for the
-  product: `_fails_closed_` failed because the runner **did** start a constrained PTY
-  (`InteractiveProcessCreated { command: "/usr/bin/python3", state: "running", child_pid: Some(3597) }`).
-  The member's premise — that this runner restricts user namespaces — is **false on that host**.
+  Run `46534026607` then settled what the first could not, and **it corrects the reading recorded
+  here on 2026-12-01**: `_fails_closed_` failed with `InteractiveProcessCreated { command:
+  "/usr/bin/python3", state: "running", child_pid: Some(3597) }`, but **not** because the runner
+  permits user namespaces — that job verifies `user.max_user_namespaces` reads **0** first, and
+  `bwrap` is mode `755 0` in the sibling job. A launch therefore cannot have obtained a user
+  namespace, yet the daemon reported the session created: the refusal is **late, not absent**, which
+  is a product finding rather than a false test premise.
+  `ProductionLinuxLaunchAdapter::plan` (`crates/codegg-sandbox/src/linux_launch.rs:205-240`) checks
+  trusted bubblewrap, Landlock and seccomp and never `probe_user_namespace_creation` (`:441-449`),
+  which its own doc comment makes diagnostic-only.
 
 ## 8. Unresolved findings
 
