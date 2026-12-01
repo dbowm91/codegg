@@ -308,6 +308,42 @@ plus the local `apps/desktop` host and renderer checks — which the root
 workspace's gate does not compile, so they were run by hand. The hosted `e2e`
 job is now part of the lane's own evidence.
 
+### The hosted lane is reduced while the desktop is paused (2026-12-01)
+
+The desktop product's development is paused, and the owner directed that the
+hosted lane stop spending its full cost on work nothing is changing. Measured
+on run `46534026619`: **1190 s**, of which 375 s was the root daemon build,
+718 s the desktop host step, 34 s the renderer and 23 s the Tauri system
+dependencies. The visible-window trajectory itself had been **skipped** in that
+run, because the host step failed first, so the lane's red was never in the
+trajectory.
+
+The lane is now a **compile-and-lint gate**: the production boundary guard and
+`cargo clippy --all-targets` against `apps/desktop/src-tauri` in the pinned
+1.90.0 toolchain, plus the root daemon build and staging the Tauri build script
+requires. What stops running, with the loss stated:
+
+- the renderer checks (`verify-desktop.sh renderer`): npm ci, typecheck, unit
+  tests, `bindings:check`, build;
+- the host test suite (`cargo test --lib`, `fmt --check`);
+- the built-app visible-window trajectory and the xvfb display it needed.
+
+The host's
+`tests::production_tui_and_desktop_adapters_share_one_live_lsp_service`
+(`apps/desktop/src-tauri/src/lib.rs:1712`, "opening a Rust document must warm
+the configured fixture server") is **red**, inherited (`main`'s run
+`46478456148` fails the same job and step), and is now **executed by
+nothing** until the lane is restored. That is the cost of the pause, recorded
+here rather than absorbed into a green claim.
+
+`apps/desktop/scripts/verify-desktop.sh` still owns every phase, so restoring
+the lane is calling `renderer`, `host` and `e2e` again, not rewriting tests.
+`scripts/check_desktop_gate_wiring.py` still holds the lane to its four
+controls — the workflow exists, keeps its push/pull_request path filters, lints
+the host, and calls the entry point — so this pause cannot repeat the
+2026-10-23 shape, where a paused lane left the desktop Rust tree compiled by no
+automated gate at all.
+
 Test instrumentation never widens production authority:
 
 - the embedded WebDriver server (`tauri-plugin-wdio-webdriver` 1.x) is an

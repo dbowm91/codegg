@@ -1100,12 +1100,15 @@ replaces the profile setting itself.
 The one place that needs the unstripped binary is the desktop bundle, which
 ships the root daemon: `.github/workflows/desktop-e2e.yml` builds it with
 `--config 'profile.dev.strip="none"'` so crash symbolication is preserved.
-That workflow runs no test suite, so it has no double compile to reclaim.
-**That workflow is manual dispatch only since 2026-10-23** — the desktop
-foundation's development is paused, so the hosted visible-window qualification
-no longer runs on push or on pull requests. See `desktop.md` §"The hosted
-qualification is paused (2026-10-23)" for the evidence and for what restoring
-it costs.
+That workflow builds the root workspace's binary and runs no suite of it, so
+it has no double compile to reclaim. **Since 2026-12-01 it is a
+compile-and-lint gate**, because the desktop line's development is paused: it
+runs the production boundary guard and `cargo clippy --all-targets` against
+`apps/desktop/src-tauri` in the pinned 1.90.0 toolchain, and nothing else. The
+renderer checks, the host test suite and the built-app visible-window
+trajectory no longer run there; see `desktop.md` §"The hosted lane is reduced
+while the desktop is paused (2026-12-01)" for what the loss is and how to
+restore it.
 
 Release artifacts are unaffected: `[profile.release]` already had
 `strip = true`, and it is a separate profile.
