@@ -1,6 +1,6 @@
 # TUI Workspace Central Surface Milestone 005 — /worktree navigates into /workspace
 
-Status: proposed
+Status: superseded — `/worktree` is no longer a deep link into the project surface. See `plans/subsystems/command-surface-projects-and-worktree-corrective-addendum.md` and `plans/implementation/command-surface-projects-and-worktree-corrective/004-worktree-picker-and-switching.md`. This document is left otherwise unchanged; it is history, not an amendment target.
 
 Repository baseline: `eefbfa0fa3b135fc1af3fb2ed9c1d94d1f8cf643` (`feat/auto-20261126-cae46b00`, worktree clean at plan time)
 

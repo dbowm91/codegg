@@ -257,6 +257,15 @@ not merge: `/stop-observing` stops following another session, while `/stop` inte
 the active turn; `/models-refresh` refreshes discovery while `/models` opens model
 selection.
 
+**Superseded in part, 2026-12-01 — one pair only.** The owner reversed the `/models-refresh`
+example above: it becomes the `refresh` form of `/models`, and the hyphenated spelling retires
+with its `docs/command-hyphen-allowlist.toml` row. The other eleven rows and the rest of this
+paragraph stand unchanged. The reversing line is
+`plans/subsystems/command-surface-projects-and-worktree-corrective-addendum.md`; its
+implementation plan is
+`plans/implementation/command-surface-projects-and-worktree-corrective/002-models-refresh-form-fold.md`.
+This document is otherwise not rewritten; it is history.
+
 Work: a bare `/` lists exactly the command names — alphabetically, never a sub-command,
 form or navigation group. After M003 and M004 the top level is the command set, and a space
 reveals that command's children. The tier split an earlier revision proposed

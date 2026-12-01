@@ -305,6 +305,42 @@ ADR-0074, and the next free number was ADR-0075 — now allocated, subject to th
 records. Other branches were not exhaustively searched; if one has already allocated ADR-0072,
 ADR-0073 or ADR-0074, renumber rather than merging two decisions into one file.
 
+## ADR-0077 command form argument sources (proposed 2026-12-01, not accepted)
+
+`ADR-0077-command-form-argument-sources.md` is **proposed** and has not been accepted. It exists because
+milestone M004 of `plans/subsystems/command-surface-projects-and-worktree-corrective-addendum.md` cannot
+hand off without it: `/worktree` must list one row per worktree of the current project, and the catalog is
+a compile-time table of static descriptors that, by ADR-0052, every frontend reads as the single statement
+of what commands exist.
+
+The decision: a command form may declare an **argument source**, which names the kind of value the form
+takes. A frontend that implements the source resolves the values from the daemon at render time and
+dispatches the form with the selected value as its argument. A frontend that does not implement it renders
+the form as an ordinary argument-required form and is conformant. The daemon's request handler remains the
+authority for whether a supplied value exists. The catalog never holds runtime data and never changes at
+runtime; a frontend's row list is a convenience over the daemon's store, never an existence proof.
+
+Three alternatives are recorded and rejected in the ADR: a visible `select` subcommand, which is not the
+requested interaction and makes an empty level whose only child is a verb; daemon-published dynamic
+catalog rows, which are a second source of truth for what commands exist and couple catalog version to
+durable data; and a frontend that hardcodes the family, which is a private catalog beside the shared one —
+the exact defect ADR-0052 and `check_command_catalog_ownership.py` exist to prevent.
+
+The schema change is one additively-defaulted field on `CommandForm` — `argument_source:
+Option<ArgumentSource>`, `None` in `DEFAULT` — so no existing descriptor is edited to stay correct.
+`check_command_catalog_ownership.py` must be taught that field, and must fail a declared source on a form
+that does not require an argument, since a source supplying values for a form that takes none is a
+contradiction.
+
+**One question is left to the owner rather than decided here:** whether a second frontend must implement
+`WorktreeNames` before M004 closes. The ADR takes the position that it need not, because a frontend that
+cannot list a source is conformant under its rule 3. The owner may decide otherwise, which would widen M004
+and is not assumed by any plan in that line.
+
+ADR-0076 is spent, and this worktree's next free number was ADR-0077, subject to the cross-branch check
+that ADR-0065's note records. Other branches were not exhaustively searched; if one has already allocated
+ADR-0077, renumber rather than merging two decisions into one file.
+
 ## ADR-0064 root compile-unit ownership (accepted 2026-11-21)
 
 The project maintainer accepted
