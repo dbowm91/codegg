@@ -1386,6 +1386,10 @@ impl TuiDocumentSession {
             .await
     }
 
+    pub async fn close(&self) -> Result<(), DocumentControllerError> {
+        self.controller.close().await
+    }
+
     /// Delete one file under `scope` through a fresh controller over the same
     /// transport.
     ///

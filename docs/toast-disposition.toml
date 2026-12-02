@@ -75,10 +75,10 @@ allowed-constructors = ["add", "error", "info", "success", "warning"]
 path = "crates/codegg-tui/src/app/input.rs"
 symbol = "process_msg"
 constructor = "error"
-count = 6
+count = 7
 disposition = "alert"
-rule = "A missing run store blocks the requested detail; retain the failure in /toast history."
-messages = ["\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
+rule = "A refused action that changes nothing on screen keeps its cause in retained /toast history, so the reason survives the surface that reported it."
+messages = ["&error", "\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/input.rs"
@@ -473,17 +473,17 @@ symbol = "apply_agent_selection"
 constructor = "warning"
 count = 4
 disposition = "alert"
-rule = "Project-scope failure remains in retained toast history for action after expiry."
-messages = ["&format!( \"Agent actions need a project tab — select one first ({error})\" )", "&format!( \"`{}` is a built-in agent and cannot be deleted — deactivate it instead\", row.name )", "&format!( \"`{}` is a built-in agent with no config file yet — press `t` to override it\", row.name )", "&format!(\"Agent `{name}` is no longer defined\")"]
+rule = "A management verb was refused - no project tab, no such agent, or a built-in with no file to move - and nothing changed on screen; the refusal stays in retained /toast history."
+messages = ["&format!(\"Agent actions need a project tab ({error})\")", "&format!(\"Agent `{name}` is no longer defined\")", "&format!( \"`{name}` is a built-in and has no file to move — press `e` to write an override\" )", "&format!(\"Agent `{name}` is no longer defined\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "create_agent_draft"
 constructor = "warning"
-count = 1
+count = 2
 disposition = "alert"
-rule = "Project-scope failure remains in retained toast history for action after expiry."
-messages = ["\"Agent editing needs a project tab — select one first\""]
+rule = "A new agent was not created - the scope roots are unknown, or the target scope has no root - so nothing was written; the refusal stays in retained /toast history."
+messages = ["&error", "&format!( \"Cannot create at {} scope: {reason}\", agent_scope_label(target.scope) )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agents.rs"
@@ -514,21 +514,12 @@ messages = ["&message"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agents.rs"
-symbol = "dispatch_agent_select"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "Invalid selection remains in retained toast history so the operator can correct it."
-messages = ["&e"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/agents.rs"
 symbol = "dispatch_agents"
 constructor = "error"
-count = 1
+count = 2
 disposition = "alert"
-rule = "Project-scope failure remains in retained toast history for recovery."
-messages = ["&error"]
+rule = "The management panel cannot open without a bound project/workspace; the failure stays in retained /toast history for recovery."
+messages = ["&error", "&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agents.rs"
@@ -538,6 +529,15 @@ count = 2
 disposition = "alert"
 rule = "The direct refresh refusal remains in retained history for operator recovery."
 messages = ["\"Asset refresh requires a canonical project/workspace binding\"", "\"Cannot refresh assets without an attached session\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/appearance.rs"
+symbol = "commit_status_line"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "The status line did not survive the write, so the footer the operator is looking at will not come back on the next launch; the theme precedent records the same class."
+messages = ["&format!(\"Failed to load config: {}\", error)", "&format!(\"Status line applied, but failed to save config: {}\", error)"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
@@ -696,9 +696,9 @@ messages = ["&message"]
 path = "crates/codegg-tui/src/commands/diagnostics.rs"
 symbol = "dispatch_advisor_status"
 constructor = "error"
-count = 1
-disposition = "alert"
-rule = "A missing core client refuses the request; the failure is retained in /toast history."
+count = 0
+disposition = "removed"
+rule = "The refusal moved with the advisor write: dispatch_advisor_effect carries it now, so this symbol has no site of its own."
 messages = ["\"advisor: not connected to a core client\""]
 
 [[site]]
@@ -3168,10 +3168,82 @@ messages = ["\"TTS disabled (daemon: stop sent)\"", "\"TTS disabled\"", "\"TTS e
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "apply_agent_selection"
 constructor = "info"
-count = 0
-disposition = "removed"
-rule = "The restore affordance is absent when no override exists; remove the redundant panel-state toast."
-messages = ["&format!(\"`{}` has no override to restore\", row.name)"]
+count = 1
+disposition = "result"
+rule = "The restore verb outcome: the override file was removed and the built-in is active again."
+messages = ["&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row...."]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "apply_agent_scope_choice"
+constructor = "warning"
+count = 3
+disposition = "alert"
+rule = "The scope answer was refused - the roots are unknown, the chosen scope has no root, or the agent vanished - so no file was written; the refusal stays in retained /toast history."
+messages = ["&error", "&format!( \"{} scope is unavailable: {reason}\", agent_scope_label(scope) )", "&format!(\"Agent `{name}` is no longer defined\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "edit_agent"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "A built-in has no file to edit, so its override is written at global scope; when that root is unavailable the edit is refused and the refusal stays in retained /toast history."
+messages = ["&reason"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "disable_or_delete_agent"
+constructor = "warning"
+count = 2
+disposition = "alert"
+rule = "The agent was neither disabled nor deleted - the global root is unavailable, or the agent has no file at all - so nothing changed; the refusal stays in retained /toast history."
+messages = ["&reason", "&format!( \"`{}` has no agent file — it comes from configuration, so there is nothing to delete\", row.name )"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "disable_or_delete_agent"
+constructor = "info"
+count = 3
+disposition = "result"
+rule = "The disable verb outcome: a default was disabled with a global override, an override was removed, or a custom agent file was deleted. The panel reloads its rows from the daemon, so the outcome is reported here."
+messages = ["&format!( \"Disabled the default `{}` with a global override — press `d` again to re-enable it\", row.name )", "&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row....", "&format!( \"Deleted the {} agent `{}`\", agent_scope_label(scope), row.name )"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "re_enable_agent"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "An agent disabled in configuration has no file to remove; the refusal names the config to edit and stays in retained /toast history."
+messages = ["&format!( \"`{}` is disabled in configuration, not in a file — edit the config to re-enable it\", row.name )"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "re_enable_agent"
+constructor = "info"
+count = 2
+disposition = "result"
+rule = "The disable verb outcome on a disabled agent: the disable override was removed, or the file that carries its own definition was opened so the flag can be removed by hand."
+messages = ["&format!( \"Re-enabled `{}` — removed the {} disable override\", row.name, agent_scope_label(scope) )", "&format!( \"`{}` carries its own definition — remove `disable = true` from the {} file\", row.name, agent_sco..."]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "move_agent_file"
+constructor = "warning"
+count = 3
+disposition = "alert"
+rule = "The move was refused - the agent has no file, its file cannot be read, or the source cannot be copied - so nothing was changed and the refusal stays in retained /toast history."
+messages = ["&format!( \"`{}` is a built-in and has no file to move — override it with `e` instead\", row.name )", "&format!( \"`{}` has no file this session can read\", row.name )", "&format!( \"Cannot move `{}`: {error}; nothing was changed\", row.name )"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "move_agent_file"
+constructor = "info"
+count = 1
+disposition = "result"
+rule = "The scope-move verb outcome when the source and the target are the same directory: there is nothing to move."
+messages = ["&format!( \"`{}` already lives at {} scope — nothing to move\", row.name, agent_scope_label(target) )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agents.rs"
@@ -3579,6 +3651,15 @@ rule = "removed in the notification-surface workstream"
 messages = ["\"LSP not available\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/diagnostics.rs"
+symbol = "dispatch_advisor_effect"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A missing core client refuses the advisor write; the failure is retained in /toast history."
+messages = ["\"advisor: not connected to a core client\""]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/diff.rs"
 symbol = "apply_diff_finished"
 constructor = "info"
@@ -3793,6 +3874,24 @@ count = 0
 disposition = "removed"
 rule = "removed in the notification-surface workstream"
 messages = ["\"Nothing to yank\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "create_file_in"
+constructor = "warning"
+count = 4
+disposition = "alert"
+rule = "Writing a document can fail before it reaches the daemon; the actionable failure remains in retained /toast history."
+messages = ["&format!(\"Cannot write document: {error}\")", "&format!( \"Cannot write document: {error}. Select a project tab first.\" )", "\"Cannot write document: the active tab has no bound project/workspace.\"", "\"Cannot write document: daemon unavailable — check /doctor\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "move_file_in"
+constructor = "warning"
+count = 5
+disposition = "alert"
+rule = "Moving a document can fail before it reaches the daemon; the actionable failure remains in retained /toast history."
+messages = ["&format!(\"Cannot move document: {error}\")", "&format!(\"Cannot move document: {error}\")", "&format!( \"Cannot move document: {error}. Select a project tab first.\" )", "\"Cannot move document: the active tab has no bound project/workspace.\"", "\"Cannot move document: daemon unavailable — check /doctor\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"

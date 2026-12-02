@@ -13,9 +13,9 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **99**
-- Migrations: **99**
-- Tables: **123**
+- Layout version: **100**
+- Migrations: **100**
+- Tables: **124**
 - Indexes: **225**
 
 ## Migrations
@@ -121,6 +121,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v97 | 1 index |
 | v98 | 1 table |
 | v99 | none |
+| v100 | 1 table |
 
 ## Tables
 
@@ -3269,6 +3270,23 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- |
 | `idx_worktree_active_lease` | v39 |
 | `idx_worktree_lease_owner` | v39 |
+
+### `worktree_preference`
+
+- Owner: `crates/codegg-core/src/storage/worktree_preference.rs`
+- Introduced: v100
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `key` | TEXT | NOT NULL | 3 | - |
+| `project_id` | TEXT | NOT NULL | 1 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+| `value` | TEXT | NOT NULL | 0 | - |
+| `worktree_id` | TEXT | NOT NULL | 2 | - |
+
+- Indexes: none
 
 ### `worktree_read_only_lease`
 

@@ -410,9 +410,8 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
 
 /// Delete one file confined to `scope`.
 ///
-/// The daemon owns both the unlink and its containment; the TUI names a scope
-/// and never resolves a root. A missing file is reported as success — the
-/// caller's intent ("this should not exist") already holds.
+/// The daemon owns the unlink and its containment; the TUI names a scope and never
+/// resolves a root. A missing file is success — the caller's intent already holds.
 pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -472,24 +471,184 @@ pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope
     );
 }
 
-/// Create a new agent config from the template at `scope`, prompting is not
-/// needed because the panel supplies the name it is creating under.
-pub(crate) fn open_agent_template(app: &mut App, name: &str, scope: DocumentScope) {
-    let name = name.trim();
-    crate::commands::agent_editor::create_agent_draft(app, name, scope);
+/// Write one new file under `scope` without attaching it to the editor: the
+/// daemon's `DocumentCreate` under the same containment, with no replica kept.
+/// Completion reuses [`TuiCommand::DocumentDeleted`], whose apply arm is the
+/// write-finished fact both writers need; two variants for it would be two channels.
+pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope: DocumentScope) {
+    let path = match normalize_relative_path(raw_path) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot write document: {error}"));
+            return;
+        }
+    };
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state.toasts.warning(&format!(
+                "Cannot write document: {error}. Select a project tab first."
+            ));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state
+            .toasts
+            .warning("Cannot write document: the active tab has no bound project/workspace.");
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Cannot write document: daemon unavailable — check /doctor");
+        return;
+    };
+    let tx = app.tui_cmd_tx.clone();
+    let reported_path = path.clone();
+    let content = content.to_string();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_write",
+        async move {
+            let session = crate::document_session::TuiDocumentSession::new(core_client);
+            let result = match session
+                .create(project_id, workspace_id, path, content, scope)
+                .await
+            {
+                Ok(()) => session
+                    .close()
+                    .await
+                    .map_err(|error| describe_error(&error)),
+                Err(error) => Err(describe_error(&error)),
+            };
+            Some(TuiCommand::DocumentDeleted {
+                path: reported_path,
+                scope,
+                error: result.err(),
+            })
+        },
+    );
 }
 
-/// Create one new file under `scope` from `template` and open it.
-///
-/// The daemon writes the file (`DocumentCreate`) and attaches it in the same
-/// round trip, so this is the only path that produces a file the user has
-/// not typed yet. It refuses rather than overwriting when the target already
-/// exists, which makes the "create" action safe to retry.
+/// Move one file from `source_scope` to `target_scope` through the document path.
+/// Order is the contract: **create at the target, then delete the source** (M004
+/// §8), and a failed delete reports "both scopes now hold the agent" rather than
+/// claiming nothing happened. Content comes from the file the registry named.
+pub(crate) fn move_file_in(
+    app: &mut App,
+    raw_source: &str,
+    source_scope: DocumentScope,
+    raw_target: &str,
+    target_scope: DocumentScope,
+    content: &str,
+) {
+    let source = match normalize_relative_path(raw_source) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot move document: {error}"));
+            return;
+        }
+    };
+    let target = match normalize_relative_path(raw_target) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot move document: {error}"));
+            return;
+        }
+    };
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state.toasts.warning(&format!(
+                "Cannot move document: {error}. Select a project tab first."
+            ));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state
+            .toasts
+            .warning("Cannot move document: the active tab has no bound project/workspace.");
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Cannot move document: daemon unavailable — check /doctor");
+        return;
+    };
+    let tx = app.tui_cmd_tx.clone();
+    let reported_target = target.clone();
+    let content = content.to_string();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_move",
+        async move {
+            let session = crate::document_session::TuiDocumentSession::new(core_client.clone());
+            let created = match session
+                .create(
+                    project_id.clone(),
+                    workspace_id.clone(),
+                    target,
+                    content,
+                    target_scope,
+                )
+                .await
+            {
+                Ok(()) => session
+                    .close()
+                    .await
+                    .map_err(|error| describe_error(&error)),
+                Err(error) => Err(describe_error(&error)),
+            };
+            if let Err(error) = created {
+                return Some(TuiCommand::DocumentDeleted {
+                    path: reported_target,
+                    scope: target_scope,
+                    error: Some(format!("{error} — the source file was left untouched")),
+                });
+            }
+            let result = crate::document_session::TuiDocumentSession::delete_file(
+                core_client,
+                project_id,
+                workspace_id,
+                source,
+                source_scope,
+            )
+            .await;
+            Some(TuiCommand::DocumentDeleted {
+                path: reported_target,
+                scope: target_scope,
+                error: match result {
+                    Ok(_) => None,
+                    Err(error) => Some(format!(
+                        "{} — the agent now exists at both scopes; remove the source by hand",
+                        describe_error(&error)
+                    )),
+                },
+            })
+        },
+    );
+}
+
+/// Create a template file as a file tab; `provisional` marks a draft a close discards.
 pub(crate) fn open_editor_template_in(
     app: &mut App,
     raw_path: &str,
     template: &str,
     scope: DocumentScope,
+    provisional: bool,
 ) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -500,6 +659,9 @@ pub(crate) fn open_editor_template_in(
             return;
         }
     };
+    if !open_document_as_tab(app, &path, scope) {
+        return;
+    }
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
@@ -534,15 +696,14 @@ pub(crate) fn open_editor_template_in(
     app.editor_state.path = Some(path.clone());
     app.editor_state.scope = scope;
     app.editor_state.wants_writer = true;
+    app.editor_state.provisional_create = provisional;
 
     let session = TuiDocumentSession::new(core_client);
     app.editor_state.session = Some(session);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         app.ui_state.routes.navigate_to(crate::route::Route::Editor);
     }
-    // `:new <name>` also lands in Normal, for the same reason opening an
-    // existing file does. The one difference is that a fresh template has
-    // nothing to navigate, so the status row already says `i` inserts.
+    // A fresh template has nothing to navigate, so Normal already fits.
     enter_editor_normal(app);
 
     let controller = app
@@ -591,11 +752,9 @@ pub(crate) fn open_editor_template_in(
     }
 }
 
-/// Apply a completed `DocumentOpen`.
-///
-/// A failure detaches the session entirely: the editor must never show a
-/// partially populated buffer, and the controller holds no attachment of
-/// its own after a failed open.
+/// Apply a completed `DocumentOpen`; a failure detaches the session entirely,
+/// because the editor must never show a partially populated buffer and the
+/// controller holds no attachment of its own after a failed open.
 pub(crate) fn apply_editor_opened(
     app: &mut App,
     request_id: u64,
@@ -623,10 +782,8 @@ pub(crate) fn apply_editor_opened(
         if !app.editor_state.request.fail(request_id, message) {
             return;
         }
-        // The open failed, so the keyboard stays where it was. The file tree
-        // asked for this document; the tree is still the surface the reader
-        // is on, and taking the keyboard would hand them an editor with no
-        // document in it.
+        // The open failed, so the keyboard stays where it was: taking it would
+        // hand the reader an editor with no document in it.
         super::file_tree::complete_editor_open_handoff(app, false);
         app.editor_state.operation = None;
         app.editor_state.status = EditorStatus::Closed;
@@ -2233,10 +2390,8 @@ fn accept_selected_completion(app: &mut App) {
 
 /// Close the attachment and leave the editor view.
 ///
-/// The close is asynchronous because it is a `DocumentClose` round trip.
-/// Leaving the view happens immediately so the user is not trapped in a
-/// route whose attachment is going away; the completion is still guarded so
-/// a late result cannot be applied to a future attachment.
+/// Leaving happens immediately so the user is not trapped in a route whose
+/// attachment is going away; the close itself is a round trip.
 pub(crate) fn close_editor(app: &mut App) {
     app.cancel_lsp_diagnostics_stream();
     // The document on screen belongs to a tab, so closing it closes the tab.
@@ -2249,18 +2404,123 @@ pub(crate) fn close_editor(app: &mut App) {
         leave_editor_view(app);
         return;
     }
-    start_operation(
-        app,
-        EditorOperation::Close,
-        "editor_document_close",
-        move |controller| {
-            Box::pin(async move {
-                let result = controller.close().await;
-                (result, controller.state().await)
-            })
-        },
-    );
+    if app.editor_state.provisional_create {
+        close_provisional_attached(app);
+    } else {
+        start_operation(
+            app,
+            EditorOperation::Close,
+            "editor_document_close",
+            move |controller| {
+                Box::pin(async move {
+                    let result = controller.close().await;
+                    (result, controller.state().await)
+                })
+            },
+        );
+    }
     leave_editor_view(app);
+}
+
+/// The no-tab fallback for a provisional close; removal rides the close task.
+fn close_provisional_attached(app: &mut App) {
+    if app.editor_state.is_busy() {
+        app.editor_state.set_notice(EditorNotice::from_error(
+            &DocumentControllerError::LifecycleBusy,
+        ));
+        return;
+    }
+    if !app.editor_state.is_writer() {
+        app.editor_state
+            .set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
+        return;
+    }
+    let Some(session) = app.editor_state.session.as_ref() else {
+        return;
+    };
+    let Some(info) = session.attachment_info() else {
+        return;
+    };
+    let discard = DiscardTarget {
+        project_id: info.project_id,
+        workspace_id: info.workspace_id,
+        path: info.relative_path,
+        scope: info.scope,
+    };
+    let controller = session.controller();
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let scope_tab_id = app.active_tab_id().map(|tab_id| tab_id.to_string());
+    let task_id = spawn_scoped_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_close",
+        scope_tab_id,
+        None,
+        None,
+        async move { close_and_discard(controller, core_client, Some(discard)).await },
+    );
+    if task_id.is_none() {
+        app.editor_state.set_notice(EditorNotice::from_transport(
+            "TUI command channel unavailable".to_string(),
+        ));
+        return;
+    }
+    app.editor_state.detach();
+}
+
+struct DiscardTarget {
+    project_id: String,
+    workspace_id: String,
+    path: String,
+    scope: DocumentScope,
+}
+
+async fn close_and_discard(
+    controller: Arc<DocumentController>,
+    core_client: Option<Arc<dyn codegg::core::CoreClient>>,
+    discard: Option<DiscardTarget>,
+) -> Option<TuiCommand> {
+    let Some(target) = discard else {
+        let _ = controller.close().await;
+        return None;
+    };
+    if let Err(error) = controller.close().await {
+        return Some(TuiCommand::DocumentDeleted {
+            path: target.path,
+            scope: target.scope,
+            error: Some(format!(
+                "the unsaved new agent was kept: closing the document failed ({})",
+                describe_error(&error)
+            )),
+        });
+    }
+    let Some(core_client) = core_client else {
+        return Some(TuiCommand::DocumentDeleted {
+            path: target.path,
+            scope: target.scope,
+            error: Some(
+                "the unsaved new agent was kept: the daemon is unavailable, so it could not be \
+                 discarded"
+                    .to_string(),
+            ),
+        });
+    };
+    // The delete must follow the close round trip, or it races the writer lease.
+    let result = TuiDocumentSession::delete_file(
+        core_client,
+        target.project_id,
+        target.workspace_id,
+        target.path.clone(),
+        target.scope,
+    )
+    .await;
+    Some(TuiCommand::DocumentDeleted {
+        path: target.path,
+        scope: target.scope,
+        error: result.err().map(|error| describe_error(&error)),
+    })
 }
 
 pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
@@ -2278,6 +2538,17 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
         return;
     };
     let controller = session.controller();
+    let discard = if state.provisional_create {
+        session.attachment_info().map(|info| DiscardTarget {
+            project_id: info.project_id,
+            workspace_id: info.workspace_id,
+            path: info.relative_path,
+            scope: info.scope,
+        })
+    } else {
+        None
+    };
+    let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope_tab_id = app.active_tab_id().map(|tab_id| tab_id.to_string());
     spawn_scoped_registered_tui_task(
@@ -2288,10 +2559,7 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
         scope_tab_id,
         None,
         None,
-        async move {
-            let _ = controller.close().await;
-            None
-        },
+        async move { close_and_discard(controller, core_client, discard).await },
     );
 }
 
@@ -2464,6 +2732,13 @@ pub(crate) fn apply_editor_operation_finished(
     state: DocumentState,
 ) {
     if app.editor_state.generation != generation {
+        // A save that completed for a parked document wrote its file, so it
+        // still has to make that document permanent.
+        if operation == EditorOperation::Save && error.is_none() {
+            if let Some(editor) = app.editor_state_for_generation(generation) {
+                editor.provisional_create = false;
+            }
+        }
         return;
     }
     if let Some(message) = error {
@@ -2487,10 +2762,7 @@ pub(crate) fn apply_editor_operation_finished(
             editor::clear_history(session.presentation_mut());
         }
     }
-    // Reload, resync, and save can replace the replica revision; stale
-    // semantic spans must never paint against the new text. Save re-reads
-    // immediately below, reload/resync leave a clean no-highlight state
-    // until the next explicit LSP request.
+    // A replaced revision leaves stale semantic spans; never paint them.
     if matches!(
         operation,
         EditorOperation::Reload | EditorOperation::Resync | EditorOperation::Save
@@ -2503,6 +2775,7 @@ pub(crate) fn apply_editor_operation_finished(
     if operation == EditorOperation::Close {
         app.editor_state.detach();
     } else if operation == EditorOperation::Save {
+        app.editor_state.provisional_create = false;
         refresh_editor_diagnostics(app);
         request_editor_semantic_tokens(app);
         // A saved agent config must become visible in `/agents` without a
@@ -2551,6 +2824,8 @@ pub(crate) fn apply_document_deleted(
             false,
             super::agents::AssetRefreshTrigger::Internal,
         );
+        // Two projections of one registry: the write moves both or the row lies.
+        crate::commands::agent_editor::reload_agents_rows(app);
     }
 }
 
@@ -7683,8 +7958,12 @@ mod tests {
     use crate::app::state::EditorNoticeSeverity;
     use crate::editor::EditorPoint;
     use crate::helix_selection::Selection;
-    use codegg::protocol::core::{CoreRequest, CoreResponse};
+    use codegg::protocol::core::{CoreRequest, CoreResponse, RequestEnvelope};
     use codegg_protocol::lsp::{LspDiagnosticDto, LspRangeDto};
+
+    use crate::app::state::project_tabs::{ProjectTabId, ProjectTabState, ProjectTabs};
+    use crate::commands::agent_editor::{agent_rows_for_root, AgentRoots};
+    use codegg::core::CoreClient;
 
     use crate::app::state::EditorState;
     use crate::input::InputMode;
@@ -18045,5 +18324,448 @@ mod tests {
         // A viewport past u32 saturates instead of wrapping to start == end.
         let saturated = semantic_token_range_for_viewport(usize::MAX);
         assert!(saturated.end_line > saturated.start_line);
+    }
+
+    /// A completed agent-config delete re-reads the registry into the surface;
+    /// the live receipt caught the row still saying `disabled` with its file
+    /// gone.
+    #[test]
+    fn a_completed_agent_delete_refreshes_the_agents_rows() {
+        let root = std::env::temp_dir().join(format!("codegg-agent-reload-{}", std::process::id()));
+        let agents = root.join(".codegg/agents");
+        std::fs::create_dir_all(&agents).expect("the lane directory is creatable");
+        std::fs::write(agents.join("probe.toml"), "[agent]\nname = \"probe\"\n")
+            .expect("the agent file is writable");
+
+        let mut app = App::new_for_testing(root.to_string_lossy().into_owned());
+        // The box is the only surface now, so it is what the reload must reach.
+        // Mounted empty first, so a roster that appears proves the reload ran
+        // rather than that the rows were there all along.
+        app.open_dialog(crate::app::Dialog::Agents);
+        app.focus_manager
+            .with_dialog_mut::<crate::components::dialogs::agents::AgentsDialog, ()>(
+                crate::components::component::DialogType::Agents,
+                |dialog| dialog.set_rows(Vec::new()),
+            );
+
+        super::apply_document_deleted(
+            &mut app,
+            ".codegg/agents/probe.toml".to_string(),
+            codegg_protocol::document::DocumentScope::Workspace,
+            None,
+        );
+
+        let rows = app
+            .focus_manager
+            .with_dialog::<crate::components::dialogs::agents::AgentsDialog, _>(
+                crate::components::component::DialogType::Agents,
+                |dialog| dialog.rows().to_vec(),
+            )
+            .expect("the agents box is mounted for the reload to reach");
+        assert!(
+            rows.iter().any(|row| row.name == "probe"),
+            "the reload must carry the file the registry now sees: {:?}",
+            rows.iter().map(|row| &row.name).collect::<Vec<_>>()
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A document.v1 daemon whose create writes a real file and whose delete removes it.
+    struct FakeDocumentClient {
+        root: std::path::PathBuf,
+        requests: AsyncMutex<Vec<CoreRequest>>,
+        closed: Notify,
+        deleted: Notify,
+    }
+
+    impl FakeDocumentClient {
+        fn new(root: std::path::PathBuf) -> Arc<Self> {
+            Arc::new(Self {
+                root,
+                requests: AsyncMutex::new(Vec::new()),
+                closed: Notify::new(),
+                deleted: Notify::new(),
+            })
+        }
+
+        fn snapshot(
+            &self,
+            project_id: &str,
+            workspace_id: &str,
+            relative_path: &str,
+            text: &str,
+            scope: DocumentScope,
+        ) -> codegg_protocol::document::DocumentSnapshotDto {
+            codegg_protocol::document::DocumentSnapshotDto {
+                document_id: "doc-provisional".into(),
+                project_id: project_id.to_string(),
+                workspace_id: workspace_id.to_string(),
+                relative_path: relative_path.to_string(),
+                revision: 1,
+                text: text.to_string(),
+                dirty: false,
+                conflicted: false,
+                writer: true,
+                disk_base_digest: "digest".into(),
+                scope,
+            }
+        }
+    }
+
+    fn fixture_error(error: std::io::Error) -> codegg::error::AppError {
+        codegg::error::AppError::Other(anyhow::anyhow!("fixture file system: {error}"))
+    }
+
+    #[async_trait]
+    impl CoreClient for FakeDocumentClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            let response = match &request.payload {
+                CoreRequest::DocumentCreate {
+                    project_id,
+                    workspace_id,
+                    relative_path,
+                    initial_text,
+                    scope,
+                } => {
+                    let full = self.root.join(relative_path);
+                    if let Some(parent) = full.parent() {
+                        std::fs::create_dir_all(parent).map_err(fixture_error)?;
+                    }
+                    std::fs::write(&full, initial_text).map_err(fixture_error)?;
+                    CoreResponse::DocumentSnapshot {
+                        snapshot: self.snapshot(
+                            project_id,
+                            workspace_id,
+                            relative_path,
+                            initial_text,
+                            *scope,
+                        ),
+                        writer_lease: Some("lease-provisional".into()),
+                        lsp_degraded: false,
+                        lsp_sync: codegg_protocol::core::DocumentLspSync::Synced,
+                    }
+                }
+                CoreRequest::DocumentClose { .. } => {
+                    self.closed.notify_one();
+                    CoreResponse::Ack
+                }
+                CoreRequest::DocumentDelete {
+                    relative_path,
+                    scope,
+                    ..
+                } => {
+                    let existed = std::fs::remove_file(self.root.join(relative_path)).is_ok();
+                    self.deleted.notify_one();
+                    CoreResponse::DocumentDeleted {
+                        relative_path: relative_path.clone(),
+                        existed,
+                        scope: *scope,
+                    }
+                }
+                CoreRequest::DocumentSave { .. } => CoreResponse::DocumentSaved {
+                    revision: 2,
+                    disk_base_digest: "saved".into(),
+                    lsp_degraded: false,
+                },
+                _ => CoreResponse::Error {
+                    code: "unsupported".into(),
+                    message: "the fixture answers document lifecycle requests only".into(),
+                },
+            };
+            self.requests.lock().await.push(request.payload);
+            Ok(response)
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg_protocol::core::EventEnvelope<codegg_protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    fn app_with_a_bound_project(root: &std::path::Path) -> App {
+        let mut app = App::new_for_testing(root.display().to_string());
+        let mut tabs = ProjectTabs::new();
+        let mut tab = ProjectTabState::empty(ProjectTabId::new(), "provisional".into());
+        tab.project_id = Some("project-1".into());
+        tab.workspace_id = Some("workspace-1".into());
+        tab.workspace_root = Some(root.to_path_buf());
+        tabs.add_and_activate(tab);
+        app.project_tabs = tabs;
+        app
+    }
+
+    async fn next_matching_command<F>(app: &mut App, what: &str, predicate: F) -> TuiCommand
+    where
+        F: Fn(&TuiCommand) -> bool,
+    {
+        loop {
+            let receiver = app
+                .tui_cmd_rx
+                .as_mut()
+                .expect("the fixture installs the command channel");
+            let command = tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .unwrap_or_else(|| panic!("the command channel closed before {what}"));
+            if predicate(&command) {
+                return command;
+            }
+        }
+    }
+
+    async fn create_template_document(
+        root: &std::path::Path,
+        name: &str,
+        provisional: bool,
+    ) -> (App, Arc<FakeDocumentClient>, String) {
+        let path = format!(".codegg/agents/{name}.toml");
+        let fake = FakeDocumentClient::new(root.to_path_buf());
+        let mut app = app_with_a_bound_project(root);
+        app.set_core_client(fake.clone());
+        app.ensure_tui_cmd_channel();
+
+        let template = format!("[agent]\nname = \"{name}\"\n");
+        open_editor_template_in(
+            &mut app,
+            &path,
+            &template,
+            DocumentScope::Workspace,
+            provisional,
+        );
+
+        assert!(
+            app.ui_state.files.contains(&path, DocumentScope::Workspace),
+            "a created document must be registered as a file tab, or it cannot be switched to"
+        );
+        assert_eq!(
+            app.editor_state.provisional_create, provisional,
+            "the discard obligation must follow the create that asked for it"
+        );
+
+        let opened = next_matching_command(&mut app, "the create completion", |command| {
+            matches!(command, TuiCommand::EditorOpened { .. })
+        })
+        .await;
+        let TuiCommand::EditorOpened {
+            request_id,
+            generation,
+            result,
+            state,
+        } = opened
+        else {
+            unreachable!("the predicate selected an open completion")
+        };
+        assert_eq!(result, None, "the fixture accepted the create");
+        assert_eq!(
+            generation, app.editor_state.generation,
+            "the completion belongs to the document the create installed"
+        );
+        assert!(app.editor_state.request.finish(request_id));
+        app.editor_state.operation = None;
+        app.editor_state.status = EditorStatus::from_state(&state);
+        (app, fake, path)
+    }
+
+    #[tokio::test]
+    async fn closing_a_provisional_create_discards_the_file_it_wrote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("discard-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, true).await;
+        let file = root.join(&path);
+        assert!(file.is_file(), "the create wrote the file to disk");
+        let roots = AgentRoots {
+            workspace_root: root.clone(),
+            project_root: None,
+            project_is_workspace: false,
+        };
+        assert!(
+            agent_rows_for_root(&roots)
+                .iter()
+                .any(|row| row.name == name),
+            "while the draft is open the registry lists the agent"
+        );
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+
+        let completion = next_matching_command(&mut app, "the discard completion", |command| {
+            matches!(command, TuiCommand::DocumentDeleted { .. })
+        })
+        .await;
+        let TuiCommand::DocumentDeleted {
+            path: discarded,
+            scope,
+            error,
+        } = completion
+        else {
+            unreachable!("the predicate selected a delete completion")
+        };
+        assert_eq!(discarded, path);
+        assert_eq!(scope, DocumentScope::Workspace);
+        assert_eq!(
+            error, None,
+            "the discard ran after the close round trip completed"
+        );
+        assert!(
+            !file.exists(),
+            "closing an unsaved provisional document removes the file it created"
+        );
+        assert!(
+            !agent_rows_for_root(&roots)
+                .iter()
+                .any(|row| row.name == name),
+            "the discarded agent no longer has a registry row"
+        );
+
+        let requests = fake.requests.lock().await;
+        let close_at = requests
+            .iter()
+            .position(|request| matches!(request, CoreRequest::DocumentClose { .. }))
+            .expect("the close round trip ran");
+        let delete_at = requests
+            .iter()
+            .position(|request| matches!(request, CoreRequest::DocumentDelete { .. }))
+            .expect("the discard ran");
+        assert!(
+            close_at < delete_at,
+            "the delete must follow the close, or it races the writer lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_a_provisional_create_before_closing_keeps_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("saved-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, true).await;
+
+        save_editor(&mut app);
+        let completion = next_matching_command(&mut app, "the save completion", |command| {
+            matches!(
+                command,
+                TuiCommand::EditorOperationFinished {
+                    operation: EditorOperation::Save,
+                    ..
+                }
+            )
+        })
+        .await;
+        let TuiCommand::EditorOperationFinished {
+            request_id,
+            generation,
+            operation,
+            error,
+            state,
+        } = completion
+        else {
+            unreachable!("the predicate selected a save completion")
+        };
+        assert_eq!(error, None, "the fixture accepted the save");
+        apply_editor_operation_finished(&mut app, request_id, generation, operation, error, state);
+        assert!(
+            !app.editor_state.provisional_create,
+            "a successful save makes the document permanent"
+        );
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+        tokio::time::timeout(std::time::Duration::from_secs(10), fake.closed.notified())
+            .await
+            .expect("the close round trip ran");
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fake.deleted.notified()
+            )
+            .await
+            .is_err(),
+            "a document that was saved is never discarded"
+        );
+        assert!(
+            root.join(&path).is_file(),
+            "the saved file stays on disk after a write followed by a quit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_save_that_lands_after_a_tab_switch_makes_the_parked_draft_permanent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let mut app = app_with_a_bound_project(&root);
+        let path = ".codegg/agents/parked-probe.toml";
+        let id = FileTabId::new(path, DocumentScope::Workspace);
+        app.ui_state
+            .files
+            .open_or_focus(path, DocumentScope::Workspace)
+            .expect("the tab opens");
+        let parked = EditorState {
+            generation: 41,
+            path: Some(path.to_string()),
+            scope: DocumentScope::Workspace,
+            provisional_create: true,
+            ..EditorState::default()
+        };
+        app.ui_state
+            .files
+            .get_mut(&id)
+            .expect("the tab exists")
+            .parked = Some(parked);
+        assert_ne!(
+            app.editor_state.generation, 41,
+            "the completion belongs to a document that is no longer on screen"
+        );
+
+        apply_editor_operation_finished(
+            &mut app,
+            1,
+            41,
+            EditorOperation::Save,
+            None,
+            DocumentState::Closed,
+        );
+
+        let parked = app
+            .ui_state
+            .files
+            .get(&id)
+            .and_then(|tab| tab.parked.as_ref())
+            .expect("the document is still parked");
+        assert!(
+            !parked.provisional_create,
+            "a save that wrote the file makes the draft permanent even if the reader moved on"
+        );
+    }
+
+    #[tokio::test]
+    async fn closing_a_non_provisional_create_keeps_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("kept-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, false).await;
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+        tokio::time::timeout(std::time::Duration::from_secs(10), fake.closed.notified())
+            .await
+            .expect("the close round trip ran");
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fake.deleted.notified()
+            )
+            .await
+            .is_err(),
+            "a create that did not ask to be provisional is never discarded"
+        );
+        assert!(
+            app.ui_state.files.is_empty(),
+            "the tab still closed even though nothing was deleted"
+        );
     }
 }

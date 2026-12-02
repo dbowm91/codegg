@@ -54,7 +54,7 @@ fn hint() -> HintLine {
 /// `Esc` is modal-only — a docked box is popped off the stack by the host's
 /// gesture — so it is not in `hint()`. It leads because the box clips the row
 /// from the end.
-fn footer() -> String {
+fn footer(budget: usize) -> String {
     HintLine::from_items(&[
         ("Esc", "close"),
         ("j/k", "move"),
@@ -62,7 +62,7 @@ fn footer() -> String {
         ("f", "fork"),
         ("Enter", "select"),
     ])
-    .render(0)
+    .render(budget)
 }
 
 #[derive(Clone)]
@@ -263,18 +263,14 @@ impl TreeDialog {
             }
         }
 
-        if chrome == SectionFrame::Owned {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                footer(),
-                Style::default().fg(theme.muted),
-            )));
-        }
-
         match chrome {
             SectionFrame::Owned => {
+                // The verb row is the frame's bottom edge, so it costs no body
+                // row and cannot scroll away from a long tree.
+                let hint = footer(usize::from(area.width.saturating_sub(4)));
                 let inner = Section::new("Tree", theme)
                     .focused(true)
+                    .hint(&hint)
                     .draw(area, frame.buffer_mut());
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: true })
@@ -382,14 +378,10 @@ impl Widget for &TreeDialog {
             }
         }
 
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            footer(),
-            Style::default().fg(self.theme.muted),
-        )));
-
+        let hint = footer(usize::from(area.width.saturating_sub(4)));
         let inner = Section::new("Tree", &self.theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, buf);
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
@@ -541,6 +533,48 @@ mod tests {
             .chunks(width as usize)
             .map(|row| row.concat())
             .collect()
+    }
+
+    /// One modal render, as rows of text including both border rows.
+    fn modal_rows(dialog: &mut TreeDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, frame.area(), &theme))
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    /// The verbs belong to the frame, on its bottom edge.
+    ///
+    /// The box painted them as two body rows (a spacer and the footer), from a
+    /// list that clips at `visible_height` — so the row that names the keys
+    /// competed with the nodes for rows and could be clipped by a long tree.
+    #[test]
+    fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut dialog = loaded(3);
+        let rows = modal_rows(&mut dialog, 70, 14);
+        let hint = footer(0);
+        let bottom = rows.last().expect("a bottom edge").clone();
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        assert!(
+            !rows[1..rows.len() - 1]
+                .iter()
+                .any(|row| row.contains(&hint)),
+            "the same verbs must not also be a body row: {rows:?}"
+        );
     }
 
     /// The host's border and the `●` that marks which panel has the keyboard.

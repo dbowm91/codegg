@@ -917,6 +917,71 @@ impl AgentLoop {
         (prompt, tool)
     }
 
+    async fn advisor_preference_scope(
+        &self,
+    ) -> Result<crate::advisor::AdvisorScope, crate::advisor::AdvisorError> {
+        let Some(pool) = self.services.todo_pool.clone() else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        if self.session_id.is_empty() {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        }
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+        let binding = storage
+            .session_binding(&self.session_id)
+            .await
+            .map_err(|error| {
+                crate::advisor::AdvisorError::PreferenceUnavailable(error.to_string())
+            })?;
+        let Some(workspace_id) = binding
+            .filter(|binding| {
+                binding.status == codegg_core::project_storage::BindingStatus::Resolved
+            })
+            .and_then(|binding| binding.workspace_id)
+        else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        match storage.resolve_worktree_scope(&workspace_id).await {
+            Ok(Some((project_id, worktree_id))) => Ok(crate::advisor::AdvisorScope::Checkout {
+                project_id,
+                worktree_id,
+            }),
+            Ok(None) => Ok(crate::advisor::AdvisorScope::Config),
+            Err(error) => Err(crate::advisor::AdvisorError::PreferenceUnavailable(
+                error.to_string(),
+            )),
+        }
+    }
+
+    async fn resolve_advisor_effective(
+        &self,
+    ) -> Result<Option<crate::advisor::ResolvedAdvisor>, crate::advisor::AdvisorError> {
+        let config = self.services.config.advisor.clone();
+        let registry = std::sync::Arc::clone(&self.services.provider_registry);
+        let turn_provider_id = self.services.provider.id().to_owned();
+        let session_id =
+            (!self.session_id.is_empty()).then(|| std::sync::Arc::from(self.session_id.as_str()));
+        let scope = self.advisor_preference_scope().await?;
+        let preferences = match (self.services.todo_pool.clone(), scope.checkout()) {
+            (Some(pool), Some(_)) => {
+                crate::advisor::read_preferences(
+                    &codegg_core::storage::WorktreePreferences::new(pool),
+                    &scope,
+                )
+                .await?
+            }
+            _ => crate::advisor::AdvisorPreferences::default(),
+        };
+        crate::advisor::resolve_effective(
+            config.as_ref(),
+            &preferences,
+            &registry,
+            &turn_provider_id,
+            session_id,
+        )
+        .await
+    }
+
     async fn advisor_tool_available(&mut self) -> bool {
         if self
             .services
@@ -927,15 +992,13 @@ impl AgentLoop {
             return false;
         }
         if self.advisor_resolution.is_none() {
-            let config = self.services.config.advisor.clone();
-            let registry = std::sync::Arc::clone(&self.services.provider_registry);
-            let turn_provider_id = self.services.provider.id().to_owned();
-            let session_id = (!self.session_id.is_empty())
-                .then(|| std::sync::Arc::from(self.session_id.as_str()));
-            self.advisor_resolution = Some(
-                crate::advisor::resolve(config.as_ref(), &registry, &turn_provider_id, session_id)
-                    .await,
-            );
+            self.advisor_resolution = Some(self.resolve_advisor_effective().await);
+            if let Some(Err(error)) = self.advisor_resolution.as_ref() {
+                crate::bus::global::GlobalEventBus::publish(AppEvent::Error {
+                    session_id: (!self.session_id.is_empty()).then(|| self.session_id.clone()),
+                    message: error.to_string(),
+                });
+            }
         }
         matches!(self.advisor_resolution, Some(Ok(Some(_))))
     }

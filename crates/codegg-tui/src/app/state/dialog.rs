@@ -1,6 +1,4 @@
-//! Dialog state module.
-//!
-//! Contains non-visual dialog domain state.
+//! Dialog state module: non-visual dialog domain state.
 
 pub struct DialogState {
     pub job_detail_request: crate::app::state::async_request::AsyncUiRequestState,
@@ -9,7 +7,6 @@ pub struct DialogState {
     // moved to FocusManager-owned instances. They are not render/input
     // authorities; all mounted components live in FocusManager.
     pub model_dialog: crate::components::dialogs::model::ModelDialog,
-    pub agent_dialog: crate::components::dialogs::agent::AgentDialog,
     pub session_dialog: crate::components::dialogs::session::SessionDialog,
     pub tree_dialog: crate::components::dialogs::tree::TreeDialog,
     pub theme_picker: Option<crate::components::dialogs::theme::ThemePickerDialog>,

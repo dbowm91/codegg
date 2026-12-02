@@ -55,7 +55,12 @@ impl App {
             TuiMsg::NavigateDown => self.navigate_down(),
             TuiMsg::CycleAgent => self.cycle_agent(),
             TuiMsg::OpenModelDialog => self.open_dialog(Dialog::Model),
-            TuiMsg::OpenAgentDialog => self.open_dialog(Dialog::Agent),
+            // `/agents` manages; it does not select: the message lands on the one key map `/panels` uses.
+            TuiMsg::OpenAgentDialog => {
+                if let Some(error) = crate::commands::agent_editor::open_agents_box(self) {
+                    self.messages_state.toasts.error(&error);
+                }
+            }
             TuiMsg::OpenSessionDialog => self.open_dialog(Dialog::Session),
             // The composer's help chord. ADR-0042 part 7: the box this opens
             // owns the copy gesture, and the route is what says so — the mode
@@ -66,6 +71,15 @@ impl App {
                 self.enqueue_tui_command(TuiCommand::OpenTreeDialog);
             }
             TuiMsg::OpenThemeDialog => self.open_dialog(Dialog::Theme),
+            // M007: the footer's element picker. The commit owns both halves - the row repaint and the fire-and-forget preference write.
+            TuiMsg::StatusLineCommit { segments } => {
+                crate::commands::appearance::commit_status_line(self, &segments);
+                self.close_dialog();
+            }
+            TuiMsg::StatusLineRevert { segments } => {
+                crate::commands::appearance::revert_status_line(self, &segments);
+                self.close_dialog();
+            }
             TuiMsg::OpenShareDialog => {
                 if let Some(ref session) = self.session_state.session {
                     let session_id = session.id.clone();
@@ -85,7 +99,17 @@ impl App {
                     title,
                 });
             }
-            TuiMsg::SelectModel { model, reasoning } => {
+            TuiMsg::SelectModel {
+                model,
+                reasoning,
+                target,
+            } => {
+                if target == crate::components::dialogs::model::ModelTarget::Advisor {
+                    // The advisor's model belongs to the checkout, not the session: an `/advisor` pick must not change what the next turn runs.
+                    crate::commands::diagnostics::dispatch_advisor_model(self, &model);
+                    self.close_dialog();
+                    return;
+                }
                 self.agent_state.current_model = model.clone();
                 self.dialog_state
                     .model_dialog
@@ -114,20 +138,6 @@ impl App {
                 // divergence behind "I selected mimo 2.6 flash and it ran
                 // muse-spark 1.3".
                 self.persist_durable_model_selection_with(model.clone(), reasoning_override);
-                self.close_dialog();
-            }
-            TuiMsg::SelectAgent { agent_name } => {
-                if let Some(idx) = self
-                    .agent_state
-                    .agents
-                    .iter()
-                    .position(|a| a.name == agent_name)
-                {
-                    self.agent_state.current_agent = idx;
-                }
-                if let Some(tab) = self.project_tabs.active_mut() {
-                    tab.agent = agent_name.clone();
-                }
                 self.close_dialog();
             }
             TuiMsg::SelectSession(session) => {
@@ -200,8 +210,20 @@ impl App {
                 // silent focus move.
                 self.cancel_chat_composer();
             }
-            TuiMsg::AgentPanelAction { selection, name } => {
+            TuiMsg::AgentAction { selection, name } => {
                 crate::commands::agent_editor::apply_agent_selection(self, selection, &name);
+            }
+            TuiMsg::AgentsClose => {
+                crate::commands::agent_editor::close_agents_box(self);
+            }
+            TuiMsg::AgentScopeChosen {
+                purpose,
+                name,
+                scope,
+            } => {
+                crate::commands::agent_editor::apply_agent_scope_choice(
+                    self, purpose, &name, scope,
+                );
             }
             TuiMsg::ProjectInitApprove => {
                 let Some(draft) = self.dialog_state.project_init_draft.take() else {
@@ -1350,14 +1372,13 @@ impl App {
 #[cfg(test)]
 mod agent_axis_tests {
     use super::*;
-    use std::sync::Arc;
 
     use codegg::agent::asset_context::{AssetContextBuilder, ProjectId};
     use codegg::agent::registry::AgentRegistry;
     use codegg::config::schema::Config;
 
     #[test]
-    fn project_selectable_agent_is_available_in_cycle_and_picker() {
+    fn project_selectable_agent_is_available_in_cycle_and_management() {
         let tmp = tempfile::tempdir().unwrap();
         let agents_dir = tmp.path().join(".codegg/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
@@ -1385,9 +1406,40 @@ default = false
             .with_workspace_root(tmp.path())
             .build()
             .unwrap();
-        let agents = AgentRegistry::load_for_context(&Config::default(), &context)
-            .unwrap()
-            .into_agents();
+        let registry = AgentRegistry::load_for_context(&Config::default(), &context).unwrap();
+        // The projections are the contract: the panel reads `list_managed`, the cycle and picker read `list_selectable`, `task` reads `list_spawnable`, so a spawn-only agent must be visible to the panel and invisible to the other two (WP1 of M004).
+        let managed: Vec<&str> = registry
+            .list_managed()
+            .iter()
+            .map(|resolved| resolved.agent.name.as_str())
+            .collect();
+        let selectable: Vec<&str> = registry
+            .list_selectable()
+            .iter()
+            .map(|resolved| resolved.agent.name.as_str())
+            .collect();
+        let spawnable: Vec<&str> = registry
+            .list_spawnable()
+            .iter()
+            .map(|resolved| resolved.agent.name.as_str())
+            .collect();
+        assert!(managed.contains(&"project-selectable"), "{managed:?}");
+        assert!(
+            managed.contains(&"project-spawn-only"),
+            "management must list the agent the picker refuses: {managed:?}"
+        );
+        assert!(selectable.contains(&"project-selectable"), "{selectable:?}");
+        assert!(
+            !selectable.contains(&"project-spawn-only"),
+            "a spawn-only agent is not selectable: {selectable:?}"
+        );
+        assert!(spawnable.contains(&"project-spawn-only"), "{spawnable:?}");
+        assert!(
+            !spawnable.contains(&"project-selectable"),
+            "a selectable agent that is not a subagent is not spawnable: {spawnable:?}"
+        );
+
+        let agents = registry.into_agents();
 
         let selectable_index = agents
             .iter()
@@ -1399,19 +1451,6 @@ default = false
             .expect("project spawn-only agent is loaded");
         assert!(agents[selectable_index].resolved_axes().0);
         assert!(agents[spawn_only_index].resolved_axes().1);
-
-        let mut picker = crate::components::dialogs::agent::AgentDialog::new(Arc::new(
-            crate::theme::Theme::default(),
-        ));
-        picker.set_agents(agents.iter().collect());
-        assert!(picker
-            .agents
-            .iter()
-            .any(|agent| agent.name == "project-selectable"));
-        assert!(!picker
-            .agents
-            .iter()
-            .any(|agent| agent.name == "project-spawn-only"));
 
         let selectable_indices: Vec<usize> = agents
             .iter()

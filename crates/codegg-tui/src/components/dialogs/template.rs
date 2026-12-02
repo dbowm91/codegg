@@ -60,6 +60,11 @@ impl TemplateDialog {
         self.visible_height = height;
     }
 
+    /// The verbs both render paths paint on the box's bottom edge.
+    fn hint(&self) -> HintLine {
+        HintLine::from_items(&[("Esc", "close"), ("↑/↓", "navigate"), ("Enter", "select")])
+    }
+
     pub fn selected(&self) -> Option<(String, SessionTemplate)> {
         let filtered = self.filtered();
         filtered
@@ -202,15 +207,12 @@ impl Widget for &TemplateDialog {
             ]));
         }
 
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![Span::styled(
-            HintLine::from_items(&[("Esc", "close"), ("↑/↓", "navigate"), ("Enter", "select")])
-                .render(0),
-            Style::default().fg(self.theme.muted),
-        )]));
-
+        let hint_text = self
+            .hint()
+            .render(usize::from(area.width.saturating_sub(4)).max(1));
         let inner = Section::new("Select Template", &self.theme)
             .focused(true)
+            .hint(&hint_text)
             .draw(area, buf);
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
@@ -351,15 +353,12 @@ impl Component for TemplateDialog {
             ]));
         }
 
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![Span::styled(
-            HintLine::from_items(&[("Esc", "close"), ("↑/↓", "navigate"), ("Enter", "select")])
-                .render(0),
-            Style::default().fg(theme.muted),
-        )]));
-
+        let hint_text = self
+            .hint()
+            .render(usize::from(area.width.saturating_sub(4)).max(1));
         let inner = Section::new("Select Template", theme)
             .focused(true)
+            .hint(&hint_text)
             .draw(area, frame.buffer_mut());
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
@@ -450,5 +449,60 @@ mod cursor_policy_tests {
         dialog.set_templates(vec![("only".to_string(), template("only"))]);
         assert_eq!(dialog.cursor.index(1), 0);
         assert_eq!(dialog.cursor.offset(), 0);
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut TemplateDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_template_verbs_ride_the_bottom_edge() {
+        let mut dialog = TemplateDialog::new(Arc::new(Theme::default()));
+        dialog.set_templates(vec![(
+            "review".to_string(),
+            SessionTemplate {
+                name: "review".to_string(),
+                description: None,
+                agent: None,
+                model: None,
+                instructions: None,
+                tags: None,
+            },
+        )]);
+        let rows = painted(&mut dialog, 80, 20);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · ↑/↓ navigate · Enter select"),
+            "the template list's verbs must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter select")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

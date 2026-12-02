@@ -370,6 +370,7 @@ fn append_file_load_diagnostics(
     let layer = match &source {
         AgentSourceKind::GlobalFile => "global",
         AgentSourceKind::ProjectFile => "project",
+        AgentSourceKind::WorkspaceFile => "workspace",
         _ => "agent",
     };
 
@@ -379,9 +380,11 @@ fn append_file_load_diagnostics(
             continue;
         }
         let replace = file_agent.overlay.replace.unwrap_or(false);
-        let disable = file_agent.overlay.disable.unwrap_or(false);
-        if disable {
-            resolved.remove(&name);
+        let disable = file_agent.overlay.disable;
+        if disable == Some(true) {
+            if let Some(existing) = resolved.get_mut(&name) {
+                existing.disabled = true;
+            }
             diagnostics.push(
                 AgentDiagnostic::new(
                     AgentDiagnosticSeverity::Info,
@@ -507,6 +510,9 @@ fn append_file_load_diagnostics(
                 .with_source(source.clone()),
             );
             existing.agent = candidate;
+            if file_agent.overlay.disable == Some(false) {
+                existing.disabled = false;
+            }
             existing.sources.append(&mut inherited_axis_sources);
             existing.sources.push(source_entry);
         } else {
@@ -515,6 +521,7 @@ fn append_file_load_diagnostics(
                 name.clone(),
                 ResolvedAgent {
                     agent: candidate,
+                    disabled: false,
                     sources: inherited_axis_sources,
                     diagnostics: Vec::new(),
                 },
@@ -528,6 +535,7 @@ pub enum AgentSourceKind {
     Builtin,
     GlobalFile,
     ProjectFile,
+    WorkspaceFile,
     ConfigAgent,
     ConfigMode,
     Session,
@@ -588,6 +596,8 @@ impl AgentDiagnostic {
 #[derive(Debug, Clone)]
 pub struct ResolvedAgent {
     pub agent: Agent,
+    /// Whether an overlay disables this definition while retaining it for management.
+    pub disabled: bool,
     pub sources: Vec<AgentSource>,
     pub diagnostics: Vec<AgentDiagnostic>,
 }
@@ -711,11 +721,23 @@ impl AgentRegistry {
         Self::load_with_project_root(config, project_root.as_deref())
     }
 
-    /// Primary constructor. Resolves agents using the explicit
-    /// project root from the supplied [`AssetContext`]. Honors the
-    /// existing built-in/global/project/config/session overlay order.
+    /// Resolve agents against the project's primary checkout and active workspace.
     pub fn load_for_context(config: &Config, ctx: &AssetContext) -> Result<Self, AgentError> {
-        Self::load_with_project_root(config, Some(ctx.workspace_root()))
+        let global_agents_dir = dirs::config_dir().map(|dir| dir.join("codegg").join("agents"));
+        Self::load_for_context_with_agent_dirs(config, ctx, global_agents_dir.as_deref())
+    }
+
+    fn load_for_context_with_agent_dirs(
+        config: &Config,
+        ctx: &AssetContext,
+        global_agents_dir: Option<&Path>,
+    ) -> Result<Self, AgentError> {
+        Self::load_with_roots(
+            config,
+            global_agents_dir,
+            ctx.project_root(),
+            Some(ctx.workspace_root()),
+        )
     }
 
     /// Internal constructor that takes the project root explicitly.
@@ -733,6 +755,15 @@ impl AgentRegistry {
         global_agents_dir: Option<&Path>,
         project_root: Option<&Path>,
     ) -> Result<Self, AgentError> {
+        Self::load_with_roots(config, global_agents_dir, project_root, None)
+    }
+
+    fn load_with_roots(
+        config: &Config,
+        global_agents_dir: Option<&Path>,
+        project_root: Option<&Path>,
+        workspace_root: Option<&Path>,
+    ) -> Result<Self, AgentError> {
         let mut resolved: BTreeMap<String, ResolvedAgent> = BTreeMap::new();
         let mut diagnostics: Vec<AgentDiagnostic> = Vec::new();
 
@@ -741,6 +772,7 @@ impl AgentRegistry {
             let name = agent.name.clone();
             let ra = ResolvedAgent {
                 agent,
+                disabled: false,
                 sources: vec![AgentSource {
                     kind: AgentSourceKind::Builtin,
                     path: None,
@@ -772,10 +804,7 @@ impl AgentRegistry {
             }
         }
 
-        // Layer 3: Project agent files (.codegg/agents/*.toml relative to the
-        // explicit project root). When no root is supplied, project-file
-        // discovery is skipped entirely — the daemon never falls back to
-        // process-global cwd.
+        // Layer 3a: project files live in the catalog project's primary checkout.
         if let Some(project_root) = project_root {
             let project_agents_dir = project_root.join(".codegg").join("agents");
             if let Ok(loaded) = load_agents_from_dir_with_diagnostics(
@@ -792,10 +821,30 @@ impl AgentRegistry {
             }
         }
 
-        // Layer 4: Config `agent` overrides (merges or adds, skips disabled)
+        // Layer 3b: the active workspace overrides the project-level definition.
+        if let Some(workspace_root) = workspace_root {
+            let workspace_agents_dir = workspace_root.join(".codegg").join("agents");
+            if let Ok(loaded) = load_agents_from_dir_with_diagnostics(
+                &workspace_agents_dir,
+                AgentSourceKind::WorkspaceFile,
+            ) {
+                append_file_load_diagnostics(
+                    &mut resolved,
+                    loaded.agents,
+                    loaded.diagnostics,
+                    AgentSourceKind::WorkspaceFile,
+                    &mut diagnostics,
+                );
+            }
+        }
+
+        // Layer 4: Config `agent` overrides. Disabled definitions remain in the management view.
         if let Some(agent_map) = &config.agent {
             for (key, agent_cfg) in agent_map {
                 if agent_cfg.disable == Some(true) {
+                    if let Some(existing) = resolved.get_mut(key) {
+                        existing.disabled = true;
+                    }
                     diagnostics.push(
                         AgentDiagnostic::new(
                             AgentDiagnosticSeverity::Info,
@@ -885,6 +934,9 @@ impl AgentRegistry {
                         })
                         .unwrap_or_default();
                     existing.agent = merged;
+                    if agent_cfg.disable == Some(false) {
+                        existing.disabled = false;
+                    }
                     existing.sources.push(AgentSource {
                         kind: AgentSourceKind::ConfigAgent,
                         path: None,
@@ -999,6 +1051,7 @@ impl AgentRegistry {
                                 agent_name.clone(),
                                 ResolvedAgent {
                                     agent,
+                                    disabled: false,
                                     sources: vec![AgentSource {
                                         kind: AgentSourceKind::ConfigAgent,
                                         path: None,
@@ -1078,6 +1131,7 @@ impl AgentRegistry {
                             key.clone(),
                             ResolvedAgent {
                                 agent,
+                                disabled: false,
                                 sources: vec![AgentSource {
                                     kind: AgentSourceKind::ConfigMode,
                                     path: None,
@@ -1131,6 +1185,7 @@ impl AgentRegistry {
                         key.clone(),
                         ResolvedAgent {
                             agent,
+                            disabled: false,
                             sources: vec![AgentSource {
                                 kind: AgentSourceKind::ConfigMode,
                                 path: None,
@@ -1156,33 +1211,40 @@ impl AgentRegistry {
         self.resolved.get(name)
     }
 
-    /// Iterate over all resolved agents (deterministic BTreeMap order).
-    pub fn list(&self) -> impl Iterator<Item = &ResolvedAgent> {
-        self.resolved.values()
+    /// List every resolved definition for management, including hidden and disabled entries.
+    pub fn list_managed(&self) -> Vec<&ResolvedAgent> {
+        self.resolved.values().collect()
     }
 
-    /// Return all non-hidden agents.
+    /// List enabled, non-hidden agents for presentation surfaces.
     pub fn list_visible(&self) -> Vec<&ResolvedAgent> {
         self.resolved
             .values()
-            .filter(|ra| !ra.agent.hidden)
+            .filter(|ra| !ra.agent.hidden && !ra.disabled)
             .collect()
     }
 
-    /// Return agents selectable by a user as the session agent.
-    pub fn list_primary(&self) -> Vec<&ResolvedAgent> {
+    /// List enabled agents selectable as the session agent; hidden is presentation-only.
+    pub fn list_selectable(&self) -> Vec<&ResolvedAgent> {
         self.resolved
             .values()
-            .filter(|ra| ra.agent.resolved_axes().0)
+            .filter(|ra| !ra.disabled && ra.agent.resolved_axes().0)
             .collect()
     }
 
-    /// Return agents the model may spawn through `task`.
+    /// List enabled agents the model may spawn through the `task` tool.
     pub fn list_spawnable(&self) -> Vec<&ResolvedAgent> {
         self.resolved
             .values()
-            .filter(|ra| ra.agent.resolved_axes().1)
+            .filter(|ra| !ra.disabled && ra.agent.resolved_axes().1)
             .collect()
+    }
+
+    /// Resolve a session-agent choice, refusing disabled or non-selectable definitions.
+    pub fn get_selectable(&self, name: &str) -> Option<&ResolvedAgent> {
+        self.resolved
+            .get(name)
+            .filter(|ra| !ra.disabled && ra.agent.resolved_axes().0)
     }
 
     /// Return all diagnostics emitted during resolution.
@@ -1217,10 +1279,33 @@ mod tests {
     use super::*;
     use crate::config::schema::Config;
 
-    fn write_project_agent(root: &std::path::Path, filename: &str, contents: &str) {
-        let agents_dir = root.join(".codegg/agents");
-        std::fs::create_dir_all(&agents_dir).unwrap();
+    fn write_agent_file(agents_dir: &std::path::Path, filename: &str, contents: &str) {
+        std::fs::create_dir_all(agents_dir).unwrap();
         std::fs::write(agents_dir.join(filename), contents).unwrap();
+    }
+
+    fn write_project_agent(root: &std::path::Path, filename: &str, contents: &str) {
+        write_agent_file(&root.join(".codegg/agents"), filename, contents);
+    }
+
+    fn assert_disabled_agent_is_management_only(registry: &AgentRegistry, name: &str) {
+        assert!(registry
+            .list_managed()
+            .iter()
+            .any(|agent| agent.agent.name == name && agent.disabled));
+        assert!(!registry
+            .list_selectable()
+            .iter()
+            .any(|agent| agent.agent.name == name));
+        assert!(!registry
+            .list_spawnable()
+            .iter()
+            .any(|agent| agent.agent.name == name));
+        assert!(!registry
+            .list_visible()
+            .iter()
+            .any(|agent| agent.agent.name == name));
+        assert!(registry.get_selectable(name).is_none());
     }
 
     fn load_project_registry(root: &std::path::Path) -> AgentRegistry {
@@ -1231,7 +1316,7 @@ mod tests {
     fn test_registry_loads_builtins() {
         let config = Config::default();
         let registry = AgentRegistry::load(&config).unwrap();
-        assert_eq!(registry.list().count(), 10);
+        assert_eq!(registry.list_managed().len(), 10);
     }
 
     #[test]
@@ -1247,11 +1332,40 @@ mod tests {
     fn test_registry_returns_primary_agents() {
         let config = Config::default();
         let registry = AgentRegistry::load(&config).unwrap();
-        let primary = registry.list_primary();
+        let primary = registry.list_selectable();
         assert!(primary.iter().all(|ra| ra.agent.resolved_axes().0));
         let names: Vec<&str> = primary.iter().map(|ra| ra.agent.name.as_str()).collect();
         assert!(names.contains(&"plan"));
         assert!(!names.contains(&"build"));
+    }
+
+    #[test]
+    fn hidden_selectable_agent_remains_selectable_but_not_visible() {
+        use crate::config::schema::AgentConfig;
+        use std::collections::HashMap;
+
+        let config = Config {
+            agent: Some(HashMap::from([(
+                "hidden-selectable".to_string(),
+                AgentConfig {
+                    name: Some("hidden-selectable".to_string()),
+                    hidden: Some(true),
+                    selectable: Some(true),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        };
+        let registry = AgentRegistry::load(&config).unwrap();
+
+        assert!(registry
+            .list_selectable()
+            .iter()
+            .any(|agent| agent.agent.name == "hidden-selectable"));
+        assert!(!registry
+            .list_visible()
+            .iter()
+            .any(|agent| agent.agent.name == "hidden-selectable"));
     }
 
     #[test]
@@ -1294,6 +1408,7 @@ mod tests {
                         default: true,
                         ..Agent::default()
                     },
+                    disabled: false,
                     sources: Vec::new(),
                     diagnostics: Vec::new(),
                 },
@@ -1380,7 +1495,7 @@ mod tests {
     }
 
     #[test]
-    fn test_registry_disabled_agent_skipped() {
+    fn test_registry_config_disable_retains_agent_but_excludes_it_from_rosters() {
         use crate::config::schema::AgentConfig;
         use std::collections::HashMap;
 
@@ -1397,16 +1512,149 @@ mod tests {
             ..Default::default()
         };
         let registry = AgentRegistry::load(&config).unwrap();
-        // Disabled agent still exists (builtin stays), but config override was skipped
         let build = registry.get("build").unwrap();
         assert_eq!(build.agent.description, "Default session agent");
-        // But diagnostics should record the disabled info
+        assert_disabled_agent_is_management_only(&registry, "build");
         assert!(registry
             .diagnostics()
             .iter()
             .any(|d| d.agent_name == "build"
                 && d.severity == AgentDiagnosticSeverity::Info
                 && d.message.contains("disabled in config")));
+    }
+
+    #[test]
+    fn project_file_disable_retains_builtin_for_management_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "build.toml",
+            "name = \"build\"\ndisable = true\n",
+        );
+
+        let registry = load_project_registry(tmp.path());
+        assert_eq!(
+            registry.get("build").unwrap().agent.description,
+            "Default session agent"
+        );
+        assert_disabled_agent_is_management_only(&registry, "build");
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "build"
+                && diagnostic.severity == AgentDiagnosticSeverity::Info
+                && diagnostic.source == Some(AgentSourceKind::ProjectFile)
+                && diagnostic
+                    .message
+                    .contains("disabled by project file overlay")
+        }));
+    }
+
+    #[test]
+    fn project_file_disable_for_unknown_name_diagnoses_without_adding_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_project_agent(
+            tmp.path(),
+            "unknown.toml",
+            "name = \"unknown\"\ndisable = true\n",
+        );
+
+        let registry = load_project_registry(tmp.path());
+        assert!(registry.get("unknown").is_none());
+        assert!(!registry
+            .list_managed()
+            .iter()
+            .any(|agent| agent.agent.name == "unknown"));
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "unknown"
+                && diagnostic.severity == AgentDiagnosticSeverity::Info
+                && diagnostic.source == Some(AgentSourceKind::ProjectFile)
+                && diagnostic
+                    .message
+                    .contains("disabled by project file overlay")
+        }));
+    }
+
+    #[test]
+    fn workspace_file_can_disable_a_custom_agent_from_the_global_layer() {
+        let global = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let global_agents_dir = global.path().join("agents");
+        write_agent_file(
+            &global_agents_dir,
+            "custom-agent.toml",
+            "name = \"custom-agent\"\ndescription = \"Global custom agent\"\nselectable = true\nsubagent = true\n",
+        );
+        write_project_agent(
+            workspace.path(),
+            "custom-agent.toml",
+            "name = \"custom-agent\"\ndisable = true\n",
+        );
+
+        let registry = AgentRegistry::load_with_roots(
+            &Config::default(),
+            Some(&global_agents_dir),
+            None,
+            Some(workspace.path()),
+        )
+        .unwrap();
+        let custom = registry.get("custom-agent").unwrap();
+        assert_eq!(custom.agent.description, "Global custom agent");
+        assert!(custom
+            .sources
+            .iter()
+            .any(|source| source.kind == AgentSourceKind::GlobalFile));
+        assert_disabled_agent_is_management_only(&registry, "custom-agent");
+        assert!(registry.diagnostics().iter().any(|diagnostic| {
+            diagnostic.agent_name == "custom-agent"
+                && diagnostic.source == Some(AgentSourceKind::WorkspaceFile)
+                && diagnostic
+                    .message
+                    .contains("disabled by workspace file overlay")
+        }));
+    }
+
+    #[test]
+    fn global_project_and_workspace_files_resolve_in_precedence_order() {
+        let global = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let global_agents_dir = global.path().join("agents");
+        write_agent_file(
+            &global_agents_dir,
+            "layered-agent.toml",
+            "name = \"layered-agent\"\ndescription = \"global layer\"\n",
+        );
+        write_project_agent(
+            project.path(),
+            "layered-agent.toml",
+            "name = \"layered-agent\"\ndescription = \"project layer\"\n",
+        );
+        write_project_agent(
+            workspace.path(),
+            "layered-agent.toml",
+            "name = \"layered-agent\"\ndescription = \"workspace layer\"\n",
+        );
+
+        let registry = AgentRegistry::load_with_roots(
+            &Config::default(),
+            Some(&global_agents_dir),
+            Some(project.path()),
+            Some(workspace.path()),
+        )
+        .unwrap();
+        let layered = registry.get("layered-agent").unwrap();
+        assert_eq!(layered.agent.description, "workspace layer");
+        assert_eq!(
+            layered
+                .sources
+                .iter()
+                .map(|source| source.kind.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                AgentSourceKind::GlobalFile,
+                AgentSourceKind::ProjectFile,
+                AgentSourceKind::WorkspaceFile,
+            ]
+        );
     }
 
     #[test]
@@ -1470,7 +1718,11 @@ mod tests {
     fn test_registry_list_deterministic_order() {
         let config = Config::default();
         let registry = AgentRegistry::load(&config).unwrap();
-        let names: Vec<&str> = registry.list().map(|ra| ra.agent.name.as_str()).collect();
+        let names: Vec<&str> = registry
+            .list_managed()
+            .iter()
+            .map(|ra| ra.agent.name.as_str())
+            .collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
@@ -1746,14 +1998,14 @@ default = false
         let selectable = registry.get("project-selectable").unwrap();
         assert_eq!(selectable.agent.resolved_axes(), (true, false, false));
         assert!(registry
-            .list_primary()
+            .list_selectable()
             .iter()
             .any(|agent| agent.agent.name == "project-selectable"));
 
         let spawn_only = registry.get("project-spawn-only").unwrap();
         assert_eq!(spawn_only.agent.resolved_axes(), (false, true, false));
         assert!(!registry
-            .list_primary()
+            .list_selectable()
             .iter()
             .any(|agent| agent.agent.name == "project-spawn-only"));
         assert!(registry

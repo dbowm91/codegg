@@ -626,7 +626,7 @@ fn render_all_dialog_variants_small_and_normal() {
     let dialogs = [
         Dialog::Help(HelpRoute::Command),
         Dialog::Model,
-        Dialog::Agent,
+        Dialog::AgentsInfo,
         Dialog::Session,
         Dialog::Tree,
         Dialog::Theme,
@@ -1352,17 +1352,20 @@ fn render_model_dialog_populated() {
 }
 
 // ===========================================================================
-// 20. Agent dialog
+// 20. Agent management (the selector is deleted)
 // ===========================================================================
 
+/// The agent **selector** is deleted (M004, ADR-0078 D5), so `DialogType::Agent`
+/// survives only as the type token shared by the Agents panel and the `/agents
+/// show` report — which must still render, or the box dies a frame after it opens.
 #[test]
-fn render_agent_dialog() {
+fn the_agents_report_renders_without_a_selector() {
     let mut app = test_app();
-    app.ui_state.dialog = Dialog::Agent;
+    app.ui_state.dialog = Dialog::AgentsInfo;
     let buf = assert_render_ok(&mut app, 100, 32);
     assert!(
         !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with agent dialog"
+        "the /agents report must render; the selector it replaced is gone"
     );
 }
 
@@ -1787,7 +1790,7 @@ fn render_multiple_dialogs_sequentially() {
         Dialog::Model,
         Dialog::Tree,
         Dialog::Session,
-        Dialog::Agent,
+        Dialog::AgentsInfo,
         Dialog::Mcp,
         Dialog::Keybind,
         Dialog::Theme,
@@ -2295,8 +2298,7 @@ fn render_memory_and_doctor_toasts() {
 }
 
 // ---------------------------------------------------------------------------
-// Regression: Bug 1 — info dialog content must update when reopened while
-// the previous instance is still mounted in the focus stack.
+// Regression: Bug 1 — info dialog content updates on reopen while mounted.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -2370,13 +2372,11 @@ fn info_dialog_reopen_updates_focus_stack_content() {
     );
 }
 
-/// Regression: the slash-command palette sized its list at `max_h + 1` while
-/// drawing a `Borders::ALL` block, which consumes two rows. That left
-/// `max_h - 1` usable rows, so a single exact match (`max_h == 1`) rendered
-/// zero rows and the command the user had just typed vanished from the popup.
-/// The hint bar had the same off-by-one and rendered no text at all.
-/// Extract only the text rendered *above* the prompt row band, so assertions
-/// about popups cannot be satisfied by the prompt's own echoed input.
+/// Regression: the palette sized its list at `max_h + 1` while drawing a
+/// `Borders::ALL` block, so a single exact match rendered zero rows.
+///
+/// Reads only the text *above* the prompt row band, so a popup assertion cannot
+/// be satisfied by the prompt's own echoed input.
 fn text_above_prompt(buffer: &Buffer, prompt_top: u16) -> String {
     let mut text = String::new();
     for y in 0..prompt_top.min(buffer.area.height) {
@@ -2402,8 +2402,7 @@ fn command_palette_shows_single_exact_match() {
 
     let buf = assert_render_ok(&mut app, 100, 32);
     // The premise is a popup holding **exactly one** row: the off-by-one this
-    // test was written for rendered zero rows at that height. The render pass
-    // counts the filtered rows it drew, so the count is read off the surface.
+    // test was written for rendered zero rows at that height.
     assert_eq!(
         app.completion_visible_rows, 1,
         "fixture must produce exactly one match to exercise the off-by-one"
@@ -2652,10 +2651,9 @@ fn slash_completion_levels_render_breadcrumbs_and_argument_hints() {
 /// The bottom-left cell of the frame must be a corner, not the vertical bar
 /// of the left strip.
 ///
-/// Regression: the lower corners were anchored on the footer's last row,
-/// which sits one row *above* the row reserved for the bottom edge. The
-/// status line therefore wore a stray `└` while the real bottom-left cell
-/// kept the left border's `│`, so the frame never closed.
+/// Regression: the lower corners were anchored on the footer's last row, one
+/// row *above* the bottom edge, so the status line wore a stray `└` and the
+/// frame never closed.
 #[test]
 fn the_bottom_left_cell_is_a_corner_and_not_a_bare_vertical_bar() {
     let mut app = test_app();
@@ -2680,8 +2678,7 @@ fn the_bottom_left_cell_is_a_corner_and_not_a_bare_vertical_bar() {
 
 #[test]
 fn no_corner_is_stranded_above_the_bottom_edge() {
-    // The other half of the regression: a `└` on the status row would look
-    // like a second, unconnected corner.
+    // The other half: a `└` on the status row would look like a second, unconnected corner.
     let mut app = test_app();
     let (width, height) = (100u16, 24u16);
     let buf = render_app_to_buffer(&mut app, width, height);

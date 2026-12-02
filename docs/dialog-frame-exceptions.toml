@@ -1,0 +1,19 @@
+# Recorded exceptions to "one dialog frame" (M002).
+#
+# Every other modal takes its edge, its title and its hint from `Section`.
+# An entry here says one module still builds a frame of its own, gives the
+# reason, and counts the frames the named symbol builds, so the record cannot
+# drift: a file that stops hand-rolling a frame, a symbol that is renamed, or
+# a symbol that gains or loses a frame all fail the guard.
+#
+# The list may only shrink. The ceiling is a constant in
+# scripts/check_dialog_frame_conformance.py, not a key here, so raising it is
+# a guard edit rather than a manifest edit.
+
+schema-version = 1
+
+[[exception]]
+path = "crates/codegg-tui/src/components/dialogs/permission.rs"
+symbol = "render"
+count = 3
+reason = 'the permission box builds its own frame because its title row carries a right-aligned risk badge, and Section has no title adjunct for a second, right-aligned title line; the missing primitive is registered in plans/registry.md under Deferred unregistered product work as "A Section title adjunct". The two inner boxes (details and options) belong to the same hand-built frame, so the module is recorded once, by symbol, with the count that says how many frames that symbol still builds. M002 WP6 leaves this file as the one exception; the title adjunct is a separate item.'

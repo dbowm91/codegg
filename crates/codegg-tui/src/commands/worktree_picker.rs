@@ -18,13 +18,15 @@ use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::state::worktree_picker::{WorktreePickerState, WorktreeRow};
 use crate::app::{App, Dialog, TuiCommand, TuiMsg};
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::components::dialogs::worktree_picker::WorktreePickerDialog;
+use crate::components::hint_line::HintLine;
+use crate::components::section::Section;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use std::path::Path;
@@ -498,22 +500,22 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let Some(picker) = app.dialog_state.worktree_picker.as_ref() else {
         return;
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.border))
-        .title(" Worktrees ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height < 3 || inner.width == 0 {
+    // The edge, its title and the verb row all come from the one frame
+    // producer. A modal is the focused surface, so its edge is
+    // `theme.primary` — the hand-rolled `Block` here painted
+    // `theme.border`, the colour of an *inactive* panel — and the verbs
+    // sit on the bottom border instead of costing a body row.
+    let hint = footer_hint(picker, usize::from(area.width.saturating_sub(4)));
+    let inner = Section::new("Worktrees", &theme)
+        .focused(true)
+        .hint(&hint)
+        .draw(area, frame.buffer_mut());
+    if inner.height < 2 || inner.width == 0 {
         return;
     }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
         .split(inner);
 
     let header = Paragraph::new(Span::styled(
@@ -565,24 +567,33 @@ pub(crate) fn render(app: &mut App, frame: &mut Frame, area: Rect) {
         ]));
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), chunks[1]);
+}
 
-    // An armed removal outranks the notice: the line the user needs while the
-    // confirmation is standing is the one that says what the next `d` will do.
-    let footer = if picker.confirm_delete.is_some() {
-        Span::styled(
-            "press d again to remove this worktree · Esc cancels",
-            Style::default().fg(theme.error),
-        )
-    } else {
-        match picker.notice.as_deref() {
-            Some(notice) => Span::styled(notice.to_string(), Style::default().fg(theme.error)),
-            None => Span::styled(
-                "j/k navigate · Enter switch · n new · d remove · Esc close",
-                Style::default().fg(theme.muted),
-            ),
-        }
-    };
-    frame.render_widget(Paragraph::new(footer), chunks[2]);
+/// The one row this box advertises, on its bottom edge.
+///
+/// An armed removal outranks the notice — the line the user needs while the
+/// confirmation is standing is the one that says what the next `d` will do —
+/// and a notice outranks the standing verbs. Only the standing form is a verb
+/// row, so only it is declared through `HintLine`; the other two are messages
+/// about a state the user is in, not a keymap.
+fn footer_hint(picker: &WorktreePickerState, budget: usize) -> String {
+    if picker.confirm_delete.is_some() {
+        return "press d again to remove this worktree · Esc cancels".to_string();
+    }
+    if let Some(notice) = picker.notice.as_deref() {
+        return notice.to_string();
+    }
+    // `Esc` is the required item, so a narrow box loses `d remove` before it
+    // loses the key that leaves. The movement verb is the vocabulary's `move`,
+    // not `navigate`: at the default 60% width the edge offers 56 columns, and
+    // the longer spelling pushed `d remove` off it.
+    let mut hint = HintLine::new();
+    hint.push_required("Esc", "close")
+        .push("j/k", "move")
+        .push("Enter", "switch")
+        .push("n", "new")
+        .push("d", "remove");
+    hint.render(budget)
 }
 
 #[cfg(test)]
@@ -1168,6 +1179,61 @@ mod tests {
             "nor clear the live request"
         );
     }
+    /// The edge is the focus policy's, not a hand-rolled `theme.border`.
+    ///
+    /// This box painted its own `Block` with the colour of an *inactive*
+    /// panel and a literal `" Worktrees "` title, so a modal that owns the
+    /// keyboard looked exactly like a column that does not. `Section` resolves
+    /// `focused(true)` to `theme.primary`; the two colours are distinct in
+    /// every bundled theme, and this test reads the cell the edge is painted
+    /// in rather than trusting the constructor.
+    #[test]
+    fn the_picker_edge_is_the_focused_primary_colour() {
+        let (mut app, _rx) = app_with_channel();
+        seed(&mut app, vec![row("wt-a", "feature-x", "ready")]);
+        let theme = Arc::clone(&app.ui_state.theme);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).expect("terminal");
+        terminal
+            .draw(|frame| render(&mut app, frame, frame.area()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        assert_eq!(
+            buffer[(0u16, 0u16)].fg,
+            theme.primary,
+            "a modal's edge is the focused colour, got {:?}",
+            buffer[(0u16, 0u16)].symbol()
+        );
+        assert_ne!(
+            buffer[(0u16, 0u16)].fg,
+            theme.border,
+            "the picker must not paint the inactive panel border"
+        );
+
+        // And the verbs are on the bottom edge, not on a body row.
+        let row = |y: u16| -> String {
+            (0..60u16)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        };
+        let bottom = row(19);
+        // The same budget the frame uses: the full edge minus its two
+        // border cells and the two spaces the title is padded with.
+        let hint = footer_hint(
+            app.dialog_state.worktree_picker.as_ref().expect("the box"),
+            usize::from(60u16 - 4),
+        );
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        let body: Vec<String> = (1..19).map(row).collect();
+        assert!(
+            !body.iter().any(|line| line.contains(&hint)),
+            "the same verbs must not also be a body row: {body:?}"
+        );
+    }
+
     /// The box's `n` reaches the same creation path the command does.
     #[tokio::test]
     async fn the_box_create_key_reaches_the_same_path() {

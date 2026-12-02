@@ -52,7 +52,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use codegg::agent::Agent;
 use codegg::config::schema::SessionTemplate;
 use codegg::permission::PermissionRequest;
 use codegg::protocol::core::{ChatMessageDto, UserPromptQueueEntryDto};
@@ -70,7 +69,7 @@ use codegg_tui::app::state::panel_hotkeys::PanelHotkeys;
 use codegg_tui::app::state::work_orders::TaskScheduleDraft;
 use codegg_tui::app::state::TaskViewSection;
 use codegg_tui::components::component::{Component, DialogType};
-use codegg_tui::components::dialogs::agent::AgentDialog;
+use codegg_tui::components::dialogs::agents::AgentsDialog;
 use codegg_tui::components::dialogs::chat::{ChatDialog, ChatSnapshot};
 use codegg_tui::components::dialogs::confirm::ConfirmDialog;
 use codegg_tui::components::dialogs::connect::{ConnectDialog, ProviderInfo};
@@ -142,9 +141,8 @@ fn theme_picker(theme: &Arc<Theme>) -> Box<dyn Component> {
 /// The body every list-like fixture carries.
 ///
 /// Sixty rows is deliberate: these surfaces advertise `j/k scroll`, and a
-/// four-line body at the harness's 100×30 measurement size never overflows,
-/// so the measured frame could not show either key acting. A fixture too
-/// small to scroll reports an implemented key as an unhandled one.
+/// four-line body never overflows, so a fixture too small to scroll reports an
+/// implemented key as an unhandled one.
 fn lines() -> Vec<String> {
     (1..=60).map(|n| format!("line {n:02}")).collect()
 }
@@ -185,11 +183,6 @@ pub fn dialogs() -> Vec<DialogFixture> {
             make: |theme| Box::new(ModelDialog::new(Arc::clone(theme))),
         },
         DialogFixture {
-            surface: "Agent",
-            dialog_type: DialogType::Agent,
-            make: |theme| Box::new(AgentDialog::new(Arc::clone(theme))),
-        },
-        DialogFixture {
             surface: "Session",
             dialog_type: DialogType::Session,
             make: |theme| Box::new(SessionDialog::new(Arc::clone(theme))),
@@ -208,6 +201,11 @@ pub fn dialogs() -> Vec<DialogFixture> {
             surface: "Files",
             dialog_type: DialogType::Files,
             make: |theme| Box::new(FilesDialog::new(Arc::clone(theme))),
+        },
+        DialogFixture {
+            surface: "Agents",
+            dialog_type: DialogType::Agents,
+            make: |theme| Box::new(AgentsDialog::new(Arc::clone(theme))),
         },
         DialogFixture {
             surface: "Theme",
@@ -494,16 +492,12 @@ pub const PARKED_ROW: usize = 1;
 /// Surfaces whose advertised up-direction needs somewhere to go.
 ///
 /// Measured, not guessed: every name here is a surface whose `↑` or `k` reads
-/// as inert from the first row. The harness applies the prelude
-/// (`baseline::mount`), pressing `↓` [`PARKED_ROW`] time on the fresh mount and
-/// only when the key being measured is an up-direction. Content lives in this
-/// module and position is this one list, so a reviewer reads both without
-/// chasing either.
+/// as inert from the first row. The prelude (`baseline::mount`) presses `↓`
+/// [`PARKED_ROW`] time, and only when the key being measured is an up-direction.
 ///
 /// A surface absent from this list is measured from its first row, which is
 /// where a user arrives.
 pub const PARKED_SURFACES: &[&str] = &[
-    "Agent",
     "Connect",
     "Diff",
     "Help",
@@ -552,20 +546,6 @@ fn file_rows() -> Vec<TreeRow> {
             expanded: false,
         })
         .collect()
-}
-
-fn seeded_agent(theme: &Arc<Theme>) -> Box<dyn Component> {
-    let agents: Vec<Agent> = (0..LIST_ROWS)
-        .map(|n| Agent {
-            name: format!("agent-{n:02}"),
-            description: format!("agent {n:02}"),
-            selectable: true,
-            ..Agent::default()
-        })
-        .collect();
-    let mut dialog = AgentDialog::new(Arc::clone(theme));
-    dialog.set_agents(agents.iter().collect());
-    Box::new(dialog)
 }
 
 fn seeded_connect(theme: &Arc<Theme>) -> Box<dyn Component> {
@@ -882,6 +862,43 @@ fn seeded_tree(theme: &Arc<Theme>) -> Box<dyn Component> {
     Box::new(dialog)
 }
 
+/// The connection dialog's lifecycle verbs act on a **row**: the empty fixture
+/// is still *loading*, so `d`, `e`, `p`, `u`, `R` and `Enter` are inert and the
+/// measurement reports correct code as broken. This fixture carries one of each.
+fn seeded_connection_selection(theme: &Arc<Theme>) -> Box<dyn Component> {
+    use codegg::protocol::provider::{ProviderConnectionSummaryDto, SelectedModelDto};
+
+    const CONNECTION_ID: &str = "8b8622d5-9866-4b41-807e-837cc15b69a7";
+    let mut dialog = ConnectionSelectionDialog::new("session-1".to_string(), Arc::clone(theme));
+    dialog.set_connections(vec![ProviderConnectionSummaryDto {
+        id: CONNECTION_ID.to_string(),
+        provider_kind: "other:opencode_go".to_string(),
+        display_name: "opencode-go".to_string(),
+        endpoint: "https://opencode.ai/zen/go/v1".to_string(),
+        tls_policy: "required".to_string(),
+        scope: "personal:local-user".to_string(),
+        state: "active".to_string(),
+        revision: 3,
+        model_count: 1,
+        catalog_revision: None,
+        health: None,
+        credential_hint: Some("…94e6".to_string()),
+    }]);
+    dialog.set_models(vec![SelectedModelDto {
+        connection_id: CONNECTION_ID.to_string(),
+        model_id: "cat-jam-free".to_string(),
+        model_name: "cat-jam-free".to_string(),
+        context_window: 200_000,
+        max_output_tokens: Some(8_192),
+        supports_tools: true,
+        supports_vision: false,
+        catalog_revision: "rev-19".to_string(),
+        reasoning_capability: None,
+    }]);
+    dialog.finish_loading();
+    Box::new(dialog)
+}
+
 /// The surfaces whose empty fixture cannot exercise the keys they advertise,
 /// and the constructor that gives each one the content its keys act on.
 ///
@@ -891,8 +908,8 @@ fn seeded_tree(theme: &Arc<Theme>) -> Box<dyn Component> {
 type ContentMaker = fn(&Arc<Theme>) -> Box<dyn Component>;
 
 const CONTENT_MAKERS: &[(&str, ContentMaker)] = &[
-    ("Agent", seeded_agent),
     ("Connect", seeded_connect),
+    ("ConnectionSelection", seeded_connection_selection),
     ("Diff", seeded_diff),
     ("Files", seeded_files),
     ("Goto", seeded_goto),

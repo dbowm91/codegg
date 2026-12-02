@@ -1,4 +1,4 @@
-//! Transcript controls: search, undo/redo, timestamps, reasoning visibility, disclosure expansion and the timeline.
+//! Transcript controls: search, undo/redo, timestamps, disclosure expansion and the timeline.
 
 use crate::app::App;
 
@@ -20,10 +20,6 @@ pub(crate) fn dispatch_redo(app: &mut App) {
 
 pub(crate) fn dispatch_timestamps(app: &mut App) {
     app.ui_state.show_timestamps = !app.ui_state.show_timestamps;
-}
-
-pub(crate) fn dispatch_thinking(app: &mut App) {
-    app.ui_state.show_thinking = !app.ui_state.show_thinking;
 }
 
 pub(crate) fn dispatch_expand_all_disclosures(app: &mut App) {

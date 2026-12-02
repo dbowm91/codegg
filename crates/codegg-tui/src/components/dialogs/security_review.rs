@@ -421,6 +421,22 @@ impl SecurityReviewDialog {
         if area.height < 6 || area.width < 20 {
             return;
         }
+        // One hint for every branch of this box, built once: the empty-receipt
+        // branch is a render path too, and a box that drops its verbs when it
+        // has nothing to show is the one state where the reader most needs
+        // them. The edge's real width is the budget.
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close")
+            .push("j/k", "move")
+            .push("PgUp/PgDn", "page")
+            .push("f", &format!("filter ({})", self.filter.label()))
+            .push("]/[", "hunk nav")
+            .push("h", "jump hunk")
+            .push("H", "copy hunk")
+            .push("Enter", "preview");
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let hint_text = hint.render(budget);
+
         let Some(ref receipt) = *self.receipt else {
             let message = Line::from(Span::styled(
                 "No security review result available.",
@@ -429,6 +445,7 @@ impl SecurityReviewDialog {
             let inner = match chrome {
                 SectionFrame::Owned => Section::new("Security Review", theme)
                     .focused(true)
+                    .hint(&hint_text)
                     .draw(area, frame.buffer_mut()),
                 SectionFrame::Hosted => area,
             };
@@ -457,11 +474,7 @@ impl SecurityReviewDialog {
             SectionFrame::Owned => {
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(3),
-                        Constraint::Min(5),
-                        Constraint::Length(3),
-                    ])
+                    .constraints([Constraint::Length(3), Constraint::Min(5)])
                     .split(area);
 
                 let header_inner = Section::new("Security Review", theme)
@@ -473,7 +486,10 @@ impl SecurityReviewDialog {
                 )));
                 frame.render_widget(header_para, header_inner);
 
-                (chunks[1], Some(chunks[2]))
+                // The two panes now fill everything below the header, and the
+                // verbs ride the edge of the box that holds them: the footer
+                // box they used to sit in was a third frame around one row.
+                (chunks[1], Some(chunks[1]))
             }
             SectionFrame::Hosted => {
                 // The header is a count of findings, prompts and notes, so it
@@ -500,6 +516,16 @@ impl SecurityReviewDialog {
             }
         };
 
+        // The modal's body is one box whose bottom edge is the dialog's bottom
+        // edge; the hint is rendered against that edge's real width, so a
+        // narrow frame drops whole items rather than half a key.
+        let body_area = match status_area {
+            Some(edge) => Section::plain(theme)
+                .hint(&hint_text)
+                .draw(edge, frame.buffer_mut()),
+            None => body_area,
+        };
+
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
@@ -507,25 +533,6 @@ impl SecurityReviewDialog {
 
         self.render_list(frame, split[0], theme, chrome);
         self.render_detail(frame, split[1], theme, chrome);
-
-        if let Some(status_area) = status_area {
-            let mut hint = HintLine::new();
-            hint.push_required("Esc", "close")
-                .push("j/k", "move")
-                .push("PgUp/PgDn", "page")
-                .push("f", &format!("filter ({})", self.filter.label()))
-                .push("]/[", "hunk nav")
-                .push("h", "jump hunk")
-                .push("H", "copy hunk")
-                .push("Enter", "preview");
-            let footer_inner = Section::plain(theme).draw(status_area, frame.buffer_mut());
-            let footer_text = hint.render(usize::from(footer_inner.width));
-            let footer = Paragraph::new(Line::from(Span::styled(
-                footer_text,
-                Style::default().fg(theme.muted),
-            )));
-            frame.render_widget(footer, footer_inner);
-        }
     }
 
     fn render_list(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
@@ -814,18 +821,55 @@ mod tests {
         );
         assert!(
             !footer_row(60, 15).contains("hunk nav"),
-            "at 58 inner columns `]/[ hunk nav` does not fit and must be dropped whole"
+            "at a 56-column budget `]/[ hunk nav` does not fit and must be dropped whole"
         );
         let wide = footer_row(100, 30);
         assert!(
             wide.contains(
-                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk · H copy hunk"
+                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk"
             ),
             "100x30 must add whole items only, got {wide:?}"
         );
         assert!(
-            !footer_row(100, 30).contains("Enter preview"),
-            "`Enter preview` is the 100th column and the inner width is 98"
+            !wide.contains("H copy hunk"),
+            "at a 96-column budget `H copy hunk` no longer fits and must be dropped whole: \
+             {wide:?}"
+        );
+        assert!(
+            !wide.contains("Enter preview"),
+            "`Enter preview` is the item after the one that did not fit"
+        );
+    }
+
+    #[test]
+    fn the_verbs_ride_the_boxes_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = SecurityReviewDialog::with_receipt(receipt());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        let rows: Vec<String> = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · j/k move · PgUp/PgDn page"),
+            "the security review's verbs must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the body box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc close")),
+            "a body row still carries the verbs: {rows:#?}"
         );
     }
 }

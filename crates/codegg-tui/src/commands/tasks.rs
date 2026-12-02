@@ -307,102 +307,6 @@ pub(crate) fn apply_tasks_listed(
     app.open_info_dialog(crate::components::dialogs::info::InfoType::TaskList, lines);
 }
 
-pub(crate) fn start_delete_task(app: &mut App, id: String) {
-    if app
-        .session_state
-        .session
-        .as_ref()
-        .and_then(|session| session.workspace_id.clone())
-        .is_none()
-    {
-        return;
-    };
-    let request_id = app.dialog_state.task_delete_request.begin();
-    let core_client = app.core_client.clone();
-    let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
-    let scope = crate::command_route::scope_for(app);
-
-    spawn_registered_tui_task(
-        tx,
-        &mut app.task_registry,
-        TuiTaskKind::Command,
-        "delete_task",
-        async move {
-            let Some(core_client) = core_client else {
-                return Some(TuiCommand::TaskOperationFinished {
-                    request_id,
-                    op: "delete".to_string(),
-                    task_id: None,
-                    error: Some("Core unavailable — check daemon status with /doctor".to_string()),
-                });
-            };
-            let schedules = match request_workspace_schedules(&core_client, &scope).await {
-                Ok(schedules) => schedules,
-                Err(error) => {
-                    return Some(TuiCommand::TaskOperationFinished {
-                        request_id,
-                        op: "delete".to_string(),
-                        task_id: Some(id.clone()),
-                        error: Some(error),
-                    });
-                }
-            };
-            let resolved_id = match resolve_schedule_id(&id, &schedules) {
-                Ok(schedule_id) => schedule_id,
-                Err(error) => {
-                    return Some(TuiCommand::TaskOperationFinished {
-                        request_id,
-                        op: "delete".to_string(),
-                        task_id: Some(id.clone()),
-                        error: Some(error.to_string()),
-                    });
-                }
-            };
-            // M007-D: the daemon owns the effect. The resolved schedule id
-            // travels as the command's argument.
-            match crate::command_route::send_command(
-                &core_client,
-                scope,
-                "task_del",
-                "",
-                &resolved_id,
-            )
-            .await
-            {
-                Ok(CoreResponse::ScheduleDeleted { schedule_id }) => {
-                    Some(TuiCommand::TaskOperationFinished {
-                        request_id,
-                        op: "delete".to_string(),
-                        task_id: Some(schedule_id),
-                        error: None,
-                    })
-                }
-                Ok(CoreResponse::Error { message, .. }) => {
-                    Some(TuiCommand::TaskOperationFinished {
-                        request_id,
-                        op: "delete".to_string(),
-                        task_id: Some(resolved_id.clone()),
-                        error: Some(format!("Failed to delete task: {}", message)),
-                    })
-                }
-                Ok(_other) => Some(TuiCommand::TaskOperationFinished {
-                    request_id,
-                    op: "delete".to_string(),
-                    task_id: Some(resolved_id.clone()),
-                    error: Some("Unexpected task response".to_string()),
-                }),
-                Err(e) => Some(TuiCommand::TaskOperationFinished {
-                    request_id,
-                    op: "delete".to_string(),
-                    task_id: Some(resolved_id),
-                    error: Some(format!("Failed to delete task: {}", e)),
-                }),
-            }
-        },
-    );
-}
-
 pub(crate) fn apply_task_operation_finished(
     app: &mut App,
     request_id: u64,
@@ -777,18 +681,6 @@ pub(crate) fn dispatch_loop(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_schedules(app: &mut App) {
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::ListTasks);
-    }
-}
-
-pub(crate) fn dispatch_task_del(app: &mut App, argument: &str) {
-    let id = argument;
-    if id.is_empty() {
-        show_task_usage(
-            app,
-            "Usage: /task-del <id> (use the ID shown by /tasks; full schedule IDs also work)",
-        );
-    } else if let Some(ref tx) = app.tui_cmd_tx {
-        let _ = send_tui(tx, TuiCommand::DeleteTask { id: id.to_string() });
     }
 }
 

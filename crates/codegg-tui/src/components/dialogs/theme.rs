@@ -1,20 +1,27 @@
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Widget, Wrap};
+use ratatui::widgets::{Paragraph, Widget};
 use std::sync::Arc;
 
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
-use super::super::scroll::CenteredScroll;
+use super::super::list_filter::{KeyOutcome, ListFilter};
+use super::super::scroll::{ListCursor, ScrollPolicy};
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
-use codegg::theme::color::Rgb;
-use codegg::theme::schema::derive_text_on;
+
+/// The row budget a picker assumes before its first render: a key can arrive
+/// before the box is painted, and the first `render_body` then replaces this
+/// with the height it paints. From then on the two are one number.
+const DEFAULT_VISIBLE_ROWS: usize = 10;
+
+/// The row the list spends before its first theme: the always-painted filter.
+const FILTER_ROWS: u16 = 1;
 
 /// State machine for the live-preview flow. The dialog starts `Inactive`
 /// and the previewed theme equals the last committed theme. The first
@@ -26,43 +33,36 @@ pub enum PreviewState {
     Previewing { original_id: String },
 }
 
-/// The verbs before a navigation arms a live preview.
-///
-/// `handle_key` below is the implementation and this is the advertisement.
-/// `Esc` is deliberately absent even though it answers one of two very
-/// different things here (revert a preview, otherwise close): it is the mode
-/// switch, so it means one thing in the modal box and another in a column, and
-/// a hosted hint cannot promise a revert that a panel cannot perform.
+/// The verbs before a navigation arms a live preview. `Esc` is absent: it is
+/// the mode switch, and a hosted hint cannot promise a revert a panel cannot do.
 fn hint_settled() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "navigate").push("enter", "apply");
     hint
 }
 
-/// The same verbs once a preview is live, with `Enter` meaning commit rather
-/// than apply. A hint that did not change here would understate the commitment
-/// `enter` now carries.
+/// The same verbs once a preview is live: `Enter` commits rather than applies.
 fn hint_previewing() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "preview").push("enter", "commit");
     hint
 }
 
-/// The modal footer: the preview/settled verbs plus the key that leaves.
-///
-/// `Esc` means revert while previewing and cancel otherwise, so the exit verb is
-/// chosen with the state; the other two items are `hint_previewing` /
-/// `hint_settled` so the footer cannot drift from the declaration.
+/// The modal footer: the preview/settled verbs plus the keys that leave. `Esc`
+/// means revert while previewing and cancel otherwise, so the exit verb follows
+/// the state; the rest are `hint_previewing`/`hint_settled`.
 fn theme_footer(dialog: &ThemePickerDialog) -> String {
     let mut hint = HintLine::new();
     if dialog.is_previewing() {
         hint.push_required("Esc", "revert")
             .push("j/k/↑/↓", "preview")
-            .push("Enter", "commit");
+            .push("Enter", "commit")
+            .push("i", "filter");
     } else {
         hint.push_required("Esc", "cancel")
             .push("j/k/↑/↓", "navigate")
-            .push("Enter", "apply");
+            .push("Enter", "apply")
+            .push("i", "filter");
     }
     hint.render(0)
 }
@@ -73,15 +73,19 @@ pub struct ThemePickerDialog {
     pub themes: Vec<Theme>,
     pub selected: usize,
     pub preview_theme: Theme,
-    pub scroll: CenteredScroll,
-    visible_height: usize,
+    /// The cursor over the *listed* rows and the window that shows them.
+    /// `ScrollPolicy::Wrap` is the production caller of the wrap policy: a
+    /// theme list is a ring. Paging uses the same cursor and clamps, because a
+    /// page is a window rather than a step.
+    cursor: ListCursor,
+    filter: ListFilter,
+    /// The row budget the last paint used; see `DEFAULT_VISIBLE_ROWS`.
+    visible_rows: usize,
     pub preview_state: PreviewState,
 }
 
 impl ThemePickerDialog {
-    /// Construct a picker. The `themes` list is the snapshot the picker
-    /// operates on; if `None`, the picker falls back to the registry's
-    /// current built-ins.
+    /// Construct a picker over the registry's current built-ins.
     pub fn new(theme: Arc<Theme>) -> Self {
         let themes = super::super::super::theme::all_themes();
         let default_idx = themes
@@ -93,15 +97,15 @@ impl ThemePickerDialog {
             themes,
             selected: default_idx,
             preview_theme: Theme::dark(),
-            scroll: CenteredScroll::new(),
-            visible_height: 10,
+            cursor: ListCursor::with_policy(ScrollPolicy::Wrap),
+            filter: ListFilter::new(),
+            visible_rows: DEFAULT_VISIBLE_ROWS,
             preview_state: PreviewState::Inactive,
         }
     }
 
-    /// Construct a picker from a caller-supplied list of themes. The
-    /// currently-active theme is captured as the preview state, so we
-    /// can revert on Esc or dialog close.
+    /// Construct a picker over a caller-supplied list, opening on the active
+    /// theme so a revert can return to it.
     pub fn with_themes(theme: Arc<Theme>, themes: Vec<Theme>) -> Self {
         let default_idx = themes
             .iter()
@@ -118,95 +122,129 @@ impl ThemePickerDialog {
             themes,
             selected: default_idx,
             preview_theme: preview,
-            scroll: CenteredScroll::new(),
-            visible_height: 10,
+            cursor: ListCursor::with_policy(ScrollPolicy::Wrap),
+            filter: ListFilter::new(),
+            visible_rows: DEFAULT_VISIBLE_ROWS,
             preview_state: PreviewState::Inactive,
         }
-    }
-
-    pub fn set_visible_height(&mut self, height: usize) {
-        self.visible_height = height;
     }
 
     pub fn set_theme(&mut self, theme: &Arc<Theme>) {
         self.theme = Arc::clone(theme);
     }
 
+    /// The themes passing the filter, as indices into `themes`.
+    /// A filter hides rows without renumbering them, which is what lets
+    /// `Enter` commit the theme the user can see rather than a transient row.
+    fn shown_indices(&self) -> Vec<usize> {
+        (0..self.themes.len())
+            .filter(|index| {
+                let theme = &self.themes[*index];
+                self.filter
+                    .matches(&[theme.name.as_str(), theme.id.as_str()])
+            })
+            .collect()
+    }
+
+    /// The position within `shown` of the highlighted theme: the first listed
+    /// index at or after it, wrapping to the front.
+    fn position_of(&self, shown: &[usize]) -> usize {
+        if shown.is_empty() {
+            return 0;
+        }
+        shown
+            .iter()
+            .position(|index| *index >= self.selected)
+            .unwrap_or(0)
+    }
+
+    /// The theme the highlight actually sits on, once the filter is applied.
+    fn effective_index(&self) -> Option<usize> {
+        let shown = self.shown_indices();
+        shown.get(self.position_of(&shown)).copied()
+    }
+
     pub fn initialize_selection(&mut self) {
         if let Some(idx) = self.themes.iter().position(|t| t.id == self.theme.id) {
             self.selected = idx;
             self.preview_theme = self.themes[idx].clone();
-            let visible_themes = self.count_visible_themes(0);
-            self.scroll
-                .clamp(self.selected, self.themes.len(), visible_themes);
         } else if !self.themes.is_empty() {
-            let visible_themes = self.count_visible_themes(0);
-            if visible_themes > 0 {
-                self.selected = visible_themes / 2;
-                self.scroll
-                    .clamp(self.selected, self.themes.len(), visible_themes);
-                self.preview_theme = self.themes[self.selected].clone();
-            }
+            let visible = self.visible_rows.max(1);
+            self.selected = (visible / 2).min(self.themes.len() - 1);
+            self.preview_theme = self.themes[self.selected].clone();
         }
+        self.reseat_cursor();
     }
 
-    fn count_visible_themes(&self, start_idx: usize) -> usize {
-        self.count_visible_themes_in(start_idx, self.visible_height)
+    /// Put the cursor window on the highlighted theme without moving it.
+    fn reseat_cursor(&mut self) {
+        let shown = self.shown_indices();
+        let position = self.position_of(&shown);
+        self.cursor.place(position, shown.len(), self.visible_rows);
     }
 
-    /// Same as [`count_visible_themes`](Self::count_visible_themes) but
-    /// accepts an explicit line budget. The render methods use the
-    /// actual rendered area's inner height so the picker fills the box
-    /// instead of being capped at the default [`visible_height`](Self::visible_height).
-    fn count_visible_themes_in(&self, start_idx: usize, max_lines: usize) -> usize {
-        let mut lines_used = 0;
-        let mut themes_shown = 0;
-
-        for (i, _theme) in self.themes.iter().enumerate().skip(start_idx) {
-            let theme_lines = 2 + if i == self.selected { 1 } else { 0 };
-            if lines_used + theme_lines > max_lines {
-                break;
-            }
-
-            lines_used += theme_lines;
-            themes_shown += 1;
+    /// Step the highlight one listed row, wrapping at both ends.
+    fn step_selection(&mut self, forward: bool) -> Option<String> {
+        if self.themes.is_empty() {
+            return None;
         }
+        let shown = self.shown_indices();
+        if shown.is_empty() {
+            // Nothing matches: moving would preview a theme that is not on screen.
+            return None;
+        }
+        let position = self.position_of(&shown);
+        self.cursor.set_index(position);
+        let next = if forward {
+            self.cursor.down(shown.len(), self.visible_rows)
+        } else {
+            self.cursor.up(shown.len(), self.visible_rows)
+        };
+        self.selected = shown[next];
+        self.preview_theme = self.themes[self.selected].clone();
+        self.transition_to_previewing()
+    }
 
-        themes_shown
+    /// Move the highlight one window, stopping at the ends.
+    fn page_selection(&mut self, forward: bool) -> Option<String> {
+        if self.themes.is_empty() {
+            return None;
+        }
+        let shown = self.shown_indices();
+        if shown.is_empty() {
+            return None;
+        }
+        let position = self.position_of(&shown);
+        self.cursor.set_index(position);
+        let next = if forward {
+            self.cursor.page_down(shown.len(), self.visible_rows)
+        } else {
+            self.cursor.page_up(shown.len(), self.visible_rows)
+        };
+        self.selected = shown[next];
+        self.preview_theme = self.themes[self.selected].clone();
+        self.transition_to_previewing()
     }
 
     pub fn select_up(&mut self) -> Option<String> {
-        if self.selected > 0 {
-            self.selected -= 1;
-            self.preview_theme = self.themes[self.selected].clone();
-        }
-        let scroll = self.scroll.get();
-        let visible_themes = self.count_visible_themes(scroll);
-        if self.selected < scroll || self.selected >= scroll + visible_themes {
-            self.scroll
-                .clamp(self.selected, self.themes.len(), visible_themes);
-        }
-        self.transition_to_previewing()
+        self.step_selection(false)
     }
 
     pub fn select_down(&mut self) -> Option<String> {
-        if self.selected + 1 < self.themes.len() {
-            self.selected += 1;
-            self.preview_theme = self.themes[self.selected].clone();
-        }
-        let scroll = self.scroll.get();
-        let visible_themes = self.count_visible_themes(scroll);
-        if self.selected < scroll || self.selected >= scroll + visible_themes {
-            self.scroll
-                .clamp(self.selected, self.themes.len(), visible_themes);
-        }
-        self.transition_to_previewing()
+        self.step_selection(true)
     }
 
-    /// Called by App immediately after `select_up`/`select_down`. Returns
-    /// the id that should be live-previewed. The first navigation also
-    /// flips the preview state from `Inactive` to `Previewing` and
-    /// captures the original theme id so we can revert.
+    pub fn page_up(&mut self) -> Option<String> {
+        self.page_selection(false)
+    }
+
+    pub fn page_down(&mut self) -> Option<String> {
+        self.page_selection(true)
+    }
+
+    /// Called by App immediately after a move. Returns the id that should be
+    /// live-previewed, and the first move also captures the original id so we
+    /// can revert.
     pub fn transition_to_previewing(&mut self) -> Option<String> {
         if self.themes.is_empty() {
             return None;
@@ -220,8 +258,7 @@ impl ThemePickerDialog {
         Some(new_id)
     }
 
-    /// The id of the theme that was active when the dialog opened, or
-    /// `None` if no preview is in progress.
+    /// The id active when the dialog opened, or `None` if no preview is live.
     pub fn preview_original_id(&self) -> Option<String> {
         match &self.preview_state {
             PreviewState::Inactive => None,
@@ -234,63 +271,71 @@ impl ThemePickerDialog {
         matches!(self.preview_state, PreviewState::Previewing { .. })
     }
 
+    /// The highlighted theme, following the filter to the nearest listed row.
     pub fn selected_theme(&self) -> Option<&Theme> {
-        self.themes.get(self.selected)
+        self.effective_index().map(|index| &self.themes[index])
     }
 
-    /// One listing routine for both render paths.
-    ///
-    /// The viewport arithmetic below is deliberately the modal's, unchanged:
-    /// both paths subtract the same chrome budget from the rect they are given
-    /// and read the same [`Self::visible_height`] through `count_visible_themes`,
-    /// which is also what arms the `select_up`/`select_down` clamp, so the
-    /// window the render pass paints and the window the keys clamp against
-    /// cannot disagree. Deriving it some other way here would change modal
-    /// rendering, which is the regression net for this whole change.
-    fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
-        let mut lines: Vec<Line> = Vec::new();
-
-        // See Widget::render for the line budget rationale. Using the
-        // actual area height here makes the picker fill the dialog box
-        // even after the inline preview block was removed.
-        let max_lines = (area.height as usize).saturating_sub(6);
-        let scroll = self.scroll.get();
-        let visible_themes = self.count_visible_themes_in(scroll, max_lines);
-        for (i, thm) in self
-            .themes
-            .iter()
-            .enumerate()
-            .skip(scroll)
-            .take(visible_themes)
-        {
-            push_theme_row(&mut lines, thm, theme, i == self.selected);
-        }
-
-        if chrome == SectionFrame::Owned {
-            lines.push(Line::from(""));
-            let footer = theme_footer(self);
-            lines.push(Line::from(Span::styled(
-                footer,
-                Style::default().fg(theme.muted),
-            )));
-        }
-
-        match chrome {
+    /// Paint the box and answer the rows it painted: one body for both
+    /// surfaces. The visible count is derived here, once, from the painted
+    /// height and is the number the cursor's window arithmetic reads, so the row
+    /// a user sees and the row `Enter` commits cannot disagree. Only the frame
+    /// differs: an owned box paints its edge and hint; a hosted one leaves both.
+    fn render_body(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Arc<Theme>,
+        chrome: SectionFrame,
+    ) {
+        let inner = match chrome {
             SectionFrame::Owned => {
-                let inner = Section::new("Themes", theme)
+                let footer = theme_footer(self);
+                Section::new("Themes", theme)
                     .focused(true)
-                    .draw(area, frame.buffer_mut());
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: true })
-                    .render(inner, frame.buffer_mut());
+                    .hint(&footer)
+                    .draw(area, frame.buffer_mut())
             }
-            SectionFrame::Hosted => {
-                let paragraph = Paragraph::new(lines)
-                    .style(Style::default().bg(theme.background))
-                    .wrap(Wrap { trim: true });
-                paragraph.render(area, frame.buffer_mut());
-            }
+            SectionFrame::Hosted => Section::plain(theme)
+                .frame(SectionFrame::Hosted)
+                .draw(area, frame.buffer_mut()),
+        };
+        if inner.width == 0 || inner.height == 0 {
+            return;
         }
+
+        let filter_height = FILTER_ROWS.min(inner.height);
+        let filter_area = Rect {
+            height: filter_height,
+            ..inner
+        };
+        let list_area = Rect {
+            y: inner.y.saturating_add(filter_height),
+            height: inner.height.saturating_sub(filter_height),
+            ..inner
+        };
+
+        let filter_line = Line::from(self.filter.filter_row(theme, "themes"));
+        Paragraph::new(filter_line)
+            .style(Style::default().bg(theme.background))
+            .render(filter_area, frame.buffer_mut());
+
+        // One number: the height this paint gives the list is the window the
+        // cursor moves by.
+        let visible = list_area.height as usize;
+        self.visible_rows = visible;
+        let shown = self.shown_indices();
+        let position = self.position_of(&shown);
+        self.cursor.place(position, shown.len(), visible);
+        let offset = self.cursor.offset();
+
+        let mut lines: Vec<Line> = Vec::new();
+        for (at, index) in shown.iter().enumerate().skip(offset).take(visible) {
+            push_theme_row(&mut lines, &self.themes[*index], theme, at == position);
+        }
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme.background))
+            .render(list_area, frame.buffer_mut());
     }
 }
 
@@ -300,73 +345,10 @@ impl Default for ThemePickerDialog {
     }
 }
 
-/// The mid-grey a colour the theme layer cannot evaluate measures as.
-const UNMEASURABLE_FILL: Rgb = Rgb::new(0x80, 0x80, 0x80);
-
-fn color_to_rgb(color: Color) -> Option<Rgb> {
-    Some(match color {
-        Color::Rgb(r, g, b) => Rgb::new(r, g, b),
-        Color::Black => Rgb::new(0x00, 0x00, 0x00),
-        Color::White => Rgb::new(0xff, 0xff, 0xff),
-        Color::Red => Rgb::new(0xff, 0x00, 0x00),
-        Color::Green => Rgb::new(0x00, 0xff, 0x00),
-        Color::Yellow => Rgb::new(0xff, 0xff, 0x00),
-        Color::Blue => Rgb::new(0x00, 0x00, 0xff),
-        Color::Magenta => Rgb::new(0xff, 0x00, 0xff),
-        Color::Cyan => Rgb::new(0x00, 0xff, 0xff),
-        Color::Gray => Rgb::new(0x80, 0x80, 0x80),
-        Color::DarkGray => Rgb::new(0x40, 0x40, 0x40),
-        Color::LightRed => Rgb::new(0xff, 0x80, 0x80),
-        Color::LightGreen => Rgb::new(0x80, 0xff, 0x80),
-        Color::LightYellow => Rgb::new(0xff, 0xff, 0x80),
-        Color::LightBlue => Rgb::new(0x80, 0x80, 0xff),
-        Color::LightMagenta => Rgb::new(0xff, 0x80, 0xff),
-        Color::LightCyan => Rgb::new(0x80, 0xff, 0xff),
-        _ => return None,
-    })
-}
-
-fn color_to_rgb_string(color: Color) -> String {
-    match color {
-        Color::Reset => "reset".to_string(),
-        other => color_to_rgb(other)
-            .map(|c| format!("{:02x}{:02x}{:02x}", c.r, c.g, c.b))
-            .unwrap_or_else(|| "808080".to_string()),
-    }
-}
-
-/// The fill `color` paints, measured; `Reset` borrows `fallback`, and a colour
-/// nothing can evaluate measures as mid-grey.
-fn fill_of(color: Color, fallback: Color) -> Rgb {
-    color_to_rgb(color)
-        .or_else(|| color_to_rgb(fallback))
-        .unwrap_or(UNMEASURABLE_FILL)
-}
-
-/// A palette sample as a filled chip: the sample is the fill, and the hex is
-/// drawn in a foreground derived to read against it.
-///
-/// The sample used to be the hex's *foreground* on the active theme's
-/// background, so a light sample on a light theme was unreadable text. A colour
-/// sample is a fill, not a glyph, and deriving the glyph from that fill is what
-/// makes the pair legible on every theme.
-fn render_color_swatch(color: Color, theme: &Theme) -> Span<'static> {
-    let hex = color_to_rgb_string(color);
-    let fill = fill_of(color, theme.background);
-    let text = derive_text_on(
-        fill_of(theme.foreground, theme.background),
-        fill_of(theme.background, theme.foreground),
-        fill,
-    );
-    Span::styled(
-        format!(" {} ", hex),
-        Style::default()
-            .fg(Color::Rgb(text.r, text.g, text.b))
-            .bg(color)
-            .add_modifier(Modifier::BOLD),
-    )
-}
-
+/// One theme occupies exactly one row: the marker and the display name.
+/// The row carries none of the theme's own colours — a candidate is shown by the
+/// live preview, and a swatch painted a chip of a colour the user was about to
+/// see for real. The selection fill stays, painted with the chrome's tokens.
 fn push_theme_row<'a>(lines: &mut Vec<Line<'a>>, theme: &'a Theme, chrome: &Theme, selected: bool) {
     // `selection_text` is the token derived to read on `selection`; `primary`
     // is an accent and fails that fill on 14 themes.
@@ -383,102 +365,53 @@ fn push_theme_row<'a>(lines: &mut Vec<Line<'a>>, theme: &'a Theme, chrome: &Them
     lines.push(Line::from(vec![
         Span::styled(marker.to_string(), Style::default().fg(chrome.muted)),
         Span::styled(theme.name.as_str(), style),
-        Span::raw("  "),
     ]));
-    lines.push(Line::from(vec![
-        Span::raw("     "),
-        Span::raw(" "),
-        render_color_swatch(theme.primary, chrome),
-        render_color_swatch(theme.secondary, chrome),
-        render_color_swatch(theme.success, chrome),
-        render_color_swatch(theme.warning, chrome),
-        render_color_swatch(theme.error, chrome),
-    ]));
-}
-
-impl Widget for &ThemePickerDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
-        let mut lines: Vec<Line> = Vec::new();
-
-        lines.push(Line::from(Span::styled(
-            " Select Theme ",
-            Style::default()
-                .fg(self.theme.primary)
-                .add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(""));
-
-        // Reserve 2 lines for the top + bottom of the surrounding
-        // `Block` border and 4 lines for the dialog's own header (title
-        // + spacer) and footer (spacer + hint). The remaining height
-        // drives how many theme entries the picker shows so it fills
-        // the box regardless of the default `visible_height` value.
-        let max_lines = (area.height as usize).saturating_sub(6);
-        let scroll = self.scroll.get();
-        let visible_themes = self.count_visible_themes_in(scroll, max_lines);
-        for (i, theme) in self
-            .themes
-            .iter()
-            .enumerate()
-            .skip(scroll)
-            .take(visible_themes)
-        {
-            push_theme_row(&mut lines, theme, &self.theme, i == self.selected);
-        }
-
-        lines.push(Line::from(""));
-        let footer = theme_footer(self);
-        lines.push(Line::from(Span::styled(
-            footer,
-            Style::default().fg(self.theme.muted),
-        )));
-
-        let inner = Section::new("Themes", &self.theme)
-            .focused(true)
-            .draw(area, buf);
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .render(inner, buf);
-    }
 }
 
 impl Component for ThemePickerDialog {
-    /// A plain viewer box: no composer, no live filter, no mode of its own,
-    /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
-    /// before this dialog sees the key.
+    /// A plain list box with a filter of its own; the host may resolve
+    /// `Shift+←/→/↑/↓` as the docking gesture before this dialog sees the key.
     fn docks_as_viewer(&self) -> bool {
-        {
-            true
-        }
+        true
     }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        match key.code {
-            crossterm::event::KeyCode::Esc => {
-                // Revert any live preview, then close.
+        // The shared grammar answers the filter keys and reports movement; this
+        // box decides what movement means (a wrapping step, a clamped page) and
+        // what the Esc ladder's last rung means (revert, then close).
+        let code = key.code;
+        match self.filter.handle_key(key) {
+            KeyOutcome::Exit => {
                 if self.is_previewing() {
                     Some(TuiMsg::ThemeRevert)
                 } else {
                     Some(TuiMsg::CloseDialog)
                 }
             }
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
-                let new_id = self.select_up();
-                new_id.map(|id| TuiMsg::ThemePreviewChanged { theme_id: id })
-            }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
-                let new_id = self.select_down();
-                new_id.map(|id| TuiMsg::ThemePreviewChanged { theme_id: id })
-            }
-            crossterm::event::KeyCode::Enter => {
-                if let Some(theme) = self.selected_theme() {
-                    Some(TuiMsg::ThemeCommit {
+            KeyOutcome::Step(1) => self
+                .select_down()
+                .map(|theme_id| TuiMsg::ThemePreviewChanged { theme_id }),
+            KeyOutcome::Step(-1) => self
+                .select_up()
+                .map(|theme_id| TuiMsg::ThemePreviewChanged { theme_id }),
+            KeyOutcome::Page(1) => self
+                .page_down()
+                .map(|theme_id| TuiMsg::ThemePreviewChanged { theme_id }),
+            KeyOutcome::Page(-1) => self
+                .page_up()
+                .map(|theme_id| TuiMsg::ThemePreviewChanged { theme_id }),
+            // Enter is the one verb the filter does not own: it already means
+            // commit, so the ladder and the text path must not swallow it.
+            KeyOutcome::Handled => match code {
+                KeyCode::Enter => match self.selected_theme() {
+                    Some(theme) => Some(TuiMsg::ThemeCommit {
                         theme_id: theme.id.clone(),
-                    })
-                } else {
-                    Some(TuiMsg::CloseDialog)
-                }
-            }
-            _ => None,
+                    }),
+                    None => Some(TuiMsg::CloseDialog),
+                },
+                _ => None,
+            },
+            KeyOutcome::Step(_) | KeyOutcome::Page(_) => None,
         }
     }
 
@@ -503,22 +436,16 @@ impl Component for ThemePickerDialog {
         })
     }
 
-    /// The swatch list alone: no border, no title, no footer.
+    /// The list alone: no border, no title, no hint.
     ///
     /// The host has already painted a border, a ` ● Themes ` title and the `●`
     /// focus marker into this same rect, and `render_in_panel` is handed the full
     /// rect rather than the interior, so a second border does not stack — it
     /// overwrites all three, and a focused column renders exactly like an
-    /// unfocused one. `area` is the host's full rect, so inset by its border
-    /// first.
+    /// unfocused one. `SectionFrame::Hosted` answers the interior and paints no
+    /// cell, and the hint is the host's because the edge is.
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
-        let inner = Section::plain(theme)
-            .frame(SectionFrame::Hosted)
-            .draw(area, frame.buffer_mut());
-        if inner.height == 0 || inner.width == 0 {
-            return;
-        }
-        self.render_body(frame, inner, theme, SectionFrame::Hosted);
+        self.render_body(frame, area, theme, SectionFrame::Hosted);
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
@@ -533,54 +460,14 @@ impl Component for ThemePickerDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codegg::theme::schema::MIN_DERIVED_TEXT_RATIO;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+    use ratatui::style::Color;
+    use ratatui::Terminal;
 
-    fn swatch_pair(sample: Color, chrome: &Theme) -> (Rgb, Rgb) {
-        let span = render_color_swatch(sample, chrome);
-        let rgb = |c: Option<Color>, slot: &str| match c {
-            Some(Color::Rgb(r, g, b)) => Rgb::new(r, g, b),
-            other => panic!("a swatch's {slot} must be an RGB colour, got {other:?}"),
-        };
-        (rgb(span.style.fg, "foreground"), rgb(span.style.bg, "fill"))
-    }
-
-    const LIGHT_SAMPLE: Rgb = Rgb::new(0xf0, 0xf0, 0xf0);
-    const DARK_SAMPLE: Rgb = Rgb::new(0x10, 0x10, 0x10);
-
-    /// A sample reads on its own chip, whichever polarity the chrome has. The
-    /// second loop paints the *old* pair — the sample as the hex's foreground on
-    /// the chrome's background — and requires it to fail, so a fixture that
-    /// stopped reproducing the defect cannot pass this.
-    #[test]
-    fn the_swatch_hex_reads_against_its_own_fill() {
-        let light = Theme::light();
-        let dark = Theme::dark();
-        let samples = [("light", LIGHT_SAMPLE), ("dark", DARK_SAMPLE)];
-        for chrome in [&light, &dark] {
-            for (label, sample) in samples {
-                let (fg, fill) = swatch_pair(Color::Rgb(sample.r, sample.g, sample.b), chrome);
-                assert_eq!(fill, sample, "the chip is filled with the sample itself");
-                assert!(
-                    fg.contrast_ratio(fill) >= MIN_DERIVED_TEXT_RATIO,
-                    "{label} sample on the {} theme: {fg} on {fill} is {:.2}:1, \
-                     below the {MIN_DERIVED_TEXT_RATIO}:1 bar",
-                    chrome.id,
-                    fg.contrast_ratio(fill)
-                );
-            }
-        }
-        for (chrome, sample) in [(&light, LIGHT_SAMPLE), (&dark, DARK_SAMPLE)] {
-            let chrome_bg = fill_of(chrome.background, chrome.foreground);
-            assert!(
-                sample.contrast_ratio(chrome_bg) < MIN_DERIVED_TEXT_RATIO,
-                "{} on the {} theme's background is {:.2}:1, so the pair this fix \
-                 replaces is not reproduced",
-                sample.to_hex(),
-                chrome.id,
-                sample.contrast_ratio(chrome_bg)
-            );
-        }
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
     }
 
     fn make_themes(names: &[&str]) -> Vec<Theme> {
@@ -608,8 +495,41 @@ mod tests {
             .collect()
     }
 
-    fn key(code: KeyCode) -> KeyEvent {
-        KeyEvent::new(code, KeyModifiers::NONE)
+    /// Render the box the way the modal does and answer the painted buffer.
+    fn render(dialog: &mut ThemePickerDialog, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+        let theme = Arc::clone(&dialog.theme);
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("a TestBackend draw cannot fail");
+        terminal.backend().buffer().clone()
+    }
+
+    fn rows(buf: &Buffer) -> Vec<String> {
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| {
+                        buf.cell((x, y))
+                            .map(|cell| cell.symbol().to_string())
+                            .unwrap_or_default()
+                    })
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    /// The rows inside the frame's edge, with the edge stripped.
+    fn body_rows(buf: &Buffer) -> Vec<String> {
+        if buf.area.height < 2 {
+            return Vec::new();
+        }
+        rows(buf)
+            .into_iter()
+            .skip(1)
+            .take(buf.area.height.saturating_sub(2) as usize)
+            .map(|row| row.trim().trim_matches('│').trim().to_string())
+            .collect()
     }
 
     #[test]
@@ -626,8 +546,7 @@ mod tests {
             Arc::new(Theme::dark()), // "dark" is the active theme
             make_themes(&["dark", "b", "c"]),
         );
-        // The picker opens with the active theme highlighted (idx 0).
-        // Move down — should preview `b` and remember `dark` as original.
+        // Move down: previews `b` and remembers `dark` as the original.
         let new_id = picker.select_down();
         assert_eq!(new_id.as_deref(), Some("b"));
         assert!(picker.is_previewing());
@@ -661,12 +580,11 @@ mod tests {
 
     #[test]
     fn esc_without_navigation_emits_close_dialog() {
-        let picker = ThemePickerDialog::with_themes(
+        let mut picker = ThemePickerDialog::with_themes(
             Arc::new(Theme::dark()),
             make_themes(&["dark", "b", "c"]),
         );
         // No navigation yet — Esc closes the dialog normally.
-        let mut picker = picker;
         let msg = picker.handle_key(key(KeyCode::Esc));
         assert!(matches!(msg, Some(TuiMsg::CloseDialog)));
     }
@@ -700,9 +618,8 @@ mod tests {
 
     #[test]
     fn default_highlight_is_active_theme() {
-        // The picker should open with the active theme highlighted, not
-        // the default theme id. This way the first Down-key previews
-        // the *next* theme rather than jumping to "Cyber Red".
+        // The picker opens on the active theme, so the first step previews its
+        // neighbour rather than jumping to the default id.
         let picker = ThemePickerDialog::with_themes(
             Arc::new(Theme {
                 id: "dracula".into(),
@@ -718,10 +635,9 @@ mod tests {
 
     #[test]
     fn preview_and_commit_emit_ids_not_display_names() {
-        // Regression: the picker used to put `Theme.name` ("Catppuccin
-        // Mocha") into the `theme_id` field, but the registry is keyed by
-        // id, so every bundled theme whose display name differed from its
-        // id silently failed to apply.
+        // Regression: the picker emitted `Theme.name`, but the registry is
+        // keyed by id, so every theme whose display name differed silently
+        // failed to apply.
         let themes = make_display_named_themes(&[
             ("cyber-red", "Cyber Red"),
             ("catppuccin-mocha", "Catppuccin Mocha"),
@@ -730,7 +646,6 @@ mod tests {
         let mut picker = ThemePickerDialog::with_themes(Arc::new(themes[0].clone()), themes);
         assert_eq!(picker.selected, 0, "active theme is highlighted on open");
 
-        // Navigation previews the *next* theme, addressed by id.
         let preview_id = picker.select_down().expect("navigation yields an id");
         assert_eq!(preview_id, "catppuccin-mocha");
         assert_eq!(picker.preview_theme.id, "catppuccin-mocha");
@@ -744,8 +659,8 @@ mod tests {
 
     #[test]
     fn revert_captures_the_original_id_not_the_display_name() {
-        // Regression: `original_id` used to be captured from `Theme.name`,
-        // so Esc could not resolve it and left the previewed theme active.
+        // Regression: `original_id` came from `Theme.name`, so Esc could not
+        // resolve it.
         let themes = make_display_named_themes(&[("nord", "Nord"), ("gruvbox", "Gruvbox")]);
         let mut picker = ThemePickerDialog::with_themes(Arc::new(themes[0].clone()), themes);
         let _ = picker.select_down();
@@ -754,7 +669,6 @@ mod tests {
 
     #[test]
     fn selection_matches_by_id_when_display_names_collide() {
-        // Two entries sharing a display name but not an id: the id decides.
         let themes =
             make_display_named_themes(&[("cyber-red", "Cyber Red"), ("custom-red", "Cyber Red")]);
         let active = themes[1].clone();
@@ -765,9 +679,8 @@ mod tests {
 
     #[test]
     fn default_highlight_falls_back_to_the_default_theme_id() {
-        // Regression: this compared `Theme.name` against `DEFAULT_THEME_ID`
-        // ("cyber-red"), which can never match a display name ("Cyber
-        // Red"), so the fallback was dead code.
+        // Regression: comparing `Theme.name` against an id can never match, so
+        // the fallback was dead code.
         let themes = make_display_named_themes(&[("nord", "Nord"), ("cyber-red", "Cyber Red")]);
         // An active theme that is not in the list forces the fallback.
         let active = Theme {
@@ -777,5 +690,342 @@ mod tests {
         };
         let picker = ThemePickerDialog::with_themes(Arc::new(active), themes);
         assert_eq!(picker.themes[picker.selected].id, "cyber-red");
+    }
+
+    #[test]
+    fn rows_are_one_line_and_carry_no_colour_code() {
+        // Owner's words: "remove the color code and colored boxes". One theme,
+        // one row, and no row may print a hex string.
+        let pairs = [
+            ("cyber-red", "Cyber Red"),
+            ("nord", "Nord"),
+            ("dracula", "Dracula"),
+            ("gruvbox", "Gruvbox"),
+            ("vesper", "Vesper"),
+        ];
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_display_named_themes(&pairs),
+        );
+        let buf = render(&mut picker, 40, 20);
+        let body = body_rows(&buf);
+        assert_eq!(body.len(), 18, "40x20 leaves eighteen body rows");
+
+        let listed: Vec<&String> = body.iter().filter(|row| !row.is_empty()).collect();
+        assert_eq!(
+            listed.len(),
+            1 + pairs.len(),
+            "one filter row and one row per theme, with no chip row: {listed:?}"
+        );
+        for (_, name) in pairs {
+            assert_eq!(
+                listed.iter().filter(|row| row.contains(name)).count(),
+                1,
+                "{name} must occupy exactly one row: {listed:?}"
+            );
+        }
+        let text: String = body.concat();
+        assert!(
+            !text.contains('#'),
+            "a hex colour code is the colour code the owner named: {text:?}"
+        );
+        assert!(
+            !text.contains("808080"),
+            "no swatch value may survive in any spelling: {text:?}"
+        );
+    }
+
+    #[test]
+    fn no_cell_paints_a_candidate_themes_colour() {
+        // A unique sample primary makes "no cell paints it" checkable.
+        let sample_colour = Color::Rgb(0xde, 0xad, 0xbe);
+        let mut sample = Theme::dark();
+        sample.id = "sample".into();
+        sample.name = "Sample".into();
+        sample.primary = sample_colour;
+        sample.secondary = sample_colour;
+        let chrome = Arc::new(Theme::dark());
+        let mut picker =
+            ThemePickerDialog::with_themes(Arc::clone(&chrome), vec![sample, Theme::light()]);
+        let buf = render(&mut picker, 40, 20);
+
+        let mut selection_painted = false;
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = buf.cell((x, y)).expect("every cell in the area exists");
+                assert_ne!(
+                    cell.bg, sample_colour,
+                    "a theme row painted a candidate's own colour at ({x},{y})"
+                );
+                selection_painted |= cell.bg == chrome.selection;
+            }
+        }
+        assert!(
+            selection_painted,
+            "the highlighted row must stay a filled surface, or the check above \
+             would pass for a body that paints no fill at all"
+        );
+    }
+
+    #[test]
+    fn wrap_moves_bottom_to_top_and_top_to_last() {
+        // Acceptance criterion 3, through the real key path: a list is a ring.
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_themes(&["a", "b", "c", "d", "e"]),
+        );
+        assert_eq!(picker.selected, 0, "the list opens on its first row");
+        assert_eq!(
+            picker.select_down().as_deref(),
+            Some("b"),
+            "a step inside the list still moves one row"
+        );
+
+        picker.selected = 4;
+        let msg = picker.handle_key(key(KeyCode::Char('j')));
+        assert!(
+            matches!(msg, Some(TuiMsg::ThemePreviewChanged { ref theme_id }) if theme_id == "a"),
+            "j on the last theme must select the first, got {msg:?}"
+        );
+        assert_eq!(picker.selected, 0);
+
+        let msg = picker.handle_key(key(KeyCode::Char('k')));
+        assert!(
+            matches!(msg, Some(TuiMsg::ThemePreviewChanged { ref theme_id }) if theme_id == "e"),
+            "k on the first theme must select the last, got {msg:?}"
+        );
+        assert_eq!(picker.selected, 4);
+    }
+
+    #[test]
+    fn paging_does_not_wrap() {
+        // Acceptance criterion 4: a page stops at the ends under Wrap too.
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_themes(&["a", "b", "c", "d", "e"]),
+        );
+        // The default window is ten rows, so one page reaches the end.
+        assert_eq!(picker.page_down().as_deref(), Some("e"));
+        assert_eq!(
+            picker.page_down().as_deref(),
+            Some("e"),
+            "PageDown on the last page must hold"
+        );
+        assert_eq!(picker.selected, 4);
+
+        assert_eq!(picker.page_up().as_deref(), Some("a"));
+        assert_eq!(
+            picker.page_up().as_deref(),
+            Some("a"),
+            "PageUp on the first page must hold"
+        );
+        assert_eq!(picker.selected, 0);
+    }
+
+    #[test]
+    fn filter_narrows_rows_and_is_bounded() {
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_display_named_themes(&[
+                ("cyber-red", "Cyber Red"),
+                ("nord", "Nord"),
+                ("gruvbox", "Gruvbox"),
+            ]),
+        );
+        let _ = picker.handle_key(key(KeyCode::Char('i')));
+        for ch in "red".chars() {
+            let _ = picker.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert!(picker.filter.filtering());
+        assert_eq!(
+            picker.shown_indices(),
+            vec![0],
+            "'red' must match Cyber Red by display name and by id"
+        );
+
+        let buf = render(&mut picker, 40, 20);
+        let body: String = body_rows(&buf).concat();
+        assert!(body.contains("Cyber Red"), "{body:?}");
+        assert!(
+            !body.contains("Nord"),
+            "a non-matching theme must not be listed: {body:?}"
+        );
+        assert!(
+            body.contains("search red_"),
+            "the filter row must show the query it is applying: {body:?}"
+        );
+
+        // Bounded: a held key stops at the ceiling.
+        for _ in 0..200 {
+            let _ = picker.handle_key(key(KeyCode::Char('x')));
+        }
+        assert_eq!(
+            picker.filter.query().chars().count(),
+            crate::components::list_filter::MAX_QUERY_LEN
+        );
+    }
+
+    #[test]
+    fn the_filter_matches_the_id_as_well_as_the_display_name() {
+        // The id from `/theme list` is typeable even when no name letter helps.
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_display_named_themes(&[("cx-7", "Aurora"), ("nord", "Nord")]),
+        );
+        let _ = picker.handle_key(key(KeyCode::Char('i')));
+        for ch in "cx-7".chars() {
+            let _ = picker.handle_key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(
+            picker.shown_indices(),
+            vec![0],
+            "'cx-7' appears only in the id"
+        );
+        assert_eq!(
+            picker.selected_theme().map(|theme| theme.name.as_str()),
+            Some("Aurora"),
+            "Enter must commit the row the filter left on screen"
+        );
+    }
+
+    #[test]
+    fn esc_ladder_clears_before_it_reverts() {
+        // §6: Insert to Normal keeps the query, the next Esc clears it, and only
+        // the third leaves. A user who typed a filter must not lose the preview
+        // on the keystroke that meant "stop typing".
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_display_named_themes(&[("cyber-red", "Cyber Red"), ("nord", "Nord")]),
+        );
+        let _ = picker.select_down();
+        assert!(picker.is_previewing());
+
+        let _ = picker.handle_key(key(KeyCode::Char('i')));
+        for ch in "red".chars() {
+            let _ = picker.handle_key(key(KeyCode::Char(ch)));
+        }
+
+        let msg = picker.handle_key(key(KeyCode::Esc));
+        assert!(msg.is_none(), "the first Esc only leaves Insert: {msg:?}");
+        assert!(matches!(
+            picker.filter.mode(),
+            crate::input::InputMode::Normal
+        ));
+        assert_eq!(
+            picker.filter.query(),
+            "red",
+            "the query must survive the first Esc"
+        );
+
+        let msg = picker.handle_key(key(KeyCode::Esc));
+        assert!(
+            msg.is_none(),
+            "the second Esc only clears the query: {msg:?}"
+        );
+        assert_eq!(picker.filter.query(), "", "the filter is gone");
+        assert!(
+            picker.is_previewing(),
+            "clearing a filter must not revert the preview"
+        );
+
+        let msg = picker.handle_key(key(KeyCode::Esc));
+        assert!(
+            matches!(msg, Some(TuiMsg::ThemeRevert)),
+            "only the third Esc leaves, and it reverts: {msg:?}"
+        );
+    }
+
+    #[test]
+    fn the_docked_column_paints_the_filter_row() {
+        // The docked column is the box's other surface; a filter that only
+        // worked in the modal would be a second grammar (§14).
+        let mut picker = ThemePickerDialog::with_themes(
+            Arc::new(Theme::dark()),
+            make_display_named_themes(&[("cyber-red", "Cyber Red"), ("nord", "Nord")]),
+        );
+        let theme = Arc::clone(&picker.theme);
+        let area = Rect::new(0, 0, 40, 16);
+        let mut terminal =
+            Terminal::new(TestBackend::new(area.width, area.height)).expect("test backend");
+        terminal
+            .draw(|frame| {
+                use ratatui::widgets::{Block, Borders};
+                Block::default()
+                    .borders(Borders::ALL)
+                    .render(area, frame.buffer_mut());
+                picker.render_in_panel(frame, area, &theme);
+            })
+            .expect("a TestBackend draw cannot fail");
+        let buf = terminal.backend().buffer().clone();
+        let painted = rows(&buf);
+
+        assert!(
+            painted.iter().any(|row| row.contains("i to filter themes")),
+            "the docked column must carry the filter row: {painted:?}"
+        );
+        assert!(
+            painted.iter().any(|row| row.contains("Cyber Red")),
+            "the docked column must carry the themes: {painted:?}"
+        );
+        assert!(
+            painted[0].starts_with('┌') && painted[0].ends_with('┐'),
+            "the host's top edge was overwritten: {:?}",
+            painted[0]
+        );
+        let last = &painted[painted.len() - 1];
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the host's bottom edge was overwritten: {last:?}"
+        );
+        for row in &painted[1..painted.len() - 1] {
+            assert_eq!(
+                (row.chars().next(), row.chars().last()),
+                (Some('│'), Some('│')),
+                "the host's side edge was overwritten: {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hint_sits_on_the_bottom_edge_rather_than_in_the_body() {
+        // The footer lives on the frame, and the two states keep distinct verbs.
+        let mut picker =
+            ThemePickerDialog::with_themes(Arc::new(Theme::dark()), make_themes(&["a", "b", "c"]));
+        let buf = render(&mut picker, 60, 20);
+        let painted = rows(&buf);
+        let bottom = &painted[painted.len() - 1];
+        assert!(bottom.contains("Esc cancel"), "{bottom:?}");
+        assert!(bottom.contains("Enter apply"), "{bottom:?}");
+        assert!(bottom.contains("i filter"), "{bottom:?}");
+        let body: String = body_rows(&buf).concat();
+        assert!(
+            !body.contains("Esc cancel"),
+            "the hint belongs on the edge, not in a body row: {body:?}"
+        );
+
+        let _ = picker.select_down();
+        let buf = render(&mut picker, 60, 20);
+        let painted = rows(&buf);
+        let bottom = &painted[painted.len() - 1];
+        assert!(bottom.contains("Esc revert"), "{bottom:?}");
+        assert!(bottom.contains("Enter commit"), "{bottom:?}");
+    }
+
+    #[test]
+    fn small_height_still_lists_a_theme() {
+        // Criterion 6: a small box must not paint an empty body. The old budget
+        // reserved six chrome rows and two per theme, so it listed nothing.
+        let mut picker =
+            ThemePickerDialog::with_themes(Arc::new(Theme::dark()), make_themes(&["a", "b", "c"]));
+        let buf = render(&mut picker, 40, 6);
+        let body: String = body_rows(&buf).concat();
+        assert!(
+            body.contains('a'),
+            "a six-row box must still name a theme: {body:?}"
+        );
+        assert!(
+            picker.visible_rows >= 1,
+            "the painted count and the cursor window must be the same positive number"
+        );
     }
 }

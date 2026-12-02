@@ -14,9 +14,9 @@ re-run `python3 scripts/generate_builtin_agents.py` to regenerate.
 | Agent | Mode | Hidden | Description |
 |-------|------|--------|-------------|
 | build | Primary | No | Default agent with full permissions |
-| plan | Primary | No | Read-only agent for planning |
+| plan | Primary | No | Read-only planning: scope, ordered steps, risks, verification |
 | general | Subagent | No | Subagent without todo/goal management |
-| explore | All | No | Read-only exploration agent |
+| explore | All | No | Read-only search and evidence gathering, file:line findings |
 | title | Subagent | Yes | Generates session titles |
 | summary | Subagent | Yes | Generates session summaries |
 | compaction | Subagent | Yes | Context compaction agent |

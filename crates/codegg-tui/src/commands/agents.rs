@@ -2,7 +2,6 @@
 
 use crate::app::state::agent::AgentState;
 use crate::app::App;
-use crate::app::Dialog;
 use crate::app::TuiCommand;
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::commands::close_command_mode;
@@ -217,6 +216,7 @@ fn format_agent_source(source: &codegg::agent::registry::AgentSource) -> String 
         AgentSourceKind::ConfigMode => "mode",
         AgentSourceKind::Session => "session",
         AgentSourceKind::PluginFile => "plugin",
+        AgentSourceKind::WorkspaceFile => "workspace",
     };
     source
         .path
@@ -246,7 +246,7 @@ fn format_agents_list_for_root(
     };
 
     let agents: Vec<_> = if show_all {
-        registry.list().collect()
+        registry.list_managed()
     } else {
         registry.list_visible()
     };
@@ -458,6 +458,7 @@ pub(crate) fn format_agent_show_for_root(
             AgentSourceKind::ConfigMode => "mode",
             AgentSourceKind::Session => "session",
             AgentSourceKind::PluginFile => "plugin",
+            AgentSourceKind::WorkspaceFile => "workspace",
         };
         match &source.path {
             Some(path) => lines.push(format!("  {kind_str}: {}", path.display())),
@@ -537,6 +538,7 @@ pub(crate) fn format_agent_diff_for_root(
             AgentSourceKind::ConfigMode => "mode",
             AgentSourceKind::Session => "session",
             AgentSourceKind::PluginFile => "plugin",
+            AgentSourceKind::WorkspaceFile => "workspace",
         };
         match &source.path {
             Some(path) => lines.push(format!("  {kind_str}: {}", path.display())),
@@ -687,7 +689,7 @@ pub(crate) fn format_agents_validate_inner(
     };
 
     let mut lines = Vec::new();
-    let total = registry.list().count();
+    let total = registry.list_managed().len();
     let visible = registry.list_visible().len();
     let diags = registry.diagnostics();
 
@@ -758,7 +760,7 @@ pub(crate) fn rebuild_agents_for_root(
 ) -> (Vec<codegg::agent::Agent>, Vec<String>) {
     match load_registry_for_root(workspace_root) {
         Ok(registry) => {
-            let count = registry.list().count();
+            let count = registry.list_managed().len();
             let visible = registry.list_visible().len();
             let diags_count = registry.diagnostics().len();
             let errors = registry
@@ -780,48 +782,9 @@ pub(crate) fn rebuild_agents_for_root(
     }
 }
 
-/// Handle `/agent <name>`: validate and return the agent index if valid.
-pub(crate) fn validate_agent_select(name: &str, agent_state: &AgentState) -> Result<usize, String> {
-    // Find agent by name
-    let idx = agent_state
-        .agents
-        .iter()
-        .position(|a| a.name == name)
-        .ok_or_else(|| format!("Agent '{}' not found.", name))?;
-
-    let agent = &agent_state.agents[idx];
-
-    if !agent.resolved_axes().0 {
-        return Err(format!(
-            "Agent '{}' is not selectable as the active agent.",
-            name
-        ));
-    }
-
-    Ok(idx)
-}
-
 pub(crate) fn dispatch_reload(app: &mut App) {
     app.enqueue_tui_command(TuiCommand::RefreshAssets);
     close_command_mode(app);
-}
-
-pub(crate) fn dispatch_agent_select(app: &mut App, argument: &str) {
-    let name = argument.to_string();
-    if name.is_empty() {
-        // No argument: open the agent selection dialog
-        app.ui_state.command_mode = false;
-        app.open_dialog(Dialog::Agent);
-        return;
-    }
-    match crate::commands::agents::validate_agent_select(&name, &app.agent_state) {
-        Ok(idx) => {
-            app.agent_state.current_agent = idx;
-        }
-        Err(e) => {
-            app.messages_state.toasts.error(&e);
-        }
-    }
 }
 
 pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
@@ -836,21 +799,19 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
     let args = argument.to_string();
 
     if args.is_empty() {
-        // Bare `/agents` opens **agents**, the same surface `/agent`
-        // opens. It used to open the panel picker instead — "where
-        // should this panel live?" — which answered a question the
-        // user did not ask: someone typing `/agents` wants to see
-        // agents, and asking them to choose a placement first made
-        // the command look broken.
+        // Bare `/agents` opens the agents **management surface** — the side
+        // panel — and does not select: selection is `Ctrl+A`, the composer's,
+        // and nothing here takes it over (M004 I1 / ADR-0078 / plan §6 D5).
         //
-        // Panel *placement* is a real question and stays reachable
-        // through `/panels`; the two are different questions and
-        // should not share an entry point. Everything below here —
-        // `/agents show`, `--all`, `diff`, `validate`, `reload` —
-        // is unchanged, so nothing that worked before is now
-        // harder to reach.
+        // Panel *placement* stays on `/panels`, and switching on `Ctrl+A`: the
+        // three are different questions and must not share an entry point.
+        // Everything below here — `/agents show`, `--all`, `diff`, `validate`,
+        // `reload` — is unchanged, so nothing that worked before is harder to
+        // reach.
         app.ui_state.command_mode = false;
-        app.open_dialog(Dialog::Agent);
+        if let Some(error) = crate::commands::agent_editor::open_agents_box(app) {
+            app.messages_state.toasts.error(&error);
+        }
         return;
     }
 
@@ -927,7 +888,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_agent_browse_shows_axes_and_source() {
+    fn workspace_agent_browse_shows_axes_and_source() {
         let tmp = tempfile::tempdir().unwrap();
         let agents_dir = tmp.path().join(".codegg/agents");
         std::fs::create_dir_all(&agents_dir).unwrap();
@@ -954,7 +915,9 @@ default = false
         let output = format_agents_list_for_root(&state, false, tmp.path()).join("\n");
         assert!(output.contains("project-selectable"));
         assert!(output.contains("selectable=true, subagent=false, default=false"));
-        assert!(output.contains("source=project:"));
+        // `.codegg/agents` in a workspace root is the *workspace* layer; the
+        // text form must not disagree with the label the registry prints.
+        assert!(output.contains("source=workspace:"), "{output}");
         assert!(output.lines().any(|line| {
             line.contains("build")
                 && line.contains("selectable=false, subagent=false, default=true")
@@ -1024,38 +987,6 @@ default = false
     }
 
     #[test]
-    fn validate_agent_select_accepts_selectable_subagent() {
-        let state = AgentState {
-            snapshot: None,
-            agents: resolve_agents(&Config::default()).unwrap_or_default(),
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        // "general" is both selectable and spawnable.
-        assert!(validate_agent_select("general", &state).is_ok());
-    }
-
-    #[test]
-    fn validate_agent_select_rejects_nonselectable_default() {
-        let state = AgentState {
-            snapshot: None,
-            agents: resolve_agents(&Config::default()).unwrap_or_default(),
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        let error = validate_agent_select("build", &state).unwrap_err();
-        assert!(error.contains("not selectable"));
-    }
-
-    #[test]
     fn format_agents_list_all_shows_hidden() {
         let state = AgentState {
             snapshot: None,
@@ -1077,28 +1008,6 @@ default = false
             text.contains("compactor") || text.contains("summary") || text.contains("title"),
             "Expected at least one hidden agent name in output"
         );
-    }
-
-    #[test]
-    fn validate_agent_select_accepts_hidden_selectable_agent() {
-        let hidden_agent = codegg::agent::Agent {
-            name: "compaction".to_string(),
-            hidden: true,
-            selectable: true,
-            description: "hidden but selectable".to_string(),
-            ..Default::default()
-        };
-        let state = AgentState {
-            snapshot: None,
-            agents: vec![hidden_agent],
-            current_agent: 0,
-            current_model: String::new(),
-            models: Vec::new(),
-            model_idx: 0,
-            plan_mode: false,
-            plan_topic: None,
-        };
-        assert!(validate_agent_select("compaction", &state).is_ok());
     }
 
     #[test]

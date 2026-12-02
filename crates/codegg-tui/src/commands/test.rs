@@ -351,12 +351,6 @@ pub(crate) fn apply_test_run_finished(
     }
 }
 
-pub(crate) fn dispatch_tests(app: &mut App, argument: &str) {
-    let subcmd = argument;
-    app.ui_state.command_mode = false;
-    app.handle_tests_command(subcmd);
-}
-
 pub(crate) fn dispatch_test(app: &mut App, argument: &str) {
     let raw_args = argument.to_string();
     let (scope, args) = crate::commands::test::parse_test_slash_args(&raw_args);

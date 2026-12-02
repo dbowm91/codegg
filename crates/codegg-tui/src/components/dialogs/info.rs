@@ -21,9 +21,9 @@ fn hint(info_type: &InfoType) -> HintLine {
     hint
 }
 
-/// The content rows of the title box and of the footer box.
+/// The content rows of the title box. The verbs are the content edge's hint,
+/// so they cost no row of their own.
 const TITLE_ROWS: u16 = 1;
-const FOOTER_ROWS: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InfoType {
@@ -228,7 +228,6 @@ impl InfoDialog {
                 let chunks = Layout::vertical([
                     Constraint::Length(Section::owned_height(TITLE_ROWS)),
                     Constraint::Min(1),
-                    Constraint::Length(Section::owned_height(FOOTER_ROWS)),
                 ])
                 .split(area);
 
@@ -238,9 +237,11 @@ impl InfoDialog {
 
                 // The content box is a content group, so it keeps its own
                 // edge; the primitive supplies the edge and answers the exact
-                // rect inside it, which is what the paragraph is handed.
-                let text = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
-                (text, text, Some(chunks[2]))
+                // rect inside it, which is what the paragraph is handed. The
+                // edge is drawn below, once the hint knows whether there is a
+                // scroll position to report.
+                let text = Section::plain(theme).inner(chunks[1]);
+                (text, text, Some(chunks[1]))
             }
             SectionFrame::Hosted => {
                 // `area` is the host's **full** column rect, border cells
@@ -323,18 +324,15 @@ impl InfoDialog {
                 } else {
                     None
                 };
-                let footer_inner = Section::plain(theme).draw(
-                    status_area.expect("modal always has a footer"),
-                    frame.buffer_mut(),
-                );
-                // One row, one producer, and the row's **real** width is the
+                let edge = status_area.expect("modal always has a content edge");
+                // One row, one producer, and the edge's **real** width is the
                 // budget: three things want the front of one line, and rendering
                 // unbounded let the frame clip mid-item instead, so the position
                 // vanished at 44 columns. `fit_parts` drops whole items from the
                 // end, so the order is the priority — the exit, then the
                 // position (the surface's documented must-show), then the verbs.
                 // The position and a caller footer are values, not verbs.
-                let budget = usize::from(footer_inner.width);
+                let budget = usize::from(edge.width.saturating_sub(4)).max(1);
                 let mut hint = HintLine::new();
                 match (custom, &scroll_indicator) {
                     (Some(custom), Some(indicator)) => {
@@ -353,15 +351,11 @@ impl InfoDialog {
                             .push("j/k", "scroll");
                     }
                 }
-                let footer_text = hint.render(budget);
+                let hint_text = hint.render(budget);
                 frame.render_widget(content_para, para_area);
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        footer_text,
-                        Style::default().fg(theme.secondary),
-                    ))),
-                    footer_inner,
-                );
+                Section::plain(theme)
+                    .hint(&hint_text)
+                    .draw(edge, frame.buffer_mut());
             }
             SectionFrame::Hosted => {
                 frame.render_widget(content_para, para_area);
@@ -386,9 +380,7 @@ impl Component for InfoDialog {
     /// popup: its content changes while it is open, and a box that resized on
     /// every refresh would move under the reader's cursor.
     fn preferred_area(&self, available: Rect) -> Rect {
-        let rows = Section::owned_height(TITLE_ROWS)
-            + Section::owned_height(self.content_rows())
-            + Section::owned_height(FOOTER_ROWS);
+        let rows = Section::owned_height(TITLE_ROWS) + Section::owned_height(self.content_rows());
         let rows = rows.max(crate::components::dialog_size::legacy_height(available));
         crate::components::dialog_size::preferred_rows(available, rows)
     }
@@ -517,18 +509,21 @@ mod tests {
         // A single unbroken token wider than the dialog is the worst case:
         // without wrapping it is clipped at the border and every row stops
         // short of the right edge.
+        let (w, h) = (40u16, 12u16);
+        // Geometry: the title box takes three rows and the content box the rest
+        // of them, of which its border spends two. The verbs ride that border
+        // and cost no row, so every remaining row is a content row.
+        let inner_width = (w - 2) as usize;
+        let visible_rows = (h - 3 - 2) as usize;
+        // One token longer than every visible row together: clipping would
+        // leave the tail rows empty, so a filled view is proof of wrapping
+        // rather than of a token that happened to fit.
         let dialog = InfoDialog::new(
             Arc::new(Theme::dark()),
             InfoType::Logs,
-            vec!["x".repeat(200)],
+            vec!["x".repeat(inner_width * visible_rows + 10)],
         );
-        let (w, h) = (40u16, 12u16);
         let rows = render_lines(&dialog, w, h);
-
-        // Geometry: title(3) + content + footer(3); the content box spends two
-        // more rows on its border and two more columns.
-        let inner_width = (w - 2) as usize;
-        let visible_rows = (h - 3 - 3 - 2) as usize;
 
         // Wrapping, not clipping: every visible content row is filled edge to
         // edge. Without wrapping only the first row would carry text.
@@ -852,6 +847,61 @@ mod tests {
         assert!(
             painted.contains("a publish · Esc cancel"),
             "the row must use the one separator, got {painted:?}"
+        );
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut InfoDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_info_verbs_ride_the_content_edges_bottom_border() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = InfoDialog::new(
+            Arc::clone(&theme),
+            InfoType::Logs,
+            vec!["one line".to_string()],
+        );
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc/Enter close"),
+            "the info box's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the content box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc/Enter close")),
+            "a body row still carries the verbs: {rows:#?}"
         );
     }
 }

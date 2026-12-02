@@ -72,7 +72,6 @@ pub use state::session::GitSidebarInfo;
 pub use state::*;
 
 use super::components::component::DialogType;
-use super::components::dialogs::agent::AgentDialog;
 use super::components::dialogs::command::CommandPalette;
 use super::components::dialogs::confirm::ConfirmDialog;
 use super::components::dialogs::help::HelpRoute;
@@ -85,7 +84,7 @@ use super::components::dialogs::tree::TreeDialog;
 use super::components::messages::{MessageRole, MessagesWidget, MsgPart, RowPart};
 use super::components::prompt::PromptWidget;
 use super::components::sidebar::{clean_inline_text, SidebarWidget};
-use super::components::status_bar::{StatusBarWidget, TuiStatusSummary};
+use super::components::status_bar::{StatusBarWidget, StatusLineSelection, TuiStatusSummary};
 use super::components::toast::ToastManager;
 use super::input::{
     build_help_lines, handle_event, handle_event_with_bindings_moded, HelpMode, InputAction,
@@ -1037,6 +1036,14 @@ impl App {
         let resolution =
             codegg::theme::ThemeResolutionConfig::from_config(cfg.and_then(|c| c.theme.as_ref()));
         let theme = theme_registry.resolve_tui_arc(&resolution);
+        // Socket mode has no SQLite preference reader: seed from config before the first frame.
+        let mut status_bar = StatusBarWidget::new(Arc::clone(&theme));
+        if let Some(ids) = cfg
+            .and_then(|config| config.statusline.as_ref())
+            .and_then(|statusline| statusline.segments.as_ref())
+        {
+            status_bar.set_selection(StatusLineSelection::from_ids(ids));
+        }
 
         let compat_agent_name = agents
             .get(current_agent)
@@ -1163,7 +1170,6 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
-                agent_dialog: AgentDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
@@ -1259,7 +1265,7 @@ impl App {
             ),
             dock_on_open: None,
             pending_logs_view: None,
-            status_bar: StatusBarWidget::new(Arc::clone(&theme)),
+            status_bar,
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
@@ -1745,7 +1751,6 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
-                agent_dialog: AgentDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
@@ -3062,13 +3067,13 @@ impl App {
     /// to win: if the user passed `--model`, the persisted value is
     /// only used when no CLI override is recorded.
     pub fn apply_persisted_preferences(&mut self) {
-        // Theme
         if let Some(saved) = self.read_persisted_theme_id() {
             if self.theme_registry.get(&saved).is_some() {
                 self.apply_theme(&saved);
             }
         }
-        // Model
+        // Status line (M007): the same synchronous read as the theme's, before the first frame.
+        crate::commands::appearance::restore_status_line(self);
         if let Some(saved) = self.read_persisted_model_id() {
             if self.agent_state.models.iter().any(|m| m == &saved) {
                 self.agent_state.current_model = saved.clone();
@@ -4886,7 +4891,6 @@ impl App {
                 );
                 match &mut self.ui_state.dialog {
                     Dialog::Model => self.dialog_state.model_dialog.select_up(),
-                    Dialog::Agent => self.dialog_state.agent_dialog.select_up(),
                     Dialog::Session => self.dialog_state.session_dialog.select_up(),
                     Dialog::Tree => self.dialog_state.tree_dialog.select_up(),
                     Dialog::Theme => {
@@ -4944,7 +4948,6 @@ impl App {
                 );
                 match &mut self.ui_state.dialog {
                     Dialog::Model => self.dialog_state.model_dialog.select_down(),
-                    Dialog::Agent => self.dialog_state.agent_dialog.select_down(),
                     Dialog::Session => self.dialog_state.session_dialog.select_down(),
                     Dialog::Tree => self.dialog_state.tree_dialog.select_down(),
                     Dialog::Theme => {
@@ -5012,16 +5015,6 @@ impl App {
                         }
                         self.close_dialog();
                     }
-                }
-                Dialog::Agent => {
-                    if let Some(agent) = self.dialog_state.agent_dialog.selected() {
-                        if let Some(idx) =
-                            self.agent_state.agents.iter().position(|a| a.name == agent)
-                        {
-                            self.agent_state.current_agent = idx;
-                        }
-                    }
-                    self.close_dialog();
                 }
                 Dialog::Session => {
                     if self.dialog_state.session_dialog.bulk_mode {
@@ -5139,11 +5132,6 @@ impl App {
                         if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
                             self.dialog_state.model_dialog.set_filter(c);
                         }
-                    }
-                }
-                Dialog::Agent => {
-                    if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
-                        self.dialog_state.agent_dialog.set_filter(c);
                     }
                 }
                 Dialog::Session => {
@@ -5275,7 +5263,6 @@ impl App {
                         self.dialog_state.model_dialog.backspace_filter();
                     }
                 }
-                Dialog::Agent => self.dialog_state.agent_dialog.backspace_filter(),
                 Dialog::Session => self.dialog_state.session_dialog.backspace_filter(),
                 Dialog::Question => {
                     if let Some(qd) = &mut self.dialog_state.question_dialog {
@@ -5764,7 +5751,6 @@ impl App {
     ) {
         use codegg_core::frontend_action::FrontendAction as A;
         match action {
-            A::SelectAgent => crate::commands::agents::dispatch_agent_select(self, argument),
             A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
             A::OpenImportDialog => crate::commands::import::dispatch_import(self),
             A::ShowDoctor => crate::commands::diagnostics::dispatch_doctor(self),
@@ -5785,7 +5771,6 @@ impl App {
 
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
-            A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
             A::ShowResearchRuns => crate::commands::research::dispatch_research_runs(self),
             A::OpenResearchRun => crate::commands::research::dispatch_research_open(self, argument),
             A::ShowResearchSection => {
@@ -5796,10 +5781,19 @@ impl App {
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
+            // `/advisor`'s bare form is a frontend effect the wildcard used to
+            // swallow. Same box as `/models`, in advisor-target mode.
+            A::OpenAdvisorPicker => {
+                self.dialog_state
+                    .model_dialog
+                    .set_target(crate::components::dialogs::model::ModelTarget::Advisor);
+                self.open_dialog(Dialog::Model);
+            }
             A::OpenModelsDialog => self.open_dialog(Dialog::Model),
             A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
             A::OpenFilesPanel => self.open_dialog(Dialog::Files),
             A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
+            A::ShowStatusLine => crate::commands::appearance::dispatch_statusline(self),
             A::InsertCommandTemplate => {
                 self.ui_state.command_mode = false;
                 self.prompt_state.prompt.set_text(argument.to_string());
@@ -5846,10 +5840,6 @@ impl App {
             B::Exit => exit_control::dispatch_exit(self),
             B::Help => help::dispatch_help(self),
             B::Tree => file_tree::dispatch_tree(self),
-            B::AgentSelect => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::SelectAgent,
-                argument,
-            ),
             B::Agents => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::OpenAgentsDialog,
                 argument,
@@ -5871,6 +5861,7 @@ impl App {
             B::Cost => session_report::dispatch_cost(self),
             B::Usage => session_report::dispatch_usage(self),
             B::Themes => appearance::dispatch_themes(self, argument),
+            B::StatusLine => appearance::dispatch_statusline(self),
             B::Tui => appearance::dispatch_tui(self),
             B::TuiStats => appearance::dispatch_tui_stats(self),
             B::Tts => appearance::dispatch_tts(self),
@@ -5916,7 +5907,6 @@ impl App {
                 argument,
             ),
             B::Timestamps => transcript::dispatch_timestamps(self),
-            B::Thinking => transcript::dispatch_thinking(self),
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
             B::Reasoning => reasoning::dispatch_reasoning(self),
             B::Models => {
@@ -5944,10 +5934,8 @@ impl App {
             B::OpenDocument => editor::dispatch_open_document(self, argument),
             B::Loop => tasks::dispatch_loop(self, argument),
             B::Tasks => work_orders::dispatch_tasks(self),
-            B::Task => work_orders::open_task_view(self, "task"),
             B::Projects => workspace_dashboard::dispatch_projects(self),
             B::Schedules => tasks::dispatch_schedules(self),
-            B::TaskDel => tasks::dispatch_task_del(self, argument),
             B::Memory => {
                 let (form, rest) = crate::command_route::split_form("memory", argument);
                 match (form, rest.is_empty()) {
@@ -5996,20 +5984,43 @@ impl App {
                 self.pending_logs_view = Some(LogsView::Notifications);
                 crate::commands::panels::select_panel(self, crate::panels::SidePanelId::Logs);
             }
-            B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
+            B::Tool => {
+                let (form, _) = crate::command_route::split_form("tool", argument);
+                match form {
+                    "backends" => diagnostics::dispatch_tool_backends(self),
+                    "contracts" => diagnostics::dispatch_tool_contracts(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /tool backends|contracts".to_string()],
+                        );
+                    }
+                }
+            }
             B::Lsp => lsp::dispatch_lsp(self, argument),
             B::Nodes => diagnostics::dispatch_nodes(self),
             B::Review => change_review::dispatch_review(self, argument),
-            B::ToolBackends => diagnostics::dispatch_tool_backends(self),
-            B::Tests => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::ShowTestState,
-                argument,
-            ),
             B::Test => test::dispatch_test(self, argument),
             B::Revert => revert::dispatch_revert(self, argument),
-            B::EditUndo => edit_history::dispatch_edit_undo(self, argument),
-            B::EditReapply => edit_history::dispatch_edit_reapply(self, argument),
-            B::EditCheckpoints => edit_history::dispatch_edit_checkpoints(self, argument),
+            B::Edit => {
+                let (form, rest) = crate::command_route::split_form("edit", argument);
+                match form {
+                    "undo" => edit_history::dispatch_edit_undo(self, rest),
+                    "reapply" => edit_history::dispatch_edit_reapply(self, rest),
+                    "checkpoints" => edit_history::dispatch_edit_checkpoints(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![
+                                "Usage: /edit undo [checkpoint-id]|reapply [checkpoint-id]|checkpoints"
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                }
+            }
             B::Research => {
                 let (form, rest) = crate::command_route::split_form("research", argument);
                 match form {
@@ -6658,19 +6669,6 @@ impl App {
                 Dialog::Model => {
                     self.dialog_state.model_dialog.selected = idx;
                 }
-                Dialog::Agent => {
-                    let visible: Vec<usize> = self
-                        .agent_state
-                        .agents
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, a)| a.resolved_axes().0)
-                        .map(|(i, _)| i)
-                        .collect();
-                    if let Some(&real_idx) = visible.get(idx) {
-                        self.agent_state.current_agent = real_idx;
-                    }
-                }
                 Dialog::Session => {
                     // `select_index` snaps off a section heading rather than
                     // parking the cursor on a line `Enter` does nothing with.
@@ -6728,21 +6726,6 @@ impl App {
                     self.dialog_state.model_dialog.selected = idx;
                 }
             }
-            Dialog::Agent => {
-                let visible: Vec<usize> = self
-                    .agent_state
-                    .agents
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| a.resolved_axes().0)
-                    .map(|(i, _)| i)
-                    .collect();
-                if idx < visible.len() {
-                    if let Some(&real_idx) = visible.get(idx) {
-                        self.agent_state.current_agent = real_idx;
-                    }
-                }
-            }
             Dialog::Session => {
                 let total = self.dialog_state.session_dialog.rows().len();
                 if idx < total {
@@ -6793,10 +6776,10 @@ impl App {
     fn dialog_confirm_action(&self) -> Option<InputAction> {
         match &self.ui_state.dialog {
             Dialog::Model
-            | Dialog::Agent
             | Dialog::Session
             | Dialog::Connect
             | Dialog::Theme
+            | Dialog::StatusLine
             | Dialog::Question
             | Dialog::Permission => Some(InputAction::Send),
             _ => None,
@@ -6806,7 +6789,6 @@ impl App {
     fn dialog_navigate_up(&mut self) {
         match &mut self.ui_state.dialog {
             Dialog::Model => self.dialog_state.model_dialog.select_up(),
-            Dialog::Agent => self.dialog_state.agent_dialog.select_up(),
             Dialog::Session => self.dialog_state.session_dialog.select_up(),
             Dialog::Tree => self.dialog_state.tree_dialog.select_up(),
             Dialog::Theme => {
@@ -6831,7 +6813,6 @@ impl App {
     fn dialog_navigate_down(&mut self) {
         match &mut self.ui_state.dialog {
             Dialog::Model => self.dialog_state.model_dialog.select_down(),
-            Dialog::Agent => self.dialog_state.agent_dialog.select_down(),
             Dialog::Session => self.dialog_state.session_dialog.select_down(),
             Dialog::Tree => self.dialog_state.tree_dialog.select_down(),
             Dialog::Theme => {
@@ -8325,72 +8306,6 @@ impl App {
                 crate::components::dialogs::info::InfoType::Usage,
                 vec!["No recently edited file to open".to_string()],
             );
-        }
-    }
-
-    pub(crate) fn handle_tests_command(&mut self, subcmd: &str) {
-        match subcmd {
-            "" | "last" => {
-                let state = &self.session_state_derived;
-                let mut lines = Vec::new();
-                lines.push(match &state.test_state {
-                    codegg::session::state::TestState::Unknown => {
-                        "Test state: unknown (no tests run yet)".to_string()
-                    }
-                    codegg::session::state::TestState::Stale => {
-                        "Test state: stale (files changed since last run)".to_string()
-                    }
-                    codegg::session::state::TestState::Running { command } => {
-                        format!("Test state: running ({})", command)
-                    }
-                    codegg::session::state::TestState::Passed {
-                        command,
-                        duration_ms,
-                    } => {
-                        let duration_str = duration_ms
-                            .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
-                            .unwrap_or_default();
-                        format!("Test state: passed{} | command: {}", duration_str, command)
-                    }
-                    codegg::session::state::TestState::Failed {
-                        command,
-                        duration_ms,
-                        summary,
-                    } => {
-                        let duration_str = duration_ms
-                            .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
-                            .unwrap_or_default();
-                        format!(
-                            "Test state: failed{} | command: {} | {}",
-                            duration_str, command, summary
-                        )
-                    }
-                });
-                let file_count = state.changed_files.len();
-                if file_count > 0 {
-                    lines.push(format!("Changed files since last run: {}", file_count));
-                }
-                self.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
-            }
-            "failed" => {
-                let state = &self.session_state_derived;
-                let line = match &state.test_state {
-                    codegg::session::state::TestState::Failed { summary, .. } => {
-                        format!("Failed tests: {}", summary)
-                    }
-                    _ => "No failed tests".to_string(),
-                };
-                self.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::Stats,
-                    vec![line],
-                );
-            }
-            _ => {
-                self.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::Usage,
-                    vec!["Usage: /tests [last|failed]".to_string()],
-                );
-            }
         }
     }
 
@@ -10495,6 +10410,9 @@ impl App {
             DialogType::Help => Some(P::Help),
             DialogType::Tree => Some(P::Tree),
             DialogType::Files => Some(P::Files),
+            // The agents box **is** the agents panel: docking moves the same
+            // widget, so the cursor and any pending question travel with it.
+            DialogType::Agents => Some(P::Agents),
             DialogType::Session => Some(P::Sessions),
             DialogType::TaskList => Some(P::Tasks),
             DialogType::Plan => Some(P::Plan),
@@ -14251,50 +14169,7 @@ fn format_token_short(tokens: u64) -> String {
     }
 }
 
-fn format_token_line(
-    token_in: u64,
-    token_out: u64,
-    live_output_tokens: u64,
-    context_tokens: u64,
-    context_limit: u64,
-) -> String {
-    let displayed_output = token_out + live_output_tokens;
-    let displayed_context = context_tokens + live_output_tokens;
-    let total = token_in + displayed_output;
-    // A zero limit means the agent has not resolved a context window yet, so
-    // say so rather than printing a confident `0%` against a denominator we
-    // do not have. Matches the "unknown" wording used by the other context
-    // readouts.
-    let pct = if context_limit > 0 {
-        format!(
-            "{:.0}%",
-            ((displayed_context as f64 / context_limit as f64) * 100.0).clamp(0.0, 100.0)
-        )
-    } else {
-        "unknown".to_string()
-    };
-    let output_prefix = if live_output_tokens > 0 {
-        "↑~"
-    } else {
-        "↑"
-    };
-    format!(
-        "↓{} {}{} ({}) / {} {}",
-        format_token_short(token_in),
-        output_prefix,
-        format_token_short(displayed_output),
-        format_token_short(total),
-        format_token_short(displayed_context),
-        pct
-    )
-}
-
-/// Format a `GoalSnapshot` as a compact one-liner for the status bar.
-///
-/// Layout: `[status] <title>  <budget summary>` where the budget
-/// summary is whichever axes are configured (tokens, tool-calls,
-/// turns, wall-clock). Designed to fit alongside the existing status,
-/// token, and subagent spans without truncating other UI.
+/// Format a `GoalSnapshot` as a compact `[status] <title> <budget>` status line.
 pub(crate) fn format_goal_status_line(g: &crate::bus::events::GoalSnapshot) -> String {
     let title = if g.title.is_empty() {
         "(untitled)".to_string()
@@ -14338,63 +14213,6 @@ pub(crate) fn format_goal_status_line(g: &crate::bus::events::GoalSnapshot) -> S
         format!("  {}", budget_parts.join(" "))
     };
     format!("[{}] {}{}", g.status, title, budget)
-}
-
-#[cfg(test)]
-mod token_line_tests {
-    use super::format_token_line;
-
-    #[test]
-    fn final_token_line_has_no_estimate_marker() {
-        let line = format_token_line(100, 25, 0, 1_000, 10_000);
-
-        assert!(line.contains("↑25"));
-        assert!(!line.contains("↑~"));
-    }
-
-    #[test]
-    fn live_token_line_marks_estimated_output() {
-        let line = format_token_line(100, 25, 10, 1_000, 10_000);
-
-        assert!(line.contains("↑~35"));
-        assert!(line.contains("(135)"));
-    }
-
-    #[test]
-    fn token_line_says_unknown_when_no_window_is_resolved() {
-        // Regression guard for the fabricated-limit bug: with an unresolved
-        // window the footer used to divide by a hardcoded 128_000, and after
-        // that was removed it printed a confident `0%`. It must now state
-        // that the percentage is unknown while still showing real counts.
-        let line = format_token_line(1_000, 200, 0, 1_000, 0);
-
-        assert!(line.contains("↓1k"), "counts stay real: {line}");
-        assert!(line.contains("↑200"), "counts stay real: {line}");
-        assert!(
-            line.contains("unknown"),
-            "expected an unknown window: {line}"
-        );
-        assert!(
-            !line.contains("0%"),
-            "must not print a bogus percentage: {line}"
-        );
-    }
-
-    #[test]
-    fn token_line_reports_a_real_percentage_once_the_window_is_known() {
-        // 20_000 of a 200_000 window is exactly 10%, so this does not depend
-        // on how a fractional percentage rounds.
-        let line = format_token_line(1_000, 200, 0, 20_000, 200_000);
-
-        assert!(
-            line.contains("20k 10%"),
-            "expected a real percentage: {line}"
-        );
-        assert!(
-            !line.contains("unknown"),
-            "a known limit is not unknown: {line}"
-        );
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
@@ -222,6 +222,23 @@ impl Component for ReviewDialog {
 }
 
 impl ReviewDialog {
+    /// The verbs this box paints on its own bottom edge: the hosted keymap
+    /// plus the exit the modal owns, which leads because the edge drops whole
+    /// items from its tail.
+    fn footer_hint(&self) -> HintLine {
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close");
+        match self.mode {
+            ReviewMode::FileList => {
+                hint.push_line(&file_list_hint());
+            }
+            ReviewMode::DiffView => {
+                hint.push("Esc/Backspace", "back to file list");
+            }
+        }
+        hint
+    }
+
     /// One body routine for both render paths, and both modes.
     ///
     /// The borders and the two footers below were the only difference between
@@ -250,8 +267,12 @@ impl ReviewDialog {
                 let inner = match chrome {
                     SectionFrame::Owned => {
                         let title = format!("Changed Files ({})", self.items.len());
+                        let hint_text = self
+                            .footer_hint()
+                            .render(usize::from(area.width.saturating_sub(4)).max(1));
                         Section::new(&title, theme)
                             .focused(true)
+                            .hint(&hint_text)
                             .draw(area, frame.buffer_mut())
                     }
                     SectionFrame::Hosted => area,
@@ -313,34 +334,22 @@ impl ReviewDialog {
                     .collect();
                 let list = List::new(items);
 
-                match chrome {
-                    SectionFrame::Owned => {
-                        let footer = Line::from(Span::styled(
-                            HintLine::from_items(&[
-                                ("Esc", "close"),
-                                ("j/k", "move"),
-                                ("Enter", "diff"),
-                            ])
-                            .render(0),
-                            Style::default().fg(theme.muted),
-                        ));
-
-                        let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
-                            .split(area);
-
-                        frame.render_widget(list, chunks[0]);
-                        frame.render_widget(footer, chunks[1]);
-                    }
-                    SectionFrame::Hosted => {
-                        frame.render_widget(list, inner);
-                    }
-                }
+                // Both paths paint the rows into the rect the frame left: the
+                // modal's own edge owns the verbs, and the host's edge owns
+                // the docked column's. Neither is a body row any more.
+                frame.render_widget(list, inner);
             }
             ReviewMode::DiffView => {
                 let inner = match chrome {
-                    SectionFrame::Owned => Section::new("Diff", theme)
-                        .focused(true)
-                        .draw(area, frame.buffer_mut()),
+                    SectionFrame::Owned => {
+                        let hint_text = self
+                            .footer_hint()
+                            .render(usize::from(area.width.saturating_sub(4)).max(1));
+                        Section::new("Diff", theme)
+                            .focused(true)
+                            .hint(&hint_text)
+                            .draw(area, frame.buffer_mut())
+                    }
                     SectionFrame::Hosted => area,
                 };
 
@@ -389,19 +398,8 @@ impl ReviewDialog {
                     frame.render_widget(line, line_area);
                 }
 
-                if chrome == SectionFrame::Owned {
-                    let footer = Line::from(Span::styled(
-                        "Esc/Backspace: back to file list",
-                        Style::default().fg(theme.muted),
-                    ));
-                    let footer_area = Rect::new(
-                        inner.x,
-                        inner.y + inner.height.saturating_sub(1),
-                        inner.width,
-                        1,
-                    );
-                    frame.render_widget(footer, footer_area);
-                }
+                // The way back is on the box's bottom edge; the body keeps the
+                // row it used to spend on it.
             }
         }
     }
@@ -412,5 +410,70 @@ impl ReviewDialog {
 impl Default for ReviewDialog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut ReviewDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_list_and_diff_verbs_ride_their_bottom_edges() {
+        let mut list = ReviewDialog::new();
+        list.set_items(vec![ReviewItem {
+            path: "src/main.rs".to_string(),
+            kind: "Modified".to_string(),
+            additions: 2,
+            deletions: 1,
+        }]);
+        let rows = painted(&mut list, 80, 20);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · j/k move · enter diff"),
+            "the file list's verbs must ride its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the file list's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("enter diff")),
+            "a body row still carries the file list's verbs: {rows:#?}"
+        );
+
+        let mut diff = ReviewDialog::new();
+        diff.set_diff("old\n".to_string(), "new\n".to_string());
+        let rows = painted(&mut diff, 80, 20);
+        let last = rows.last().expect("the diff box paints at least one row");
+        assert!(
+            last.contains("Esc/Backspace back to file list"),
+            "the diff view's only way back must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("back to file list")),
+            "a body row still carries the way back: {rows:#?}"
+        );
     }
 }

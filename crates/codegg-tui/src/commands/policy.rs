@@ -26,8 +26,7 @@ use crate::commands::close_command_mode;
 use crate::components::dialogs::policy_selector::{PolicySelectorDialog, PolicySelectorKind};
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::policy_surface::{
-    format_policy_detail, format_policy_line, format_restore_summary, warning_for,
-    EffectivePolicyView,
+    format_policy_detail, format_restore_summary, warning_for, EffectivePolicyView,
 };
 use codegg::protocol::core::{
     CoreRequest, CoreResponse, ExecutionPolicySnapshotDto, RuntimePreferenceDto,
@@ -74,9 +73,45 @@ pub struct PolicyUiState {
 
 impl PolicyUiState {
     /// One-line status-bar rendering of the cached effective state.
+    ///
+    /// The compact spelling, not the diagnostics one: a footer column says the
+    /// two facts a user acts on, and `/policy`'s detail view still names every
+    /// field. Both the row and the `/policy` toast read this formatter, so there
+    /// is one producer and no second spelling to drift.
     pub fn status_line(&self) -> Option<String> {
-        self.cached.as_ref().map(format_policy_line)
+        self.cached.as_ref().map(compact_policy_line)
     }
+}
+
+/// The compact one-line policy: `<mode> · <profile>`, plus the markers that
+/// mean the effective state is not the requested one.
+///
+/// The profile's wire spelling is snake_case; the row reads hyphenated, so the
+/// enum's own name is the source and only its separator changes.
+pub fn compact_policy_line(view: &EffectivePolicyView) -> String {
+    let mut line = String::new();
+    line.push_str(view.effective_mode.as_str());
+    if view.requested_mode != view.effective_mode {
+        line.push_str(" (narrowed)");
+    }
+    line.push_str(" · ");
+    line.push_str(&view.effective_profile.as_str().replace('_', "-"));
+    if view.requested_profile != view.effective_profile {
+        line.push_str(" (narrowed)");
+    }
+    // The restrictive network intent is the one a reader must not have to ask
+    // for: the default is unrestricted, so its absence is the common case and
+    // its presence is the fact worth the columns.
+    if view.effective_network_intent == NetworkIntent::OfflineRequired {
+        line.push_str(" · offline");
+    }
+    if view.effective_profile == SandboxProfile::FullHost {
+        line.push_str(" (no containment)");
+    }
+    if view.effective_mode == ApprovalMode::Automatic && !view.reviewer_available {
+        line.push_str(" (reviewer unavailable)");
+    }
+    line
 }
 
 /// Build the frontend-neutral view from daemon DTOs. Unknown wire names
@@ -737,7 +772,7 @@ pub(crate) fn apply_policy_updated(
         preference.last_model_id.clone(),
     ));
     app.policy_ui.cached = Some(view.clone());
-    let line = format_policy_line(&view);
+    let line = compact_policy_line(&view);
     if view.is_degraded() {
         app.messages_state.toasts.warning(&format!(
             "Runtime policy updated: {}. Effective state differs from the request — see /policy.",

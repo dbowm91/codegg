@@ -125,6 +125,24 @@ impl ImportDialog {
     pub fn imported_session(&self) -> Option<&Session> {
         self.imported_session.as_ref()
     }
+
+    /// The verbs this state dispatches, as the one row the frame paints.
+    ///
+    /// It is chrome rather than a body row (I2), so the border calls it and
+    /// the paragraph never does. While the daemon is working only the exit
+    /// is live, so only the exit is advertised.
+    fn hint_line(&self) -> HintLine {
+        match self.state {
+            ImportState::Input if !self.preview_loading => {
+                HintLine::from_items(&[("Esc", "close"), ("Enter", "preview/import")])
+            }
+            ImportState::Input => HintLine::from_items(&[("Esc", "close")]),
+            ImportState::Preview => HintLine::from_items(&[("Esc", "close"), ("Enter", "import")]),
+            ImportState::Importing => HintLine::from_items(&[("Esc", "close")]),
+            ImportState::Done => HintLine::from_items(&[("Esc", "close"), ("Enter", "continue")]),
+            ImportState::Error => HintLine::from_items(&[("Esc", "close")]),
+        }
+    }
 }
 
 impl Default for ImportDialog {
@@ -141,7 +159,7 @@ pub enum ImportSource {
 
 /// The busiest state's line count, so the box does not resize as the state
 /// moves from input to preview to result while it is open.
-const IMPORT_BODY_ROWS: u16 = 10;
+const IMPORT_BODY_ROWS: u16 = 9;
 
 impl Widget for &ImportDialog {
     fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
@@ -191,12 +209,6 @@ impl Widget for &ImportDialog {
                             .fg(self.theme.primary)
                             .add_modifier(Modifier::BOLD),
                     )));
-                } else {
-                    lines.push(Line::from(Span::styled(
-                        HintLine::from_items(&[("Esc", "close"), ("Enter", "preview/import")])
-                            .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )));
                 }
             }
             ImportState::Preview => {
@@ -234,11 +246,6 @@ impl Widget for &ImportDialog {
                         ),
                     ]));
                     lines.push(Line::from(""));
-
-                    lines.push(Line::from(Span::styled(
-                        HintLine::from_items(&[("Esc", "close"), ("Enter", "import")]).render(0),
-                        Style::default().fg(self.theme.muted),
-                    )));
                 }
             }
             ImportState::Importing => {
@@ -266,11 +273,6 @@ impl Widget for &ImportDialog {
                         Span::styled(&session.title, Style::default().fg(self.theme.foreground)),
                     ]));
                 }
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    HintLine::from_items(&[("Esc", "close"), ("Enter", "continue")]).render(0),
-                    Style::default().fg(self.theme.muted),
-                )));
             }
             ImportState::Error => {
                 lines.push(Line::from(Span::styled(
@@ -286,16 +288,12 @@ impl Widget for &ImportDialog {
                         Style::default().fg(self.theme.error),
                     )));
                 }
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    "Esc close",
-                    Style::default().fg(self.theme.muted),
-                )));
             }
         }
 
         let inner = Section::new("Import Session", &self.theme)
             .focused(true)
+            .hint(&self.hint_line().render(0))
             .draw(area, buf);
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
@@ -393,12 +391,6 @@ impl Component for ImportDialog {
                             .fg(theme.primary)
                             .add_modifier(Modifier::BOLD),
                     )));
-                } else {
-                    lines.push(Line::from(Span::styled(
-                        HintLine::from_items(&[("Esc", "close"), ("Enter", "preview/import")])
-                            .render(0),
-                        Style::default().fg(theme.muted),
-                    )));
                 }
             }
             ImportState::Preview => {
@@ -433,11 +425,6 @@ impl Component for ImportDialog {
                         Span::styled(&session.directory, Style::default().fg(theme.foreground)),
                     ]));
                     lines.push(Line::from(""));
-
-                    lines.push(Line::from(Span::styled(
-                        HintLine::from_items(&[("Esc", "close"), ("Enter", "import")]).render(0),
-                        Style::default().fg(theme.muted),
-                    )));
                 }
             }
             ImportState::Importing => {
@@ -465,11 +452,6 @@ impl Component for ImportDialog {
                         Span::styled(&session.title, Style::default().fg(theme.foreground)),
                     ]));
                 }
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    HintLine::from_items(&[("Esc", "close"), ("Enter", "continue")]).render(0),
-                    Style::default().fg(theme.muted),
-                )));
             }
             ImportState::Error => {
                 lines.push(Line::from(Span::styled(
@@ -485,16 +467,12 @@ impl Component for ImportDialog {
                         Style::default().fg(theme.error),
                     )));
                 }
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    "Esc close",
-                    Style::default().fg(theme.muted),
-                )));
             }
         }
 
         let inner = Section::new("Import Session", theme)
             .focused(true)
+            .hint(&self.hint_line().render(0))
             .draw(area, frame.buffer_mut());
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
@@ -601,6 +579,74 @@ mod tests {
             dialog.handle_key(key(KeyCode::Enter)),
             Some(TuiMsg::ConfirmImport),
             "Enter in the preview state must ask to import"
+        );
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut ImportDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_import_verbs_follow_the_state_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ImportDialog::new(Arc::clone(&theme));
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter preview/import"),
+            "the input state's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter preview/import")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        // The preview state advertises its own verb, on the same edge.
+        dialog.set_preview(codegg::session::Session::default(), 3);
+        let preview_rows = frame_rows(&mut dialog, rect, &theme);
+        let last = preview_rows
+            .last()
+            .expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter import"),
+            "the preview state's verb must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            preview_rows[..preview_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter import")),
+            "a preview body row still carries the verb: {preview_rows:#?}"
         );
     }
 }

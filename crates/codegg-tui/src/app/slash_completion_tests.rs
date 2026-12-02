@@ -186,20 +186,22 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
 
 /// Every spelling whose name is a proper prefix of another catalog name.
 ///
-/// The list is derived from the catalog's own name set: `/agent`, `/connect`,
-/// `/models`, `/stop`, `/task` and `/test` each shared their prefix with at
-/// least one other top-level name, so each one used to be unreachable from
-/// the composer. `/models` left the list when M002 folded `/models-refresh`
-/// into `/models refresh`: it now names a single candidate, and its dispatch
-/// is covered by `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
+/// The list is derived from the catalog's own name set: `/connect`, `/edit`,
+/// `/pr` and `/stop` each share their prefix with at least one other
+/// top-level name, so each one is unreachable from the composer unless the
+/// exact-match arm wins first. `/agent` and `/task` were on this list until
+/// M003 retired them; `/edit` is the spelling that proves the consolidated
+/// parent keeps the arm working. `/models` left the list when M002 folded
+/// `/models-refresh` into `/models refresh`: it now names a single candidate,
+/// and its dispatch is covered by
+/// `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
 #[test]
 fn an_exact_name_selects_its_own_identity_despite_a_shared_prefix() {
     for (query, command_id) in [
-        ("/agent", "agent_select"),
         ("/connect", "connect"),
+        ("/edit", "edit"),
+        ("/pr", "pr"),
         ("/stop", "stop"),
-        ("/task", "task"),
-        ("/test", "test"),
     ] {
         let app = app_with_query(query);
         let candidates = app.slash_candidate_nodes();
@@ -250,26 +252,51 @@ fn an_exact_name_dispatches_its_own_dialog_from_the_composer() {
     }
 }
 
-/// `/agent` names its identity exactly and its form requires an argument, so
-/// its own outcome is the `<name>` hint rather than a dialog. Before the
-/// exact-match arm the popup swallowed the key and no hint appeared at all.
+/// M003: `/edit` and `/tool` are parents that exist to name their verbs.
+///
+/// The catalog declares each bare form `argument_required`, so Enter on the
+/// bare spelling prints that form's own hint and returns. The assertions are
+/// the inertness claim: exactly one transcript line naming the verbs, no
+/// dialog, no toast, and command mode still open — which no real dispatch arm
+/// leaves behind, because every one of them closes it.
 #[test]
-fn an_exact_argument_required_name_reaches_its_own_hint() {
-    let mut app = app_with_query("/agent");
-    press(&mut app, KeyCode::Enter);
-    let hints: Vec<String> = app
-        .messages_state
-        .messages
-        .messages
-        .iter()
-        .map(|message| message.text_content())
-        .filter(|text| text.contains("accepted args: <name>"))
-        .collect();
-    assert_eq!(hints.len(), 1, "the agent form's own hint is printed once");
-    assert!(
-        !app.prompt_state.show_completions,
-        "the hint must not sit under an open popup"
-    );
+fn the_bare_placeholder_parents_print_their_verbs_and_do_nothing() {
+    for (query, hint) in [
+        ("/edit", "accepted args: undo | reapply | checkpoints"),
+        ("/tool", "accepted args: backends | contracts"),
+    ] {
+        let mut app = app_with_query(query);
+        press(&mut app, KeyCode::Enter);
+        let hints: Vec<String> = app
+            .messages_state
+            .messages
+            .messages
+            .iter()
+            .map(|message| message.text_content())
+            .filter(|text| text.starts_with("accepted args:"))
+            .collect();
+        assert_eq!(
+            hints,
+            [hint.to_string()],
+            "{query} alone prints its own verbs once"
+        );
+        assert!(
+            !app.prompt_state.show_completions,
+            "{query}: the hint must not sit under an open popup"
+        );
+        assert!(
+            !app.ui_state.dialog.is_open(),
+            "{query} alone opens no dialog"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "{query} alone leaves no transient acknowledgement"
+        );
+        assert!(
+            app.ui_state.command_mode,
+            "{query} alone dispatches nothing, so command mode stays open"
+        );
+    }
 }
 
 /// `/worktree ` lists the form's own `new` subcommand first and this

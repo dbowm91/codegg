@@ -798,12 +798,35 @@ impl ConnectDialog {
     }
 }
 
+impl ConnectDialog {
+    /// The verbs this step advertises, as the one row the frame paints.
+    ///
+    /// Chrome, not a body row: the border owns it, so no step can paint it over
+    /// the form and no clipped body line can swallow it. The two steps that
+    /// only wait for the daemon keep the exit alone.
+    fn step_hint(&self) -> HintLine {
+        match self.step {
+            ConnectStep::SelectProvider => HintLine::from_items(&[
+                ("Esc", "close"),
+                ("j/k/↑/↓", "select"),
+                ("Enter", "choose"),
+            ]),
+            _ => HintLine::from_items(&[
+                ("Esc", "back"),
+                ("Enter", "continue"),
+                ("Backspace", "delete"),
+            ]),
+        }
+    }
+}
+
 impl Widget for &ConnectDialog {
     fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
         match self.step {
             ConnectStep::SelectProvider => {
                 let inner_area = Section::new("Connect to Provider", &self.theme)
                     .focused(true)
+                    .hint(&self.step_hint().render(0))
                     .draw(area, buf);
 
                 if self.loading {
@@ -817,16 +840,6 @@ impl Widget for &ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     loading.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
                     return;
                 }
 
@@ -846,16 +859,6 @@ impl Widget for &ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     failed.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
                     return;
                 }
 
@@ -913,38 +916,21 @@ impl Widget for &ConnectDialog {
                     list_items.push(ListItem::new(lines));
                 }
 
-                let list = List::new(list_items);
-                list.render(inner_area, buf);
-
-                let mut footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
                 // `Enter` with no selectable provider sets `error_message` and
                 // returns, and this branch used to be the one render path that
                 // never read it: the press left the frame identical, so a key
                 // whose effect exists looked broken. The string is the one
-                // `advance_from_provider_selection` already stores; only the
-                // paint is new.
+                // `advance_from_provider_selection` already stores; it is a row
+                // of the list, now that the footer is the frame's edge.
                 if let Some(error) = self.error_message.as_ref() {
-                    footer_text.push(Line::from(Span::styled(
+                    list_items.push(ListItem::new(Line::from(Span::styled(
                         format!(" Error: {error} "),
                         Style::default().fg(self.theme.error),
-                    )));
+                    ))));
                 }
 
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
+                let list = List::new(list_items);
+                list.render(inner_area, buf);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -958,6 +944,7 @@ impl Widget for &ConnectDialog {
                 let Some(provider) = self.providers.get(self.selected) else {
                     let inner_area = Section::new("Connect", &self.theme)
                         .focused(true)
+                        .hint(&self.step_hint().render(0))
                         .draw(area, buf);
                     let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
                         .alignment(Alignment::Center)
@@ -969,6 +956,7 @@ impl Widget for &ConnectDialog {
                 let title = format!("Connect to {}", provider.name);
                 let inner_area = Section::verbatim(&title, &self.theme)
                     .focused(true)
+                    .hint(&self.step_hint().render(0))
                     .draw(area, buf);
 
                 let mut lines = vec![];
@@ -1144,24 +1132,6 @@ impl Widget for &ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                 paragraph.render(inner_area, buf);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
             }
         }
     }
@@ -1340,18 +1310,12 @@ impl Component for ConnectDialog {
     }
 
     fn render(&mut self, frame: &mut ratatui::Frame, area: Rect, theme: &Arc<Theme>) {
-        use ratatui::layout::{Constraint, Layout};
-
         match self.step {
             ConnectStep::SelectProvider => {
-                let chunks = Layout::default()
-                    .direction(ratatui::layout::Direction::Vertical)
-                    .constraints([Constraint::Min(0), Constraint::Length(3)])
-                    .split(area);
-
                 let inner_area = Section::new("Connect to Provider", theme)
                     .focused(true)
-                    .draw(chunks[0], frame.buffer_mut());
+                    .hint(&self.step_hint().render(0))
+                    .draw(area, frame.buffer_mut());
 
                 if self.loading {
                     let loading = Paragraph::new(vec![
@@ -1364,16 +1328,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(loading, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
@@ -1393,16 +1347,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(failed, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
@@ -1462,24 +1406,6 @@ impl Component for ConnectDialog {
 
                 let list = List::new(list_items);
                 frame.render_stateful_widget(list, inner_area, &mut self.list_state);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                frame.render_widget(footer, chunks[1]);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -1493,6 +1419,7 @@ impl Component for ConnectDialog {
                 let Some(provider) = self.providers.get(self.selected) else {
                     Section::new("Connect", theme)
                         .focused(true)
+                        .hint(&self.step_hint().render(0))
                         .draw(area, frame.buffer_mut());
                     let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
                         .alignment(Alignment::Center)
@@ -1504,6 +1431,7 @@ impl Component for ConnectDialog {
                 let title = format!("Connect to {}", provider.name);
                 let inner_area = Section::verbatim(&title, theme)
                     .focused(true)
+                    .hint(&self.step_hint().render(0))
                     .draw(area, frame.buffer_mut());
 
                 let mut lines = vec![];
@@ -1680,25 +1608,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                 frame.render_widget(paragraph, inner_area);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                let footer_area = Rect::new(area.x, area.y + area.height - 2, area.width, 2);
-                frame.render_widget(footer, footer_area);
             }
         }
     }
@@ -2061,5 +1970,71 @@ mod connect_restoration_tests {
         // provisioning TLS flow.
         assert!(!dialog.back_step());
         assert!(dialog.get_api_key().is_empty());
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut ConnectDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_connect_step_carries_its_verbs_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConnectDialog::new(Vec::new(), Arc::clone(&theme));
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter choose"),
+            "the provider step's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter choose")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        // A form step advertises its own verbs, on the same edge.
+        dialog.step = ConnectStep::EnterDisplayName;
+        let form_rows = frame_rows(&mut dialog, rect, &theme);
+        let last = form_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Backspace delete"),
+            "the form step's verbs must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            form_rows[..form_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Backspace delete")),
+            "a form body row still carries the verbs: {form_rows:#?}"
+        );
     }
 }

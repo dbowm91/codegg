@@ -352,6 +352,22 @@ impl ProjectStorage {
         row.map(workspace_binding_from_row).transpose()
     }
 
+    pub async fn resolve_worktree_scope(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<(String, String)>, ProjectStorageError> {
+        let Some(binding) = self.workspace_binding(workspace_id).await? else {
+            return Ok(None);
+        };
+        if binding.status != BindingStatus::Resolved {
+            return Ok(None);
+        }
+        Ok(Some((
+            binding.project_id.into_string(),
+            binding.worktree_id.unwrap_or_default(),
+        )))
+    }
+
     pub async fn session_binding(
         &self,
         session_id: &str,
@@ -1790,5 +1806,48 @@ mod tests {
         assert!(diagnostics
             .iter()
             .all(|item| !item.message.contains("secret")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolve_worktree_scope_uses_binding_and_primary_checkout_key() {
+        let storage = ProjectStorage::new(pool().await);
+        let primary_root = tempdir().unwrap();
+        let checkout_root = tempdir().unwrap();
+        let primary = workspace(primary_root.path(), "Primary");
+        let evidence =
+            crate::repository_lineage::classify_remote_urls(["https://example.test/org/repo"]);
+        let primary_binding = storage
+            .reconcile_workspace(&primary, &evidence, "test")
+            .await
+            .unwrap()
+            .binding;
+        let project_id = primary_binding.project_id.to_string();
+        assert_eq!(
+            storage.resolve_worktree_scope(&primary.id).await.unwrap(),
+            Some((project_id.clone(), String::new()))
+        );
+
+        let checkout = workspace(checkout_root.path(), "Managed checkout");
+        let worktree_id = crate::identity::WorktreeId::new();
+        storage
+            .bind_checkout_workspace(
+                &checkout,
+                &primary_binding.project_id,
+                primary_binding.repository_id.as_ref().unwrap(),
+                &worktree_id,
+                "test",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.resolve_worktree_scope(&checkout.id).await.unwrap(),
+            Some((project_id, worktree_id.to_string()))
+        );
+
+        let unbound = WorkspaceId::new();
+        assert_eq!(
+            storage.resolve_worktree_scope(&unbound).await.unwrap(),
+            None
+        );
     }
 }

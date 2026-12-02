@@ -1,6 +1,6 @@
 pub(super) mod agent_editor;
 pub(super) mod agents;
-pub(super) mod appearance;
+pub mod appearance;
 pub(super) mod change_review;
 pub(super) mod chat;
 pub(super) mod compaction;

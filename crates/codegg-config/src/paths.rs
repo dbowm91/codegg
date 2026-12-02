@@ -488,6 +488,9 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         if let Some(ref theme) = config.theme {
             merged.theme = Some(theme.clone());
         }
+        if let Some(ref statusline) = config.statusline {
+            merged.statusline = Some(statusline.clone());
+        }
 
         // Every remaining `Config` field is merged here. A field with no arm
         // below is silently discarded for every layer, so `scripts/
@@ -496,10 +499,9 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         // Two precedence shapes are used:
         //   * `merge()` — the section's top-level fields combine, so a later
         //     layer can override one key without restating the rest.
-        //   * whole-value replace — reserved for sections whose fields are all
-        //     non-`Option` (serde defaults bake in the absent case), where
-        //     field-by-field combination cannot distinguish "unset" from
-        //     "set to the default".
+        //   * whole-value replace — used for sections whose fields are all
+        //     non-`Option`, and for atomic display selections that must not be
+        //     combined across layers.
         if let Some(ref v) = config.approval_reviewer {
             match &mut merged.approval_reviewer {
                 Some(existing) => existing.merge(v),
@@ -1401,6 +1403,28 @@ mod tests {
                 .deterministic_tools
                 .expect("deterministic_tools section")
                 .enabled
+        );
+    }
+
+    #[test]
+    fn test_merge_configs_replaces_statusline_whole() {
+        let lower = Config {
+            statusline: Some(crate::schema::StatusLineConfig {
+                segments: Some(vec!["agent".to_string(), "tokens".to_string()]),
+            }),
+            ..Default::default()
+        };
+        let higher = Config {
+            statusline: Some(crate::schema::StatusLineConfig { segments: None }),
+            ..Default::default()
+        };
+
+        let merged = merge_configs(&[lower, higher]);
+
+        assert_eq!(
+            merged.statusline.expect("statusline section").segments,
+            None,
+            "a present higher-priority statusline section replaces the selection wholesale"
         );
     }
 

@@ -41,7 +41,6 @@
 //! panel with a text buffer must consume everything, or falling text would be
 //! edited in one buffer while rendered in another.
 
-pub mod agents;
 pub mod chat;
 pub mod chrome;
 pub mod help;
@@ -778,26 +777,8 @@ impl SidePanelId {
     pub fn is_bespoke(self) -> bool {
         matches!(
             self,
-            Self::Session | Self::Agents | Self::Chat | Self::Terminal | Self::Help
+            Self::Session | Self::Chat | Self::Terminal | Self::Help
         )
-    }
-
-    /// Whether docking a box into this panel would **throw the box away**.
-    ///
-    /// Deliberately *not* [`is_bespoke`](Self::is_bespoke). A bespoke panel
-    /// holds no adopted component because it builds or shares its own: `Help`
-    /// owns a `HelpDialog`, `Terminal` owns a terminal, and `Chat` reads the
-    /// shared `ChatState` the box was already writing to. Docking those boxes
-    /// changes the frame and loses nothing — `SidePanelHost::adopt` answering
-    /// `false` for them is by design, not a failure.
-    ///
-    /// `Agents` is the one that does not line up. The panel is the management
-    /// **rows** list; `Dialog::Agent` is the agent **editor**. Docking closed
-    /// the editor, discarded the component `adopt` had just refused, and
-    /// focused a panel showing something else — silently, because the `bool`
-    /// went unread. Hence the pre-check in `dock_open_box`.
-    pub fn discards_a_docked_box(self) -> bool {
-        matches!(self, Self::Agents)
     }
 
     /// Position in [`SidePanelId::ALL`].
@@ -1301,7 +1282,6 @@ pub struct SidePanelHost {
     /// it through [`Self::blur`], and the two mean opposite resizes.
     resizing: bool,
     session: session::SessionPanel,
-    agents: agents::AgentsPanel,
     chat: chat::ChatPanel,
     terminal: terminal::TerminalPanel,
     help: help::HelpPanel,
@@ -1337,7 +1317,6 @@ impl SidePanelHost {
             focused: false,
             resizing: false,
             session: session::SessionPanel,
-            agents: agents::AgentsPanel::default(),
             chat: chat::ChatPanel::default(),
             terminal: terminal::TerminalPanel::default(),
             help: help::HelpPanel::default(),
@@ -1694,22 +1673,6 @@ impl SidePanelHost {
         &mut self.chat
     }
 
-    /// The agents panel, so the command layer can load the registry rows it
-    /// is not allowed to resolve itself.
-    pub fn agents_panel_mut(&mut self) -> &mut agents::AgentsPanel {
-        &mut self.agents
-    }
-
-    /// Replace the agents panel's rows from the resolved registry.
-    ///
-    /// Goes through the panel's reload rather than `set_rows` so an armed
-    /// delete is dropped: the row the user armed against may not survive a
-    /// reload, and a confirm against a different row would delete something
-    /// they never selected.
-    pub fn set_agents_rows(&mut self, rows: Vec<agents::AgentRow>) {
-        self.agents.reload_from(rows);
-    }
-
     /// Drop the chat panel's per-view state.
     ///
     /// Called when the chat projection is cleared (revocation, project
@@ -1834,7 +1797,6 @@ impl SidePanelHost {
     fn panel_by_id(&self, id: SidePanelId) -> &dyn SidePanel {
         match id {
             SidePanelId::Session => &self.session,
-            SidePanelId::Agents => &self.agents,
             SidePanelId::Chat => &self.chat,
             SidePanelId::Terminal => &self.terminal,
             SidePanelId::Help => &self.help,
@@ -1852,7 +1814,6 @@ impl SidePanelHost {
     fn panel_by_id_mut(&mut self, id: SidePanelId) -> &mut dyn SidePanel {
         match id {
             SidePanelId::Session => &mut self.session,
-            SidePanelId::Agents => &mut self.agents,
             SidePanelId::Chat => &mut self.chat,
             SidePanelId::Terminal => &mut self.terminal,
             SidePanelId::Help => &mut self.help,

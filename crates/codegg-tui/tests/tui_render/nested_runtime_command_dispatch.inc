@@ -142,45 +142,47 @@ fn lsp_root_command_with_an_argument_completes_inside_the_event_loop_runtime() {
 }
 
 /// `/worktree` routes without blocking when invoked from the event-loop runtime.
+///
+/// The command is a worktree picker, not a deep link: bare `/worktree` puts
+/// its own box on the modal stack and leaves the project surface closed, and
+/// the list read it starts is an async task rather than a wait on the runtime
+/// handle the C001 defect used.
 #[test]
 fn worktree_command_routes_without_waiting_on_a_runtime_handle() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let workspace = std::env::temp_dir().join("codegg-c001-worktree-probe");
         let mut app = App::new_for_testing(workspace.to_string_lossy().to_string());
-        let selector = "no-such-worktree";
 
-        type_text(&mut app, &format!("/worktree {selector}"));
+        type_text(&mut app, "/worktree");
         press_enter(&mut app);
 
+        assert_eq!(
+            app.ui_state.dialog,
+            codegg_tui::app::Dialog::WorktreePicker,
+            "/worktree must open its own picker"
+        );
         assert!(
-            matches!(
+            app.dialog_state.workspace_dashboard.is_none(),
+            "/worktree must not open the Workspace dashboard"
+        );
+        assert!(
+            !matches!(
                 app.ui_state.routes.current(),
                 codegg_tui::route::Route::Workspace
             ),
-            "/worktree must open the Workspace dashboard"
+            "/worktree must not route to the Workspace dashboard"
         );
-        let dashboard = app
+        let picker = app
             .dialog_state
-            .workspace_dashboard
+            .worktree_picker
             .as_ref()
-            .expect("Workspace dashboard must be mounted");
+            .expect("the picker state must exist once its read is in flight");
         assert!(
-            dashboard.view.reveal_workspace_id.is_some()
-                || dashboard
-                    .view
-                    .notice
-                    .as_deref()
-                    .is_some_and(|notice| notice.contains(selector)),
-            "the selector must reveal a target or name its miss; view: {:?}",
-            dashboard.view.notice
+            picker.request_id.is_some(),
+            "the list read must be issued as a task, not waited on inline"
         );
         assert!(toast_messages(&app).is_empty(), "/worktree must not toast");
-        assert_eq!(
-            app.focus_manager.active_dialog_type(),
-            codegg_tui::components::component::DialogType::None,
-            "/worktree must not mount a picker or dialog"
-        );
         assert!(!app.ui_state.command_mode, "command mode must be exited");
     });
 }

@@ -619,6 +619,19 @@ kind = "module"
 note = "Creates and owns the user-level agent directory, outside every checkout."
 
 [[root]]
+id = "module.project_agent_authority"
+path = "src/core/project_agent_authority.rs"
+surface = "daemon"
+scope = "checkout-writer"
+disposition = "shared-sidecar"
+mediation = "none"
+owner = "ProjectAgentAuthority"
+locator = "project-root .codegg/agents (the catalog project's primary checkout)"
+lifetime = "durable"
+kind = "module"
+note = "The project agent root: CodeGG-managed agent TOMLs at <primary-checkout>/.codegg/agents/<name>.toml. The root is resolved from the project's durable primary-checkout binding, never by joining a path onto the session workspace, so it is out-of-workspace when the session runs in a managed checkout. The files live under the project-local .codegg sidecar state, so they are CodeGG-managed state rather than checkout content: no tracked file, Git index entry, branch or ref is touched. The filenames are project-global and shared by every actor, so this is a shared sidecar and not per-actor namespaced state; the per-project in-process gate serializes daemon mutations to one root. Accepted consequence: two concurrent CodeGG writers may lose one file in CodeGG's OWN sidecar directory. Nothing in the repository is affected."
+
+[[root]]
 id = "module.plan_corpus_repository_binding"
 path = "src/plan_corpus_repository_binding.rs"
 surface = "daemon"

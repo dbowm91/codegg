@@ -29,10 +29,10 @@ definitions and is not a second catalog. An intermediate node with children but 
 declared form is a navigation group, not a form and not an executable command.
 
 At level zero, `top_level()` has exactly one candidate per catalog command: a bare
-`/` lists the **89 command names**, alphabetically, never a form or an intermediate
+`/` lists the **82 command names**, alphabetically, never a form or an intermediate
 group. A trailing space after a parent resolves to that parent's first form level.
-Measured with `top_level().len()` (89), cross-checked against the 89 names in
-`the_catalog().commands` and `catalog_ids: 89` from
+Measured with `top_level().len()` (82), cross-checked against the 82 names in
+`the_catalog().commands` and `catalog_ids: 82` from
 `scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
 a form path may have multiple segments, and navigation groups are prefixes within
 that path rather than additional command identities.
@@ -105,7 +105,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 89 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 82 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -113,7 +113,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 90 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 82 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -302,7 +302,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (84 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (77 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -391,16 +391,20 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (89 total)
+### Built-in Commands (82 total)
 
-The **89** is the length of the TUI's cached built-in rows, one row per
-catalog identity. The daemon's catalog is the definition and carries **89**.
-Both were **90** until M002 of `command-surface-projects-and-worktree-corrective`
-folded `/models-refresh` into `/models refresh`: a fold removes an identity
-without removing a behaviour.
-command identities over **149** argument forms — **87** daemon-effect forms
-and **62** frontend-effect forms — served by **84** `BuiltinSlashAction`
+The **82** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **82**
+command identities over **152** argument forms — **88** daemon-effect forms
+and **64** frontend-effect forms — served by **77** `BuiltinSlashAction`
 variants. The census guards the catalog, composer rows and effect routes.
+It was **90** until M002 of `command-surface-projects-and-worktree-corrective`
+folded `/models-refresh` into `/models refresh` — a fold removes an identity
+without removing a behaviour. M003 of
+`command-surface-and-dialog-management-corrective` then retired ten leaf
+spellings and added the two parents `/edit` and `/tool`, taking it to **81**,
+and M007 of the same line added `/statusline`, taking it to **82** at catalog
+version **20**.
 The two rows the reconciliation restores are `/advisor`, a daemon effect on
 the shared advisor resolver, and `/toast`, a frontend effect that reads the
 retained notification history.
@@ -436,6 +440,7 @@ Representative built-ins:
 | `/approval` | `/approval-mode` | Select approval mode (interactive/automatic/yolo) |
 | `/sandbox` | `/sandbox-profile` | Select sandbox profile (read-only/workspace-write/full-host) |
 | `/themes` | `/theme` | Switch theme |
+| `/statusline` | | Choose which elements the status line shows; the selection is saved globally |
 | `/help` | | Help |
 | `/sessions` | `resume`, `continue` | Switch session. `resume` stays the session-switch spelling; carrying on after a stopped turn is `/start` (below) |
 | `/new` | `clear` | New session |
@@ -451,7 +456,6 @@ Representative built-ins:
 | `/export` | | Export session transcript |
 | `/import` | | Import session |
 | `/timestamps` | `toggle-timestamps` | Toggle timestamps |
-| `/thinking` | `toggle-thinking` | Toggle thinking display |
 | `/expand-all` | `expand-disclosures`, `collapse-all` | Expand or collapse every tool-call and reasoning disclosure in the transcript; the same gesture as the `Ctrl+Alt+O` chord |
 | `/reasoning` | `reasoning-effort`, `thinking-budget` | Cycle extended thinking: default / effort / off |
 | `/models` | `/model` | Switch model, or refresh model discovery; forms: `refresh` |
@@ -471,13 +475,10 @@ Representative built-ins:
 | `/tts` | `voice` | Toggle text-to-speech |
 | `/loop` | | Schedule periodic task |
 | `/tasks` | | List background tasks |
-| `/task-del` | | Delete background task |
 | `/memory` | | Memory dashboard and `list`, `forget`, `consolidate`, `search`, `remember` forms |
 | `/habit` | | Inspect workflow habit candidates; `dismiss` a candidate |
-| `/edit-undo` | | Undo the latest durable edit checkpoint |
-| `/edit-reapply` | | Reapply the latest undone edit checkpoint |
-| `/edit-checkpoints` | `/checkpoints`, `/history` | List durable edit checkpoints |
-| `/tool-contracts` | | Show tool contract diagnostics |
+| `/edit` | | Durable edit checkpoints; forms: `undo`, `reapply`, `checkpoints`. The bare form is a **placeholder**: it prints the family's verbs and performs no effect |
+| `/tool` | | Tool diagnostics; forms: `backends`, `contracts`. The bare form is a **placeholder**: it prints the family's verbs and performs no effect |
 | `/logs` | | Show recent daemon log lines and past toast notifications |
 | `/toast` | | Show the retained notification history without the daemon log lines |
 | `/nodes` | | Eggwork M002: show the configured remote nodes' host telemetry |
@@ -487,7 +488,6 @@ Representative built-ins:
 | `/lsp` | | LSP control, diagnostics and semantic workflows: `status`, `servers`, `capabilities <server-key>`, `errors <server-key>`, `root <path>`, `restart <server-key>`, `stop <server-key>`, `cache status`, `cache clear`, `context diagnostics [path]`, `repair local <path[:line]>`, `repair test <test-file> [failure-text]`, `repair cross <primary> [related...]`, `review file <path>`, `impact <path:line:col>`, `interface <path[:symbol]>`, `call-neighbors <path:line:col> [incoming/outgoing/both]`. `cache`, `context`, `repair`, and `review` are navigation-only groups, not executable forms. |
 | `/review-change` | `/preview-review` | Review a pending agent change before applying it: `<preview-id>` to open one (M006-E: `[a]` applies or `Esc` rejects), `patch [path]` for the working-tree diff, `files` for the changed-file panel |
 | `/research` | | Run research on a question; `open`, `runs`, and `show` forms inspect results |
-| `/tool-backends` | `/tools`, `/backends` | Show resolved tool backends |
 | `/security-review` | | Security review of changed files; `show [run-id]` reopens the result panel without a rerun, `cancel` stops an in-flight run |
 | `/shell` | | Inspect recent shell runs with `list`, `show`, `expand`, `kill`, and `rerun` forms |
 | `/test` | | Run supervised tests |
@@ -495,7 +495,30 @@ Representative built-ins:
 `/checkpoint` was removed: it was registered without any execution
 branch and no session-checkpoint operation with the promised semantics
 exists (goal checkpoints are goal-scoped via `/goal checkpoint`; edit
-checkpoints list via `/edit-checkpoints`). It is not redirected.
+checkpoints list via `/edit checkpoints`). It is not redirected.
+
+### Retired spellings
+
+M003 of `command-surface-and-dialog-management-corrective` retired ten leaf
+spellings and made each of their operations reachable under a family instead.
+A retired spelling resolves to **nothing**: it is not redirected, so a script
+that still calls it fails loudly rather than quietly doing something else.
+
+| Retired spelling | Replaced by |
+|---|---|
+| `/agent` | `/agents` |
+| `/tests` | `/test` |
+| `/thinking` | `/reasoning`. The toggle it wrapped is gone: expanded reasoning bodies always render, and per-block disclosure plus `/expand-all` are the only controls |
+| `/task` | `/tasks` |
+| `/task-del` | — retired outright. A durable schedule can no longer be deleted from any surface |
+| `/edit-undo` | `/edit undo` |
+| `/edit-reapply` | `/edit reapply` |
+| `/edit-checkpoints`, `/checkpoints`, `/history` | `/edit checkpoints` |
+| `/tool-backends`, `/tools`, `/backends` | `/tool backends` |
+| `/tool-contracts` | `/tool contracts` |
+
+The bare `/edit` and `/tool` forms are placeholders under the same rule: they
+print the family's own verbs and perform no effect.
 
 ### Dynamic Commands
 
@@ -581,7 +604,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 89**: Guarded by
+- **Built-in count is 82**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -615,7 +638,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-90 count stays in sync with this documentation. The two
+82 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count

@@ -1006,6 +1006,57 @@ impl Default for SessionDialog {
     }
 }
 
+impl SessionDialog {
+    /// The verbs this box dispatches, as the one row its bottom edge carries.
+    ///
+    /// Bulk mode and the ordinary list are different surfaces and advertise
+    /// different verbs. Both are ordered by priority because `HintLine`
+    /// truncates at an item boundary: at a narrow width the tail is dropped,
+    /// never a half-spelled key, and the exit item leads.
+    fn footer_hint(&self) -> HintLine {
+        let mut hint = HintLine::new();
+        if self.bulk_mode {
+            let count = self.selected_count();
+            hint.push_required("Esc", "exit bulk mode")
+                .push("↑/↓", "navigate")
+                .push("Space", "select")
+                .push(&format!("({count} selected)"), "")
+                .push("a", "archive")
+                .push("d", "delete")
+                .push("A", "select all")
+                .push("D", "deselect all");
+        } else {
+            hint.push_required("Esc", "close")
+                .push("↑/↓", "navigate")
+                .push("Enter", "open")
+                .push("b", "bulk mode");
+            // Only claim the sections when they exist. A hint that advertises
+            // `Enter opens a subagent` over a list with no subagents teaches
+            // the user to look for something that is not there.
+            if !self.subagents.is_empty() || !self.jobs.is_empty() {
+                hint.push("Enter", "open child transcript")
+                    .push("i", "inspect linked run/job");
+            }
+            // M006: the launch actions are on the edge because a key nobody
+            // can find is a feature nobody has. `f` and `F` are different
+            // acts, so the hint says which is which.
+            hint.push("d", "delete")
+                .push("a", "archive")
+                .push("f", "fork")
+                .push("s", "sort")
+                .push("h", "toggle archived")
+                .push("m", "search messages")
+                .push("w", "toggle project scope")
+                .push("e", "show empty rows")
+                .push("C", "clean up empty")
+                .push("n", "new session in a checkout")
+                .push("W", "new session in this checkout")
+                .push("F", "fork into a checkout");
+        }
+        hint
+    }
+}
+
 impl Component for SessionDialog {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         // The panel docking gesture, under the same "filter is empty"
@@ -1473,84 +1524,6 @@ impl Component for SessionDialog {
             }
         }
 
-        lines.push(Line::from(""));
-
-        if self.bulk_mode {
-            let count = self.selected_count();
-            lines.push(Line::from(Span::styled(
-                {
-                    let mut hint = HintLine::new();
-                    hint.push_required("Esc", "exit bulk mode")
-                        .push("↑/↓", "navigate")
-                        .push("Space", "select")
-                        .push(&format!("({count} selected)"), "");
-                    hint.render(0)
-                },
-                Style::default().fg(theme.muted),
-            )));
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[
-                    ("a", "archive"),
-                    ("d", "delete"),
-                    ("A", "select all"),
-                    ("D", "deselect all"),
-                ])
-                .render(0),
-                Style::default().fg(theme.muted),
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[
-                    ("Esc", "close"),
-                    ("↑/↓", "navigate"),
-                    ("Enter", "open"),
-                    ("b", "bulk mode"),
-                ])
-                .render(0),
-                Style::default().fg(theme.muted),
-            )));
-            // Only claim the sections when they exist. A hint that advertises
-            // `Enter opens a subagent` over a list with no subagents teaches
-            // the user to look for something that is not there.
-            if !self.subagents.is_empty() || !self.jobs.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    HintLine::from_items(&[
-                        ("Enter", "open child transcript"),
-                        ("i", "inspect linked run/job"),
-                    ])
-                    .render(0),
-                    Style::default().fg(theme.muted),
-                )));
-            }
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[
-                    ("d", "delete"),
-                    ("a", "archive"),
-                    ("f", "fork"),
-                    ("s", "sort"),
-                    ("h", "toggle archived"),
-                    ("m", "search messages"),
-                ])
-                .render(0),
-                Style::default().fg(theme.muted),
-            )));
-            // M006: the launch actions are advertised here because a key
-            // nobody can find is a feature nobody has. `f` and `F` are
-            // different acts, so the hint says which is which.
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[
-                    ("w", "toggle project scope"),
-                    ("e", "show empty rows"),
-                    ("C", "clean up empty"),
-                    ("n", "new session in a checkout"),
-                    ("W", "new session in this checkout"),
-                    ("F", "fork into a checkout"),
-                ])
-                .render(0),
-                Style::default().fg(theme.muted),
-            )));
-        }
-
         if self.search_messages && !self.filter.is_empty() {
             // The preview belongs to the selected *session*. With the cursor
             // parked on a subagent or job row there is no session to preview,
@@ -1579,9 +1552,16 @@ impl Component for SessionDialog {
             }
         }
 
+        // The modal's verbs ride the box's bottom edge, one row of them, in
+        // the order the box ranks them: the exit first, because the edge
+        // drops whole items from its tail. The docked column keeps no edge of
+        // its own — the host's status line carries its keymap.
         let inner = if self.chrome {
+            let budget = usize::from(area.width.saturating_sub(4)).max(1);
+            let hint_text = self.footer_hint().render(budget);
             Section::new("Sessions", theme)
                 .focused(true)
+                .hint(&hint_text)
                 .draw(area, frame.buffer_mut())
         } else {
             Section::plain(theme)
@@ -2448,5 +2428,49 @@ mod checkout_surface_tests {
             "the active session and every used session are spared"
         );
         assert_eq!(d.arm_empty_cleanup(), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut SessionDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_session_verbs_ride_the_bottom_edge() {
+        let mut dialog = SessionDialog::new(Arc::new(Theme::default()));
+        let rows = painted(&mut dialog, 100, 30);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · ↑/↓ navigate · Enter open · b bulk mode · d delete"),
+            "the list's verbs must ride the bottom edge in priority order: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("bulk mode")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

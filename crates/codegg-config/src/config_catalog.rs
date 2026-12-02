@@ -87,6 +87,7 @@ pub(crate) fn sentinel_config() -> Config {
         security: Some(SecurityConfig::default()),
         research: Some(ResearchConfig::default()),
         theme: Some(ThemeConfig::default()),
+        statusline: Some(StatusLineConfig::default()),
         search: Some(SearchConfig::default()),
         tool_backends: Some(ToolBackendConfigSchema::default()),
         context: Some(ContextConfig::default()),

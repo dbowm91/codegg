@@ -1,7 +1,7 @@
 #![allow(clippy::collapsible_match)]
 
 use crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
@@ -415,27 +415,19 @@ impl KeybindDialog {
 
         match chrome {
             SectionFrame::Owned => {
-                let chunks = Layout::vertical([
-                    Constraint::Min(1),
-                    Constraint::Length(Section::owned_height(1)),
-                ])
-                .split(area);
+                // The mode's verbs are chrome, so they ride the bottom edge
+                // instead of a second box that existed only to hold one row.
+                // The edge's real width is the budget, so `fit_parts` drops
+                // whole verbs rather than clipping one mid-key.
+                let budget = usize::from(area.width.saturating_sub(4)).max(1);
+                let text = mode_footer(&self.mode).render(budget);
                 let inner = Section::new("Keybinds", theme)
                     .focused(true)
-                    .draw(chunks[0], frame.buffer_mut());
+                    .hint(&text)
+                    .draw(area, frame.buffer_mut());
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: true })
                     .render(inner, frame.buffer_mut());
-
-                let footer_inner = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
-                let text = mode_footer(&self.mode).render(usize::from(footer_inner.width));
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        text,
-                        Style::default().fg(theme.muted),
-                    ))),
-                    footer_inner,
-                );
             }
             SectionFrame::Hosted => {
                 let paragraph = Paragraph::new(lines)
@@ -745,6 +737,72 @@ mod tests {
         assert!(
             rows[4].contains("Esc close") || rows[5].contains("Esc close"),
             "the footer must still paint at 20x6: {rows:#?}"
+        );
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut KeybindDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_keybind_verbs_ride_the_bottom_edge_in_every_mode() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = KeybindDialog::new(Arc::clone(&theme));
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("enter remap"),
+            "the normal mode's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("enter remap")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        // The import mode's own verb reaches the same edge.
+        dialog.mode = KeybindMode::Import;
+        let import_rows = frame_rows(&mut dialog, rect, &theme);
+        let last = import_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter import"),
+            "the import mode's verb must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            import_rows[..import_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter import")),
+            "an import-mode body row still carries the verb: {import_rows:#?}"
         );
     }
 }

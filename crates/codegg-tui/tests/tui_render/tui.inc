@@ -1050,6 +1050,9 @@ fn test_theme_picker_dialog_select_down() {
     assert_eq!(dialog.selected, initial_selected + 1);
 }
 
+/// The theme list is a **ring**: stepping down from the last row lands on the
+/// first one. The owner asked for exactly that, and a clamped list made the
+/// bottom of the catalogue unreachable in one keystroke.
 #[test]
 fn test_theme_picker_dialog_select_down_bounds() {
     let mut dialog = ThemePickerDialog::new(Arc::new(Theme::default()));
@@ -1057,15 +1060,29 @@ fn test_theme_picker_dialog_select_down_bounds() {
         dialog.select_down();
     }
     let last_idx = dialog.selected;
+    assert_eq!(
+        last_idx,
+        dialog.themes.len() - 1,
+        "the walk must land on the last row"
+    );
     dialog.select_down();
-    assert_eq!(dialog.selected, last_idx);
+    assert_eq!(
+        dialog.selected, 0,
+        "the list is a ring: the last row steps down to the first"
+    );
 }
 
+/// ...and the other end of the same ring: stepping up from the first row
+/// lands on the last one.
 #[test]
 fn test_theme_picker_dialog_select_up_bounds() {
     let mut dialog = ThemePickerDialog::new(Arc::new(Theme::default()));
     dialog.select_up();
-    assert_eq!(dialog.selected, 0);
+    assert_eq!(
+        dialog.selected,
+        dialog.themes.len() - 1,
+        "the list is a ring: the first row steps up to the last"
+    );
 }
 
 #[test]
@@ -1562,45 +1579,68 @@ fn test_theme_each_has_code_theme() {
     }
 }
 
+use codegg_tui::components::status_bar::StatusLineSelection;
+use codegg_tui::components::status_segments::{Emphasis, RenderedSegment, SegmentId, Slot};
+
 #[test]
 fn test_status_bar_widget_new() {
     let widget = codegg_tui::components::status_bar::StatusBarWidget::new(Arc::new(Theme::dark()));
-    assert_eq!(widget.status, "idle");
-    assert!(widget.token_str.is_empty());
-    assert_eq!(widget.subagent_count, 0);
-    assert!(!widget.loading);
     assert!(!widget.thinking);
+    assert!(widget.thinking_label.is_none());
     assert!(widget.undo_message.is_none());
+    assert!(
+        widget.segments().is_empty(),
+        "a fresh row paints nothing until the App hands it segments"
+    );
+    assert!(
+        widget
+            .selection()
+            .contains(SegmentId::parse("status").expect("known")),
+        "the row opens on the default selection, which always carries the status element"
+    );
 }
 
 #[test]
 fn test_status_bar_widget_set_status() {
     let mut widget =
         codegg_tui::components::status_bar::StatusBarWidget::new(Arc::new(Theme::dark()));
-    widget.set_status("working".to_string());
-    assert_eq!(widget.status, "working");
-
-    widget.set_status("error".to_string());
-    assert_eq!(widget.status, "error");
+    let segments = vec![
+        RenderedSegment {
+            text: "idle".to_string(),
+            slot: Slot::Left,
+            emphasis: Emphasis::Muted,
+        },
+        RenderedSegment {
+            text: "build".to_string(),
+            slot: Slot::Middle,
+            emphasis: Emphasis::Normal,
+        },
+        RenderedSegment {
+            text: "\u{2193}100 \u{2191}200 50%".to_string(),
+            slot: Slot::Right,
+            emphasis: Emphasis::Normal,
+        },
+    ];
+    widget.set_segments(segments.clone());
+    assert_eq!(
+        widget.segments(),
+        segments.as_slice(),
+        "the row paints exactly what it was handed, in order"
+    );
 }
 
 #[test]
 fn test_status_bar_widget_set_tokens() {
     let mut widget =
         codegg_tui::components::status_bar::StatusBarWidget::new(Arc::new(Theme::dark()));
-    widget.set_tokens("↓100 ↑200 (300) / 1.0k 50%".to_string());
-    assert_eq!(widget.token_str, "↓100 ↑200 (300) / 1.0k 50%");
-}
-
-#[test]
-fn test_status_bar_widget_set_loading() {
-    let mut widget =
-        codegg_tui::components::status_bar::StatusBarWidget::new(Arc::new(Theme::dark()));
-    assert!(!widget.loading);
-
-    widget.set_loading(true, Some("Saving...".to_string()));
-    assert!(widget.loading);
-    assert_eq!(widget.loading_label, Some("Saving...".to_string()));
+    let selection = StatusLineSelection::from_stored(Some("status,undo,agent"));
+    widget.set_selection(selection.clone());
+    assert_eq!(widget.selection(), &selection);
+    assert_eq!(
+        widget.selection().stored(),
+        "status,undo,agent",
+        "the row paints from the persisted order, not the table order"
+    );
 }
 
 #[test]
@@ -1612,14 +1652,6 @@ fn test_status_bar_widget_set_thinking() {
     widget.set_thinking(true, Some("Reasoning...".to_string()));
     assert!(widget.thinking);
     assert_eq!(widget.thinking_label, Some("Reasoning...".to_string()));
-}
-
-#[test]
-fn test_status_bar_widget_set_subagent_count() {
-    let mut widget =
-        codegg_tui::components::status_bar::StatusBarWidget::new(Arc::new(Theme::dark()));
-    widget.set_subagent_count(3);
-    assert_eq!(widget.subagent_count, 3);
 }
 
 #[test]
@@ -2258,6 +2290,7 @@ fn test_select_model_msg_updates_dialog_current() {
     let msg = TuiMsg::SelectModel {
         model: models[1].clone(),
         reasoning: None,
+        target: codegg_tui::components::dialogs::model::ModelTarget::Session,
     };
     // Process the message (simplified - just call the handler directly)
     if let TuiMsg::SelectModel { model, .. } = msg {
@@ -2464,9 +2497,12 @@ fn test_model_row_budget_with_filter() {
     dialog.set_visible_height(20);
     dialog.set_filter('g');
     // visible_height = 20
-    // budget = 20 - 2 (tab+blank) - 2 (filter+spacer) - 2 (spacer+footer) = 14
+    // budget = 20 - 2 (tab+blank) - 2 (filter+spacer) = 16
+    //
+    // The verbs are not counted: they live on the frame's bottom edge, so the
+    // list owns every row the body has left.
     let budget = dialog.model_row_budget();
-    assert_eq!(budget, 14);
+    assert_eq!(budget, 16);
 }
 
 #[test]
@@ -2480,8 +2516,8 @@ fn test_small_height_shows_at_least_one_model() {
     dialog.update_cache();
 
     let budget = dialog.model_row_budget();
-    // budget = 7 - 2 (tab+blank) - 2 (filter+blank) - 2 (spacer+footer) = 1
-    assert_eq!(budget, 1);
+    // budget = 7 - 2 (tab+blank) - 2 (filter+blank) = 3
+    assert_eq!(budget, 3);
 
     let visible = dialog.count_visible_models(0);
     assert!(

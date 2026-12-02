@@ -382,6 +382,16 @@ jobs:
       - name: TUI files keymap drift guard
         run: python3 scripts/check_tui_files_keymap_drift.py
 
+      # One dialog frame: the hint is chrome on the bottom edge and the frame
+      # comes from Section. The regression is silent, and a guard that only
+      # runs when somebody remembers it protects nothing, so it runs here with
+      # its self-test.
+      - name: Dialog frame conformance guard self-test
+        run: python3 scripts/check_dialog_frame_conformance.py --self-test
+
+      - name: Dialog frame conformance guard
+        run: python3 scripts/check_dialog_frame_conformance.py
+
       - name: Comment budget guard self-test
         run: python3 scripts/check_comment_budget.py --self-test
 

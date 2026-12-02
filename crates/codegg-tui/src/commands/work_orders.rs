@@ -2241,9 +2241,8 @@ fn start_task_view_refresh(app: &mut App, project_id: String, command_id: &'stat
     let tx = app.tui_cmd_tx.clone();
     let scope = task_scope(&route);
     // M007-D: the daemon owns the effect. The listing is the catalog's
-    // `tasks` command (or `task` — the two share one effect, and each is
-    // executed under the id the user typed), and the bound travels as the
-    // command's argument.
+    // `tasks` command, and the bound travels as the command's argument.
+    // M003 retired the `/task` spelling; the daemon serves `tasks` alone.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
         project_id: project_id.clone(),

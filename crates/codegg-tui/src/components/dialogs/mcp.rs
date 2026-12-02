@@ -270,15 +270,11 @@ impl McpDialog {
         }
 
         if chrome == SectionFrame::Owned {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[("Esc", "close"), ("j/k", "move"), ("Enter", "select")])
-                    .render(0),
-                Style::default().fg(theme.muted),
-            )));
-
+            let hint =
+                HintLine::from_items(&[("Esc", "close"), ("j/k", "move"), ("Enter", "select")]);
             let inner = Section::new("Servers", theme)
                 .focused(true)
+                .hint(&hint.render(0))
                 .draw(area, frame.buffer_mut());
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
@@ -480,15 +476,11 @@ impl McpDialog {
         }
 
         if chrome == SectionFrame::Owned {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                HintLine::from_items(&[("Esc", "close"), ("j/k", "move"), ("Enter", "select")])
-                    .render(0),
-                Style::default().fg(theme.muted),
-            )));
-
+            let hint =
+                HintLine::from_items(&[("Esc", "close"), ("j/k", "move"), ("Enter", "select")]);
             let inner = Section::new("Details", theme)
                 .focused(true)
+                .hint(&hint.render(0))
                 .draw(area, frame.buffer_mut());
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
             return;
@@ -595,5 +587,61 @@ impl Component for McpDialog {
 
     fn dialog_type(&self) -> DialogType {
         DialogType::Mcp
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The two-pane box, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut McpDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn both_mcp_panes_carry_their_verbs_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = McpDialog::new();
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("j/k move"),
+            "both panes' verbs must be on their bottom edge: {last:?}"
+        );
+        assert!(
+            last.matches("j/k move").count() == 2,
+            "each pane keeps its own edge hint: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("j/k move")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

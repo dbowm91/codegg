@@ -196,6 +196,41 @@ bounded metadata (provider/model ids, elapsed time, outcome class, and output
 character count). M001 does not supply the forwarding-disclosure surface;
 ADR-0067 assigns that point-of-selection disclosure to M002.
 
+### The advisor’s model resolution order (M005, ADR-0079)
+
+The advisor resolves **one** effective model, and the order is fixed:
+
+1. the **checkout preference** `advisor.model`, when the session’s own
+   durable binding resolves to a checkout scope and that row exists;
+2. otherwise the **configuration** `[advisor].model`, resolved against the
+   session’s provider (`provider/model` selects the provider; a bare id
+   resolves against the turn provider).
+
+The effective *enabled* state is not a second resolution: it is decided in
+one place (`src/advisor.rs::AdvisorPreferences::resolve_effective`).
+
+| Rows present | Who decides | Enabled when |
+|---|---|---|
+| neither `advisor.enabled` nor `advisor.model` | the configuration | `[advisor].model` is configured and resolves |
+| at least one row | the preference layer | `advisor.enabled` is the string `true` **and** the effective model resolves |
+
+So a checkout with no rows behaves exactly as it did before M005, `/advisor
+off` (which deletes every row) is indistinguishable from "never
+configured", and `/advisor model X` on its own leaves the advisor **off**.
+The preference layer narrows what the configuration allows and never
+widens it.
+
+The scope is resolved **server-side**, from the session’s own durable
+binding (`advisor_preference_scope` → `resolve_worktree_scope`); a
+client-supplied scope id is never acceptable. A session with no pool, no
+session id, or an unbound or delegated child session resolves to
+`AdvisorScope::Config` — the configuration decides — and that is not an
+error. A store that is **present but unreadable** is
+`AdvisorError::PreferenceUnavailable`: the tool is not advertised and an
+`AppEvent::Error` is published. An unreadable store is never reported as
+"off", because "off" is a decision and an unreadable store has not made
+one.
+
 ### Provider-turn attempt safety (execution-reliability M001)
 
 Each logical turn runs at most 3 attempts under one UUID-scoped attempt
@@ -240,19 +275,39 @@ chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
 The table, the single writer, the 256-row retention bound, and the
 digest-versus-body rule are in [session.md](session.md).
 
-### Agent Resolution (5-layer priority)
+### Agent Resolution (6-layer priority)
 
 1. Compiled built-in agents (from `assets/agents/*.toml` → generated.rs)
-2. Global user files: `~/.config/codegg/agents/*.toml|*.md`
-3. Project files: `.codegg/agents/*.toml|*.md` (relative to workspace root)
-4. Config `agent` map overrides
-5. Config `mode` compatibility overrides
+2. Global user files: `<config>/codegg/agents/*.toml|*.md`
+3. Project files: the catalog project's **primary checkout**
+   `.codegg/agents/*.toml|*.md` — the project root, which is *not* the
+   workspace root when the session runs inside a managed worktree
+4. Workspace files: the **current checkout** `.codegg/agents/*.toml|*.md`
+5. Config `agent` map overrides
+6. Config `mode` compatibility overrides
+
+Layers 3 and 4 are two different roots and the distinction is load-bearing: a
+session in a managed worktree resolves the project layer from the checkout the
+project was catalogued against, and the worktree layer from the checkout the
+turn is running in.
 
 Overlay behavior: file-based agents merge by default; `replace = true` for
-full replacement; `disable = true` removes an agent. TOML files support
-`extends = "<base>"` for inheritance. Config layers merge on top of existing
-agents. The safety envelope (`apply_safety_envelope`) bounds permissions by
-the most restrictive across agent, session, config, and hard-deny.
+full replacement. TOML files support `extends = "<base>"` for inheritance.
+Config layers merge on top of existing agents. The safety envelope
+(`apply_safety_envelope`) bounds permissions by the most restrictive across
+agent, session, config, and hard-deny.
+
+**`disable = true` is state, not removal.** A disabling overlay — at any file
+layer, and the config `agent` layer alike — marks the resolved agent
+`ResolvedAgent::disabled = true` and records an Info diagnostic. The agent
+**stays in the registry**: it drops out of every enabled projection
+(`list_visible`, `list_selectable`, `list_spawnable`, `get_selectable`)
+and therefore out of every frontend that could pick or spawn it, but it remains
+in `list_managed()`, so `/agents` can show it, disable it again or restore
+it. Deleting the name from resolution instead would have made a disabled
+default invisible and unrecoverable — the one thing the management surface
+exists to prevent. A disabling overlay for a name that resolves to nothing
+marks nothing: it is not a way to invent an agent.
 
 ### Agent roster axes
 
@@ -267,12 +322,43 @@ declared, startup falls back to the first selectable agent (or first resolved
 agent if none is selectable). Multiple declared defaults produce a diagnostic
 and the alphabetically first name wins deterministically.
 
-Enforcement follows the axis owner: the TUI cycle and agent picker, mention
-picker, `headless --agent`, and `exec --agent` use `selectable`;
-`AgentRegistry::list_spawnable()` supplies the one spawnable set to the task
-schema, prompt roster, and pre-creation refusal. `/agents` browsing continues to
-use `!hidden`; `hidden` changes presentation only and grants or removes no
-authority. Roster axes do not change tool permissions.
+Enforcement follows the axis owner, and each projection has exactly one
+owner:
+
+| Projection | Owner | Contains |
+|------------|-------|----------|
+| `list_managed()` | the `/agents` management surface | every resolved definition, including hidden and disabled |
+| `list_visible()` | browse surfaces | enabled and not hidden |
+| `list_selectable()` | the session agent cycler, the mention picker, and `--agent` | enabled and `selectable` |
+| `list_spawnable()` | the `task` tool | enabled and `subagent` |
+| `get_selectable(name)` | one session-agent choice | that agent, if enabled and `selectable` |
+
+The TUI cycle, the mention picker (`src/agent/mention.rs`), `headless
+--agent`, and `exec --agent` use `selectable`. `list_spawnable()` supplies
+the one spawnable set to the `task` tool's schema and its pre-creation
+refusal, and the system prompt's spawnable roster is that same set, built by
+filtering the agent list on the `subagent` axis (`src/agent/prompt.rs`).
+
+The **asset snapshot** is a third surface and it is not a spawnable set. Its
+agent map is every *enabled* definition — `list_managed()` minus `disabled` —
+and it is what the model is told about and what the snapshot fingerprint
+covers. A subagent (spawned through `task`) and an agent marked `hidden`
+(hidden from pickers only) both belong in it, so projecting it through
+`selectable` or `spawnable` silently narrows the model's view of its own
+environment while the fingerprint still matches. `hidden` changes
+presentation only and grants or removes no authority. Roster axes do not
+change tool permissions.
+
+`disabled` is **not** a fourth axis and it is not the same thing as
+`selectable = false`: an agent can be non-selectable and still spawnable, and
+a disabled agent is one whose *definition* was switched off at some layer. A
+disabled agent is absent from every enabled projection and present in
+`list_managed()`, which is what makes it restorable.
+
+`/agents` reads `list_managed()`, because management must show a disabled
+agent in order to restore it; `list_visible()` stays the browse filter. The
+agent picker is gone: `/agents` manages agents and subagents and does not
+select one (M004), and `Ctrl+A` still cycles the session agent.
 
 The spawn refusal is a `TaskTool` boundary, not a daemon-wide one. A job the
 scheduler dispatches directly (`src/scheduler/executors.rs`) and a collaboration
@@ -1169,14 +1255,17 @@ session state is active; WorkOrder remains distinct from live task delegation.
 `MemoryRead`, `PluginExecute`. The capability set is
 monotonic and supports intersection for parent ceiling enforcement.
 
-### AgentRegistry (`src/agent/registry.rs:378`)
+### AgentRegistry (`src/agent/registry.rs:697`)
 
 Central registry separating declarative sources from resolved runtime
-agents. API: `load_for_context()`, `get()`, `list()`, `list_visible()`,
-`list_primary()` (the selectable session-agent set), `list_spawnable()` (the
-model-spawnable set), `diagnostics()`, and `source_stack()`. The default
-startup agent is resolved by `find_default_agent()`. `list_visible()` remains
-a browse-only `!hidden` filter. Uses `BTreeMap` for deterministic iteration
+agents. API: `load_for_context()`, `get()`, `get_selectable()`,
+`list_managed()`, `list_visible()`, `list_selectable()`,
+`list_spawnable()`, `diagnostics()`, `source_stack()` and `axis_source()`.
+The default startup agent is resolved by `find_default_agent()`. There is no
+ambiguous `list()`: every projection names its own audience, so a consumer
+that wants everything says `list_managed()` and a consumer that wants "what
+the user may pick" says `list_selectable()`. `list_visible()` remains a
+browse-only `!hidden` filter. Uses `BTreeMap` for deterministic iteration
 order.
 
 ## Configuration Surface
@@ -1450,39 +1539,54 @@ prompts, and credentials are never promoted into system/developer instructions.
   Markdown files are merge-only (no overlay flags).
 - **TOML-only features**: `bash_permission`, `path_permission`, `replace`,
   `merge` keys only work in TOML format, not markdown.
-- **`disable = true`** removes an agent from resolution (Info diagnostic).
+- **`disable = true`** marks an agent disabled (Info diagnostic). It stays
+  resolved and keeps its place in the management projection; see §Agent
+  Resolution.
 
-### Editing agents from the TUI (M006-F)
+### Editing agents from the TUI (M004)
 
-The `/agents` panel writes agent config through the same registry and the
+The `/agents` surface writes agent config through the same registry and the
 same `document.v1` surface every other file uses — there is no second write
 path, and the loader above is unchanged.
 
-- **Two authorities, not two paths into one.** A **project** agent
-  (`.codegg/agents/<name>.toml`) is inside the workspace and is edited under
-  `DocumentScope::Workspace`. A **global** agent
-  (`~/.config/codegg/agents/<name>.toml`) is outside every workspace, so it is
-  edited under `DocumentScope::GlobalAgent` — a second daemon authority
-  (`src/core/global_agent_authority.rs`) with its own root and write gate, not
-  a relaxed workspace. Its allowed shape is **narrower**: a bare
-  `<name>.toml`, one level, `[A-Za-z0-9_-]{1,64}`, with no LSP managed
-  document. See `architecture/tui.md` § *Scope: two authorities*.
-- **The global root is shared state.** `:wq` on a global agent changes what
-  every project on the machine does, which is why the scope is on screen
-  (editor badge, `/agents` row badge, template header) rather than inferred
-  from a path that reads the same at either scope.
+- **Three authorities, not three paths into one.** A **worktree** agent
+  (`<checkout>/.codegg/agents/<name>.toml`) is inside the workspace and is
+  edited under `DocumentScope::Workspace`. A **project** agent
+  (`<primary checkout>/.codegg/agents/<name>.toml`) is outside the current
+  workspace when the session runs in a managed worktree, so it is edited
+  under `DocumentScope::ProjectAgent` — a daemon authority
+  (`src/core/project_agent_authority.rs`) with its own root, its own
+  per-project write gate, and a primary checkout resolved from the **catalog
+  project's own durable record**, never from a caller-supplied path. A
+  **global** agent (`<config>/codegg/agents/<name>.toml`) is outside every
+  workspace and every project, so it is edited under
+  `DocumentScope::GlobalAgent` — the third daemon authority
+  (`src/core/global_agent_authority.rs`). The project and global scopes share
+  the **narrower** allowed shape: a bare `<name>.toml`, one level,
+  `[A-Za-z0-9_-]{1,64}`, with no LSP managed document. See
+  `architecture/tui.md` § *Scope: three authorities*.
+- **The global root is shared state, and the project root is
+  project-shared.** `:wq` on a global agent changes what every project on the
+  machine does; `:wq` on a project agent changes what every worktree of that
+  project sees. That is why the scope is on screen (editor badge, `/agents`
+  row badge, template header) rather than inferred from a path that reads the
+  same at every scope.
 - **Precedence is the registry's, unchanged.** The loader layers
-  builtin → global → project, so a default carrying overrides at both scopes
-  is defined by the project one. `/agents` presents the effective file.
+  builtin → global → project → worktree, so a default carrying overrides at
+  several scopes is defined by the innermost one. `/agents` presents the
+  effective file.
 - **Authorization is not yet tiered.** One daemon serves one OS user today, so
   an admin capability would be untestable theatre. The seam is recorded: when
   one daemon serves many agents, an admin capability must gate the global root
   resolution, and `DocumentScope` (already on the wire) is the discriminator.
 - **Built-ins have no file.** `build`/`explore` are compiled into
-  `generated.rs`. "Editing" one writes a project overlay; "restoring" drops
-  that overlay and falls back to the compiled definition, which is exact
+  `generated.rs`. "Editing" one materialises an override; "restoring" drops
+  that override and falls back to the compiled definition, which is exact
   because there is no saved copy to go stale. They cannot be deleted —
-  deleting would only remove the overlay and leave the agent present.
+  deleting would only remove the override and leave the agent present. A
+  built-in is global by construction (ADR-0078 R3), so its override and its
+  `disable = true` flag are written at the global scope; the management
+  surface offers a built-in **override** and **disable**, never a scope.
 - **A save is the only thing that publishes.** `:wq` on an agent config
   triggers the daemon `AssetRefresh`, so a new agent appears in `/agents`
   without a second command. Nothing appears until the file is written.

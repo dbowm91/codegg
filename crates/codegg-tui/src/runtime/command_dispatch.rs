@@ -73,8 +73,7 @@ use super::super::commands::shell::{
 use super::super::commands::tasks::{
     apply_notification_sent, apply_subagent_spawn_finished, apply_task_operation_finished,
     apply_tasks_listed, handle_file_diff_stats_ready, handle_open_diff_dialog,
-    handle_spawn_subagent, start_delete_task, start_list_tasks, start_send_notification,
-    start_task_schedule,
+    handle_spawn_subagent, start_list_tasks, start_send_notification, start_task_schedule,
 };
 #[allow(unused_imports)]
 use super::super::commands::test::{apply_test_run_finished, start_test_run};
@@ -784,9 +783,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::UpdateModels(models) => {
             app.set_models(models);
-        }
-        TuiCommand::DeleteTask { id } => {
-            start_delete_task(app, id);
         }
         TuiCommand::TaskSchedule {
             interval_secs,
@@ -2902,7 +2898,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 // is the one the daemon produced.
                 let req = codegg::core::new_request(
                     format!("edit-undo-{}", uuid::Uuid::new_v4()),
-                    crate::command_route::command_execute(scope, "edit_undo", "", ""),
+                    crate::command_route::command_execute(scope, "edit", "undo", ""),
                 );
                 match crate::command_route::unwrap_inner_result(core_client.request(req).await) {
                     Ok(CoreResponse::EditCheckpointUndoResult { result }) => {
@@ -2958,7 +2954,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 // `edit_reapply` command.
                 let req = codegg::core::new_request(
                     format!("edit-reapply-{}", uuid::Uuid::new_v4()),
-                    crate::command_route::command_execute(scope, "edit_reapply", "", ""),
+                    crate::command_route::command_execute(scope, "edit", "reapply", ""),
                 );
                 match crate::command_route::unwrap_inner_result(core_client.request(req).await) {
                     Ok(CoreResponse::EditCheckpointReapplyResult { result }) => {
@@ -3105,7 +3101,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let wid = workspace_id.clone();
             let tx = app.tui_cmd_tx.clone();
             // M007-D: the daemon owns the effect. The checkpoint listing
-            // is the catalog's `edit_checkpoints` command, and the scope
+            // is the catalog's `/edit checkpoints` form, and the scope
             // names the workspace and the session it reads.
             let scope = crate::command_route::scope_for(app);
             let scope = codegg::protocol::core::CommandCatalogScopeDto {
@@ -3124,8 +3120,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 match crate::command_route::send_command(
                     &core_client,
                     scope,
-                    "edit_checkpoints",
-                    "",
+                    "edit",
+                    "checkpoints",
                     "",
                 )
                 .await

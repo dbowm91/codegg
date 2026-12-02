@@ -2,21 +2,6 @@
 # M006 consumes this list; reasons distinguish command names from hierarchy boundaries.
 
 [[allowlisted_name]]
-name = "/edit-checkpoints"
-catalog_id = "edit_checkpoints"
-reason = "Lists durable edit checkpoints; this is a standalone inspection operation, not a form beneath an /edit command."
-
-[[allowlisted_name]]
-name = "/edit-reapply"
-catalog_id = "edit_reapply"
-reason = "Reapplies the latest undone checkpoint, distinct from listing or undoing checkpoints; there is no /edit parent command."
-
-[[allowlisted_name]]
-name = "/edit-undo"
-catalog_id = "edit_undo"
-reason = "Undoes the latest durable edit checkpoint, distinct from listing or reapplying checkpoints; there is no /edit parent command."
-
-[[allowlisted_name]]
 name = "/expand-all"
 catalog_id = "expand_all_disclosures"
 reason = "Expands or collapses transcript disclosures as one operation; it is not a sub-command of an /expand command."
@@ -41,17 +26,3 @@ name = "/subagent-send"
 catalog_id = "subagent_send"
 reason = "Routes the next prompt to a running subagent; no /subagent parent command exists."
 
-[[allowlisted_name]]
-name = "/task-del"
-catalog_id = "task_del"
-reason = "Deletes a background task, whereas /task opens the project Task view; the actions are not one command family."
-
-[[allowlisted_name]]
-name = "/tool-backends"
-catalog_id = "tool_backends"
-reason = "Reports resolved model-facing tool backends; it is a standalone diagnostic, not a form beneath /tool."
-
-[[allowlisted_name]]
-name = "/tool-contracts"
-catalog_id = "tool_contracts"
-reason = "Shows tool contract diagnostics, a separate operation from /tool-backends with no /tool parent command."

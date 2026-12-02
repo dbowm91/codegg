@@ -699,9 +699,9 @@ fn connections_legend_documents_delete_and_the_blocked_purge_finish() {
         })
         .collect();
 
-    // The dialog's outer bottom border owns the final row, so the legend is
-    // the row above it and the error row the one above that.
-    let legend = &rows[rows.len() - 2];
+    // The lifecycle legend rides the box's bottom edge, so it is the final
+    // row; the error row sits above it with the box's own interior between.
+    let legend = &rows[rows.len() - 1];
     assert!(
         legend.contains("d delete"),
         "`d` must stay discoverable: {legend}"

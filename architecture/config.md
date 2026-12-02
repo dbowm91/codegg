@@ -210,8 +210,10 @@ deterministically. The effective policy/backend split is available from
 `codegg tool-advisor status`.
 
 The separate `[advisor]` section configures the bounded second-model consultation, not
-tool ranking. `/advisor` is its read-only TUI status surface; it reports the resolved
-provider/model, bounds, forwarding disclosure, or the off/unresolvable state.
+tool ranking. `/advisor` is its control and status surface: the bare form opens the model
+picker in an advisor-target mode, `on` / `off` / `model <m>` set the **current
+checkout's** state, and the status form reports the resolved provider/model, the scope it
+read, the bounds, the forwarding disclosure, or the off/unresolvable state.
 
 Minimal configuration — one key. The model is `provider/model`, and that provider must be
 resolvable: either an entry in this file's `provider` map, or a built-in provider that already
@@ -252,6 +254,28 @@ Three properties to expect:
   conversation, including tool results, is sent to the configured advisor provider. Both
   `advisor` and `provider` merge from the project layer, so a repository can contribute either
   one; review both in a repository you did not write.
+
+**Per-checkout state (ADR-0079).** The configuration above is the *floor*: it says what the
+advisor may do anywhere. A checkout can narrow that with a durable, per-checkout preference
+in the `worktree_preference` table, keyed by `(project_id, worktree_id, key)` where an
+empty `worktree_id` is the project's primary checkout. Exactly two keys exist —
+`advisor.enabled` and `advisor.model` — and an unknown key is refused rather than stored.
+
+- **No rows means the configuration decides**, exactly as before: off when there is no
+  resolvable model, on when there is one.
+- **Any row means the preference layer decides.** The effective model is `advisor.model`
+  when that row is present, else the configured `[advisor].model`. The advisor is on when
+  `advisor.enabled` is the string `true` **and** the effective model resolves. So
+  `/advisor model X` alone leaves the advisor **off**, and `/advisor off` — which deletes
+  every row — returns the checkout to "never configured" rather than storing a `false`.
+- **The preference narrows, it never widens.** It cannot make an unresolvable model
+  resolvable, and it cannot turn on an advisor whose effective model does not resolve.
+- **The scope is resolved server-side.** The daemon reads the checkout identity from the
+  session's own durable record, so a client cannot address another checkout's rows.
+- **Writes carry a revision.** A stale write is refused and reports the current revision.
+  An unreadable store is an error, never a reported "off".
+- **The disclosure does not change.** Turning the advisor on does not widen what is
+  forwarded, and the status form keeps printing the forwarding disclosure in every shape.
 
 Example remote configuration:
 

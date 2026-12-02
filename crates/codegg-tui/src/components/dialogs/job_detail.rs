@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::Rect,
     style::{Color, Style},
     text::{Line, Span},
     widgets::{Clear, Paragraph, Wrap},
@@ -84,10 +84,28 @@ impl Component for JobDetailDialog {
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         let area = centered(area, 76, 24);
         frame.render_widget(Clear, area);
-        // The dialog's outer frame, title and (below) footer all come from the
+        // Four states, one row each. `Esc` leads because the row is clipped by
+        // the box's width; the status words (`read only`, `Cancel
+        // requested…`) are values in the empty-verb form, not verbs.
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close");
+        if self.cancel_pending {
+            hint.push("r", "refresh").push("Cancel requested…", "");
+        } else if self.live() && self.can_cancel {
+            hint.push("x", "request cancel").push("r", "refresh");
+        } else if self.live() {
+            hint.push("r", "refresh").push("read only", "");
+        } else {
+            hint.push("r", "refresh");
+        }
+        // The dialog's outer frame, its title and its verbs all come from the
         // one `Section` producer; a modal is the focused surface, so its edge
-        // and title take the primary colour and no marker.
-        let section = Section::new("Job detail", theme).focused(true);
+        // and title take the primary colour and no marker, and the hint rides
+        // the bottom edge instead of costing the body a row.
+        let hint_text = hint.render(0);
+        let section = Section::new("Job detail", theme)
+            .focused(true)
+            .hint(&hint_text);
         let inner = section.draw(area, frame.buffer_mut());
         let mut lines = vec![Line::from(vec![
             Span::styled("Job: ", Style::default().fg(theme.muted)),
@@ -145,30 +163,7 @@ impl Component for JobDetailDialog {
                 }
             }
         }
-        // Four states, one row each. `Esc` leads because the row is clipped by
-        // the box's width; the status words (`read only`, `Cancel
-        // requested…`) are values in the empty-verb form, not verbs.
-        let mut hint = HintLine::new();
-        hint.push_required("Esc", "close");
-        if self.cancel_pending {
-            hint.push("r", "refresh").push("Cancel requested…", "");
-        } else if self.live() && self.can_cancel {
-            hint.push("x", "request cancel").push("r", "refresh");
-        } else if self.live() {
-            hint.push("r", "refresh").push("read only", "");
-        } else {
-            hint.push("r", "refresh");
-        }
-        let footer = hint.render(0);
-        let areas = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(inner);
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), areas[0]);
-        frame.render_widget(
-            Paragraph::new(footer).style(Style::default().fg(theme.muted)),
-            areas[1],
-        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
     }
 
     fn dialog_type(&self) -> DialogType {
@@ -258,6 +253,52 @@ mod tests {
         assert_eq!(
             terminal.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
             None
+        );
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into the rect the box centres itself in.
+    fn rows(dialog: &mut JobDetailDialog, area: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        let rect = centered(area, 76, 24);
+        let mut terminal =
+            Terminal::new(TestBackend::new(area.width, area.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, area, theme))
+            .expect("draw");
+        (rect.y..rect.y + rect.height)
+            .map(|y| {
+                (rect.x..rect.x + rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_job_detail_verbs_ride_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = JobDetailDialog::loading("job-stable-1".into());
+        let rows = rows(&mut dialog, Rect::new(0, 0, 90, 30), &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close") && last.contains("r refresh"),
+            "the job detail verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("r refresh")),
+            "a body row still carries the verbs: {rows:#?}"
         );
     }
 }

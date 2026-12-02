@@ -48,6 +48,31 @@ fn report_view_hint() -> HintLine {
     hint
 }
 
+/// The modal verb row, which carries the exit key the panel host answers.
+///
+/// It is a different row from the three panel hints on purpose: `Esc` closes the
+/// modal box and means nothing in a docked column, and `⌫` is the report's way
+/// back in a column. Painted on the frame's bottom edge, it costs no body row
+/// and cannot scroll away.
+fn modal_hint(mode: &ResearchBrowserMode) -> HintLine {
+    match mode {
+        ResearchBrowserMode::RunsList => HintLine::from_items(&[
+            ("Esc", "close"),
+            ("j/k", "move"),
+            ("Enter", "open"),
+            ("r", "refresh"),
+        ]),
+        ResearchBrowserMode::RunDetail => HintLine::from_items(&[
+            ("Esc", "back to list"),
+            ("j/k", "move"),
+            ("Enter", "section"),
+        ]),
+        ResearchBrowserMode::ReportView => {
+            HintLine::from_items(&[("Esc", "back"), ("j/k", "scroll"), ("PgUp/PgDn", "page")])
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResearchBrowserMode {
     RunsList,
@@ -348,6 +373,10 @@ impl ResearchBrowserDialog {
             return;
         }
 
+        // One verb row for the whole body: the frame paints it on the bottom
+        // border, so no mode spends a body row on it.
+        let hint = modal_hint(&self.mode).render(usize::from(area.width.saturating_sub(4)));
+
         match self.mode {
             ResearchBrowserMode::RunsList => {
                 let title = if self.loading {
@@ -359,6 +388,7 @@ impl ResearchBrowserDialog {
                 let inner = match chrome {
                     SectionFrame::Owned => Section::verbatim(title.trim(), theme)
                         .focused(true)
+                        .hint(&hint)
                         .draw(area, frame.buffer_mut()),
                     SectionFrame::Hosted => area,
                 };
@@ -432,31 +462,12 @@ impl ResearchBrowserDialog {
 
                 let list = List::new(items);
                 frame.render_widget(list, inner);
-
-                if chrome == SectionFrame::Owned {
-                    let footer = Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k", "move"),
-                            ("Enter", "open"),
-                            ("r", "refresh"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    ));
-                    let footer_area = Rect::new(
-                        inner.x,
-                        inner.y + inner.height.saturating_sub(1),
-                        inner.width,
-                        1,
-                    );
-                    frame.render_widget(footer, footer_area);
-                }
             }
             ResearchBrowserMode::RunDetail => {
                 let inner = match chrome {
                     SectionFrame::Owned => Section::new("Research Run Detail", theme)
                         .focused(true)
+                        .hint(&hint)
                         .draw(area, frame.buffer_mut()),
                     SectionFrame::Hosted => area,
                 };
@@ -645,25 +656,6 @@ impl ResearchBrowserDialog {
 
                 let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
                 frame.render_widget(paragraph, inner);
-
-                if chrome == SectionFrame::Owned {
-                    let footer = Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back to list"),
-                            ("j/k", "move"),
-                            ("Enter", "section"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    ));
-                    let footer_area = Rect::new(
-                        inner.x,
-                        inner.y + inner.height.saturating_sub(1),
-                        inner.width,
-                        1,
-                    );
-                    frame.render_widget(footer, footer_area);
-                }
             }
             ResearchBrowserMode::ReportView => {
                 let title = match &self.report_content {
@@ -679,6 +671,7 @@ impl ResearchBrowserDialog {
                 let inner = match chrome {
                     SectionFrame::Owned => Section::verbatim(title.trim(), theme)
                         .focused(true)
+                        .hint(&hint)
                         .draw(area, frame.buffer_mut()),
                     SectionFrame::Hosted => area,
                 };
@@ -712,15 +705,11 @@ impl ResearchBrowserDialog {
                     })
                     .collect();
 
-                // The modal footer takes the last interior row, so only the
-                // rows above it are ever visible content; a hosted column has
-                // no footer row at all. Deriving this from `inner` in one
-                // place is what stops the two paths reaching different last
-                // rows from one shared clamp.
-                let visible_rows = match chrome {
-                    SectionFrame::Owned => (inner.height as usize).saturating_sub(1),
-                    SectionFrame::Hosted => inner.height as usize,
-                };
+                // The verb row is on the frame's border, not an interior row,
+                // so both paths get every interior row for content. Deriving
+                // this from `inner` in one place is what stops the two paths
+                // reaching different last rows from one shared clamp.
+                let visible_rows = inner.height as usize;
                 // `.scroll()` consumes a `u16`, so the ceiling is capped there
                 // too: a report of more than 65535 rows is unreachable rather
                 // than wrapping the offset back to the top of the document.
@@ -733,25 +722,6 @@ impl ResearchBrowserDialog {
                     .wrap(Wrap { trim: false })
                     .scroll((scroll as u16, 0));
                 frame.render_widget(paragraph, inner);
-
-                if chrome == SectionFrame::Owned {
-                    let footer = Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("j/k", "scroll"),
-                            ("PgUp/PgDn", "page"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    ));
-                    let footer_area = Rect::new(
-                        inner.x,
-                        inner.y + inner.height.saturating_sub(1),
-                        inner.width,
-                        1,
-                    );
-                    frame.render_widget(footer, footer_area);
-                }
             }
         }
     }
@@ -762,5 +732,66 @@ impl ResearchBrowserDialog {
 impl Default for ResearchBrowserDialog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// One modal render, as rows of text including both border rows.
+    fn rows(dialog: &mut ResearchBrowserDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, frame.area(), &theme))
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    /// Every mode's verbs belong to the frame, on its bottom edge.
+    ///
+    /// Each mode painted its own footer into the last interior row and, in the
+    /// report view, subtracted that row from the content clamp. The row is
+    /// chrome now, so no mode spends a body row on it and the report gets the
+    /// row back.
+    #[test]
+    fn every_modes_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut list = ResearchBrowserDialog::new();
+        let mut detail = ResearchBrowserDialog::new();
+        detail.mode = ResearchBrowserMode::RunDetail;
+        let mut report = ResearchBrowserDialog::new();
+        report.set_report_content(ReportSection::Report, "a report".to_string());
+
+        for (mode, dialog) in [
+            (ResearchBrowserMode::RunsList, &mut list),
+            (ResearchBrowserMode::RunDetail, &mut detail),
+            (ResearchBrowserMode::ReportView, &mut report),
+        ] {
+            let rows = rows(dialog, 80, 16);
+            let hint = modal_hint(&mode).render(0);
+            let bottom = rows.last().expect("a bottom edge").clone();
+            assert!(
+                bottom.contains(&hint),
+                "{mode:?}: the verbs must be painted on the bottom edge: {bottom:?}"
+            );
+            assert!(
+                !rows[1..rows.len() - 1]
+                    .iter()
+                    .any(|row| row.contains(&hint)),
+                "{mode:?}: the same verbs must not also be a body row: {rows:?}"
+            );
+        }
     }
 }

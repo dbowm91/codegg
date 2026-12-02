@@ -323,6 +323,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 99 {
         migrate_and_record(pool, 99).await?;
     }
+    if current_version < 100 {
+        migrate_and_record(pool, 100).await?;
+    }
 
     Ok(())
 }
@@ -437,6 +440,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             97 => migrate_v97(&mut tx).await?,
             98 => migrate_v98(&mut tx).await?,
             99 => migrate_v99(&mut tx).await?,
+            100 => migrate_v100(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -676,6 +680,26 @@ async fn migrate_v99(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
         "ALTER TABLE workstream_claim ADD COLUMN instruction_ref_json TEXT".to_string(),
     )
     .await?;
+    Ok(())
+}
+
+async fn migrate_v100(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS worktree_preference (
+            project_id TEXT NOT NULL,
+            worktree_id TEXT NOT NULL,
+            key        TEXT NOT NULL,
+            value      TEXT NOT NULL,
+            revision   INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (project_id, worktree_id, key)
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
     Ok(())
 }
 
@@ -4597,7 +4621,7 @@ mod migration_upgrade_tests {
             .fetch_one(&pool)
             .await
             .expect("read upgraded marker");
-        assert_eq!(marker, 99);
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
 
         pool.close().await;
     }
@@ -4662,7 +4686,7 @@ mod migration_upgrade_tests {
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 99,
+            version, 100,
             "the layout marker tracks the highest migration"
         );
 
@@ -4745,7 +4769,7 @@ mod migration_upgrade_tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(marker, 99);
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
         let probe: String = sqlx::query_scalar(
             "SELECT workspace_id FROM workspace_v96_fk_probe WHERE id = 'probe-1'",
         )

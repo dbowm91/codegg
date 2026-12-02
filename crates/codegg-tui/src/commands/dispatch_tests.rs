@@ -7,7 +7,6 @@
 //! and a check that ran before an effect still runs before it.
 
 use crate::app::App;
-use crate::app::Dialog;
 use crate::command::all_builtin_variants;
 use crate::command::BuiltinSlashAction as B;
 
@@ -72,7 +71,6 @@ struct Effect {
     fullscreen: bool,
     tasks: usize,
     timestamps: bool,
-    thinking: bool,
     /// The selected side panel. `/toast` and `/tasks` open one, and the
     /// pending-view field alone does not prove it: selecting the panel
     /// consumes that field, so `pending_logs_view` returns to `None` either
@@ -112,7 +110,6 @@ fn effect(app: &mut App) -> Effect {
         fullscreen: app.ui_state.fullscreen,
         tasks: app.task_registry.active_count(),
         timestamps: app.ui_state.show_timestamps,
-        thinking: app.ui_state.show_thinking,
         panel: format!("{:?}", app.panel_host.active()),
         tts: app.ui_state.tts_enabled,
     }
@@ -254,13 +251,13 @@ async fn every_builtin_action_reaches_a_handler() {
 async fn empty_and_whitespace_arguments_dispatch_identically() {
     let actions = [
         B::Skill,
-        B::AgentSelect,
+        B::Edit,
         B::OpenDocument,
         B::Revert,
         B::Terminal,
         B::Plugin,
         B::Search,
-        B::TaskDel,
+        B::Tool,
         B::Habit,
         B::Chat,
     ];
@@ -279,36 +276,36 @@ async fn empty_and_whitespace_arguments_dispatch_identically() {
 
 #[tokio::test]
 async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it() {
-    // `/task-del` checks the id before it enqueues the delete. The check must
-    // still run *before* the effect: an empty id queues nothing, and a real id
-    // reaches the same enqueue point it always did.
-    let refused = dispatch(B::TaskDel, Some(""));
+    // `/loop` checks the interval before it enqueues the schedule. The check
+    // must still run *before* the effect: an empty argument queues nothing,
+    // and a real interval reaches the same enqueue point it always did.
+    let refused = dispatch(B::Loop, Some(""));
     assert!(
         refused.queued.is_empty(),
-        "an empty id must not reach the scheduler"
+        "an empty interval must not reach the scheduler"
     );
     assert!(
         refused.dialog_open,
-        "a missing task id opens its persistent usage dialog"
+        "a missing interval opens its persistent usage dialog"
     );
     assert!(
         refused
             .info_lines
             .join("\n")
-            .contains("Usage: /task-del <id>"),
+            .contains("Usage: /loop <interval>"),
         "the refusal remains readable in the usage dialog, got {:?}",
         refused.info_lines
     );
 
-    let accepted = dispatch(B::TaskDel, Some("7"));
+    let accepted = dispatch(B::Loop, Some("5m \"check status\""));
     assert_eq!(
         accepted.queued.len(),
         1,
-        "a valid id queues exactly one command"
+        "a valid interval queues exactly one command"
     );
     assert!(
-        accepted.queued[0].contains(r#"DeleteTask { id: "7" }"#),
-        "the queued command is the delete for the typed id: {:?}",
+        accepted.queued[0].contains("TaskSchedule { interval_secs: 300"),
+        "the queued command is the schedule for the typed interval: {:?}",
         accepted.queued
     );
     assert!(
@@ -344,32 +341,31 @@ async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it
 
 #[tokio::test]
 async fn one_representative_command_per_family_reaches_its_stated_state() {
-    // An agent selection: bare `/agents` opens the agent dialog, not a panel
-    // picker.
-    let selected = dispatch(B::AgentSelect, None);
-    assert!(selected.dialog_open, "bare /agents opens a dialog");
+    // Agent management: bare `/agents` pops out the **box** (ADR-0078 / D5).
+    let mut app = fixture_with_session();
+    let agent_before = app.agent_state.current_agent;
+    app.dispatch_builtin_command(B::Agents, None);
+    let selected = effect(&mut app);
+    assert!(
+        selected.dialog_open,
+        "bare /agents manages agents; it pops out the agents box"
+    );
     assert_eq!(
-        selected.dialog,
-        format!("{:?}", Dialog::Agent),
-        "bare /agents opens the agent dialog"
+        selected.dialog, "Agents",
+        "the box that opens is the agents surface"
+    );
+    assert_eq!(
+        app.agent_state.current_agent, agent_before,
+        "opening the management surface must not select an agent (M004 I1)"
     );
 
-    // Transcript toggles. `show_thinking` starts on, so the command turns it
-    // off — the toggle is the observable, not a fixed literal.
+    // Transcript toggles. `show_timestamps` starts off, so the command turns
+    // it on — the toggle is the observable, not a fixed literal.
     let timestamps = dispatch(B::Timestamps, None);
     assert!(timestamps.timestamps, "/timestamps shows them on first use");
     assert!(
         timestamps.toasts.is_empty(),
         "the visible timestamp state is enough; a direct action must not toast its acknowledgement"
-    );
-    let thinking = dispatch(B::Thinking, None);
-    assert!(
-        !thinking.thinking,
-        "/thinking flips the fixture's default instead of assigning a constant"
-    );
-    assert!(
-        thinking.toasts.is_empty(),
-        "the visible thinking state is enough; a direct action must not toast its acknowledgement"
     );
 
     // Appearance: `/tui` toggles fullscreen rather than opening anything.

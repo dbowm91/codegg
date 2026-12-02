@@ -1448,7 +1448,7 @@ fn unbound_chat() -> ChatState {
 fn the_i4_measurement_takes_every_declared_key_from_the_declaration() {
     // The milestone's property: a declared key reaches the press list through
     // `advertised_hints()`, not through a parsed rendering. The floor is the
-    // measured 28 declaring surfaces.
+    // measured 28 declaring surfaces, agents box included.
     let theme = Arc::new(Theme::dark());
     let area = Rect::new(0, 0, 100, 30);
     let mut report = AdvertisedReport::default();
@@ -1476,8 +1476,8 @@ fn the_i4_measurement_takes_every_declared_key_from_the_declaration() {
         }
     }
     assert_eq!(
-        declaring, 27,
-        "the declaration path must cover every surface that has one; the measured \n         count is 27"
+        declaring, 28,
+        "the declaration path must cover every surface that has one; the measured \n         count is 28"
     );
 }
 

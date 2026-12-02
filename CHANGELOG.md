@@ -9,6 +9,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`/advisor` is a control now, and it is per checkout.** The bare form opens
+  the shared model picker in an **advisor-target mode**, so choosing a model
+  changes the advisor's model and leaves the session's alone; `/advisor on` and
+  `/advisor off` set and clear the state of the checkout you are in, and
+  `/advisor model <provider/model>` sets the model without enabling it.
+  `/advisor status` reports the state, names the scope it read, and still
+  prints the forwarding disclosure. The state is durable and keyed by the
+  checkout's own identity rather than by anything a client supplies, so two
+  worktrees of one project can disagree, and a restart keeps the answer.
+  **Off stays the default**: a checkout with no preference behaves exactly as
+  its `[advisor]` configuration says, and a preference can narrow that
+  configuration but never widen it.
+- **`/statusline` chooses what the footer row shows.** A new command opens a
+  box over the footer with a **live preview** line at the top, so every edit
+  is shown before it is committed. The elements are grouped into the left,
+  middle and right thirds of the row, each with a checkbox; `space` toggles the
+  highlighted row, `J`/`K` move it within its group, `Enter` saves, `Esc`
+  cancels, and `i` filters the list. The status and the undo notice are
+  **pinned** — they are the row's identity and its only handle on a
+  destructive action — and everything else is yours to switch off. The
+  selection is saved globally and comes back the next time you start,
+  including when you attach to a daemon that is already running.
+- **`/models` tells you what a model actually supports.** Opening the box asks
+  the daemon for each model's reasoning capability, so the levels you see are
+  the levels that model publishes instead of a dash on every row. A model the
+  daemon published nothing for is shown on the known-label ladder and marked
+  as a **fallback**, so the box says "this is a guess" rather than "this model
+  accepts no levels". The `NOR`/`INS` badge also holds one column now, so it
+  names the mode in the same place no matter how long the filter is.
+- **Every dialog's verbs now sit on its bottom border.** The commands a box
+  accepts used to be a line of text *inside* the box, which meant the box was
+  taller the more it could do. They now live on the frame's own bottom edge,
+  where they belong, and a new guard keeps every dialog honest about it.
+
 - **`d` removes a worktree from `/worktree`.** Two presses, because it is the
   box’s only destructive verb: the first arms and names the checkout, the second
   sends `ManagedWorktreeCleanup` carrying the lease generation the row reported,
@@ -138,6 +172,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that does nothing.
 
 ### Changed
+
+- **`/agents` manages agents and subagents instead of selecting one.** Bare
+  `/agents` opens the agents panel, where every agent is listed with its
+  origin and its badges — `subagent`, `disabled`, `default` — **including the
+  disabled ones**, which used to vanish from every list and could therefore
+  never be re-enabled. `a` asks for a scope and opens a template that exposes
+  every option an agent file accepts; `e` edits; `d` deletes a custom agent or
+  **disables** a built-in, and removes that flag when pressed again; `r`
+  restores an edited default; `s` moves an agent between the global, project
+  and worktree roots. The project root is the catalog project's **primary
+  checkout** — a third named authority, separately gated — so an agent can be
+  shared by every worktree of a project without becoming global. The agent
+  picker is gone: `Ctrl+A` still cycles the session agent, and nothing inside
+  the panel can change it.
+- **The footer row is composed from a table of elements, and each one says the
+  shortest thing that is still clear.** `build` rather than `agent:build`,
+  `minimal` rather than `reasoning:minimal`, `tasks 3` rather than `tasks:3`.
+  The row used to hold a set of labelled fields and parse its own display
+  strings back into them, so "what does this chip mean" had more than one
+  answer. There is now one table of elements, and the box that lets you
+  choose them and the row that paints them cannot disagree.
+- **`/themes` is a plain list of names.** The colour codes and the filled
+  colour chips are gone: a theme is chosen by its name and shown by the **live
+  preview**, which repaints the whole interface as you move the highlight. The
+  list **wraps** — from the last theme one step reaches the first, and from
+  the first one step reaches the last — while a page clamps, because a page is
+  a window rather than a step. It filters, like the other lists in the app.
+- **Sixteen command spellings are gone, and two commands now hold their
+  verbs.** `/agent`, `/tests`, `/thinking`, `/task`, `/task-del`,
+  `/edit-undo`, `/edit-reapply`, `/edit-checkpoints` (with `/checkpoints` and
+  `/history`), `/tool-backends` (with `/tools` and `/backends`) and
+  `/tool-contracts` have retired. `/edit` and `/tool` replace them: type the
+  bare name and the box prints the verbs it has. Every retired spelling is
+  recorded, so none of them can come back unnoticed under a new alias.
 
 - **Deleting a worktree now refuses while a session still stands on it.** The
   picker already refused the checkout it was running in, but that was a
@@ -371,6 +439,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   history as a whole, and the code matches what the documentation says.
 
 ### Fixed
+
+- **The footer no longer says the same thing twice.** It showed `build` for
+  the agent *and* `agent build`, because a hand-kept list of the words the row
+  already speaks had fallen out of date — and the unit tests could not see it,
+  because their fixture carried no `agent` chip. Which words the row already
+  speaks is now worked out from the row itself, so a new element cannot
+  double a word that is already there, and removing one cannot orphan a chip
+  that was only hidden because a list said so.
+- **`/models` showed a dash on every row.** The box had never asked the daemon
+  which levels each model supports, so it drew the fallback ladder as though
+  the model published none. It asks now, when it opens.
+- **The themes box could show an empty list.** Its row budget did not count
+  the rows that wrapped, so at a small enough height it produced no themes and
+  no message at all. One theme is one row now, and the budget cannot disagree
+  with what is painted.
 
 - **A command whose name another command starts with now runs.** `/models`,
   `/agent`, `/connect`, `/stop`, `/task` and `/test` were unreachable from the

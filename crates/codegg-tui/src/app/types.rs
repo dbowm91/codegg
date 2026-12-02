@@ -1,10 +1,16 @@
 use crate::components::dialogs::help::HelpRoute;
+use crate::components::dialogs::model::ModelTarget;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     None,
     Model,
-    Agent,
+    /// The agents management surface's *text report* (`/agents show`, `--all`,
+    /// `diff`, `validate`, `reload`); `DialogType::Agent` is still its token.
+    AgentsInfo,
+    /// The agents management **surface** itself — the box the bare `/agents`
+    /// opens and the one `Shift+H/J/K/L` docks into the Agents panel.
+    Agents,
     Session,
     /// The help box, with the route it was opened by.
     ///
@@ -88,6 +94,8 @@ pub enum Dialog {
     /// `components/dialogs/queue.rs`. `dock_target` has no queue arm, so this
     /// box is a modal and never docks.
     Queue,
+    /// `/statusline`: the footer's element picker (M007), FocusManager-owned; see `components/dialogs/status_line.rs`.
+    StatusLine,
 }
 
 impl Dialog {
@@ -102,11 +110,12 @@ impl Dialog {
         matches!(
             self,
             Self::Model
-                | Self::Agent
+                | Self::AgentsInfo
                 | Self::Session
                 | Self::Help(_)
                 | Self::Tree
                 | Self::Files
+                | Self::Agents
                 | Self::Theme
                 | Self::Question
                 | Self::Permission
@@ -153,6 +162,7 @@ impl Dialog {
                 | Self::WorkspaceDashboard
                 | Self::PolicySelector
                 | Self::Queue
+                | Self::StatusLine
         )
     }
 }
@@ -195,12 +205,19 @@ pub enum TuiMsg {
     SelectModel {
         model: String,
         reasoning: Option<codegg_protocol::core::ReasoningMode>,
-    },
-    SelectAgent {
-        agent_name: String,
+        /// The session's own model (`/models`) or the advisor's model for this checkout (`/advisor`).
+        target: ModelTarget,
     },
     SelectSession(Box<Session>),
     SubmitConnect,
+    /// The footer's element selection was committed: adopt it, store it, close; the app resolves the ids.
+    StatusLineCommit {
+        segments: Vec<String>,
+    },
+    /// The picker was cancelled: restore the selection it opened with; the box edits a copy.
+    StatusLineRevert {
+        segments: Vec<String>,
+    },
     CloseDialog,
     ProjectInitApprove,
     ToggleSidebar,
@@ -551,14 +568,24 @@ pub enum TuiMsg {
     /// cancels an armed compose rather than handing the panel's selection back
     /// to the conversation. The panel owns that intent, so it names it.
     CancelChatComposer,
-    /// The agents panel asked to act on one agent.
+    /// The agents surface asked to act on one agent.
     ///
     /// A *selection*, not an instruction: the command layer resolves the
     /// agent's provenance and decides whether the action is even available,
-    /// so a verb the panel could not offer is still refused here.
-    AgentPanelAction {
-        selection: crate::panels::agents::AgentSelection,
+    /// so a verb the surface could not offer is still refused here.
+    AgentAction {
+        selection: crate::commands::agent_editor::AgentSelection,
         name: String,
+    },
+    /// The agents **box**'s `q`: close it. Inert in the docked panel, which
+    /// has nothing to close — the same split `/files` makes.
+    AgentsClose,
+    /// The surface answered its own scope question. A separate message rather than
+    /// a flag on `AgentAction`, so the question and its answer cannot be confused.
+    AgentScopeChosen {
+        purpose: crate::commands::agent_editor::ScopePurpose,
+        name: String,
+        scope: codegg_protocol::document::DocumentScope,
     },
     OpenRunDetail {
         run_id: String,

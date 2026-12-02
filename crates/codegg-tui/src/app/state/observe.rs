@@ -530,6 +530,13 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         // The fold moved the refresh under `/models`. Only the refresh form
         // was ever allowed here, so the bare picker stays blocked.
         "models" => Some(form == "refresh"),
+        // `/tool` folds the two diagnostics. Only the backends read was ever
+        // allowed here, and the bare placeholder stays blocked with every
+        // other undeclared form.
+        "tool" => Some(form == "backends"),
+        // `/edit` is a mutation family. `checkpoints` is a read, but no
+        // `/edit` form was allowed here before, so none is now: the fold may
+        // not widen observer authority.
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -551,13 +558,11 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "collaborators" | "presence" | "team" |
         "context" | "cost" | "usage" | "stats" | "state" |
         "search" | "timeline" | "export" |
-        "timestamps" | "toggle-timestamps" | "thinking" | "toggle-thinking" |
+        "timestamps" | "toggle-timestamps" |
         "tui" | "fullscreen" | "themes" | "theme" | "keybinds" |
         "tts" | "voice" |
         "doctor" | "tree" |
-        "tests" |
         // Read-only tool inspection and the surviving aliases of `/plugin`.
-        "tool-backends" | "tools" | "backends" |
         "plugin-list" | "plugin-ls" |
         // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
         // a spelling an observer can type.
@@ -738,6 +743,7 @@ mod tests {
             "/research open run-1",
             "/research runs",
             "/research show run-1",
+            "/tool backends",
         ] {
             assert!(
                 !state.blocks_command(allowed),
@@ -768,7 +774,6 @@ mod tests {
             "session_control_takeover",
             // Model/provider/agent settings.
             "/models",
-            "/agent",
             "/agents",
             "/connections",
             "/connect",
@@ -784,12 +789,10 @@ mod tests {
             // File/worktree mutations.
             "/revert",
             "/worktree",
-            "/edit-undo",
-            "/edit-reapply",
-            "/edit-checkpoints",
-            "/checkpoints",
-            "/history",
-            "/tool-contracts",
+            "/edit undo",
+            "/edit reapply",
+            "/edit checkpoints",
+            "/tool contracts",
             "/shell kill 42",
             "/shell",
             "/terminal",
@@ -818,7 +821,6 @@ mod tests {
             "/issue",
             // Jobs/schedules.
             "/loop",
-            "/task-del",
             "/test",
             // Shell/terminal control.
             "/shell rerun 42",

@@ -35,7 +35,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/help` | Show help |
 | `Shift+F` | Choose a project (picker, not a slash command) |
 | `/sessions` | Browse sessions |
-| `/agent <name>` | Select an agent |
+| `/agents` | Manage agents and subagents: edit, add, scope, disable, restore, delete |
+| `/advisor` | Pick the advisor's model for this checkout; `/advisor on`, `/advisor off`, `/advisor model <provider/model>`, `/advisor status` |
 | `/connect`, `/connections` | Configure or select a provider connection |
 | `/approval`, `/sandbox` | Select policy settings |
 | `/queue` | View prompts waiting for a later turn |
@@ -132,6 +133,24 @@ Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the 
 
 The project picker and panel manager have their own key hints. Press `?` or `Space` to see the current bindings.
 
+### The agents panel
+
+`/agents` opens the agents panel, which **manages** agents and subagents; it does not select the session agent. `Ctrl+A` still cycles the session agent, and nothing inside the panel changes it.
+
+Every row carries the agent's name, where it comes from (built-in, global, project or worktree), its description, and the badges that describe its authority: `subagent`, `disabled` and `default`. A disabled agent is listed — it has to be, or it could not be restored.
+
+| Key | Action |
+|---|---|
+| `a` | Add an agent. You are asked for the scope first — global, project or worktree — and project is the default. The new file opens in the editor on a template that lists every option an agent file accepts: `name`, `description`, `mode`, `selectable`, `subagent`, `hidden`, `default`, `capability`, `permissions`, `model`, `tools` and the `role` field. |
+| `e` or `Enter` | Edit the agent's file. A built-in opens an override instead. |
+| `d` | Delete or disable. Press `d` twice to confirm. A custom agent's file is deleted. A built-in is **disabled** by writing `disable = true` — the built-in itself is never deleted. Pressing `d` on a disabled built-in removes the flag and re-enables it, with no confirmation. An agent with an override has that override deleted, and the message says which file was removed. |
+| `r` | Restore: drop the override so the built-in definition applies again. |
+| `s` | Move the agent between global, project and worktree. The current scope is marked. A built-in has no scope to move — it offers an override instead. |
+| `j` `k` `g` `G` | Move the selection. |
+| `Shift+Q` | Leave the panel and give the keyboard back to the composer. `Esc` is the mode switch, as everywhere else; while a scope question is open it cancels that question and leaves you in the panel. |
+
+The three scopes are three real roots, not three names for one: **global** is the user's own agent directory, **project** is the catalog project's primary checkout, and **worktree** is the checkout this session runs in. A move creates the file at the target first and deletes it at the source second, so a failed move leaves the agent where it was.
+
 ## Workspace view
 
 `/projects` is the central full-frame project → workspace → worktree surface.
@@ -197,7 +216,7 @@ and the active session is never included.
 
 Tool calls and reasoning details are collapsed by default. Select a row to expand it. Use `Ctrl+Alt+O` to expand or collapse all details.
 
-Run `/advisor` with no argument to see whether consultation is off, resolved, or configured but unresolvable. When configured, the status shows the resolved provider/model, the deadline, and that the entire conversation—including tool results—is forwarded. There is no per-turn limit on consultations. `/advisor` is status-only; change the model in `[advisor]` configuration. A running advisor row shows frontend-observed elapsed time; the call takes no arguments, so the row shows no target. `/stop` stops the turn. The row does not show the advisor model because `ToolStarted` and `ToolCompleted` do not publish it. Completed advice remains behind the ordinary collapsed tool-output disclosure.
+`/advisor` is the advisor's control surface, and it acts on **this checkout**. The bare form opens the shared model picker in an advisor-target mode, where `Enter` writes the advisor's model and leaves the session's model alone; `/advisor on` enables it, `/advisor off` clears every advisor preference for the checkout, and `/advisor model <provider/model>` sets the model without enabling it. `/advisor status` reports whether consultation is off, resolved, or configured but unresolvable, names the scope it read, and —when configured —shows the resolved provider/model, the deadline, and that the entire conversation—including tool results—is forwarded. There is no per-turn limit on consultations. A checkout with no advisor preference follows the `[advisor]` configuration exactly; a preference can narrow what the configuration allows but never widen it. A running advisor row shows frontend-observed elapsed time; the call takes no arguments, so the row shows no target. `/stop` stops the turn. The row does not show the advisor model because `ToolStarted` and `ToolCompleted` do not publish it. Completed advice remains behind the ordinary collapsed tool-output disclosure.
 
 ## Notifications
 

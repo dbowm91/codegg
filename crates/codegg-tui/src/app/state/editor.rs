@@ -317,13 +317,15 @@ pub struct EditorState {
     pub status: EditorStatus,
     /// Whether the attachment was opened requesting the writer lease.
     pub wants_writer: bool,
-    /// Set by `:wq` so the document closes once — and only once — the
-    /// preceding save has been accepted by the daemon.
-    ///
-    /// Closing eagerly instead would discard the very draft the user asked
-    /// to keep, and leaving it unset on the completion would strand the
-    /// editor open after a successful write.
+    /// Set by `:wq` so the document closes once the preceding save is accepted:
+    /// closing earlier would discard the draft the user asked to keep.
     pub close_after_save: bool,
+    /// Whether this document is a provisional template draft: created but never
+    /// saved, so closing it without a save removes the file the create wrote.
+    /// The file does exist between create and close — the editor holds no text
+    /// of its own — and this flag only bounds how long it may outlive intent.
+    /// It rides the state, which is parked and restored with its file tab.
+    pub provisional_create: bool,
     /// Diagnostics, read results, and semantic spans bound to this document
     /// generation. Contains no document text.
     pub lsp: crate::editor_lsp::EditorLspState,
@@ -376,6 +378,7 @@ impl Default for EditorState {
             status: EditorStatus::Closed,
             wants_writer: false,
             close_after_save: false,
+            provisional_create: false,
             lsp: crate::editor_lsp::EditorLspState::default(),
             completion: crate::editor_completion::EditorCompletionState::default(),
             pending_effect: None,
@@ -556,6 +559,8 @@ impl EditorState {
         self.notice = None;
         self.wants_writer = false;
         self.close_after_save = false;
+        // A detached state owes no discard; a failed open must never delete.
+        self.provisional_create = false;
         self.lsp.reset();
         self.completion.clear();
         self.inline_assist.clear();

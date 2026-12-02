@@ -102,10 +102,27 @@ impl ListCursor {
         };
     }
 
+    /// Move one window, stopping at both ends.
+    ///
+    /// Paging never wraps, under either policy. A step is one row, so a `Wrap`
+    /// cursor leaves the end for the other end and the user sees it happen; a
+    /// page is a window, and a window that crossed the end would skip every row
+    /// between the last full window and the first. The move is therefore
+    /// computed as one clamped window step rather than as `visible` single
+    /// steps, which under `Wrap` could also land mid-page.
     fn page(&mut self, forward: bool, len: usize, visible: usize) -> usize {
-        for _ in 0..visible.max(1) {
-            self.step_index(forward, len);
+        if len == 0 {
+            self.index = 0;
+            self.follow(len, visible);
+            return 0;
         }
+        let step = visible.max(1);
+        let current = self.index(len);
+        self.index = if forward {
+            current.saturating_add(step).min(len - 1)
+        } else {
+            current.saturating_sub(step)
+        };
         self.follow(len, visible);
         self.index
     }
@@ -322,6 +339,44 @@ mod tests {
         let mut cursor = ListCursor::new();
         assert_eq!(cursor.page_down(20, 0), 1);
         assert_eq!(cursor.page_up(20, 0), 0);
+    }
+
+    #[test]
+    fn a_page_of_a_wrap_cursor_still_stops_at_both_ends() {
+        // The one behaviour Wrap must NOT gain: a page is a window, not a lap.
+        // From the end it holds and from the top it holds, so a user reading a
+        // long list cannot be thrown to the other end mid-page.
+        let mut cursor = ListCursor::with_policy(ScrollPolicy::Wrap);
+        assert_eq!(cursor.end(20, 8), 19);
+        assert_eq!(
+            cursor.page_down(20, 8),
+            19,
+            "a page past the end must clamp under Wrap, not return to the top"
+        );
+        assert_eq!(cursor.home(20, 8), 0);
+        assert_eq!(
+            cursor.page_up(20, 8),
+            0,
+            "a page above the top must clamp under Wrap, not return to the end"
+        );
+    }
+
+    #[test]
+    fn a_wrap_page_moves_a_whole_window_and_never_lands_mid_page() {
+        // The old loop stepped `visible` times, so a Wrap cursor crossing the
+        // end came back somewhere a full window short of the end. A window step
+        // from row 15 of 20 must land on the last row, and one from row 3 must
+        // land exactly one window later.
+        let mut cursor = ListCursor::with_policy(ScrollPolicy::Wrap);
+        assert_eq!(cursor.place(15, 20, 8), 15);
+        assert_eq!(
+            cursor.page_down(20, 8),
+            19,
+            "the page must stop at the end rather than wrap to an earlier window"
+        );
+        assert_eq!(cursor.place(3, 20, 8), 3);
+        assert_eq!(cursor.page_down(20, 8), 11);
+        assert_eq!(cursor.page_up(20, 8), 3);
     }
 
     #[test]

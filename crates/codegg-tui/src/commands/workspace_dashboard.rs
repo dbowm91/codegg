@@ -565,7 +565,7 @@ pub(crate) fn open_selected_dashboard_project(app: &mut App) {
     // The Task view is the project Task/session summary view: running
     // rows open materialized sessions through canonical routing and
     // future rows fetch detail (M003 semantics, reused here).
-    crate::commands::work_orders::open_task_view(app, "task");
+    crate::commands::work_orders::open_task_view(app, "tasks");
 }
 
 // ── Event / reconnect hints ──────────────────────────────────────────

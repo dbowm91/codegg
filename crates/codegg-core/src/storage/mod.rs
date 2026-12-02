@@ -17,9 +17,17 @@
 pub mod immediate;
 pub mod paths;
 pub mod preferences;
+pub mod worktree_preference;
 pub use immediate::{begin_immediate, ImmediateWrite};
 pub use paths::DaemonPaths;
-pub use preferences::{UserPreferences, KEY_MODEL_LAST_USED, KEY_THEME_ACTIVE};
+pub use preferences::{
+    parse_statusline_segments, UserPreferences, KEY_MODEL_LAST_USED, KEY_STATUSLINE_SEGMENTS,
+    KEY_THEME_ACTIVE, MAX_STATUSLINE_SEGMENTS, MAX_STATUSLINE_VALUE_LEN,
+};
+pub use worktree_preference::{
+    validate_worktree_preference_key, WorktreePreference, WorktreePreferences,
+    MAX_WORKTREE_PREFERENCE_VALUE_LEN, WORKTREE_PREFERENCE_KEYS,
+};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -58,8 +66,8 @@ use crate::error::StorageError;
 ///
 /// M007-I adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-/// Migration markers: R001 v96, M001 v97, P001 v98, P002 v99.
-pub const STORAGE_LAYOUT_VERSION: u32 = 99;
+/// Migration markers: R001 v96, M001 v97, P001 v98, P002 v99, M005 v100.
+pub const STORAGE_LAYOUT_VERSION: u32 = 100;
 
 pub struct Database {
     pool: SqlitePool,

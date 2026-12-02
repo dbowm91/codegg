@@ -2,7 +2,7 @@
 name = "explore"
 role = "explorer"
 capability = "read"
-description = "Read-only exploration agent"
+description = "Read-only search and evidence gathering: finds where behaviour lives, traces it across files, and reports file:line findings without changing anything."
 mode = "All"
 selectable = false
 subagent = true

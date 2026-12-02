@@ -2,7 +2,7 @@
 name = "plan"
 role = "planner"
 capability = "read"
-description = "Read-only agent for planning"
+description = "Read-only planning: turns a goal into a checked plan of scope, ordered steps, risks and verification, and changes no code."
 mode = "Primary"
 selectable = true
 subagent = false

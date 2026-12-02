@@ -14,6 +14,13 @@ use crate::route::RouteManager;
 use crate::theme::Theme;
 use codegg::tts::Tts;
 
+/// The footer's cached element selection.
+///
+/// The type is declared beside the segment table it refers to; it is re-exported
+/// here because the cached selection is UI state, and this module is where the
+/// rest of that state is declared.
+pub use crate::components::status_segments::StatusLineSelection;
+
 /// Determines how the TUI operates with respect to resource ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppMode {

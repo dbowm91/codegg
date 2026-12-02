@@ -57,15 +57,32 @@ fn search_receives_the_argument_without_the_command_name() {
     );
 }
 
+/// M003: `/edit` is a parent whose verbs take the argument, so the
+/// checkpoint id has to survive both extractions — the command spelling and
+/// the verb — and reach the handler alone.
 #[test]
-fn task_del_receives_the_id_without_the_command_name() {
+fn edit_undo_receives_the_checkpoint_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/task-del 5");
+    app.session_state.session = Some(codegg::session::Session {
+        id: "fixture-session".into(),
+        project_id: "fixture-project".into(),
+        workspace_id: Some("fixture-workspace".into()),
+        directory: "/tmp".into(),
+        ..Default::default()
+    });
+    if let Some(tab) = app.project_tabs.active_mut() {
+        tab.workspace_id = Some("fixture-workspace".into());
+        tab.session_id = Some("fixture-session".into());
+    }
+    dispatch_typed(&mut app, "/edit undo checkpoint-7");
     let command = take_command(&mut app);
     assert!(
-        matches!(&command, TuiCommand::DeleteTask { id } if id == "5"),
-        "the delete must carry the id, not the typed line: {command:?}"
+        matches!(
+            &command,
+            TuiCommand::EditUndo { checkpoint_id, .. } if checkpoint_id == "checkpoint-7"
+        ),
+        "the undo must carry the checkpoint id, not the typed line: {command:?}"
     );
 }
 

@@ -53,7 +53,6 @@ pub enum FrontendAction {
     UndoLocalMessages,
     RedoLocalMessages,
     ToggleTimestamps,
-    ToggleThinking,
     ExpandAllDisclosures,
     OpenExternalEditor,
     OpenWorkspaceDashboard,
@@ -61,7 +60,18 @@ pub enum FrontendAction {
     FocusTerminal,
     ShowSkills,
     ShowStatus,
+    /// Open the footer's element picker (`/statusline`).
+    ///
+    /// Frontend-local: it opens a box over the footer and writes the
+    /// selection the user commits. The selection is a display preference, so
+    /// the action is non-mutating in the disposition sense.
+    ShowStatusLine,
     ShowToolContracts,
+    /// The bare spelling of a two-level family: the frontend prints the
+    /// family's own verbs and performs no effect. `/edit` and `/tool` are
+    /// **placeholders** under that rule (D1, D2), and this is the action that
+    /// classifies them, so neither parent invents an effect to have a kind.
+    ShowParentForms,
     ShowWorktrees,
     /// Request a new managed worktree. The frontend submits `SessionLaunch`
     /// and performs no effect of its own; the daemon authorizes the checkout
@@ -75,7 +85,6 @@ pub enum FrontendAction {
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
-    SelectAgent,
     ShowDoctor,
     OpenImportDialog,
     ShowPlan,
@@ -84,7 +93,6 @@ pub enum FrontendAction {
     ShowResearchSection,
     SearchTranscript,
     OpenTerminal,
-    ShowTestState,
     BeginDraftSession,
     /// Review the files a change touched (the `/review-change files` dialog row).
     OpenReviewDialog,
@@ -96,6 +104,7 @@ pub enum FrontendAction {
     /// `/toast`: the retained notification history, without the daemon log
     /// tail. Frontend-local for the same reason as `ShowLogs`.
     ShowNotifications,
+    OpenAdvisorPicker,
 }
 
 impl FrontendAction {
@@ -124,7 +133,6 @@ impl FrontendAction {
             Self::UndoLocalMessages => "undo_local_messages",
             Self::RedoLocalMessages => "redo_local_messages",
             Self::ToggleTimestamps => "toggle_timestamps",
-            Self::ToggleThinking => "toggle_thinking",
             Self::ExpandAllDisclosures => "expand_all_disclosures",
             Self::OpenExternalEditor => "open_external_editor",
             Self::OpenWorkspaceDashboard => "open_workspace_dashboard",
@@ -132,7 +140,9 @@ impl FrontendAction {
             Self::FocusTerminal => "focus_terminal",
             Self::ShowSkills => "show_skills",
             Self::ShowStatus => "show_status",
+            Self::ShowStatusLine => "show_status_line",
             Self::ShowToolContracts => "show_tool_contracts",
+            Self::ShowParentForms => "show_parent_forms",
             Self::ShowWorktrees => "show_worktrees",
             Self::CreateWorktree => "create_worktree",
             Self::ShowShellRuns => "show_shell_runs",
@@ -141,7 +151,6 @@ impl FrontendAction {
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
-            Self::SelectAgent => "select_agent",
             Self::ShowDoctor => "show_doctor",
             Self::OpenImportDialog => "open_import_dialog",
             Self::ShowPlan => "show_plan",
@@ -150,7 +159,6 @@ impl FrontendAction {
             Self::ShowResearchSection => "show_research_section",
             Self::SearchTranscript => "search_transcript",
             Self::OpenTerminal => "open_terminal",
-            Self::ShowTestState => "show_test_state",
             Self::BeginDraftSession => "begin_draft_session",
             Self::OpenReviewDialog => "open_review_dialog",
             Self::OpenModelsDialog => "open_models_dialog",
@@ -159,6 +167,7 @@ impl FrontendAction {
             Self::OpenKeybindDialog => "open_keybind_dialog",
             Self::InsertCommandTemplate => "insert_command_template",
             Self::ShowNotifications => "show_notifications",
+            Self::OpenAdvisorPicker => "open_advisor_picker",
         }
     }
 
@@ -186,7 +195,6 @@ impl FrontendAction {
         FrontendAction::UndoLocalMessages,
         FrontendAction::RedoLocalMessages,
         FrontendAction::ToggleTimestamps,
-        FrontendAction::ToggleThinking,
         FrontendAction::ExpandAllDisclosures,
         FrontendAction::OpenExternalEditor,
         FrontendAction::OpenWorkspaceDashboard,
@@ -194,7 +202,9 @@ impl FrontendAction {
         FrontendAction::FocusTerminal,
         FrontendAction::ShowSkills,
         FrontendAction::ShowStatus,
+        FrontendAction::ShowStatusLine,
         FrontendAction::ShowToolContracts,
+        FrontendAction::ShowParentForms,
         FrontendAction::ShowWorktrees,
         FrontendAction::CreateWorktree,
         FrontendAction::ShowShellRuns,
@@ -203,7 +213,6 @@ impl FrontendAction {
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
-        FrontendAction::SelectAgent,
         FrontendAction::ShowDoctor,
         FrontendAction::OpenImportDialog,
         FrontendAction::ShowPlan,
@@ -212,7 +221,6 @@ impl FrontendAction {
         FrontendAction::ShowResearchSection,
         FrontendAction::SearchTranscript,
         FrontendAction::OpenTerminal,
-        FrontendAction::ShowTestState,
         FrontendAction::BeginDraftSession,
         FrontendAction::OpenReviewDialog,
         FrontendAction::OpenModelsDialog,
@@ -221,6 +229,7 @@ impl FrontendAction {
         FrontendAction::OpenKeybindDialog,
         FrontendAction::InsertCommandTemplate,
         FrontendAction::ShowNotifications,
+        FrontendAction::OpenAdvisorPicker,
     ];
 }
 
@@ -301,6 +310,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("themes", "")],
     },
     FrontendActionDeclaration {
+        action: FrontendAction::ShowStatusLine,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("statusline", "")],
+    },
+    FrontendActionDeclaration {
         action: FrontendAction::ToggleFullscreen,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("tui", "")],
@@ -356,11 +370,6 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("timestamps", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::ToggleThinking,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("thinking", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::ExpandAllDisclosures,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("expand_all_disclosures", "")],
@@ -378,7 +387,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowToolBackends,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tool_backends", "")],
+        forms: &[("tool", "backends")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::FocusTerminal,
@@ -402,7 +411,16 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowToolContracts,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tool_contracts", "")],
+        forms: &[("tool", "contracts")],
+    },
+    // M003 (D1, D2): the two new parents' bare forms are placeholders. They
+    // are frontend effects because the whole of what they do is print the
+    // family's verbs, and they are declared here because a frontend-effect
+    // form with no action could not be classified at all.
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowParentForms,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("edit", ""), ("tool", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowWorktrees,
@@ -465,11 +483,6 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("toast", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::SelectAgent,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("agent_select", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::ShowDoctor,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("doctor", "")],
@@ -510,11 +523,6 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("terminal", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::ShowTestState,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tests", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::BeginDraftSession,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("new", "")],
@@ -551,6 +559,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::InsertCommandTemplate,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("pr", ""), ("issue", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenAdvisorPicker,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("advisor", "")],
     },
 ];
 

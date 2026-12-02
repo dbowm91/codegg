@@ -70,7 +70,7 @@
 #
 # ## The recorded I4 set: the residue of a decision, and nothing else
 #
-# Four rows and two reasons, neither of which this milestone can decide.
+# Three rows and two reasons, neither of which this milestone can decide.
 #
 # **`Model` and `WorkspaceDashboard` advertise `Tab`.** `FocusManager` owns
 # `Tab` for every dialog: `handle_tab`
@@ -81,13 +81,24 @@
 # Reaching zero requires an ADR-0042 amendment (letting one dialog pre-empt
 # `Tab`) or de-advertising both verbs.
 #
-# **`SecurityReview` advertises `h` and `H`.** Both acts on the *hunk* of the
-# selected item, and arming a hunk would also arm `H`'s
-# `copy_to_clipboard` call. A render measurement must not write the operator's
-# clipboard — it is a side effect on the host, and it is not a frame the
-# invariant can read — so the I4 receipt carries findings without hunk
-# context, where both keys are correct no-ops. Making them measurable is a
-# decision about whether an invariant may perform that write.
+# **`SecurityReview` advertises `h`.** `h` acts on the *hunk* of the selected
+# item, and arming a hunk would also arm `H`'s `copy_to_clipboard` call. A
+# render measurement must not write the operator's clipboard — it is a side
+# effect on the host, and it is not a frame the invariant can read — so the I4
+# receipt carries findings without hunk context, where the key is a correct
+# no-op. Making it measurable is a decision about whether an invariant may
+# perform that write.
+#
+# `H` was recorded here beside `h` and is gone: **the row is gone, not the
+# defect.** Every modal paints its verbs on its bottom edge now, and that edge
+# carries a budget of `width - 4` — 96 columns at the measurement size — so
+# `H copy hunk` is the item that no longer fits (`security_review.rs` records
+# the drop in its own test: "at a 96-column budget `H copy hunk` no longer
+# fits and must be dropped whole"). A key the surface does not advertise is
+# not measured, so the failure stopped being observable at this width. The
+# defect is unchanged and still visible through `h`; and `H` was never in the
+# box's *declared* hint, because a hosted column claims the bare uppercase
+# key as a direction and the arm is unreachable there.
 #
 # Every other row this section used to hold was one of five things, and each
 # was repaired rather than re-banked:
@@ -153,7 +164,7 @@
 [totals]
 # The banked entry counts. A count here that disagrees with the number of
 # entries below is an error, in either direction.
-advertised_keys = 4
+advertised_keys = 3
 contrast = 0
 hint_truncation = 0
 
@@ -173,10 +184,6 @@ surface = "WorkspaceDashboard"
 key = "Tab"
 reason = "FocusManager owns Tab for every dialog (ADR-0042); the dialog's own arm is unreachable through production dispatch"
 
-[[advertised_keys]]
-surface = "SecurityReview"
-key = "H"
-reason = "H copies the selected hunk to the system clipboard, which a render measurement must not do; with no hunk context in the fixture there is nothing to copy and no frame to change"
 
 [[advertised_keys]]
 surface = "SecurityReview"

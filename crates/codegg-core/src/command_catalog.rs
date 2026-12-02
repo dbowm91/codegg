@@ -306,8 +306,10 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
     // reconciliation that restored `/advisor` and `/toast` onto that catalog,
     // version 15 folds `/models-refresh` into `/models refresh`, version 16
     // renames `/workspace` to `/projects`, version 17 declares `/worktree`'s
-    // argument source (ADR-0077), and version 18 adds its `new` form.
-    version: 18,
+    // argument source (ADR-0077), version 18 adds its `new` form, version 19
+    // consolidates `/edit` and `/tool`, version 20 adds `/statusline`, and
+    // version 21 makes `/advisor` a checkout control (ADR-0079).
+    version: 21,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -416,9 +418,46 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             forms: &[
                 CommandForm {
                     form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Pick the advisor's model",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "on",
                     kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    summary: "Enable the advisor for this checkout",
+                    capability: Some(CommandCapability::CommandExecute),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "off",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Clear this checkout's advisor preferences",
+                    capability: Some(CommandCapability::CommandExecute),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "model",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "<provider/model>",
+                    argument_required: true,
+                    summary: "Set this checkout's advisor model without enabling it",
+                    capability: Some(CommandCapability::CommandExecute),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "status",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Show the advisor state this checkout resolves",
+                    capability: Some(CommandCapability::CommandExecute),
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -504,6 +543,25 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             name: "/themes",
             aliases: &["/theme"],
             description: "Switch theme (/theme, /theme list, /theme use <name>, /theme reload, /theme diagnostics)",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    ..CommandForm::DEFAULT
+                },
+            ],
+        },
+        CommandDescriptor {
+            command_id: "statusline",
+            name: "/statusline",
+            aliases: &[],
+            description: "Choose which elements the status line shows (/statusline)",
             category: CommandCategory::System,
             domain: CommandDomain::System,
             kind: CommandKind::FrontendEffect,
@@ -806,25 +864,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "thinking",
-            name: "/thinking",
-            aliases: &["toggle-thinking"],
-            description: "Toggle thinking display",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Session,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "reasoning",
             name: "/reasoning",
             aliases: &["reasoning-effort", "thinking-budget"],
@@ -1014,25 +1053,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "agent_select",
-            name: "/agent",
-            aliases: &[],
-            description: "Select active agent (/agent <name>)",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Agent,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "<name>",
-                    argument_required: true,
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -1342,25 +1362,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "task",
-            name: "/task",
-            aliases: &["/task-view"],
-            description: "Open the project Task view (WorkOrders)",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Execution,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
             command_id: "projects",
             name: "/projects",
             aliases: &[],
@@ -1386,25 +1387,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Low-level schedule diagnostics (recurring Subagent templates; project tasks live in /tasks)",
             category: CommandCategory::Agent,
             domain: CommandDomain::Agent,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "task_del",
-            name: "/task-del",
-            aliases: &[],
-            description: "Delete background task",
-            category: CommandCategory::Agent,
-            domain: CommandDomain::Execution,
             kind: CommandKind::DaemonEffect,
             capability: Some(CommandCapability::CommandExecute),
             forms: &[
@@ -1603,25 +1585,6 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                 capability: None,
                 argument_source: None,
             }],
-        },
-        CommandDescriptor {
-            command_id: "tests",
-            name: "/tests",
-            aliases: &[],
-            description: "Show test state (/tests, /tests last, /tests failed)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Execution,
-            kind: CommandKind::FrontendEffect,
-            capability: None,
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::FrontendEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
         },
         CommandDescriptor {
             command_id: "test",
@@ -2018,10 +1981,10 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "tool_backends",
-            name: "/tool-backends",
-            aliases: &["/tools", "/backends"],
-            description: "Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)",
+            command_id: "tool",
+            name: "/tool",
+            aliases: &[],
+            description: "Tool diagnostics (/tool backends|contracts)",
             category: CommandCategory::System,
             domain: CommandDomain::Provider,
             kind: CommandKind::FrontendEffect,
@@ -2030,8 +1993,25 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                 CommandForm {
                     form: "",
                     kind: CommandKind::FrontendEffect,
+                    argument_hint: "backends | contracts",
+                    argument_required: true,
+                    summary: "List /tool's verbs; the bare form performs no effect",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "backends",
+                    kind: CommandKind::FrontendEffect,
                     argument_hint: "",
                     argument_required: false,
+                    summary: "Show resolved backend for each model-facing tool (Native / MCP / Builtin / Disabled)",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "contracts",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Show tool contract diagnostics",
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -2467,77 +2447,48 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
-            command_id: "edit_undo",
-            name: "/edit-undo",
+            command_id: "edit",
+            name: "/edit",
             aliases: &[],
-            description: "Undo the latest durable edit checkpoint (/edit-undo [checkpoint-id])",
+            description: "Durable edit checkpoints (/edit undo|reapply|checkpoints [checkpoint-id])",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "[checkpoint-id]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "edit_reapply",
-            name: "/edit-reapply",
-            aliases: &[],
-            description: "Reapply the latest undone edit checkpoint (/edit-reapply [checkpoint-id])",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Session,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "[checkpoint-id]",
-                    argument_required: true,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "edit_checkpoints",
-            name: "/edit-checkpoints",
-            aliases: &["/checkpoints", "/history"],
-            description: "List durable edit checkpoints (/edit-checkpoints, aliases /checkpoints and /history)",
-            category: CommandCategory::Session,
-            domain: CommandDomain::Session,
-            kind: CommandKind::DaemonEffect,
-            capability: Some(CommandCapability::CommandExecute),
-            forms: &[
-                CommandForm {
-                    form: "",
-                    kind: CommandKind::DaemonEffect,
-                    argument_hint: "",
-                    argument_required: false,
-                    ..CommandForm::DEFAULT
-                },
-            ],
-        },
-        CommandDescriptor {
-            command_id: "tool_contracts",
-            name: "/tool-contracts",
-            aliases: &[],
-            description: "Show tool contract diagnostics (/tool-contracts)",
-            category: CommandCategory::System,
-            domain: CommandDomain::Provider,
             kind: CommandKind::FrontendEffect,
-            capability: None,
+            capability: Some(CommandCapability::CommandExecute),
             forms: &[
                 CommandForm {
                     form: "",
                     kind: CommandKind::FrontendEffect,
+                    argument_hint: "undo | reapply | checkpoints",
+                    argument_required: true,
+                    summary: "List /edit's verbs; the bare form performs no effect",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "undo",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "[checkpoint-id]",
+                    argument_required: true,
+                    summary: "Undo the latest durable edit checkpoint (args: [checkpoint-id])",
+                    capability: Some(CommandCapability::CommandExecute),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "reapply",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "[checkpoint-id]",
+                    argument_required: true,
+                    summary: "Reapply the latest undone edit checkpoint (args: [checkpoint-id])",
+                    capability: Some(CommandCapability::CommandExecute),
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "checkpoints",
+                    kind: CommandKind::DaemonEffect,
                     argument_hint: "",
                     argument_required: false,
+                    summary: "List durable edit checkpoints",
+                    capability: Some(CommandCapability::CommandExecute),
                     ..CommandForm::DEFAULT
                 },
             ],
@@ -2914,6 +2865,110 @@ mod tests {
         }))
     }
 
+    /// M003: `/edit` and `/tool` are **parents**, and their bare form is a
+    /// placeholder — it requires an argument, so the composer refuses it and
+    /// prints the verbs in `argument_hint`, and it names no capability of its
+    /// own. The verbs beneath it carry the effect the retired spellings
+    /// carried: `/edit`'s are the daemon's checkpoint operations, `/tool`'s are
+    /// the frontend's two diagnostics.
+    #[test]
+    fn the_edit_and_tool_parents_are_placeholders_over_their_verbs() {
+        let families: &[(&str, &[&str])] = &[
+            ("edit", &["undo", "reapply", "checkpoints"]),
+            ("tool", &["backends", "contracts"]),
+        ];
+        for (command_id, verbs) in families {
+            let command = find_by_command_id(command_id)
+                .unwrap_or_else(|| panic!("{command_id} must stay catalogued"));
+            assert_eq!(
+                command.forms.len(),
+                verbs.len() + 1,
+                "{command_id} declares its bare form and exactly its verbs"
+            );
+            let bare = command
+                .forms
+                .iter()
+                .find(|form| form.form.is_empty())
+                .unwrap_or_else(|| panic!("{command_id} declares its bare form"));
+            assert_eq!(
+                bare.kind,
+                CommandKind::FrontendEffect,
+                "{command_id} alone performs no effect"
+            );
+            assert!(
+                bare.argument_required,
+                "{command_id} alone must be refused, not accepted as a whole command"
+            );
+            assert_eq!(
+                bare.capability, None,
+                "{command_id} alone authorizes nothing"
+            );
+            for verb in *verbs {
+                assert!(
+                    bare.argument_hint.contains(verb),
+                    "{command_id}'s refusal names {verb}, got {:?}",
+                    bare.argument_hint
+                );
+                assert!(
+                    command.forms.iter().any(|form| form.form == *verb),
+                    "{command_id} declares the {verb} form"
+                );
+            }
+        }
+
+        // `/edit`'s verbs reach the daemon; `/tool`'s are frontend reads.
+        let edit = find_by_command_id("edit").expect("/edit is catalogued");
+        assert_eq!(edit.capability, Some(CommandCapability::CommandExecute));
+        for verb in ["undo", "reapply", "checkpoints"] {
+            let form = edit
+                .forms
+                .iter()
+                .find(|form| form.form == verb)
+                .expect("the verb is declared");
+            assert_eq!(form.kind, CommandKind::DaemonEffect, "/edit {verb}");
+            assert_eq!(
+                form.capability,
+                Some(CommandCapability::CommandExecute),
+                "/edit {verb} is authorized by its own form"
+            );
+        }
+        let tool = find_by_command_id("tool").expect("/tool is catalogued");
+        assert_eq!(tool.capability, None, "/tool authorizes nothing");
+        for verb in ["backends", "contracts"] {
+            let form = tool
+                .forms
+                .iter()
+                .find(|form| form.form == verb)
+                .expect("the verb is declared");
+            assert_eq!(form.kind, CommandKind::FrontendEffect, "/tool {verb}");
+            assert_eq!(form.capability, None, "/tool {verb} is presentation only");
+        }
+    }
+
+    /// M003: the ten identities the two parents replace are gone. A retired
+    /// **spelling** is the retirement manifest's business; a retired identity
+    /// is this catalog's, and it must not be reachable by any name.
+    #[test]
+    fn the_ten_consolidated_identities_are_retired() {
+        for retired in [
+            "agent_select",
+            "tests",
+            "thinking",
+            "task",
+            "task_del",
+            "edit_undo",
+            "edit_reapply",
+            "edit_checkpoints",
+            "tool_backends",
+            "tool_contracts",
+        ] {
+            assert!(
+                find_by_command_id(retired).is_none(),
+                "{retired} was replaced by a parent and its verb"
+            );
+        }
+    }
+
     #[test]
     fn catalog_bounds_reject_duplicate_form_paths() {
         const FORMS: &[CommandForm] = &[
@@ -2998,8 +3053,66 @@ mod tests {
         // 14 was the `/advisor` + `/toast` reconciliation; 15 is the
         // `/models-refresh` fold into `/models refresh`; 16 is the
         // `/workspace` rename to `/projects`; 17 declares `/worktree`'s
-        // argument source (ADR-0077); 18 adds `/worktree new`.
-        assert_eq!(catalog_version(), 18);
+        // argument source (ADR-0077); 18 adds `/worktree new`; 19 is the
+        // `/edit` + `/tool` consolidation; 20 adds `/statusline`; 21 makes
+        // `/advisor` a checkout control (ADR-0079).
+        assert_eq!(catalog_version(), 21);
+    }
+
+    #[test]
+    fn the_advisor_forms_split_between_the_frontend_and_the_daemon() {
+        let advisor = find_by_command_id("advisor").expect("/advisor is catalogued");
+        assert_eq!(advisor.kind, CommandKind::DaemonEffect);
+        assert_eq!(advisor.capability, Some(CommandCapability::CommandExecute));
+        assert_eq!(advisor.forms.len(), 5, "/advisor declares five forms");
+        assert_eq!(
+            advisor
+                .forms
+                .iter()
+                .map(|form| form.form)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["", "on", "off", "model", "status"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            "the bare form and the four verbs are one identity's forms"
+        );
+        let bare = advisor
+            .forms
+            .iter()
+            .find(|form| form.form.is_empty())
+            .expect("the bare form");
+        assert_eq!(
+            bare.kind,
+            CommandKind::FrontendEffect,
+            "bare /advisor opens the picker, which the frontend owns"
+        );
+        assert!(!bare.argument_required);
+        for verb in ["on", "off", "status"] {
+            let form = advisor
+                .forms
+                .iter()
+                .find(|form| form.form == verb)
+                .unwrap_or_else(|| panic!("/advisor {verb} is declared"));
+            assert_eq!(form.kind, CommandKind::DaemonEffect, "/advisor {verb}");
+            assert_eq!(
+                form.capability,
+                Some(CommandCapability::CommandExecute),
+                "/advisor {verb} is authorized by its own form"
+            );
+            assert!(!form.argument_required, "/advisor {verb} takes no argument");
+        }
+        let model = advisor
+            .forms
+            .iter()
+            .find(|form| form.form == "model")
+            .expect("/advisor model is declared");
+        assert_eq!(model.kind, CommandKind::DaemonEffect);
+        assert!(model.argument_required, "/advisor model names the model");
+        assert!(
+            !model.argument_hint.trim().is_empty(),
+            "the model form must name what it takes, got {:?}",
+            model.argument_hint
+        );
     }
 
     /// `/worktree` is the one form whose values the catalog cannot hold, so

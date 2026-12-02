@@ -62,7 +62,7 @@ pub fn generated_builtin_agents() -> Vec<Agent> {
         Agent {
             name: "explore".to_string(),
             role: Some("explorer".to_string()),
-            description: "Read-only exploration agent".to_string(),
+            description: "Read-only search and evidence gathering: finds where behaviour lives, traces it across files, and reports file:line findings without changing anything.".to_string(),
             mode: AgentMode::All,
             mode_name: None,
             model: None,
@@ -132,7 +132,7 @@ pub fn generated_builtin_agents() -> Vec<Agent> {
         Agent {
             name: "plan".to_string(),
             role: Some("planner".to_string()),
-            description: "Read-only agent for planning".to_string(),
+            description: "Read-only planning: turns a goal into a checked plan of scope, ordered steps, risks and verification, and changes no code.".to_string(),
             mode: AgentMode::Primary,
             mode_name: None,
             model: None,

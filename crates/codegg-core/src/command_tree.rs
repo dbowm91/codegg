@@ -459,12 +459,14 @@ mod tests {
             .map(|command| command.name)
             .collect::<Vec<_>>();
         assert_eq!(candidate_names, catalog_names);
-        // 88 in main's hierarchy plus the two commands this line adds
+        // 88 in main's hierarchy plus the two commands that line added
         // (`/advisor`, `/toast`), less the `/models-refresh` identity folded
-        // into `/models refresh` (90 before the fold); the count is the
-        // catalog's, so it moves with the catalog rather than being a second
-        // source of truth.
-        assert_eq!(top_level().len(), 89);
+        // into `/models refresh` (90 before the fold); M003 then retired ten
+        // command identities (sixteen spellings) and added the two parents
+        // `/edit` and `/tool`, and M007 added `/statusline` (89 - 10 + 3); the
+        // count is the catalog's, so it moves with the catalog rather than
+        // being a second source of truth.
+        assert_eq!(top_level().len(), 82);
 
         for command in the_catalog().commands {
             assert_eq!(
@@ -564,10 +566,10 @@ mod tests {
     #[test]
     fn resolver_handles_exact_prefix_unknown_and_arguments() {
         assert!(matches!(
-            resolve("/agent"),
+            resolve("/edit undo"),
             Resolution::Exact {
-                command_id: "agent_select",
-                form: "",
+                command_id: "edit",
+                form: "undo",
                 ..
             }
         ));
@@ -586,14 +588,65 @@ mod tests {
         assert!(matches!(resolve("/not-a-command"), Resolution::Unknown));
         assert!(matches!(resolve("/agents not-a-form"), Resolution::Unknown));
         assert!(matches!(
-            resolve("/agent foo"),
-            Resolution::Exact { command_id: "agent_select", form: "", argument, .. }
-                if argument == "foo"
+            resolve("/tool backends"),
+            Resolution::Exact {
+                command_id: "tool",
+                form: "backends",
+                ..
+            }
         ));
         assert!(matches!(
             resolve("/agents "),
             Resolution::Prefix { candidates, level: 1 } if !candidates.is_empty()
         ));
+    }
+
+    /// M003: each retired spelling reaches no command. The eight that are not
+    /// a prefix of a surviving name are `Unknown`; `/agent` and `/task` are
+    /// proper prefixes of `/agents` and `/tasks`, so they narrow to the
+    /// surviving parent and dispatch nothing — no catalog identity answers
+    /// either one.
+    #[test]
+    fn the_ten_retired_spellings_reach_no_command() {
+        for spelling in [
+            "/tests",
+            "/thinking",
+            "/toggle-thinking",
+            "/task-del",
+            "/task-view",
+            "/edit-undo",
+            "/edit-reapply",
+            "/edit-checkpoints",
+            "/checkpoints",
+            "/history",
+            "/tool-backends",
+            "/tools",
+            "/backends",
+            "/tool-contracts",
+        ] {
+            assert!(
+                matches!(resolve(spelling), Resolution::Unknown),
+                "{spelling} is retired"
+            );
+        }
+
+        for (spelling, survivor, command_id) in [
+            ("/agent", "/agents", "agents"),
+            ("/task", "/tasks", "tasks"),
+        ] {
+            let Resolution::Prefix { candidates, level } = resolve(spelling) else {
+                panic!("{spelling} is a prefix of {survivor}, not an unknown command");
+            };
+            assert_eq!(level, 0, "{spelling} narrows at the top level");
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|node| node.command_id)
+                    .collect::<Vec<_>>(),
+                vec![command_id],
+                "{spelling} names no identity of its own; it only narrows to {survivor}"
+            );
+        }
     }
 
     #[test]

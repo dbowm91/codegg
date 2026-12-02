@@ -8,6 +8,7 @@ use super::*;
 use crate::app::state::subagents::SubagentRow;
 use crate::app::state::tasks::{is_live_state, TaskRow};
 use crate::components::hint_line::HintLine;
+use crate::components::section::Section;
 use crate::layout::FrameClaims;
 use crate::panels::{PanelPlacement, SidePanelId};
 use ratatui::style::Color;
@@ -3110,65 +3111,52 @@ impl App {
     }
 
     fn render_footer(&mut self, frame: &mut Frame, area: Rect) {
-        let mut summary = self.build_status_summary();
-
-        let token_str = format_token_line(
-            self.session_state.token_in,
-            self.session_state.token_out,
-            self.session_state.live_output_tokens,
-            self.session_state.context_tokens as u64,
-            self.session_state.context_limit as u64,
-        );
-        summary.secondary = Some(token_str);
+        // One producer of the facts, one placer of the segments: the App
+        // computes what the row could say, the row decides where the selected
+        // elements go. The selection is the persisted order; the row never
+        // re-derives it, and the policy and LSP facts arrive inside the facts
+        // rather than being pushed at the widget field by field.
+        let facts = self.build_status_summary();
+        let selection = self.status_bar.selection().to_vec();
 
         self.status_bar.set_theme(&self.ui_state.theme);
-        self.status_bar.apply_summary(&summary);
         self.status_bar
-            .set_project_context(self.active_project_display_context());
-
-        // M007: daemon-resolved effective policy line (cached from the
-        // last snapshot; cleared until the first snapshot lands).
-        self.status_bar
-            .set_policy_status(self.policy_ui.status_line());
-
-        // The LSP status is a cache: computing it awaits the live LSP
-        // service, which cannot happen here (the render pass runs inside
-        // the event loop's runtime context, where `Handle::block_on`
-        // panics). `maybe_refresh_lsp_status` refreshes it off the render
-        // path and `LspStatusRefreshed` fills this cache.
-        self.status_bar
-            .set_lsp_status(self.lsp_status_cache.clone());
+            .set_segments(crate::components::status_segments::compose(
+                &facts, &selection,
+            ));
 
         frame.render_widget(&self.status_bar, area);
     }
 
     pub fn build_status_summary(&self) -> TuiStatusSummary {
-        crate::render_cost::count_status_summary_build();
-        let mut primary = String::from("idle");
-        let mut activity: Vec<String> = Vec::new();
+        use crate::components::status_segments::{branch_label, compact_cost, StatusKind};
 
-        if let Some(ref err) = self.ui_state.last_render_error {
-            primary = format!("degraded: {err}");
+        crate::render_cost::count_status_summary_build();
+        let status = if let Some(ref err) = self.ui_state.last_render_error {
+            StatusKind::Degraded(err.clone())
         } else if self.session_state.permission_pending {
-            primary = "permission pending".to_string();
+            StatusKind::PermissionPending
         } else if self.dialog_state.question_dialog.is_some() {
-            primary = "question pending".to_string();
+            StatusKind::QuestionPending
         } else if self.security_review_running.is_some() {
-            primary = "security review".to_string();
+            StatusKind::SecurityReview
         } else if self.session_state.session_status == SessionStatus::Working {
-            primary = "working".to_string();
+            StatusKind::Working
         } else if !self.shell_handles.is_empty() {
-            primary = "shell running".to_string();
+            StatusKind::ShellRunning(self.shell_handles.len())
         } else if self.task_registry.active_count() > 0 {
-            primary = format!("bg:{}", self.task_registry.active_count());
+            StatusKind::Background(self.task_registry.active_count())
         } else if self.session_state.session_status == SessionStatus::Error {
-            primary = "error".to_string();
-        }
+            StatusKind::Error
+        } else {
+            StatusKind::Idle
+        };
+        let mut activity: Vec<String> = Vec::new();
 
         let undo_message = if self.undo_session_id.is_some() {
             if let Some(until) = self.undo_until {
                 if Instant::now() < until {
-                    Some("Session deleted — press U to undo".to_string())
+                    Some("deleted".to_string())
                 } else {
                     None
                 }
@@ -3179,7 +3167,9 @@ impl App {
             None
         };
 
-        let agent_name = &self.agent_state.agents[self.agent_state.current_agent].name;
+        let agent_name = self.agent_state.agents[self.agent_state.current_agent]
+            .name
+            .clone();
         activity.push(format!("agent:{agent_name}"));
 
         // Provider reasoning control (M004): the daemon-owned extended-
@@ -3191,10 +3181,8 @@ impl App {
         // way a row could, and it adds no second spinner and no second
         // cadence (it is static text in a bar the one 100 ms frame table
         // already redraws).
-        activity.push(format!(
-            "reasoning:{}",
-            self.ui_state.reasoning_mode.detail()
-        ));
+        let reasoning = self.ui_state.reasoning_mode.detail();
+        activity.push(format!("reasoning:{reasoning}"));
 
         if self.session_state.subagent_count > 0 {
             activity.push(format!("subagents:{}", self.session_state.subagent_count));
@@ -3311,11 +3299,93 @@ impl App {
             activity.push(format!("goal:{}", format_goal_status_line(goal)));
         }
 
+        let (thinking, undo_cache) = self.status_bar.carried_facts();
+        let undo = undo_message.or(undo_cache);
+
+        // The token readout is two facts, not one display string: the counts and
+        // the percentage. The context element repeats only the percentage, so a
+        // user who wants the number without the counts can have just the number.
+        let displayed_output = self.session_state.token_out + self.session_state.live_output_tokens;
+        let displayed_context =
+            self.session_state.context_tokens as u64 + self.session_state.live_output_tokens;
+        let output_prefix = if self.session_state.live_output_tokens > 0 {
+            "\u{2191}~"
+        } else {
+            "\u{2191}"
+        };
+        let tokens = format!(
+            "\u{2193}{} {}{}",
+            format_token_short(self.session_state.token_in),
+            output_prefix,
+            format_token_short(displayed_output)
+        );
+        let context_pct = if self.session_state.context_limit > 0 {
+            Some(format!(
+                "{:.0}%",
+                ((displayed_context as f64 / self.session_state.context_limit as f64) * 100.0)
+                    .clamp(0.0, 100.0)
+            ))
+        } else {
+            None
+        };
+
+        // The project fact is the name and the directory fact is the path; the
+        // two-element display string the row used to hold is split here, once.
+        let (project, cwd) = match self.active_project_display_context() {
+            Some(context) => match context.split_once(" \u{00b7} ") {
+                Some((name, root)) => (Some(name.to_string()), Some(root.to_string())),
+                None if context.starts_with('/') => (None, Some(context)),
+                None => (Some(context), None),
+            },
+            None => (None, None),
+        };
+
+        let model = self
+            .agent_state
+            .current_model
+            .rsplit('/')
+            .next()
+            .filter(|short| !short.is_empty())
+            .map(str::to_string);
+
+        let git = &self.session_state.git_sidebar;
+        let branch = git.branch.as_deref().map(|name| {
+            branch_label(
+                name,
+                git.dirty,
+                git.ahead.unwrap_or(0),
+                git.behind.unwrap_or(0),
+            )
+        });
+
+        let cost = compact_cost(&estimate_cost(
+            &self.session_state.token_in,
+            &self.session_state.token_out,
+            &self.agent_state.current_model,
+        ));
+        let goal = self.active_goal.as_ref().map(format_goal_status_line);
+
         TuiStatusSummary {
-            primary,
-            secondary: None,
+            status,
+            project,
+            cwd,
+            agent: Some(agent_name),
+            model,
+            reasoning,
+            policy: self.policy_ui.status_line(),
+            lsp: self.lsp_status_cache.clone(),
+            branch,
+            tokens,
+            context_pct,
+            cost: Some(cost),
+            goal,
+            subagents: self.session_state.subagent_count,
+            tasks: active_tasks,
+            mem: memory_tasks,
             activity,
-            undo_message,
+            undo,
+            thinking,
+            loading: None,
         }
     }
 
@@ -3763,16 +3833,24 @@ impl App {
     }
 
     fn render_project_picker(&mut self, frame: &mut Frame, dialog_area: Rect) {
-        use crate::components::dialogs::project_picker::render_picker_body;
+        use crate::components::dialogs::project_picker::{footer_hint, render_picker_body};
 
         frame.render_widget(Clear, dialog_area);
 
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(self.ui_state.theme.border))
-            .title(" Project Picker ");
-        let inner = block.inner(dialog_area);
-        frame.render_widget(block, dialog_area);
+        // The edge, the title and the verb row are the frame's: `Section`
+        // Title-Cases the label, paints `theme.primary` because a modal is the
+        // focused surface, and puts the hint on the bottom border. The rows
+        // below are still App-owned and are painted by `render_picker_body`.
+        let hint = self
+            .dialog_state
+            .project_picker
+            .as_ref()
+            .map(|picker| footer_hint(picker, usize::from(dialog_area.width.saturating_sub(4))))
+            .unwrap_or_default();
+        let inner = Section::new("Project Picker", &self.ui_state.theme)
+            .focused(true)
+            .hint(&hint)
+            .draw(dialog_area, frame.buffer_mut());
 
         if let Some(picker) = self.dialog_state.project_picker.as_ref() {
             let filtered = picker.filtered_indices(&self.project_catalog.entries);
@@ -4396,8 +4474,53 @@ mod reasoning_indicator_tests {
 #[cfg(test)]
 mod dialog_sizing_tests {
     use super::*;
+    use crate::app::state::project_picker::ProjectPickerState;
     use crate::components::component::centered_rect;
-    use crate::components::dialogs::project_picker::ProjectPickerDialog;
+    use crate::components::dialogs::project_picker::{footer_hint, ProjectPickerDialog};
+
+    /// The picker's verbs are the frame's, on its bottom edge.
+    ///
+    /// This box used to hand-roll a `Block` with `theme.border` and a literal
+    /// `" Project Picker "` title, then carry the verbs in a bordered footer
+    /// chunk of its own. The frame owns all three now: `Section` paints the
+    /// focused edge and the Title-Cased label, and the hint rides the border
+    /// instead of spending a body box on it.
+    #[test]
+    fn the_project_picker_paints_its_verbs_on_the_bottom_edge() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.dialog_state.project_picker = Some(ProjectPickerState::new(true, 0));
+        let width = 100u16;
+        let height = 24u16;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("test terminal");
+        terminal
+            .draw(|frame| app.render_project_picker(frame, frame.area()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        };
+        let hint = footer_hint(
+            app.dialog_state
+                .project_picker
+                .as_ref()
+                .expect("the picker is mounted"),
+            usize::from(width - 4),
+        );
+        let bottom = row(height - 1);
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        let body: Vec<String> = (1..height - 1).map(row).collect();
+        assert!(
+            !body.iter().any(|line| line.contains(&hint)),
+            "the same verbs must not also be a body row: {body:?}"
+        );
+    }
 
     #[test]
     fn a_mounted_picker_is_sized_by_its_preference_not_by_the_legacy_popup() {

@@ -203,6 +203,37 @@ fn changed_agent_file_changes_only_expected_fingerprint() {
     assert_eq!(after_watcher.agent.description, "v2");
 }
 
+/// The snapshot is the roster **the model** is told about, so it is every
+/// enabled definition — not the selectable ones. A subagent is spawned through
+/// `task` and a hidden agent is hidden from pickers, not from the model; a
+/// projection that dropped either would change nothing the model can see and
+/// nothing the fingerprint could notice.
+#[test]
+fn the_snapshot_roster_carries_subagents_and_hidden_agents() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".codegg/agents")).unwrap();
+    fs::write(
+        dir.path().join(".codegg/agents/spawner.toml"),
+        "name = \"spawner\"\nmode = \"subagent\"\nsubagent = true\nprompt = \"spawn\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".codegg/agents/quiet.toml"),
+        "name = \"quiet\"\nhidden = true\nprompt = \"quiet\"\n",
+    )
+    .unwrap();
+
+    let snapshot = default_builder().build(&ctx_for(dir.path())).unwrap();
+
+    for name in ["spawner", "quiet"] {
+        assert!(
+            snapshot.get_agent(name).is_some(),
+            "the model's roster must carry {name}: {:?}",
+            snapshot.agents().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+    }
+}
+
 #[test]
 fn snapshot_skills_reflect_project_source_aware_discovery() {
     let dir = TempDir::new().unwrap();

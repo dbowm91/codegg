@@ -407,6 +407,16 @@ run_guards() {
     echo "==> python3 scripts/check_tui_files_keymap_drift.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_files_keymap_drift.py)
 
+    # One dialog frame: the hint is chrome on the bottom edge and the frame
+    # comes from Section. The regression is silent -- the box still draws and
+    # the keys still work -- so the guard runs here with its self-test, and it
+    # fails on a stale exception record as well as on a new hand-rolled frame.
+    echo "==> python3 scripts/check_dialog_frame_conformance.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_dialog_frame_conformance.py --self-test)
+
+    echo "==> python3 scripts/check_dialog_frame_conformance.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_dialog_frame_conformance.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 

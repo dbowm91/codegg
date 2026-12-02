@@ -176,8 +176,8 @@ fn an_unhandled_dialog_key_produces_no_message() {
     );
 }
 
-/// The modal's verb row, read back from a rendered frame: it is the last of the
-/// three stacked sections, so its text is the second-to-last row.
+/// The modal's verb row, read back from a rendered frame: the verbs ride the
+/// box's **bottom edge**, so the row that carries them is the last one.
 fn painted_footer(dialog: &mut InfoDialog, theme: &Arc<Theme>) -> String {
     let (width, height) = (100u16, 20u16);
     let backend = TestBackend::new(width, height);
@@ -187,7 +187,7 @@ fn painted_footer(dialog: &mut InfoDialog, theme: &Arc<Theme>) -> String {
         .expect("draw");
     let buffer = terminal.backend().buffer();
     (0..width)
-        .map(|x| buffer[(x, height - 2)].symbol().to_string())
+        .map(|x| buffer[(x, height - 1)].symbol().to_string())
         .collect()
 }
 

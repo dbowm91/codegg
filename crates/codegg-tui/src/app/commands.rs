@@ -273,9 +273,6 @@ pub enum TuiCommand {
         prompt: String,
     },
     ListTasks,
-    DeleteTask {
-        id: String,
-    },
     TaskSchedule {
         interval_secs: u64,
         message: String,

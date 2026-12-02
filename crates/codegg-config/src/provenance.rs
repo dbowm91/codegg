@@ -301,6 +301,14 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
         inherited_paths: &[],
         note: "",
     },
+    StrategyEntry {
+        section: "statusline",
+        shape: MergeShape::WholeValue,
+        rule: AttributionRule::LastContaining,
+        combine_depth: 0,
+        inherited_paths: &[],
+        note: "",
+    },
     // Field-by-field sections added with the merge arms that made them live.
     StrategyEntry {
         section: "search",

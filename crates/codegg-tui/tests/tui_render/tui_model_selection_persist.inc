@@ -155,6 +155,7 @@ fn commit_model_via_dialog(app: &mut App, model: &str) {
     app.process_msg(TuiMsg::SelectModel {
         model: model.to_string(),
         reasoning: None,
+        target: codegg_tui::components::dialogs::model::ModelTarget::Session,
     });
 }
 

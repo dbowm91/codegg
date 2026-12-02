@@ -223,9 +223,10 @@ fn every_reachable_hosted_info_type_leaves_the_host_alone() {
     //
     //   `TerminalShow` → `DialogType::Terminal`, a bespoke panel that owns its
     //     own `SidePanel` impl and never renders through `render_hosted`.
-    //   `Agents`      → `DialogType::Agent`, bespoke *and* the one panel
-    //     `discards_a_docked_box()` names: it shows the management list, not
-    //     the editor box, so docking would throw the component away.
+    //   `Agents`      → `DialogType::Agent`, the `/agents show` **text
+    //     report**. It is not the agents management surface (that is
+    //     `DialogType::Agents`), and it has no panel of its own, so docking it
+    //     would throw the component away.
     //
     // `ProjectInit` is listed and shares `DialogType::Team` with `Team` — two
     // content types, one panel, and the reason the keymap tests below key on
@@ -382,8 +383,11 @@ fn modal_rendering_is_unchanged() {
     // first open. Its frame is, for a 44×16 modal:
     //
     //   rows 0-2   title box    (border, ` Logs `, border)
-    //   rows 3-12  content box  (border + eight text rows + border)
-    //   rows 13-15 footer box   (border, verb line, border)
+    //   rows 3-15  content box  (border + eleven body rows + border)
+    //
+    // The verbs ride the content box's **bottom edge**: there is no third box
+    // around the footer row any more, so the last row of the dialog is the
+    // one that names the keys.
     //
     // Every one of those positions is asserted, because "the extraction did
     // not move the modal layout" is exactly the claim that cannot be checked by
@@ -430,25 +434,19 @@ fn modal_rendering_is_unchanged() {
             rows[row]
         );
     }
-    assert_eq!(
-        rows[12].trim_end(),
-        rule('└', '┘'),
-        "modal content box bottom border moved"
-    );
-    assert_eq!(
-        rows[13].trim_end(),
-        rule('┌', '┐'),
-        "modal footer top border moved"
-    );
+    for (row, line) in rows.iter().enumerate().skip(7).take(8) {
+        assert_eq!(
+            line,
+            &format!("│{}│", " ".repeat((w - 2) as usize)),
+            "the content box's interior row {} changed: {:?}",
+            row,
+            line
+        );
+    }
     assert!(
-        rows[14].starts_with("│Esc/Enter close · j/k scroll") && rows[14].ends_with('│'),
-        "modal footer verb line changed: {:?}",
-        rows[14]
-    );
-    assert_eq!(
-        rows[15].trim_end(),
-        rule('└', '┘'),
-        "modal footer bottom border moved"
+        rows[15].starts_with("└ Esc/Enter close · j/k scroll") && rows[15].ends_with('┘'),
+        "the verbs must ride the box's bottom edge: {:?}",
+        rows[15]
     );
 }
 
@@ -681,8 +679,9 @@ fn the_two_unreachable_info_types_are_still_unreachable() {
         codegg_tui::components::component::DialogType::Agent,
     );
     assert!(
-        SidePanelId::Agents.discards_a_docked_box(),
-        "Agents must keep refusing a docked box"
+        !SidePanelId::Agents.is_bespoke(),
+        "Agents is hosted now: the panel **is** the `/agents` box, so the docking \
+         gesture moves it instead of being refused"
     );
 }
 

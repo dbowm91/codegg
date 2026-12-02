@@ -236,13 +236,13 @@ pub(crate) fn select_panel(app: &mut App, id: SidePanelId) -> SelectOutcome {
         return SelectOutcome::BoxOpen;
     }
     {
+        let area = painted_panel_area(app);
         let App {
             panel_host,
             sidebar,
             chat,
             interactive_terminals,
             chat_panel_project,
-            sidebar_area,
             ui_state,
             ..
         } = app;
@@ -253,7 +253,7 @@ pub(crate) fn select_panel(app: &mut App, id: SidePanelId) -> SelectOutcome {
             chat,
             interactive_terminals,
             chat_panel_project,
-            *sidebar_area,
+            area,
             focused,
             ui_state.input_mode,
         );
@@ -551,35 +551,23 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             app.open_dialog(Dialog::Theme);
             PanelFill::Filled
         }
-        // Loads its rows and takes focus itself, so there is no box to adopt —
-        // but it is reached from the picker, so the work still happens here.
-        // `select_panel` is the one seam that both selects and loads, so the
-        // picker and `Shift+L` land on the panel by exactly the same path.
-        P::Agents => match app.project_execution_context() {
-            Ok(context) => {
-                // The rows come from the same registry the text form renders,
-                // so the panel and `/agents show` can never disagree about
-                // which agents exist. Loading is a synchronous registry read,
-                // so the panel is filled before it is shown rather than after
-                // a frame with stale rows.
-                let rows =
-                    crate::commands::agent_editor::agent_rows_for_root(&context.workspace_root);
-                app.panel_host.set_agents_rows(rows);
-                select_panel(app, SidePanelId::Agents);
-                focus_panel(app);
-                if !app.panel_host.is_focused() {
-                    app.show_short_or_info(
-                        crate::components::dialogs::info::InfoType::Usage,
-                        vec!["Agents panel could not take focus — press L to select it".to_string()],
-                    );
-                }
-                PanelFill::Bespoke
-            }
-            Err(error) => {
-                app.messages_state.toasts.error(&error);
+        // A box, not a bespoke panel: the roster is the very widget bare
+        // `/agents` opens, so docking it is the ordinary hosted adopt and the
+        // cursor travels with it. Loading happens before the push, so the first
+        // frame already holds the rows.
+        P::Agents => {
+            if app.active_project_id().is_none() {
                 PanelFill::Cannot("no active project")
+            } else {
+                // The box is pushed and `materialize_hosted_panel` adopts it, so
+                // the panel and the box are one widget rather than two lists
+                // that can disagree.
+                if let Some(error) = crate::commands::agent_editor::open_agents_box(app) {
+                    app.messages_state.toasts.error(&error);
+                }
+                PanelFill::Filled
             }
-        },
+        }
         // Starts an async read whose box arrives from the reply, so the panel
         // shows progress until it does. It used to toast "Loading plugins…"
         // while the column said no Plugins existed anywhere.
@@ -623,7 +611,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
         // Mounts the Task view and then refreshes it, so the box is real and
         // incomplete — the same shape as `Research`.
         P::TaskView => {
-            crate::commands::work_orders::open_task_view(app, "task");
+            crate::commands::work_orders::open_task_view(app, "tasks");
             PanelFill::StillLoading
         }
         // M003: the daemon already answers a bare diff with the whole
@@ -898,25 +886,6 @@ pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
         );
         return;
     };
-    // Refuse **before** unmounting. `SidePanelHost::adopt` consumes the widget
-    // it is handed and answers `false` for a panel that is not hosted, so
-    // finding that out afterwards means the box is already gone — it used to be
-    // discarded exactly like that, silently, because the `bool` went unread.
-    //
-    // The predicate is `discards_a_docked_box`, **not** `is_bespoke`: `Help`,
-    // `Terminal` and `Chat` are bespoke and still dock correctly, because they
-    // build or share the very content their box was showing. Only `Agents`
-    // pairs a box with a panel that shows something else.
-    if id.discards_a_docked_box() {
-        app.show_short_or_info(
-            crate::components::dialogs::info::InfoType::Usage,
-            vec![format!(
-                "{} is the management list, not the editor box — there is nothing to dock into",
-                id.label()
-            )],
-        );
-        return;
-    }
     // Close first: `select_panel` reads sidebar visibility and focus, and a
     // box still mounted would keep claiming keys the panel is about to own.
     //
@@ -1242,13 +1211,13 @@ pub(crate) fn handle_panel_key(app: &mut App, key: KeyEvent, action: Option<Inpu
         return true;
     }
     let outcome = {
+        let area = painted_panel_area(app);
         let App {
             panel_host,
             sidebar,
             chat,
             interactive_terminals,
             chat_panel_project,
-            sidebar_area,
             ui_state,
             ..
         } = app;
@@ -1259,7 +1228,7 @@ pub(crate) fn handle_panel_key(app: &mut App, key: KeyEvent, action: Option<Inpu
             chat,
             interactive_terminals,
             chat_panel_project,
-            *sidebar_area,
+            area,
             focused,
             ui_state.input_mode,
         );
@@ -1294,13 +1263,13 @@ pub(crate) fn handle_panel_key(app: &mut App, key: KeyEvent, action: Option<Inpu
 /// The context is built and dropped here so the query stays a single explicit
 /// grant; the panel never sees `&App`.
 pub(crate) fn panel_claims_insert_keys(app: &mut App) -> bool {
+    let area = painted_panel_area(app);
     let App {
         panel_host,
         sidebar,
         chat,
         interactive_terminals,
         chat_panel_project,
-        sidebar_area,
         ui_state,
         ..
     } = app;
@@ -1313,11 +1282,25 @@ pub(crate) fn panel_claims_insert_keys(app: &mut App) -> bool {
         chat,
         interactive_terminals,
         chat_panel_project,
-        *sidebar_area,
+        area,
         true,
         InputMode::Insert,
     );
     panel_host.claims_insert_keys(&mut ctx)
+}
+
+/// The rect the selected edge painted on the last frame.
+///
+/// The key path has no frame of its own, so it reads the one the render wrote.
+/// `sidebar_area` is deliberately not used: it is `Some` only while the
+/// **Session** panel holds the edge, so every other panel was handed a 0×0
+/// area. A list that measured its window from that computed a one-row viewport
+/// and pinned `j` to the top row — the selection could not move down the list.
+fn painted_panel_area(app: &App) -> Option<ratatui::layout::Rect> {
+    app.panel_areas
+        .iter()
+        .find(|(placement, _)| *placement == app.panel_host.placement())
+        .map(|(_, rect)| *rect)
 }
 
 /// Build the render/key context for the active panel.
@@ -1334,7 +1317,7 @@ fn panel_ctx<'a>(
     chat: &'a mut ChatState,
     terminal: &'a mut crate::interactive_terminal::InteractiveTerminalController,
     chat_panel_project: &'a Option<String>,
-    sidebar_area: Option<ratatui::layout::Rect>,
+    area: Option<ratatui::layout::Rect>,
     focused: bool,
     input_mode: crate::input::InputMode,
 ) -> PanelCtx<'a> {
@@ -1352,7 +1335,7 @@ fn panel_ctx<'a>(
         terminal,
         vim_mode: ui_state.vim_mode,
         chat_project: chat_panel_project.as_deref(),
-        area: sidebar_area.unwrap_or_default(),
+        area: area.unwrap_or_default(),
         // Supplied by the caller: it holds `panel_host` mutably while the
         // context is alive, so the host's focus flag cannot be read here.
         focused,

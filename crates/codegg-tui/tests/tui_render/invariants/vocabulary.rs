@@ -17,10 +17,11 @@
 use std::sync::Arc;
 
 use codegg_tui::app::App;
+use codegg_tui::components::component::{Component, DialogType};
+use codegg_tui::components::dialogs::agents::AgentsDialog;
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{
-    agents::AgentsPanel, session::SessionPanel, terminal::TerminalPanel, PanelHints,
-    PanelPlacement, SidePanel,
+    session::SessionPanel, terminal::TerminalPanel, PanelHints, PanelPlacement, SidePanel,
 };
 use codegg_tui::theme::Theme;
 use ratatui::layout::Rect;
@@ -97,7 +98,11 @@ const FRAME_GLYPHS: &str = "│┃┆┊╎─━┄┅┈┉┌┐└┘├┤�
 /// row, and a split-diff body row is two columns joined by a `│`, so
 /// `-  1  │ let x = 1;` reads as two one-character hint items unless the rule is
 /// a boundary.
-const COLUMN_RULES: &[char] = &['│', '┃', '┆', '┊', '╎'];
+///
+/// `└` and `┘` are boundaries too: a **two-pane** box joins the panes' hints
+/// with `┘└`, and read as one row the second pane's `Esc` becomes the first
+/// pane's verb continuation — a finding about the reader.
+const COLUMN_RULES: &[char] = &['│', '┃', '┆', '┊', '╎', '└', '┘'];
 
 /// Brackets a hint may be wrapped in.
 ///
@@ -322,8 +327,17 @@ fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
     if let Some(hint) = SessionPanel.composer_hints(&hints) {
         rows.push(("PanelSession", hint, false));
     }
-    if let Some(hint) = AgentsPanel::default().composer_hints(&hints) {
-        rows.push(("PanelAgents", hint, false));
+    // The agents surface is one widget shown as a box or as a docked panel, so
+    // there is no bespoke panel type to ask: the row is read from the box the
+    // real command mounts, roster and all.
+    let mut agents_app = App::new_for_testing("/tmp".to_string());
+    agents_app.process_msg(codegg_tui::app::TuiMsg::OpenAgentDialog);
+    if let Some(hint) = agents_app
+        .focus_manager
+        .with_dialog::<AgentsDialog, _>(DialogType::Agents, |dialog| dialog.keymap_hint_line())
+        .flatten()
+    {
+        rows.push(("PanelAgents", hint.render(0), false));
     }
     if let Some(hint) = TerminalPanel::default().composer_hints(&hints) {
         rows.push(("PanelTerminal", hint, false));
@@ -340,6 +354,7 @@ fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
 const RECORDED: &[(&str, &str)] = &[
     ("Tree", "j/k move · e expand · f fork · enter select"),
     ("Files", "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · r refresh · q/⇧Q close"),
+    ("Agents", "a new · q close"),
     ("Theme", "j/k navigate · enter apply"),
     ("Mcp", "j/k move · enter actions"),
     ("Diff", "j/k scroll · PgUp/PgDn page · s side-by-side · Home/End jump"),
@@ -436,10 +451,17 @@ fn every_painted_advertisement_row_uses_the_one_vocabulary() {
 
 /// The measured number of advertisement rows the fixture table paints.
 ///
-/// 47 at the content-bearing table — a row count, not a surface count, because
-/// `/session` paints five and `/mcp` three. Raise it with a surface that paints a
-/// row: a scan that finds fewer rows than the product has stopped looking.
-const PAINTED_ROW_FLOOR: usize = 47;
+/// 46 at the content-bearing table — a row count, not a surface count, because
+/// `/mcp` paints two (one per pane) and `/session` paints one.
+///
+/// M004 removed one surface: the agent selector box is deleted (ADR-0078 / D5),
+/// so the fixture table paints one row fewer and the floor drops with it. The
+/// panel that replaced it advertises its keys from `composer_hints`, which the
+/// panel half of this scan measures, not this one.
+///
+/// Raise it with a surface that paints a row: a scan that finds fewer rows
+/// than the product has stopped looking.
+const PAINTED_ROW_FLOOR: usize = 46;
 
 const CONVERTED_FOOTERS: &[(&str, &str)] = &[
     ("Plugin", "Esc close · j/k scroll"),

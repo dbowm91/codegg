@@ -494,6 +494,8 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
+    /// The footer's element selection (M007).
+    pub statusline: Option<StatusLineConfig>,
     pub search: Option<SearchConfig>,
     /// Per-domain tool backend selection (Phase 3 of the native tool
     /// crates plan). Each entry is a generic selector that the
@@ -4709,6 +4711,14 @@ pub struct ThemeConfig {
     pub directories: Option<Vec<String>>,
     pub validate_contrast: Option<bool>,
     pub fallback: Option<String>,
+}
+
+/// User-facing status line configuration.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct StatusLineConfig {
+    /// The ordered ids of the footer's segments. Absent means the defaults.
+    pub segments: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]

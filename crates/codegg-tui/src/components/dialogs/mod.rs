@@ -1,4 +1,4 @@
-pub mod agent;
+pub mod agents;
 pub mod chat;
 pub mod command;
 pub mod confirm;
@@ -31,6 +31,7 @@ pub mod security_review;
 pub mod session;
 pub mod share;
 pub mod source_preview;
+pub mod status_line;
 pub mod task_schedule;
 pub mod task_view;
 pub mod template;
