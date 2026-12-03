@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability Roadmap
 
-Status: active
+Status: closing — M001, M002 and M004–M008 implemented, each closing on its closure record; M003 blocked on its research containment stop
 
 Long-term references:
 
@@ -236,17 +236,23 @@ The line is complete when every milestone in §12 is closed with a closure recor
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 dead keys and unusable boxes | ready | `plans/implementation/tui-surface-correctness-and-usability/001-dead-keys-and-unusable-boxes.md` | — | none |
-| M002 transcript click and search correctness | ready | `plans/implementation/tui-surface-correctness-and-usability/002-transcript-click-and-search-correctness.md` | — | none |
-| M003 silent failure, async discipline and path containment | ready | `plans/implementation/tui-surface-correctness-and-usability/003-silent-failure-async-discipline-and-containment.md` | — | none |
-| M004 width, contrast and geometry correctness | ready | `plans/implementation/tui-surface-correctness-and-usability/004-width-contrast-and-geometry-correctness.md` | — | none |
-| M005 narrow-terminal and empty-state surfaces | ready | `plans/implementation/tui-surface-correctness-and-usability/005-narrow-terminal-and-empty-state-surfaces.md` | — | none; must not be in flight with M001 against the same dialog module |
-| M006 dead code and allow hygiene | blocked | `plans/implementation/tui-surface-correctness-and-usability/006-dead-code-and-allow-hygiene.md` | — | M001–M005 landed |
-| M007 editor history and modal-line fidelity | ready | `plans/implementation/tui-surface-correctness-and-usability/007-editor-history-and-modal-line-fidelity.md` | — | none; must not be in flight with M004 |
-| M008 persisted and projected state truthfulness | ready | `plans/implementation/tui-surface-correctness-and-usability/008-persisted-and-projected-state-truthfulness.md` | — | none |
+| M001 dead keys and unusable boxes | closing | `plans/implementation/tui-surface-correctness-and-usability/001-dead-keys-and-unusable-boxes.md` | `plans/closure/tui-surface-correctness-and-usability/001-status.md` | none |
+| M002 transcript click and search correctness | closing | `plans/implementation/tui-surface-correctness-and-usability/002-transcript-click-and-search-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/002-status.md` | none |
+| M003 silent failure, async discipline and path containment | blocked | `plans/implementation/tui-surface-correctness-and-usability/003-silent-failure-async-discipline-and-containment.md` | `plans/closure/tui-surface-correctness-and-usability/003-status.md` | the research containment item needs a protocol variant, which plan §14 forbids |
+| M004 width, contrast and geometry correctness | closing | `plans/implementation/tui-surface-correctness-and-usability/004-width-contrast-and-geometry-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/004-status.md` | none |
+| M005 narrow-terminal and empty-state surfaces | closing | `plans/implementation/tui-surface-correctness-and-usability/005-narrow-terminal-and-empty-state-surfaces.md` | `plans/closure/tui-surface-correctness-and-usability/005-status.md` | none |
+| M006 dead code and allow hygiene | closing | `plans/implementation/tui-surface-correctness-and-usability/006-dead-code-and-allow-hygiene.md` | `plans/closure/tui-surface-correctness-and-usability/006-status.md` | none — M001–M005 landed |
+| M007 editor history and modal-line fidelity | closing | `plans/implementation/tui-surface-correctness-and-usability/007-editor-history-and-modal-line-fidelity.md` | `plans/closure/tui-surface-correctness-and-usability/007-status.md` | none |
+| M008 persisted and projected state truthfulness | closing | `plans/implementation/tui-surface-correctness-and-usability/008-persisted-and-projected-state-truthfulness.md` | `plans/closure/tui-surface-correctness-and-usability/008-status.md` | none |
 
 ## Source verification
 
 Verified 2026-12-03 against `06c339673`. The findings were read from the working tree at that commit; the live captures were taken with the installed release binary built from the same commit, in an isolated lane under `/tmp`, and the owner's daemon socket was recorded before and after the run and was unchanged. The long-term references in the header were read in `plans/000-long-term-specification.md` and are quoted by section, not paraphrased. The guard wiring and the legibility ratchet semantics were read from `scripts/verify.sh` and `scripts/audit_legibility.py`. Re-verify every symbol named here before relying on it; this roadmap states no count that `architecture/overview.md` owns.
+
+Re-verified the same day for this table: each status was read back against the `Status:` line of the
+closure record the row cites, in `plans/closure/tui-surface-correctness-and-usability/`. Every
+milestone but M003 records its implementation as landed; M003's record names the one §13 criterion it
+cannot meet and the §14 rule that stops it. The blocker column states the condition itself rather than
+its history, so a discharged condition is visible as discharged.
 
 Added the same day: M007 and M008, after a coverage check found five verified findings with no owning milestone — the editor's redo position, the editor's two modal-line key arms, the manifest's persisted sidebar preference, the projection client's unpruned per-tab cursors and its tab-summary fallback. M007's second item is recorded by source reading alone and is marked as not re-read, as §4.1 records the findings the line deliberately does not plan.
