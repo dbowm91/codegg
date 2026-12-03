@@ -3512,10 +3512,15 @@ fn traverse_history(state: &mut EditorState, step: HistoryStep, walk: HistoryWal
         presentation.history_cursor, landed,
         "the cursor names the node the last applied edge landed on"
     );
-    // The recorded position and selection set of the last edge are restored,
-    // exactly as a single-step traversal restores its own entry's.
-    let observed = editor::history_node(presentation, edges[applied - 1].entry)
-        .map(|node| (node.cursor_before, node.selections_before.clone()));
+    // The last edge restores the position recorded for its direction.
+    let edge = &edges[applied - 1];
+    let observed = editor::history_node(presentation, edge.entry).map(|node| {
+        if edge.lands_on == node.created {
+            (node.cursor_after, node.selections_after.clone())
+        } else {
+            (node.cursor_before, node.selections_before.clone())
+        }
+    });
     match (&after, observed) {
         (Some(snapshot), Some((cursor_before, selections))) => {
             presentation.cursor_byte = editor::clamp_offset(snapshot, cursor_before);
@@ -5492,7 +5497,7 @@ fn handle_palette_key(state: &mut EditorState, key: KeyEvent) -> BufferKey {
             }
             BufferKey::Consumed
         }
-        KeyCode::Char(ch) if key.modifiers.is_empty() => {
+        KeyCode::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
             if let Some(session) = state.session.as_mut() {
                 if let Some(palette) = session.presentation_mut().command_palette.as_mut() {
                     palette.push(ch);
@@ -5556,7 +5561,7 @@ fn handle_command_line_key(state: &mut EditorState, key: KeyEvent) -> BufferKey 
             }
             BufferKey::Consumed
         }
-        KeyCode::Char(ch) if key.modifiers.is_empty() => {
+        KeyCode::Char(ch) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
             if let Some(session) = state.session.as_mut() {
                 session.presentation_mut().push_command_char(ch);
             }
@@ -8428,6 +8433,101 @@ mod tests {
             .len()
     }
 
+    #[tokio::test]
+    async fn shifted_character_enters_colon_line() {
+        let (mut state, _) = opened_writer("").await;
+        state
+            .session
+            .as_mut()
+            .expect("open")
+            .presentation_mut()
+            .open_command_line("open ");
+        let event = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('A'),
+            crossterm::event::KeyModifiers::SHIFT,
+        );
+
+        assert_eq!(
+            handle_command_line_key(&mut state, event),
+            BufferKey::Consumed
+        );
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .expect("open")
+                .presentation()
+                .command_line,
+            "open A",
+            "the colon line dropped (Char('A'), SHIFT)"
+        );
+    }
+
+    #[tokio::test]
+    async fn shifted_character_enters_palette_query() {
+        let (mut state, _) = opened_writer("").await;
+        state
+            .session
+            .as_mut()
+            .expect("open")
+            .presentation_mut()
+            .command_palette = Some(EditorCommandPalette::default());
+        let event = crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('A'),
+            crossterm::event::KeyModifiers::SHIFT,
+        );
+
+        assert_eq!(handle_palette_key(&mut state, event), BufferKey::Consumed);
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .expect("open")
+                .presentation()
+                .command_palette
+                .as_ref()
+                .expect("palette open")
+                .query,
+            "A",
+            "the palette dropped (Char('A'), SHIFT)"
+        );
+    }
+
+    #[tokio::test]
+    async fn redo_restores_edit_end_without_resurrecting_selection() {
+        let (mut state, _) = opened_writer("abc\n").await;
+        let before = EditorPoint { byte: 1, line: 0 };
+        {
+            let presentation = state.session.as_mut().expect("open").presentation_mut();
+            presentation.cursor_byte = before.byte;
+            presentation.selections = vec![Selection::new(
+                before,
+                crate::helix_selection::SelectionMode::Char,
+            )];
+        }
+
+        editor_insert_literal(&mut state, "X");
+        let edit_end = cursor(&state);
+        assert_eq!(editor_text(&state), "aXbc\n");
+        assert_eq!(edit_end, 2);
+        assert!(!has_selection(&state));
+
+        editor_undo(&mut state);
+        assert_eq!(cursor(&state), before.byte);
+        assert_eq!(
+            selection_of(&state),
+            Some(Selection::new(
+                before,
+                crate::helix_selection::SelectionMode::Char,
+            ))
+        );
+
+        editor_redo(&mut state);
+        assert_eq!(editor_text(&state), "aXbc\n");
+        assert_eq!(cursor(&state), edit_end);
+        assert!(!has_selection(&state));
+    }
+
     // ── Trajectory: open → edit → undo → redo → save → reopen ────────────
 
     #[tokio::test]
@@ -11172,7 +11272,11 @@ mod tests {
 
         editor_redo(&mut state);
         assert_eq!(editor_text(&state), "Ab Cd ef");
-        assert_eq!(selection_count(&state), 2, "redo restores it as well");
+        assert_eq!(
+            selection_count(&state),
+            0,
+            "redo preserves the accepted edit's cleared selection set",
+        );
     }
 
     /// A fresh edit starts a branch and drops the selection set it recorded.

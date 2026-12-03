@@ -1940,6 +1940,8 @@ pub struct EditorUndoEntry {
     pub inverse: TextTransaction,
     /// Cursor byte offset observed before the transaction was applied.
     pub cursor_before: usize,
+    /// Cursor byte offset after the accepted transaction.
+    pub cursor_after: usize,
     /// The selection set observed before the transaction was applied.
     ///
     /// Positions only, never text — the same rule the cursor follows, and the
@@ -1948,6 +1950,8 @@ pub struct EditorUndoEntry {
     /// multi-cursor edit put the reader's cursors back rather than dropping
     /// them on the floor.
     pub selections_before: Vec<crate::helix_selection::Selection<EditorPoint>>,
+    /// Selection set after the accepted transaction, normally empty.
+    pub selections_after: Vec<crate::helix_selection::Selection<EditorPoint>>,
     /// Retained payload bytes across both directions, for the memory bound.
     pub bytes: usize,
     /// This node's identity, which is also its place in creation order.
@@ -6746,23 +6750,24 @@ fn byte_ending_at(snapshot: &DocumentSnapshot, offset: usize) -> Option<u8> {
 /// [`push_undo`] directly, because it has already moved the cursor by the
 /// time the controller accepts the transaction.
 pub fn record_undo(presentation: &mut TuiDocumentPresentation, edit: &EditorEdit) {
-    let selections = presentation.selections.clone();
-    push_undo(
+    let cursor_before = presentation.cursor_byte;
+    let selections_before = presentation.selections.clone();
+    push_undo_with_positions(
         presentation,
         edit.transaction.clone(),
         edit.inverse.clone(),
         edit.bytes,
-        presentation.cursor_byte,
-        selections,
+        cursor_before,
+        selections_before,
+        edit.cursor_after,
+        Vec::new(),
     );
 }
 
 /// Push one accepted edit as a new node of the undo tree.
 ///
-/// `cursor_before` is the position observed *before* the forward transaction,
-/// so undo restores where the user actually was. `selections_before` is the
-/// same idea for the selection set: undo restores the members the reader had,
-/// not an empty buffer with the text put back.
+/// `cursor_before` and `selections_before` record the reader's pre-edit state;
+/// post-edit state is stored separately for redo.
 ///
 /// The node's parent is the node the text stood at, so an edit made after an
 /// undo is a **sibling** of the branch it did not take: nothing is truncated
@@ -6775,6 +6780,30 @@ pub fn push_undo(
     bytes: usize,
     cursor_before: usize,
     selections_before: Vec<crate::helix_selection::Selection<EditorPoint>>,
+) {
+    let cursor_after = presentation.cursor_byte;
+    let selections_after = presentation.selections.clone();
+    push_undo_with_positions(
+        presentation,
+        forward,
+        inverse,
+        bytes,
+        cursor_before,
+        selections_before,
+        cursor_after,
+        selections_after,
+    );
+}
+
+fn push_undo_with_positions(
+    presentation: &mut TuiDocumentPresentation,
+    forward: TextTransaction,
+    inverse: TextTransaction,
+    bytes: usize,
+    cursor_before: usize,
+    selections_before: Vec<crate::helix_selection::Selection<EditorPoint>>,
+    cursor_after: usize,
+    selections_after: Vec<crate::helix_selection::Selection<EditorPoint>>,
 ) {
     let parent = presentation.history_cursor;
     // Identity is monotonic, so a pruned node's identity is never handed to a
@@ -6793,7 +6822,9 @@ pub fn push_undo(
         forward,
         inverse,
         cursor_before,
+        cursor_after,
         selections_before,
+        selections_after,
         bytes,
         created,
         parent,
