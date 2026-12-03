@@ -280,3 +280,49 @@ top row and pushed every earlier row off.
 - **The owner's daemon is out of scope.** The receipts were taken against a
   lane daemon that matches this tree. They say nothing about what the owner's
   running daemon will show until it is restarted on this tree.
+
+## 5. Verification of the workstream as a whole
+
+Taken on `d32161e87` plus the seven milestones, 2026-12-03.
+
+| Command | Result |
+|---|---|
+| `scripts/verify.sh quick` | exit 0, "Quick verification passed." |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo nextest run --workspace --locked --profile ci` | 18,357 run, 18,357 passed (2 leaky), 12 skipped |
+| `cargo test -p codegg-tui --lib` | 3,491 passed, 1 ignored |
+| `cargo test -p codegg --lib` | 5,343 passed, 5 ignored |
+| `cargo test -p codegg --test core_daemon` | 488 passed |
+| `cargo test -p codegg-tui --test security_permission` | 55 passed |
+| `python3 scripts/audit_legibility.py --check` | nine gated metrics, all `ok` |
+| `python3 scripts/check_comment_budget.py` | R1–R7 pass |
+| `python3 scripts/check_doc_budget.py`, `check_first_party_skills.py` | pass |
+
+`scripts/verify.sh full` **does not pass**, and no milestone record claims it
+does. It ran quick, clippy, the sandbox helper build and the whole nextest sweep
+clean, then exited 100 in the bounded feature pass: 5,397 of 5,531 tests passed
+and 2 failed, both in `codegg::lsp_test_support lsp_completion_trajectory` —
+`a_document_the_server_never_saw_is_unsynced_despite_a_warm_server` (panics on
+"the txt push must fail") and
+`a_warmed_server_returns_typed_candidates_with_explicit_applicability`
+(`NotReady` where the test expects `Ready`). Six members of that family fail the
+same way when the family runs alone, on three consecutive runs including
+`--test-threads=1`.
+
+The failures are not this workstream's:
+
+- every source file the family depends on — `tests/lsp_test_support/`,
+  `src/lsp/`, `crates/egglsp/`, `src/core/daemon_documents.rs` and
+  `src/core/daemon_lsp*.rs` — is token-identical to `d32161e87` once comments
+  and whitespace are normalised, apart from one test appended to
+  `crates/egglsp/src/restart.rs` that compiles only under `cfg(test)`;
+- `handle_request` and `handle_request_for_client` are identical, and
+  `src/core/daemon.rs` changes code only inside `handle_chat_request`,
+  `handle_chat_action_submit`, the 28 `chat_*` helpers they were split into and
+  two argument bundles — no LSP arm, and no LSP path reaches them;
+- the family was last modified in `4f89b4b05` (2026-10-22).
+
+A baseline rebuild was not run to confirm the failure at `d32161e87` directly:
+the target directory holds 174 GB against 21 GB free on this machine, so a
+second tree does not fit. The evidence is source equivalence, not a second run.
