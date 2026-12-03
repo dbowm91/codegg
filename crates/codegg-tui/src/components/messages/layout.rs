@@ -41,6 +41,13 @@ pub struct PartSpan {
     pub count: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PartRowSpan {
+    pub(super) part_idx: usize,
+    pub(super) start: usize,
+    pub(super) count: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct MessageLayoutCache {
     /// Flattened, blank-collapsed rows in message order.
@@ -51,6 +58,7 @@ pub struct MessageLayoutCache {
     /// row order. A row no entry covers belongs to no expandable part: prose,
     /// a timestamp, a separator.
     part_offsets: Vec<(usize, RowPart, usize, usize)>,
+    part_row_offsets: Vec<(usize, usize, usize, usize)>,
     total_lines: usize,
     /// Whether the row before the next appended row draws nothing. Carried
     /// across a message boundary so a trailing blank and a leading blank
@@ -74,6 +82,8 @@ impl MessageLayoutCache {
         // first dropped row, so the same watermark drops them.
         self.part_offsets
             .retain(|(_, _, start, _)| *start < new_rows);
+        self.part_row_offsets
+            .retain(|(_, _, start, _)| *start < new_rows);
         self.total_lines = new_rows;
         self.prev_blank = self.rows.last().is_some_and(is_blank_line);
     }
@@ -91,6 +101,7 @@ impl MessageLayoutCache {
         msg_idx: usize,
         msg_rows: Vec<Line<'static>>,
         spans: Vec<PartSpan>,
+        part_rows: Vec<PartRowSpan>,
     ) {
         let start = self.total_lines;
         let mut count = 0usize;
@@ -129,6 +140,25 @@ impl MessageLayoutCache {
             let part_end = landed[last_row].expect("a kept row landed");
             self.part_offsets
                 .push((msg_idx, span.part, part_start, part_end - part_start + 1));
+        }
+
+        for span in part_rows {
+            let first = span.start.min(landed.len());
+            let end = span.start.saturating_add(span.count).min(landed.len());
+            let Some(first_row) = (first..end).find(|row| landed[*row].is_some()) else {
+                continue;
+            };
+            let Some(last_row) = (first..end).rfind(|row| landed[*row].is_some()) else {
+                continue;
+            };
+            let part_start = landed[first_row].expect("a kept row landed");
+            let part_end = landed[last_row].expect("a kept row landed");
+            self.part_row_offsets.push((
+                msg_idx,
+                span.part_idx,
+                part_start,
+                part_end - part_start + 1,
+            ));
         }
     }
 
@@ -209,8 +239,56 @@ impl MessageLayoutCache {
         if left >= self.part_offsets.len() {
             return None;
         }
-        let (msg_idx, part, _start, _count) = self.part_offsets[left];
+        let (msg_idx, part, start, count) = self.part_offsets[left];
+        if target < start || target >= start.saturating_add(count) {
+            return None;
+        }
         Some((msg_idx, part))
+    }
+
+    pub fn find_search_row(
+        &self,
+        msg_idx: usize,
+        part_idx: usize,
+        needle: &str,
+        occurrence: usize,
+    ) -> Option<usize> {
+        let (_, _, start, count) = self
+            .part_row_offsets
+            .iter()
+            .find(|(message, part, _, _)| *message == msg_idx && *part == part_idx)?;
+        if needle.is_empty() || *count == 0 {
+            return Some(*start);
+        }
+        let lower_needle = needle.to_lowercase();
+        let mut remaining = occurrence;
+        let end = start.saturating_add(*count).min(self.rows.len());
+        for (row_idx, row) in self.rows.iter().enumerate().take(end).skip(*start) {
+            let text = row
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                .to_lowercase();
+            let mut search_from = 0usize;
+            while let Some(found) = text
+                .get(search_from..)
+                .and_then(|tail| tail.find(&lower_needle))
+            {
+                let match_start = search_from + found;
+                if remaining == 0 {
+                    return Some(row_idx);
+                }
+                remaining -= 1;
+                let next_char_len = text
+                    .get(match_start..)
+                    .and_then(|tail| tail.chars().next())
+                    .map(char::len_utf8)
+                    .unwrap_or(1);
+                search_from = match_start.saturating_add(next_char_len);
+            }
+        }
+        None
     }
 
     pub fn get_offset(&self, msg_idx: usize) -> Option<usize> {
@@ -229,4 +307,45 @@ pub(super) fn is_blank_line(line: &Line) -> bool {
             .spans
             .iter()
             .all(|s| s.content.is_empty() || s.content.chars().all(|c| c == ' '))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_lookup_leaves_a_gap_row_unowned() {
+        let mut cache = MessageLayoutCache::default();
+        cache.push_message(
+            0,
+            vec![
+                Line::from("tool"),
+                Line::from("prose"),
+                Line::from("reasoning"),
+            ],
+            vec![
+                PartSpan {
+                    part: RowPart::ToolCall { part_idx: 0 },
+                    start: 0,
+                    count: 1,
+                },
+                PartSpan {
+                    part: RowPart::Reasoning { part_idx: 1 },
+                    start: 2,
+                    count: 1,
+                },
+            ],
+            vec![],
+        );
+
+        assert_eq!(
+            cache.find_part_at_line(0),
+            Some((0, RowPart::ToolCall { part_idx: 0 }))
+        );
+        assert_eq!(cache.find_part_at_line(1), None);
+        assert_eq!(
+            cache.find_part_at_line(2),
+            Some((0, RowPart::Reasoning { part_idx: 1 }))
+        );
+    }
 }

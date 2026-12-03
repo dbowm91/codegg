@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, ScrollbarState, Widget};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use unicode_width::UnicodeWidthStr;
 
 mod layout;
 pub use layout::RowPart;
-use layout::{MessageLayoutCache, PartSpan};
+use layout::{MessageLayoutCache, PartRowSpan, PartSpan};
 
 use super::super::theme::Theme;
 
@@ -67,6 +68,8 @@ static MARKDOWN_OPTIONS: Lazy<Options<'static>> = Lazy::new(|| {
     options.extension.description_lists = true;
     options
 });
+const SEARCH_CHROME_ROWS: usize = 2;
+const MAX_SEARCH_LOWERCASE_CACHE_BYTES: usize = 1024 * 1024;
 const TOOL_OUTPUT_PREVIEW_LINES: usize = 8;
 const TOOL_INPUT_PREVIEW_LINES: usize = 4;
 /// Columns the renderer indents tool/shell output by (`Span::raw("    ")`).
@@ -98,6 +101,54 @@ const TRUST_FRAME_MARKERS: &[&str] = &[
 /// The header is one short line (`[marker trust=… source=… tool=…]`), so a
 /// longer first line is not a frame header and the extraction stops looking.
 const TRUST_FRAME_HEADER_MAX_BYTES: usize = 512;
+
+fn searchable_part_text(part: &MsgPart) -> Cow<'_, str> {
+    match part {
+        MsgPart::Text { content } | MsgPart::Reasoning { content, .. } => {
+            Cow::Borrowed(content.as_str())
+        }
+        MsgPart::ToolCall { name, output, .. } => Cow::Owned(format!("{}{}", name, output)),
+        MsgPart::Image { alt_text, .. } => Cow::Owned(format!("[Image: {}]", alt_text)),
+        MsgPart::ShellCell {
+            command,
+            stdout_preview,
+            stderr_preview,
+            ..
+        } => Cow::Owned(format!(
+            "$ {}\nstdout: {}\nstderr: {}",
+            command, stdout_preview, stderr_preview
+        )),
+        MsgPart::RunCell {
+            title,
+            status,
+            backend_label,
+            ..
+        } => Cow::Owned(format!("run: {} [{}] {}", title, status, backend_label)),
+    }
+}
+
+fn source_range_for_lowercase_range(
+    source: &str,
+    lowercase_start: usize,
+    lowercase_end: usize,
+) -> Option<(usize, usize)> {
+    let mut lowercase_offset = 0usize;
+    let mut source_start = None;
+    let mut source_end = None;
+    for (byte_idx, ch) in source.char_indices() {
+        let lowercase_len = ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        let next_lowercase_offset = lowercase_offset.saturating_add(lowercase_len);
+        if source_start.is_none() && lowercase_start < next_lowercase_offset {
+            source_start = Some(byte_idx);
+        }
+        if lowercase_end > lowercase_offset && lowercase_end <= next_lowercase_offset {
+            source_end = Some(byte_idx + ch.len_utf8());
+            break;
+        }
+        lowercase_offset = next_lowercase_offset;
+    }
+    Some((source_start?, source_end?))
+}
 
 fn tool_spinner_frame() -> &'static str {
     let millis = SystemTime::now()
@@ -414,6 +465,8 @@ pub struct MessagesWidget {
     /// part that is already there cannot have changed. The cache is dropped
     /// whenever the transcript changes in a way that is not an append.
     markdown_parts: RefCell<std::collections::BTreeMap<(usize, usize), CachedMarkdown>>,
+    lowercase_search_cache: RefCell<std::collections::BTreeMap<(usize, usize), CachedSearchText>>,
+    lowercase_search_cache_bytes: Cell<usize>,
     pub assistant_is_thinking: bool,
     /// Live "what the model is doing" line, or `None` when idle.
     pub activity: Option<ActivityIndicator>,
@@ -587,9 +640,12 @@ impl MessagesWidget {
     /// scroll range away from the drawn content — the previous design kept a
     /// parallel `estimate_msg_lines` that re-implemented these rules and had
     /// already drifted on two tool-output paths.
-    fn build_message_rows(&self, msg_idx: usize) -> (Vec<Line<'static>>, Vec<PartSpan>) {
+    fn build_message_rows(
+        &self,
+        msg_idx: usize,
+    ) -> (Vec<Line<'static>>, Vec<PartSpan>, Vec<PartRowSpan>) {
         let Some(msg) = self.messages.get(msg_idx) else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         };
         let is_streaming_tail = msg.role == MessageRole::Assistant
             && !self.streaming_tokens.is_empty()
@@ -607,8 +663,11 @@ impl MessagesWidget {
         };
         let match_bg = current_match.map(|_| self.theme.selection);
 
-        let (mut rows, spans) = match msg.role {
-            MessageRole::User => (self.build_user_lines(msg, msg_idx, match_bg), Vec::new()),
+        let (mut rows, spans, part_rows) = match msg.role {
+            MessageRole::User => {
+                let (rows, part_rows) = self.build_user_lines(msg, msg_idx, match_bg);
+                (rows, Vec::new(), part_rows)
+            }
             MessageRole::Assistant => {
                 self.build_assistant_parts_lines(msg, msg_idx, current_match, match_bg)
             }
@@ -629,7 +688,7 @@ impl MessagesWidget {
             let tail_width = self.width.saturating_sub(2);
             self.append_streaming_tail_rows(tail_width, &mut rows);
         }
-        (rows, spans)
+        (rows, spans, part_rows)
     }
 
     /// Append the streaming tail's rendered Markdown to `rows`.
@@ -716,21 +775,32 @@ impl MessagesWidget {
             let start = out.len();
             out.append(&mut rows);
             render_cost::count_part_row_copy();
-            if let Some(first) = current_match.and_then(|m| {
-                highlighted_first_row(&out[start..], content, m, self.theme.selection)
+            if let Some((row_idx, highlighted)) = current_match.and_then(|m| {
+                highlighted_match_row(
+                    &out[start..],
+                    self.search_query.as_deref().unwrap_or_default(),
+                    self.search_occurrence_in_part(m),
+                    self.theme.selection,
+                )
             }) {
-                out[start] = first;
+                out[start + row_idx] = highlighted;
             }
             return;
         }
         let entry = cache.get(&key).expect("the part was just looked up");
         render_cost::count_part_row_copy();
-        match current_match
-            .and_then(|m| highlighted_first_row(&entry.rows, content, m, self.theme.selection))
-        {
-            Some(first) => {
-                out.push(first);
-                out.extend_from_slice(&entry.rows[1..]);
+        match current_match.and_then(|m| {
+            highlighted_match_row(
+                &entry.rows,
+                self.search_query.as_deref().unwrap_or_default(),
+                self.search_occurrence_in_part(m),
+                self.theme.selection,
+            )
+        }) {
+            Some((row_idx, highlighted)) => {
+                out.extend_from_slice(&entry.rows[..row_idx]);
+                out.push(highlighted);
+                out.extend_from_slice(&entry.rows[row_idx + 1..]);
             }
             None => out.extend_from_slice(&entry.rows),
         }
@@ -751,6 +821,8 @@ impl MessagesWidget {
             streaming_epoch: 0,
             streaming_tail: RefCell::new(StreamingTailCache::default()),
             markdown_parts: RefCell::new(std::collections::BTreeMap::new()),
+            lowercase_search_cache: RefCell::new(std::collections::BTreeMap::new()),
+            lowercase_search_cache_bytes: Cell::new(0),
             assistant_is_thinking: false,
             activity: None,
             reasoning_durations: std::collections::HashMap::new(),
@@ -801,12 +873,52 @@ impl MessagesWidget {
         self.auto_scroll = val;
     }
 
-    fn message_viewport_height(&self) -> usize {
+    pub fn search_chrome_rows(&self) -> usize {
         if self.search_visible {
-            self.visible_height.saturating_sub(2)
+            SEARCH_CHROME_ROWS
         } else {
-            self.visible_height
+            0
         }
+    }
+
+    fn message_viewport_height(&self) -> usize {
+        self.visible_height
+            .saturating_sub(self.search_chrome_rows())
+    }
+
+    fn with_lowercase_search_text<R>(
+        &self,
+        key: (usize, usize),
+        source: &str,
+        use_text: impl FnOnce(&str) -> R,
+    ) -> R {
+        {
+            let cache = self.lowercase_search_cache.borrow();
+            if let Some(entry) = cache.get(&key) {
+                return use_text(&entry.lowercase);
+            }
+        }
+
+        let lowercase = source.to_lowercase();
+        let mut cache = self.lowercase_search_cache.borrow_mut();
+        let mut cache_bytes = self.lowercase_search_cache_bytes.get();
+        if let Some(previous) = cache.remove(&key) {
+            cache_bytes = cache_bytes.saturating_sub(previous.lowercase.len());
+        }
+        let cached = lowercase.len() <= MAX_SEARCH_LOWERCASE_CACHE_BYTES
+            && cache_bytes.saturating_add(lowercase.len()) <= MAX_SEARCH_LOWERCASE_CACHE_BYTES;
+        if cached {
+            cache_bytes += lowercase.len();
+            cache.insert(
+                key,
+                CachedSearchText {
+                    lowercase: lowercase.clone(),
+                },
+            );
+        }
+        self.lowercase_search_cache_bytes.set(cache_bytes);
+        drop(cache);
+        use_text(&lowercase)
     }
 
     pub fn get_message(&self, idx: usize) -> Option<&UIMessage> {
@@ -1467,6 +1579,7 @@ impl MessagesWidget {
         self.scroll = 0;
         self.sel_msg = None;
         self.undo_stack.clear();
+        self.clear_lowercase_search_cache();
         self.invalidate_layout_cache();
     }
 
@@ -1486,6 +1599,7 @@ impl MessagesWidget {
                 }
             }
         }
+        self.clear_lowercase_search_cache();
         self.invalidate_layout_cache();
         self.scroll = 0;
         true
@@ -1504,6 +1618,7 @@ impl MessagesWidget {
             }
             self.messages.push(msg);
         }
+        self.clear_lowercase_search_cache();
         self.invalidate_layout_cache();
         self.scroll = usize::MAX;
         true
@@ -1543,7 +1658,20 @@ impl MessagesWidget {
     /// has to say so, or the cache keeps answering with the rows it built
     /// for the previous transcript.
     pub fn invalidate_rows(&self) {
+        self.clear_lowercase_search_cache();
         self.invalidate_layout_cache();
+    }
+
+    fn clear_lowercase_search_cache(&self) {
+        self.lowercase_search_cache.borrow_mut().clear();
+        self.lowercase_search_cache_bytes.set(0);
+    }
+
+    fn invalidate_lowercase_search_cache_from(&self, msg_idx: usize) {
+        let mut cache = self.lowercase_search_cache.borrow_mut();
+        cache.retain(|(cached_msg_idx, _), _| *cached_msg_idx < msg_idx);
+        let retained_bytes = cache.values().map(|entry| entry.lowercase.len()).sum();
+        self.lowercase_search_cache_bytes.set(retained_bytes);
     }
 
     /// Mark message `msg_idx` and everything after it stale.
@@ -1555,6 +1683,7 @@ impl MessagesWidget {
     fn invalidate_rows_from(&mut self, msg_idx: usize) {
         self.rows_dirty_from
             .set(self.rows_dirty_from.get().min(msg_idx));
+        self.invalidate_lowercase_search_cache_from(msg_idx);
     }
 
     /// Invalidate the message currently being streamed into — the common case,
@@ -1576,8 +1705,8 @@ impl MessagesWidget {
         let mut cache = self.message_layout_cache.take().unwrap_or_default();
         cache.truncate_from(dirty_from);
         for idx in dirty_from..len {
-            let (rows, spans) = self.build_message_rows(idx);
-            cache.push_message(idx, rows, spans);
+            let (rows, spans, part_rows) = self.build_message_rows(idx);
+            cache.push_message(idx, rows, spans, part_rows);
         }
         self.rows_dirty_from.set(len);
         cache
@@ -1686,8 +1815,13 @@ impl MessagesWidget {
         }
     }
 
+    fn content_line_at_viewport_line(&self, line: usize) -> Option<usize> {
+        let content_line = line.checked_sub(self.search_chrome_rows())?;
+        Some(self.scroll_position().saturating_add(content_line))
+    }
+
     pub fn select_at_viewport_line(&mut self, line: usize) -> Option<usize> {
-        let target = self.scroll_position().saturating_add(line);
+        let target = self.content_line_at_viewport_line(line)?;
         let msg_idx = self
             .with_layout_cache(|cache| cache.find_message_at_line(target))
             .map(|(idx, _)| idx)?;
@@ -1703,7 +1837,7 @@ impl MessagesWidget {
     /// resolution stays the answer to "which message is this row in"; this is
     /// the answer to "what does this row hold".
     pub fn part_at_viewport_line(&self, line: usize) -> Option<(usize, RowPart)> {
-        let target = self.scroll_position().saturating_add(line);
+        let target = self.content_line_at_viewport_line(line)?;
         self.with_layout_cache(|cache| cache.find_part_at_line(target))
     }
 
@@ -1909,57 +2043,50 @@ impl MessagesWidget {
         self.search_query = Some(query.to_string());
         self.search_matches.clear();
         let lower_query = query.to_lowercase();
-        let case_insensitive_query = lower_query.as_str();
+        if lower_query.is_empty() {
+            self.clear_search();
+            return;
+        }
 
         for (msg_idx, msg) in self.messages.iter().enumerate() {
             for (part_idx, part) in msg.parts.iter().enumerate() {
-                let part_content = match part {
-                    MsgPart::Text { content } => content.clone(),
-                    MsgPart::Reasoning { content, .. } => content.clone(),
-                    MsgPart::ToolCall {
-                        name,
-                        input,
-                        output,
-                        ..
-                    } => {
-                        format!("{}\n{}\n{}", name, input, output)
-                    }
-                    MsgPart::Image { alt_text, .. } => {
-                        format!("[Image: {}]", alt_text)
-                    }
-                    MsgPart::ShellCell {
-                        command,
-                        stdout_preview,
-                        stderr_preview,
-                        ..
-                    } => {
-                        format!("{}\n{}\n{}", command, stdout_preview, stderr_preview)
-                    }
-                    MsgPart::RunCell {
-                        title,
-                        status,
-                        backend_label,
-                        ..
-                    } => {
-                        format!("run: {} [{}] {}", title, status, backend_label)
-                    }
-                };
-
-                let lower_content = part_content.to_lowercase();
-                let mut start = 0;
-                while let Some(pos) = lower_content[start..].find(case_insensitive_query) {
-                    let abs_start = start + pos;
-                    let abs_end = abs_start + query.len();
-                    let line_in_msg = part_content[..abs_start].matches('\n').count();
-                    self.search_matches.push(SearchMatch {
-                        msg_idx,
-                        part_idx,
-                        line_in_msg,
-                        start: abs_start,
-                        end: abs_end,
-                    });
-                    start = abs_start + 1;
-                }
+                let part_content = searchable_part_text(part);
+                let mut part_matches = Vec::new();
+                self.with_lowercase_search_text(
+                    (msg_idx, part_idx),
+                    &part_content,
+                    |lower_content| {
+                        let mut search_from = 0usize;
+                        while let Some(found) = lower_content
+                            .get(search_from..)
+                            .and_then(|tail| tail.find(&lower_query))
+                        {
+                            let lowercase_start = search_from + found;
+                            let lowercase_end = lowercase_start + lower_query.len();
+                            if let Some((start, end)) = source_range_for_lowercase_range(
+                                &part_content,
+                                lowercase_start,
+                                lowercase_end,
+                            ) {
+                                let line_in_msg = part_content[..start].matches('\n').count();
+                                part_matches.push(SearchMatch {
+                                    msg_idx,
+                                    part_idx,
+                                    line_in_msg,
+                                    start,
+                                    end,
+                                });
+                            }
+                            let next_char_len = lower_content
+                                .get(lowercase_start..)
+                                .and_then(|tail| tail.chars().next())
+                                .map(char::len_utf8)
+                                .unwrap_or(1);
+                            search_from = lowercase_start.saturating_add(next_char_len);
+                        }
+                    },
+                );
+                self.search_matches.extend(part_matches);
             }
         }
         self.search_current = 0;
@@ -1967,12 +2094,11 @@ impl MessagesWidget {
             self.search_visible = true;
             self.sel_msg = Some(self.search_matches[0].msg_idx);
         }
-        // Highlighting is baked into the cached rows (see
-        // `build_message_rows`), so a new match set means the rows are stale.
-        // `search_next`/`search_prev` do not need this: the highlight is
-        // per-message (`find_match_for_msg` takes the first match in a
-        // message), so moving the current match does not change any row.
+        // The selected match determines which emitted row is recoloured.
         self.invalidate_layout_cache();
+        if !self.search_matches.is_empty() {
+            self.scroll_to_current_search_match();
+        }
     }
 
     pub fn search_next(&mut self) {
@@ -1980,6 +2106,7 @@ impl MessagesWidget {
             return;
         }
         self.search_current = (self.search_current + 1) % self.search_matches.len();
+        self.invalidate_layout_cache();
         self.scroll_to_current_search_match();
     }
 
@@ -1992,6 +2119,7 @@ impl MessagesWidget {
         } else {
             self.search_current = self.search_current.saturating_sub(1);
         }
+        self.invalidate_layout_cache();
         self.scroll_to_current_search_match();
     }
 
@@ -2000,11 +2128,22 @@ impl MessagesWidget {
             return;
         };
         self.sel_msg = Some(current_match.msg_idx);
+        let occurrence = self.search_occurrence_in_part(&current_match);
 
         let visible_lines = self.message_viewport_height().max(1);
-        let message_offset =
-            self.with_layout_cache(|cache| cache.get_offset(current_match.msg_idx).unwrap_or(0));
-        let target_line = message_offset.saturating_add(current_match.line_in_msg);
+        let query = self.search_query.as_deref().unwrap_or_default();
+        let target_line = self
+            .with_layout_cache(|cache| {
+                cache
+                    .find_search_row(
+                        current_match.msg_idx,
+                        current_match.part_idx,
+                        query,
+                        occurrence,
+                    )
+                    .or_else(|| cache.get_offset(current_match.msg_idx))
+            })
+            .unwrap_or(0);
         let max_scroll = self.total_lines().saturating_sub(visible_lines);
         self.scroll = target_line
             .saturating_sub(visible_lines / 2)
@@ -2024,7 +2163,22 @@ impl MessagesWidget {
     }
 
     fn find_match_for_msg(&self, msg_idx: usize) -> Option<&SearchMatch> {
-        self.search_matches.iter().find(|m| m.msg_idx == msg_idx)
+        self.search_matches
+            .get(self.search_current)
+            .filter(|current| current.msg_idx == msg_idx)
+    }
+
+    fn search_occurrence_in_part(&self, selected_match: &SearchMatch) -> usize {
+        self.search_matches
+            .get(..self.search_current)
+            .unwrap_or(&[])
+            .iter()
+            .rev()
+            .take_while(|matched| {
+                matched.msg_idx == selected_match.msg_idx
+                    && matched.part_idx == selected_match.part_idx
+            })
+            .count()
     }
 
     #[allow(dead_code)]
@@ -2122,7 +2276,7 @@ impl Widget for &MessagesWidget {
         }
 
         let available = area.height as usize;
-        let search_chrome_height = if self.search_visible { 2 } else { 0 };
+        let search_chrome_height = self.search_chrome_rows();
         let message_available = available.saturating_sub(search_chrome_height);
 
         // The rows drawn below are exactly the rows the offsets were measured
@@ -2206,7 +2360,7 @@ impl MessagesWidget {
         msg: &UIMessage,
         _idx: usize,
         match_bg: Option<ratatui::style::Color>,
-    ) -> Vec<Line<'static>> {
+    ) -> (Vec<Line<'static>>, Vec<PartRowSpan>) {
         let mut lines: Vec<Line<'static>> = Vec::new();
         if self.show_timestamps {
             if let Some(ts) = msg.timestamp {
@@ -2237,10 +2391,6 @@ impl MessagesWidget {
         } else {
             Style::default().fg(self.theme.muted).bg(user_bg)
         };
-        let highlight_style = Style::default()
-            .fg(self.theme.primary)
-            .bg(self.theme.selection)
-            .add_modifier(Modifier::REVERSED);
         let pad_style = if let Some(bg) = match_bg {
             Style::default().bg(bg)
         } else {
@@ -2248,8 +2398,10 @@ impl MessagesWidget {
         };
         let current_match = self.find_match_for_msg(_idx);
         let mut user_lines: Vec<Line<'static>> = Vec::new();
+        let mut part_rows = Vec::new();
         for (part_idx, part) in msg.parts.iter().enumerate() {
             if let MsgPart::Text { content } = part {
+                let part_start = user_lines.len();
                 let tail_width = self.width.saturating_sub(2);
                 for (line_idx, text_line) in content.lines().enumerate() {
                     let line_prefix = if line_idx == 0 {
@@ -2265,48 +2417,7 @@ impl MessagesWidget {
                         } else {
                             Some(Span::styled("│ ", bar_style))
                         };
-                        if let Some(m) = current_match {
-                            if m.part_idx == part_idx && chunk_idx == 0 {
-                                // Highlight logic on the first chunk only
-                                let line_start = content.find(text_line).unwrap_or(0);
-                                let line_end = line_start + text_line.len();
-                                if m.start < line_end && m.end > line_start {
-                                    let rel_start = m.start.saturating_sub(line_start);
-                                    let rel_end = m.end.min(line_end).saturating_sub(line_start);
-                                    let before = &text_line[..rel_start];
-                                    let matched = &text_line[rel_start..rel_end];
-                                    let after = &text_line[rel_end..];
-                                    let mut spans: Vec<Span<'static>> = Vec::new();
-                                    if let Some(p) = prefix_for_chunk {
-                                        spans.push(p);
-                                    }
-                                    if !before.is_empty() {
-                                        spans.push(Span::styled(before.to_string(), text_style));
-                                    }
-                                    spans.push(Span::styled(matched.to_string(), highlight_style));
-                                    if !after.is_empty() {
-                                        spans.push(Span::styled(after.to_string(), text_style));
-                                    }
-                                    user_lines.push(Line::from(spans));
-                                } else if let Some(p) = prefix_for_chunk {
-                                    user_lines.push(Line::from(vec![
-                                        p,
-                                        Span::styled(chunk.clone(), text_style),
-                                    ]));
-                                } else {
-                                    user_lines
-                                        .push(Line::from(Span::styled(chunk.clone(), text_style)));
-                                }
-                            } else if let Some(p) = prefix_for_chunk {
-                                user_lines.push(Line::from(vec![
-                                    p,
-                                    Span::styled(chunk.clone(), text_style),
-                                ]));
-                            } else {
-                                user_lines
-                                    .push(Line::from(Span::styled(chunk.clone(), text_style)));
-                            }
-                        } else if let Some(p) = prefix_for_chunk {
+                        if let Some(p) = prefix_for_chunk {
                             user_lines
                                 .push(Line::from(vec![p, Span::styled(chunk.clone(), text_style)]));
                         } else {
@@ -2314,6 +2425,21 @@ impl MessagesWidget {
                         }
                     }
                 }
+                if let Some(m) = current_match.filter(|m| m.part_idx == part_idx) {
+                    if let Some((row, highlighted)) = highlighted_match_row(
+                        &user_lines[part_start..],
+                        self.search_query.as_deref().unwrap_or_default(),
+                        self.search_occurrence_in_part(m),
+                        self.theme.selection,
+                    ) {
+                        user_lines[part_start + row] = highlighted;
+                    }
+                }
+                part_rows.push(PartRowSpan {
+                    part_idx,
+                    start: lines.len() + part_start,
+                    count: user_lines.len() - part_start,
+                });
             }
         }
         let pad_target = self.width;
@@ -2321,7 +2447,7 @@ impl MessagesWidget {
             pad_line_to_width(line, pad_target, pad_style);
         }
         lines.extend(user_lines);
-        lines
+        (lines, part_rows)
     }
 
     /// Build the non-streaming-tail lines for an Assistant message. Used for
@@ -2337,9 +2463,10 @@ impl MessagesWidget {
         msg_idx: usize,
         current_match: Option<&SearchMatch>,
         _match_bg: Option<ratatui::style::Color>,
-    ) -> (Vec<Line<'static>>, Vec<PartSpan>) {
+    ) -> (Vec<Line<'static>>, Vec<PartSpan>, Vec<PartRowSpan>) {
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut spans: Vec<PartSpan> = Vec::new();
+        let mut part_rows = Vec::new();
         if self.show_timestamps {
             if let Some(ts) = msg.timestamp {
                 lines.push(Line::from(Span::styled(
@@ -2350,6 +2477,7 @@ impl MessagesWidget {
         }
         let mut prev_was_reasoning = false;
         for (part_idx, part) in msg.parts.iter().enumerate() {
+            let part_start = lines.len();
             match part {
                 MsgPart::Text { content } => {
                     let matched = current_match.filter(|m| m.part_idx == part_idx);
@@ -2936,8 +3064,13 @@ impl MessagesWidget {
                     ]));
                 }
             }
+            part_rows.push(PartRowSpan {
+                part_idx,
+                start: part_start,
+                count: lines.len() - part_start,
+            });
         }
-        (lines, spans)
+        (lines, spans, part_rows)
     }
 }
 
@@ -2954,59 +3087,89 @@ impl MessagesWidget {
 /// range or on a non-first logical line (pre-wrap may split logical lines
 /// across multiple rendered lines; for now only the first rendered line is
 /// highlighted, which is the common case).
-fn highlighted_first_row(
+fn highlighted_match_row(
     rendered: &[Line<'static>],
-    original_content: &str,
-    m: &SearchMatch,
+    query: &str,
+    occurrence: usize,
+    selection_bg: ratatui::style::Color,
+) -> Option<(usize, Line<'static>)> {
+    let lower_query = query.to_lowercase();
+    if lower_query.is_empty() {
+        return None;
+    }
+    let mut remaining = occurrence;
+    for (row_idx, row) in rendered.iter().enumerate() {
+        let text = row
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        let lower_text = text.to_lowercase();
+        let mut search_from = 0usize;
+        while let Some(found) = lower_text
+            .get(search_from..)
+            .and_then(|tail| tail.find(&lower_query))
+        {
+            let match_start = search_from + found;
+            let match_end = match_start.saturating_add(lower_query.len());
+            if remaining == 0 {
+                let (source_start, source_end) =
+                    source_range_for_lowercase_range(&text, match_start, match_end)?;
+                return Some((
+                    row_idx,
+                    highlight_line_byte_range(row, source_start, source_end, selection_bg)?,
+                ));
+            }
+            remaining -= 1;
+            let next_char_len = lower_text
+                .get(match_start..)
+                .and_then(|tail| tail.chars().next())
+                .map(char::len_utf8)
+                .unwrap_or(1);
+            search_from = match_start.saturating_add(next_char_len);
+        }
+    }
+    None
+}
+
+fn highlight_line_byte_range(
+    line: &Line<'static>,
+    start: usize,
+    end: usize,
     selection_bg: ratatui::style::Color,
 ) -> Option<Line<'static>> {
-    if rendered.is_empty() || m.line_in_msg >= original_content.lines().count() {
-        return None;
-    }
-    if m.line_in_msg != 0 {
-        return None;
-    }
-    let mut first = rendered[0].clone();
-    let total_width: usize = first
-        .spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    if m.end > total_width {
-        return None;
-    }
-    let mut new_spans: Vec<Span<'static>> = Vec::new();
-    let mut col = 0usize;
-    for span in first.spans.iter() {
-        let w = UnicodeWidthStr::width(span.content.as_ref());
-        let span_start = col;
-        let span_end = col + w;
-        if m.start >= span_end || m.end <= span_start {
-            new_spans.push(span.clone());
+    let mut spans = Vec::with_capacity(line.spans.len() + 2);
+    let mut span_start = 0usize;
+    for span in &line.spans {
+        let content = span.content.as_ref();
+        let span_end = span_start.saturating_add(content.len());
+        if start >= span_end || end <= span_start {
+            spans.push(span.clone());
         } else {
-            let chars: Vec<char> = span.content.chars().collect();
-            let local_start = m.start.saturating_sub(span_start).min(chars.len());
-            let local_end = m.end.saturating_sub(span_start).min(chars.len());
+            let local_start = start.saturating_sub(span_start).min(content.len());
+            let local_end = end.saturating_sub(span_start).min(content.len());
             if local_start > 0 {
-                let before: String = chars[..local_start].iter().collect();
-                new_spans.push(Span::styled(before, span.style));
+                spans.push(Span::styled(
+                    content.get(..local_start)?.to_string(),
+                    span.style,
+                ));
             }
             if local_end > local_start {
-                let matched: String = chars[local_start..local_end].iter().collect();
-                new_spans.push(Span::styled(
-                    matched,
+                spans.push(Span::styled(
+                    content.get(local_start..local_end)?.to_string(),
                     span.style.bg(selection_bg).add_modifier(Modifier::REVERSED),
                 ));
             }
-            if local_end < chars.len() {
-                let after: String = chars[local_end..].iter().collect();
-                new_spans.push(Span::styled(after, span.style));
+            if local_end < content.len() {
+                spans.push(Span::styled(
+                    content.get(local_end..)?.to_string(),
+                    span.style,
+                ));
             }
         }
-        col = span_end;
+        span_start = span_end;
     }
-    first.spans = new_spans;
-    Some(first)
+    Some(Line::from(spans))
 }
 
 // ── The streaming tail ───────────────────────────────────────────────────
@@ -3045,6 +3208,10 @@ struct CachedMarkdown {
     width: u16,
     /// The rows the content renders to.
     rows: Vec<Line<'static>>,
+}
+
+struct CachedSearchText {
+    lowercase: String,
 }
 
 /// The streaming tail's rendered Markdown, kept block by block.
@@ -5145,7 +5312,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (rendered, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (rendered, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
 
         assert!(
             rendered
@@ -6127,7 +6294,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (lines, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
         assert!(lines.len() > 1, "a 240-column body must occupy many rows");
         for line in &lines {
             let w = unicode_width::UnicodeWidthStr::width(line.to_string().as_str());
@@ -6156,7 +6323,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (lines, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
 
         // A URL is auto-linked into an OSC-8 hyperlink, so the rendered spans
         // carry `ESC ]8;;<target>` markers and a `BEL` terminator. The
@@ -6426,7 +6593,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (lines, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
         assert!(lines.len() > 1, "a 240-column body must occupy many rows");
         assert_rows_break_at_word_boundaries(&lines, body);
     }
@@ -6476,7 +6643,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (lines, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
         let opener = format!("\u{1b}]8;;{url}\u{07}");
         let closer = "\u{1b}]8;;\u{07}";
         let mut seen: Vec<String> = Vec::new();
@@ -6535,7 +6702,7 @@ mod tests {
             is_plan_mode: None,
         };
 
-        let (lines, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
+        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
         // Row 0 is the "Thinking" header; the body follows it.
         let body_rows = &lines[1..];
         assert!(body_rows.len() > 1, "the reasoning body must occupy rows");
@@ -6550,85 +6717,165 @@ mod tests {
         let body = "The trailing delta is dropped by the stream transport, and the comparative harness confirms it across both transports under sustained load.";
         widget.add_streaming_token(body);
 
-        let (rows, _) = widget.build_message_rows(0);
+        let (rows, _, _) = widget.build_message_rows(0);
         // Row 0 is the "Generating..." label; the streamed tail follows it.
         let tail_rows = &rows[1..];
         assert!(tail_rows.len() > 1, "the streamed tail must occupy rows");
         assert_rows_break_at_word_boundaries(tail_rows, body);
     }
 
-    // -------------------------------------------------------------------
-    // The search functions: made observable, not repaired
-    // -------------------------------------------------------------------
-    //
-    // Both functions are broken today (roadmap risk R4): the highlighter
-    // bails unless the match is on the first logical line and compares a
-    // byte offset against display columns, and the search scroll adds a
-    // visual row offset to a logical newline count. Fixing them is another
-    // milestone's work. The tests below therefore assert the *current*
-    // behaviour, name the defect, and pass against the baseline tree: the
-    // point is that the algorithm under them cannot now move unnoticed.
-
     #[test]
-    fn highlight_match_in_rendered_returns_lines_unchanged_for_non_first_logical_line_known_defect()
-    {
-        // Known defect: the highlighter leaves the rendered lines unchanged
-        // unless the match is on the first logical line of its part, so a
-        // search inside a long paragraph highlights nothing at all.
+    fn search_highlights_a_match_on_a_later_logical_line() {
         let rendered = vec![Line::from("first line"), Line::from("second line")];
-        let m = SearchMatch {
-            msg_idx: 0,
-            part_idx: 0,
-            line_in_msg: 1,
-            start: 11,
-            end: 17,
-        };
-        let out = highlighted_first_row(
-            &rendered,
-            "first line\nsecond line",
-            &m,
-            ratatui::style::Color::Red,
-        );
+        let out = highlighted_match_row(&rendered, "second", 0, ratatui::style::Color::Red);
         assert_eq!(
-            out, None,
-            "a match on a non-first logical line is left unhighlighted, so no \
-             row is rebuilt"
+            out.map(|(row, _)| row),
+            Some(1),
+            "the rendered later row is highlighted"
         );
     }
 
     #[test]
-    fn highlight_match_in_rendered_compares_byte_offsets_against_display_columns_known_defect() {
-        // Known defect: the match's byte offset is compared against the
-        // rendered line's *display columns*. A match that starts after a
-        // multi-byte character carries a byte offset past the column count,
-        // so the highlighter drops it and the match is never highlighted.
-        let rendered = vec![Line::from("日本語 abc")];
-        let m = SearchMatch {
-            msg_idx: 0,
-            part_idx: 0,
-            line_in_msg: 0,
-            start: 9,
-            end: 12,
-        };
-        let out = highlighted_first_row(&rendered, "日本語 abc", &m, ratatui::style::Color::Red);
-        assert_eq!(
-            out, None,
-            "a match whose byte offset exceeds the display width is dropped, so \
-             no row is rebuilt"
+    fn search_highlights_multibyte_text_using_byte_positions() {
+        let rendered = vec![Line::from("日本語 ABC")];
+        let out = highlighted_match_row(&rendered, "abc", 0, ratatui::style::Color::Red);
+        let (_, highlighted) = out.expect("a lowercase query highlights the uppercase match");
+        assert!(
+            highlighted.spans.iter().any(|span| {
+                span.content == "ABC" && span.style.bg == Some(ratatui::style::Color::Red)
+            }),
+            "the byte range after multi-byte text is highlighted"
         );
     }
 
     #[test]
-    fn scroll_to_current_search_match_adds_visual_row_offset_to_logical_line_count_known_defect() {
-        // Known defect: the scroll target is the message's *visual* row
-        // offset plus the match's *logical* newline count. The two coordinate
-        // systems disagree on a wrapped paragraph, so the scrolled-to
-        // viewport does not contain the match.
+    fn search_highlights_the_selected_case_insensitive_occurrence() {
+        let rendered = vec![
+            Line::from("first foo"),
+            Line::from("second FOO"),
+            Line::from("third foo"),
+        ];
+        let out = highlighted_match_row(&rendered, "foo", 1, ratatui::style::Color::Red);
+        let (row, highlighted) = out.expect("the selected occurrence is visible");
+        assert_eq!(row, 1);
+        assert!(
+            highlighted.spans.iter().any(|span| {
+                span.content == "FOO" && span.style.bg == Some(ratatui::style::Color::Red)
+            }),
+            "the requested occurrence, not the first spelling, is highlighted"
+        );
+    }
+
+    #[test]
+    fn transcript_search_borrows_prose_and_caps_cached_lowercase_payload() {
+        let prose = MsgPart::Text {
+            content: "Alpha".to_string(),
+        };
+        assert!(matches!(searchable_part_text(&prose), Cow::Borrowed(_)));
+
+        let widget = MessagesWidget::default();
+        assert_eq!(
+            widget.with_lowercase_search_text((0, 0), "Alpha", str::to_owned),
+            "alpha"
+        );
+        assert_eq!(widget.lowercase_search_cache_bytes.get(), 5);
+
+        let oversized = "X".repeat(MAX_SEARCH_LOWERCASE_CACHE_BYTES + 1);
+        assert_eq!(
+            widget.with_lowercase_search_text((0, 1), &oversized, str::len),
+            oversized.len()
+        );
+        assert_eq!(
+            widget.lowercase_search_cache_bytes.get(),
+            5,
+            "an oversized lowercased part must not enter the cache"
+        );
+    }
+
+    #[test]
+    fn transcript_search_cache_invalidates_only_the_changed_tail() {
+        let mut widget = MessagesWidget::default();
+        widget.add_user_message("earlier alpha".to_string(), None);
+        widget.add_assistant_text("tail alpha".to_string());
+        widget.search("alpha");
+
+        {
+            let cache = widget.lowercase_search_cache.borrow();
+            assert!(cache.contains_key(&(0, 0)));
+            assert!(cache.contains_key(&(1, 0)));
+        }
+
+        widget.add_assistant_text(" beta".to_string());
+        {
+            let cache = widget.lowercase_search_cache.borrow();
+            assert!(
+                cache.contains_key(&(0, 0)),
+                "an unchanged earlier part stays cached"
+            );
+            assert!(
+                !cache.contains_key(&(1, 0)),
+                "the changed tail part is evicted"
+            );
+        }
+        assert_eq!(
+            widget.lowercase_search_cache_bytes.get(),
+            "earlier alpha".len()
+        );
+
+        widget.search("beta");
+        assert_eq!(
+            widget
+                .search_matches
+                .iter()
+                .map(|matched| (matched.msg_idx, matched.part_idx, matched.start))
+                .collect::<Vec<_>>(),
+            vec![(1, 0, 11)],
+            "search sees appended text after the cached tail is invalidated"
+        );
+    }
+
+    #[test]
+    fn transcript_search_preserves_case_insensitive_match_order_and_legacy_tool_text() {
+        let mut widget = MessagesWidget::default();
+        widget.messages.push(UIMessage {
+            role: MessageRole::Assistant,
+            parts: vec![
+                MsgPart::Text {
+                    content: "one ALPHA".to_string(),
+                },
+                MsgPart::Reasoning {
+                    content: "alpha".to_string(),
+                    collapsed: true,
+                },
+                m004_tool_part("search-compat"),
+            ],
+            timestamp: None,
+            is_plan_mode: None,
+        });
+
+        assert_eq!(
+            widget.get_message_content_for_search(0),
+            "one ALPHA\nalpha\nbashrunning 3 tests\ntest result: ok"
+        );
+        widget.search("alpha");
+        assert_eq!(
+            widget
+                .search_matches
+                .iter()
+                .map(|matched| (matched.part_idx, matched.start))
+                .collect::<Vec<_>>(),
+            vec![(0, 4), (1, 0)],
+            "cached lowercase scans preserve case-insensitive results in transcript order"
+        );
+    }
+
+    #[test]
+    fn search_scrolls_to_and_highlights_the_rendered_row_containing_a_later_line_match() {
         let mut widget = MessagesWidget::default();
         widget.set_width(20);
         widget.set_visible_height(4);
         widget.add_user_message("hello".to_string(), None);
-        let content = "alpha beta gamma delta epsilon\n\nsecond paragraph here";
+        let content = "alpha beta gamma delta epsilon\n\nSECOND paragraph here";
         widget.messages.push(UIMessage {
             role: MessageRole::Assistant,
             parts: vec![MsgPart::Text {
@@ -6641,25 +6888,24 @@ mod tests {
         widget.search("second");
         widget.search_next();
 
-        // The match's own row, counted from the top of the transcript: the
-        // user message's row, the assistant message's first paragraph (two
-        // rows), the blank row between the paragraphs, and the row the match
-        // is on.
-        let (rendered, _) = widget.build_assistant_parts_lines(&widget.messages[1], 1, None, None);
-        let match_row = 1 + rendered
+        let match_row = rows_drawn(&widget)
             .iter()
-            .position(|line| line.to_string().contains("second"))
-            .expect("the match is on a rendered row");
-
-        // What the function chose: the logical newline count (2) added to
-        // the visual offset (1), less half the two-row viewport.
-        assert_eq!(
-            widget.scroll, 2,
-            "the scroll target is the logical newline count added to the visual offset"
-        );
+            .position(|line| line.contains("SECOND"))
+            .expect("the match must appear in the rendered row cache");
+        let viewport_start = widget.scroll_position();
+        let viewport_end = viewport_start + widget.message_viewport_height();
         assert!(
-            match_row >= widget.scroll + 2,
-            "the scrolled-to viewport does not contain the match's row ({match_row})"
+            (viewport_start..viewport_end).contains(&match_row),
+            "scroll {viewport_start}..{viewport_end} must contain rendered match row {match_row}"
+        );
+        let rendered_row = widget
+            .with_layout_cache(|cache| cache.rows_from(match_row, match_row + 1).into_iter().next())
+            .expect("the row is present in the layout cache");
+        assert!(
+            rendered_row.spans.iter().any(|span| {
+                span.content == "SECOND" && span.style.bg == Some(widget.theme.selection)
+            }),
+            "the selected case-insensitive query is highlighted on that rendered row"
         );
     }
 
@@ -6728,6 +6974,34 @@ mod tests {
     /// The row→message resolution was already there; the row→part resolution
     /// is what this milestone adds, and it is what makes a click reach the
     /// thing under the cursor instead of the message.
+    #[test]
+    fn viewport_resolution_excludes_search_chrome_and_targets_the_painted_row() {
+        let mut widget = m004_widget(vec![m004_tool_part("t1"), m004_reasoning_part()]);
+        widget.search("bash");
+
+        assert_eq!(widget.part_at_viewport_line(0), None);
+        assert_eq!(widget.part_at_viewport_line(1), None);
+        assert_eq!(
+            widget.part_at_viewport_line(2),
+            Some((0, RowPart::ToolCall { part_idx: 0 }))
+        );
+    }
+
+    #[test]
+    fn a_search_with_no_matches_preserves_the_scroll_position() {
+        let mut widget = m004_widget(vec![MsgPart::Text {
+            content: "one two three four five six seven eight nine ten".to_string(),
+        }]);
+        widget.set_width(8);
+        widget.set_visible_height(2);
+        widget.scroll_down();
+        let scroll_before = widget.scroll_position();
+
+        widget.search("not present");
+
+        assert_eq!(widget.scroll_position(), scroll_before);
+    }
+
     #[test]
     fn a_row_resolves_to_the_part_that_owns_it() {
         let widget = m004_widget(vec![

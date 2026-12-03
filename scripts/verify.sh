@@ -443,6 +443,15 @@ run_guards() {
     echo "==> python3 scripts/check_tui_dialog_input_reachability.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_dialog_input_reachability.py)
 
+    # A transcript row resolves to the part that owns it, and the rows the
+    # click path resolves are the rows the renderer painted: the search bar's
+    # chrome is one shared value, not two independent subtractions.
+    echo "==> python3 scripts/check_tui_transcript_row_ownership.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_transcript_row_ownership.py --self-test)
+
+    echo "==> python3 scripts/check_tui_transcript_row_ownership.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_transcript_row_ownership.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 
