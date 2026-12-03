@@ -1518,86 +1518,6 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
     // (already done by remove_tab which bumps via AsyncUiRequestState)
 }
 
-#[cfg(test)]
-mod picker_transport_tests {
-    use super::*;
-
-    fn socket_app() -> App {
-        let mut app = App::new_for_testing("/tmp".into());
-        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
-            endpoint: "unix:///tmp/core.sock".into(),
-        };
-        app
-    }
-
-    #[test]
-    fn project_picker_open_uses_transport_identity() {
-        let mut socket = socket_app();
-        socket.open_project_picker();
-        assert!(
-            socket
-                .dialog_state
-                .project_picker
-                .as_ref()
-                .unwrap()
-                .transport_local
-        );
-
-        let mut attach = socket_app();
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        attach.remote_send_tx = Some(tx);
-        attach.open_project_picker();
-        assert!(
-            !attach
-                .dialog_state
-                .project_picker
-                .as_ref()
-                .unwrap()
-                .transport_local
-        );
-    }
-
-    #[test]
-    fn workspace_inline_picker_uses_transport_identity() {
-        let mut socket = socket_app();
-        socket
-            .ui_state
-            .routes
-            .navigate_to(crate::route::Route::Workspace);
-        socket.dialog_state.workspace_dashboard =
-            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
-        assert!(begin_lifecycle_from(
-            &mut socket,
-            ProjectLifecycleEntry::Register,
-            None
-        ));
-        let picker = socket.dialog_state.project_picker.as_ref().unwrap();
-        assert!(picker.transport_local);
-        assert_eq!(
-            picker.phase,
-            crate::app::state::PickerPhase::RegistrationInput
-        );
-
-        let mut attach = socket_app();
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        attach.remote_send_tx = Some(tx);
-        attach
-            .ui_state
-            .routes
-            .navigate_to(crate::route::Route::Workspace);
-        attach.dialog_state.workspace_dashboard =
-            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
-        assert!(begin_lifecycle_from(
-            &mut attach,
-            ProjectLifecycleEntry::Register,
-            None
-        ));
-        let picker = attach.dialog_state.project_picker.as_ref().unwrap();
-        assert!(!picker.transport_local);
-        assert_eq!(picker.phase, crate::app::state::PickerPhase::Error);
-    }
-}
-
 /// Start registering a workspace by path (local only).
 pub(crate) fn start_register_workspace(app: &mut App, path: String) {
     if app.is_ws_attach_transport() {
@@ -1718,4 +1638,84 @@ pub(crate) fn apply_project_registered(
         ),
         Some(std::path::PathBuf::from(workspace_root)),
     );
+}
+
+#[cfg(test)]
+mod picker_transport_tests {
+    use super::*;
+
+    fn socket_app() -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
+            endpoint: "unix:///tmp/core.sock".into(),
+        };
+        app
+    }
+
+    #[test]
+    fn project_picker_open_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket.open_project_picker();
+        assert!(
+            socket
+                .dialog_state
+                .project_picker
+                .as_ref()
+                .unwrap()
+                .transport_local
+        );
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach.open_project_picker();
+        assert!(
+            !attach
+                .dialog_state
+                .project_picker
+                .as_ref()
+                .unwrap()
+                .transport_local
+        );
+    }
+
+    #[test]
+    fn workspace_inline_picker_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket
+            .ui_state
+            .routes
+            .navigate_to(crate::route::Route::Workspace);
+        socket.dialog_state.workspace_dashboard =
+            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
+        assert!(begin_lifecycle_from(
+            &mut socket,
+            ProjectLifecycleEntry::Register,
+            None
+        ));
+        let picker = socket.dialog_state.project_picker.as_ref().unwrap();
+        assert!(picker.transport_local);
+        assert_eq!(
+            picker.phase,
+            crate::app::state::PickerPhase::RegistrationInput
+        );
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach
+            .ui_state
+            .routes
+            .navigate_to(crate::route::Route::Workspace);
+        attach.dialog_state.workspace_dashboard =
+            Some(crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0));
+        assert!(begin_lifecycle_from(
+            &mut attach,
+            ProjectLifecycleEntry::Register,
+            None
+        ));
+        let picker = attach.dialog_state.project_picker.as_ref().unwrap();
+        assert!(!picker.transport_local);
+        assert_eq!(picker.phase, crate::app::state::PickerPhase::Error);
+    }
 }

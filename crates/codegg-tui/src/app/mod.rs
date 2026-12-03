@@ -1995,9 +1995,8 @@ impl App {
 
     /// Latch a turn failure so the main buffer can keep saying what went wrong.
     ///
-    /// Every turn-failure site used to call `toasts.error` alone. The persistent
-    /// `last_error` row now retains the reason until the next `TurnStarted`, so a
-    /// transient toast would only repeat the text already on screen.
+    /// `last_error` retains the reason until the next `TurnStarted`, so a
+    /// toast would duplicate what remains on screen.
     ///
     /// Only genuine turn failures route here. Shell staging, clipboard, and
     /// `/theme` errors are transient command feedback; they do not belong in the
@@ -2091,13 +2090,9 @@ impl App {
 
     /// Apply one `turn.submit` completion.
     ///
-    /// Returns `false` when the completion was superseded or cancelled, in
-    /// which case nothing was mutated. The staleness check is the shared
-    /// [`AsyncUiRequestState`] rather than a hand-rolled identity comparison
-    /// at the call site: this arm used to clear `pending_turn_submission` only
-    /// when the ids matched but then tore down turn state *unconditionally*,
-    /// so a late completion from a superseded submission could still null a
-    /// live turn's identity.
+    /// Returns `false` without mutation when superseded or cancelled. The shared
+    /// [`AsyncUiRequestState`] rejects stale completions before they clear a live
+    /// turn's identity.
     pub fn apply_turn_submission_finished(
         &mut self,
         request_id: &str,
@@ -2693,14 +2688,10 @@ impl App {
 
     /// Whether this frontend is served remotely over the `/tui` WebSocket.
     ///
-    /// Only this transport submits through `remote_send_tx` and owns its own
-    /// session lifecycle; it must not create sessions locally. `AppMode::RemoteCore`
-    /// alone is NOT sufficient: the socket-daemon frontend sets that mode too but
-    /// owns a `core_client` and creates sessions exactly like the embedded path.
-    /// Gating on the mode alone is what previously left a brand-new repo unable
-    /// to submit a prompt (`send_prompt` refused, and the event loop never started
-    /// the continuation it had armed).
-
+    /// Only `/tui` attach submits through `remote_send_tx` and owns its session
+    /// lifecycle; it must not create sessions locally. `AppMode::RemoteCore`
+    /// alone is insufficient because the socket-daemon frontend also uses that
+    /// mode while owning `core_client` and creating sessions locally.
     pub fn is_ws_attach_transport(&self) -> bool {
         matches!(
             self.ui_state.mode,
@@ -2784,19 +2775,11 @@ impl App {
 
     /// Create the frontend command channel if it does not exist yet.
     ///
-    /// Call this before enqueuing startup work. `run_event_loop` installs a
-    /// channel only once it is already running, so a caller that enqueued
-    /// earlier found `tui_cmd_tx == None` and the work was dropped without a
-    /// diagnostic — which is how the persisted manifest (tabs, model, agent)
-    /// silently stopped being restored.
+    /// Call this before enqueuing startup work: `run_event_loop` installs the
+    /// channel only once running, so earlier work would be dropped.
     ///
-    /// Also self-heals background work that was scheduled before the channel
-    /// existed. `set_session` ends with a git sidebar probe that spawns
-    /// through this channel; when the session was bound first, the probe
-    /// found a `None` sender, was dropped without a diagnostic, and the
-    /// sidebar stayed pinned to "not a git repo" for the life of the
-    /// process. Re-issuing the probe here makes that ordering mistake
-    /// self-correcting instead of permanent.
+    /// Reissues the git-sidebar probe if `set_session` attempted it before
+    /// the channel existed.
     pub fn ensure_tui_cmd_channel(&mut self) {
         if self.tui_cmd_tx.is_some() {
             return;
@@ -7526,10 +7509,8 @@ impl App {
     /// open the whole transcript at once. Model prose is not a disclosure and
     /// is not touched: it is never collapsed, so there is nothing to expand.
     ///
-    /// The buffer is the feedback: every part's disclosure state is visible in
-    /// the column, so the gesture does not announce itself. It used to report
-    /// "all details expanded"/"collapsed", which repeated what the operator had
-    /// just done and could see.
+    /// The changed per-part state is visible in the buffer, so no separate
+    /// announcement is needed.
     pub(crate) fn expand_all_disclosures(&mut self) {
         let expand = self.messages_state.messages.any_disclosure_collapsed();
         self.messages_state
@@ -9339,13 +9320,8 @@ impl App {
 
     /// The composer badge naming the surface that currently has the keyboard.
     ///
-    /// One badge, one meaning. It previously rendered `[BUILD]` *and* `[CHAT]`
-    /// side by side with the agent name, which produced rows like
-    /// `[INS] [build][BUILD] [CHAT]` — three badges, two of them about the
-    /// same axis, and one (`[CHAT]`) permanently lit regardless of where focus
-    /// actually was. Naming the *selected* surface instead answers the question
-    /// the badge exists for — "which panel am I typing into?" — and every panel
-    /// already has a title, so adding one is a single `match` arm.
+    /// The selected surface answers which panel receives typing without
+    /// duplicating the keyboard-focus badge.
     ///
     /// An armed chat seed outranks panel focus for the same reason it does in
     /// [`input_target`](Self::input_target): the seed is the more specific
@@ -12565,8 +12541,6 @@ impl App {
     }
 
     /// Show the next queued approval, if any, once the current one is answered.
-    /// A non-empty queue with a closed dialog is the exact state that used to
-    /// strand every request after the first.
     pub fn promote_next_permission(&mut self) {
         // Sync first: the empty-queue case is the one that has to *clear* the
         // marker, and it is the case reached after answering the last request.

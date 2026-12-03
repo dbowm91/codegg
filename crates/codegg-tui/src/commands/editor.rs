@@ -6512,11 +6512,6 @@ fn editor_buffer_key(
     // claims it — the binding still compiles, still reads correctly, and
     // never runs.
     //
-    // That is not hypothetical. `handle_normal_key` used to declare
-    // `(CONTROL, Char('r')) => editor_redo`, which this block shadowed: Normal
-    // mode advertised undo with no reachable redo, and the three tests that
-    // "covered" redo called `editor_redo` directly, so they never noticed.
-    //
     // Before adding a chord here, check it against `handle_normal_key` and
     // `handle_insert_key`; before adding one there, check it against this
     // block. `scripts/check_tui_editor_key_authority.py` enforces the
@@ -6533,11 +6528,8 @@ fn editor_buffer_key(
     if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
         return BufferKey::RequestResync;
     }
-    // `R` no longer reloads. It is Helix's `replace_with_yanked`, and
-    // reload is still one `:e` away — so the capability survived the
-    // rebinding even though the keystroke did not. A `R` here would shadow
-    // the Normal-mode verb *and* survive it, which is the one failure this
-    // dispatch chain is arranged to make impossible.
+    // `R` is Helix's `replace_with_yanked`; reload remains available through `:e`.
+    // Handling it here would shadow the Normal-mode verb.
     let visible_lines = visible_line_estimate();
     if mode == crate::input::InputMode::Insert {
         return if handle_insert_key(state, key, visible_lines) {
@@ -6645,9 +6637,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::MoveRight, visible_lines);
             BufferKey::Consumed
         }
-        // `PageDown`/`PageUp` are a **full** page, and `Ctrl+d`/`Ctrl+u` are
-        // half of one. They used to be the same motion behind two names, so
-        // `PageDown` moved half a screen and the key's name was a lie.
+
         (m, KeyCode::PageDown) if m == none => {
             helix_motion(state, EditorCommand::PageDown, visible_lines);
             BufferKey::Consumed
@@ -7449,12 +7439,8 @@ fn note_selection_motion(state: &mut EditorState, motion: editor::SelectionMotio
 /// it clears, is the same single-slot rule the rest of this function states.
 fn note_motion(state: &mut EditorState, command: EditorCommand) {
     if command.is_find_motion() {
-        // A find claims the slot too. It used to return here without touching
-        // anything else, which was correct while the find was the only other
-        // slot and wrong the moment a second appeared: `]p`, `f x`, `Alt-.`
-        // repeated `]p` backwards instead of `f x` forwards. `apply_motion`
-        // writes `last_find` next to the resolution that produced it, so all
-        // this owes the other two doors is to close them.
+        // A find claims the slot; clear other motions so `Alt-.` repeats the
+        // latest find instead of an older paragraph motion.
         if let Some(session) = state.session.as_mut() {
             let presentation = session.presentation_mut();
             presentation.last_selection_motion = None;
@@ -9142,8 +9128,7 @@ mod tests {
         // newline opens a final empty line, so the buffer ends at 33.
         let text = "    let x = 1;\nsecond\nthird line\n";
 
-        // `gs` — the leaf this milestone exists for. `0` is the only other way
-        // to reach a line start, so indentation was previously unavoidable.
+        // `gs` reaches the first non-whitespace character; `0` reaches column zero.
         let (mut state, _daemon) = opened_writer(text).await;
         assert_eq!(normal(&mut state, KeyCode::Char('g')), BufferKey::Consumed);
         assert_eq!(pending(&state), "g", "the armed prefix is visible");
@@ -9421,9 +9406,6 @@ mod tests {
         );
         assert_eq!(cursor(&state), 0, "Ctrl+u moves a half page up");
 
-        // A **full** page, and a different distance from the half page's.
-        // They used to be the same motion behind two names, so `PageDown`
-        // moved half a screen and the key's name was a lie.
         assert_eq!(normal(&mut state, KeyCode::PageDown), BufferKey::Consumed);
         assert_eq!(cursor(&state), 140, "PageDown moves a full page down");
         assert_eq!(normal(&mut state, KeyCode::PageUp), BufferKey::Consumed);
@@ -9930,10 +9912,7 @@ mod tests {
         }
         assert_eq!(editor_text(&state), "hi");
 
-        // `Esc` is a mode step, and it is answered by the App layer *before*
-        // the buffer sees it — so the buffer handler no longer has an Esc arm
-        // at all. That is the point: `Esc` cannot reach anything that closes
-        // the editor, because there is nothing left here that it could.
+        // The App handles `Esc` before the buffer, so it cannot close the editor here.
         assert_eq!(insert(&mut state, KeyCode::Esc), BufferKey::Unhandled);
         assert_eq!(
             state.mode(),
@@ -9981,10 +9960,7 @@ mod tests {
             );
         }
 
-        // `R` no longer reloads. Helix gives it `replace_with_yanked`, and a
-        // guard-block chord would have shadowed the Normal-mode verb *and*
-        // survived it — the exact failure this dispatch chain exists to make
-        // impossible. Reload is one `:e` away instead.
+        // Normal-mode `R` is `replace_with_yanked`; reload remains available through `:e`.
         assert_eq!(
             normal(&mut state, KeyCode::Char('R')),
             BufferKey::Paste {

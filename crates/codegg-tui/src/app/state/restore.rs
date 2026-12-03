@@ -144,8 +144,6 @@ pub struct RestoreDiagnostic {
     pub message: String,
 }
 
-impl RestoreDiagnostic {}
-
 /// Wire-friendly view of a [`RestorePlan`] suitable for
 /// transferring across the in-process TUI command channel. The
 /// frontend reconstructs lightweight `ProjectTabState` entries from

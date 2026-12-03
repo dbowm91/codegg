@@ -6,12 +6,8 @@
 //!
 //! ## One keyboard axis
 //!
-//! This used to be a second axis beside [`EditorMode`], and the two could
-//! disagree: opening a file defaulted to `Composer`, which made
-//! `handle_editor_key` claim nothing except `Ctrl+E` while the bare-text gate
-//! swallowed every printable character. The file rendered and no key reached
-//! it, which read as "the editor does not work" rather than as two
-//! independent toggles.
+//! The editor route has one mode axis; a separate focus state can disagree
+//! with keyboard ownership and leave printable keys unhandled.
 //!
 //! ## Hard wrap
 //!
@@ -395,12 +391,8 @@ impl EditorPrefix {
 
     /// Every glyph that completes this prefix, with what it runs.
     ///
-    /// A **table**, not a single glyph. `leaf()` used to return
-    /// `Option<char>` and it worked only because goto mode had exactly one
-    /// leaf (`gg`) and space mode exactly one (`space y`). Helix's goto mode
-    /// has twenty, and space mode has thirty; expressing those as one `Some`
-    /// per prefix would mean either a special case per prefix or a second
-    /// mechanism beside this one — which is the regression this table removed.
+    /// A table rather than a single glyph: goto and space modes can each have
+    /// multiple leaves, so one row per accepted glyph avoids special cases.
     ///
     /// The table is the whole answer to "what does this prefix accept", so a
     /// new grammar grows a row here rather than an arm in the dispatch layer.
@@ -616,11 +608,8 @@ pub const VIEW_LEAVES: &[PrefixLeaf] = &[
 /// - `g|` — goto column, which needs the same count entry point as Helix's
 ///   `G <n>`; this editor's `G` takes no count today.
 ///
-/// `gt`/`gc`/`gb` used to be on the omission list, and the reason they were
-/// omitted was the thing this milestone fixed: they resolve against the
-/// **real** viewport, which the renderer measures and publishes on the
-/// presentation. A fixed guess would have put "the top of the screen" on a
-/// line that was not the top of the screen.
+/// These resolve against the renderer-published viewport; a fixed guess
+/// would misidentify the screen's top, center, or bottom.
 ///
 /// `ge` and the bare `G` both land on the last line here, which is Helix's
 /// own outcome too: with no count argument `G` is `goto_line` to the end of
@@ -644,9 +633,7 @@ pub const GOTO_LEAVES: &[PrefixLeaf] = &[
         glyph: 'b',
         action: PrefixAction::Motion(EditorCommand::ScreenBottom),
     },
-    // `gs` — the leaf this milestone exists for. There is no other key that
-    // reaches first non-whitespace: `0` is line start and `$` is line end, so
-    // on an indented file every placement went through column zero.
+    // `gs` reaches first non-whitespace; `0` is line start and `$` is line end.
     PrefixLeaf {
         glyph: 's',
         action: PrefixAction::Motion(EditorCommand::FirstNonWhitespace),
