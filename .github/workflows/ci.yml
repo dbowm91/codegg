@@ -577,6 +577,12 @@ jobs:
       - name: TUI effect registration guard
         run: python3 scripts/check_tui_effect_registration.py
 
+      - name: TUI unused-import allowance self-test
+        run: python3 scripts/check_tui_unused_import_allowance.py --self-test
+
+      - name: TUI unused-import allowance guard
+        run: python3 scripts/check_tui_unused_import_allowance.py
+
       - name: No hardcoded model catalog guard (self-test)
         run: python3 scripts/check_no_hardcoded_models.py --self-test
 

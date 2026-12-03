@@ -462,6 +462,16 @@ run_guards() {
     echo "==> python3 scripts/check_tui_width_and_theme_ownership.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_width_and_theme_ownership.py)
 
+    # An annotation that silences an unused import keeps a dead use invisible,
+    # and an item compiled out behind `cfg(any())` hides its own missing
+    # callers: a whole legacy handler sat that way with two dead helpers as its
+    # only callers. Neither regression is visible in a green build.
+    echo "==> python3 scripts/check_tui_unused_import_allowance.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_unused_import_allowance.py --self-test)
+
+    echo "==> python3 scripts/check_tui_unused_import_allowance.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_unused_import_allowance.py)
+
     # A raw Tokio spawn outside a named budget is an effect nobody registered,
     # and a diff read that resolves its own path is a containment bypass. Both
     # regressions are silent, so the guard runs here with its self-test.
