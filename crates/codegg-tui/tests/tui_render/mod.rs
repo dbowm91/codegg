@@ -178,6 +178,9 @@ pub mod tui_render_cost;
 #[path = "tui_render.inc"]
 pub mod tui_render;
 
+#[path = "narrow_terminal_surfaces.inc"]
+pub mod narrow_terminal_surfaces;
+
 #[path = "tui_sessions_pending_sections.inc"]
 pub mod tui_sessions_pending_sections;
 

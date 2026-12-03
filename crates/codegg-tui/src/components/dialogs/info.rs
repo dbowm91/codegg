@@ -1,5 +1,5 @@
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -191,7 +191,21 @@ impl InfoDialog {
             Some(lines) => lines.len(),
             None => self.lines.len(),
         };
-        u16::try_from(rows).unwrap_or(u16::MAX)
+        if rows == 0 && self.empty_context_cost_usage() {
+            1
+        } else {
+            u16::try_from(rows).unwrap_or(u16::MAX)
+        }
+    }
+
+    fn empty_context_cost_usage(&self) -> bool {
+        matches!(
+            self.info_type,
+            InfoType::Context | InfoType::Cost | InfoType::Usage
+        ) && match &self.styled_lines {
+            Some(lines) => lines.is_empty(),
+            None => self.lines.is_empty(),
+        }
     }
 
     pub fn info_type(&self) -> InfoType {
@@ -288,7 +302,12 @@ impl InfoDialog {
         // wrapping this code performs — otherwise a wrapped line occupies
         // several rows while the offset advances by one.
         let inner_width = text_area.width;
-        let display_lines: Vec<Line<'static>> = if let Some(styled_lines) = &self.styled_lines {
+        let display_lines: Vec<Line<'static>> = if self.empty_context_cost_usage() {
+            vec![Line::from(Span::styled(
+                "—",
+                Style::default().fg(theme.muted).add_modifier(Modifier::DIM),
+            ))]
+        } else if let Some(styled_lines) = &self.styled_lines {
             styled_lines.clone()
         } else {
             self.lines
@@ -502,6 +521,27 @@ mod tests {
             .chunks(width as usize)
             .map(|row| row.concat())
             .collect()
+    }
+
+    #[test]
+    fn empty_context_cost_and_usage_marker_is_dimmed() {
+        let theme = Arc::new(Theme::dark());
+        for info_type in [InfoType::Context, InfoType::Cost, InfoType::Usage] {
+            let mut dialog = InfoDialog::new(Arc::clone(&theme), info_type, Vec::new());
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
+                .expect("draw");
+            let marker = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .find(|cell| cell.symbol() == "—")
+                .expect("the empty body marker is present");
+            assert_eq!(marker.fg, theme.muted);
+            assert!(marker.modifier.contains(Modifier::DIM));
+        }
     }
 
     #[test]

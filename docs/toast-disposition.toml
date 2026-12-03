@@ -4862,8 +4862,16 @@ symbol = "open_queue_box"
 constructor = "info"
 count = 0
 disposition = "removed"
-rule = "Duplicate: the queue dialog is already visible."
+rule = "Duplicate: the box was already visible. Superseded by the live warning entry below, which answers the missing-session precondition with the state it names."
 messages = ["\"No session is bound yet, so there is no prompt queue to show.\"", "\"The prompt queue box is already open.\""]
+[[site]]
+path = "crates/codegg-tui/src/commands/queue.rs"
+symbol = "open_queue_box"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "The requested box cannot open without a session; retain the actionable refusal. Re-opening an already-visible queue stays silent, which is the duplicate entry above."
+messages = ["\"No active session. Open one to use /queue.\""]
 
 
 [[site]]

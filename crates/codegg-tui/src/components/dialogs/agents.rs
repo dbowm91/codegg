@@ -37,6 +37,12 @@ use crate::commands::agent_editor::{
 /// backstop against a pathological directory rather than a paging boundary.
 pub const MAX_AGENT_ROWS: usize = 512;
 
+const AGENT_MARKER_WIDTH: usize = 2;
+const AGENT_NAME_WIDTH: usize = 18;
+const AGENT_BADGE_WIDTH: usize = 24;
+const MIN_DESCRIPTION_WIDTH: usize = 20;
+const MAX_DESCRIPTION_WIDTH: usize = 60;
+
 /// Fallback viewport height before the first render measures the real one.
 const FALLBACK_ROWS: usize = 10;
 
@@ -313,7 +319,7 @@ impl AgentsDialog {
             return line;
         };
         line.push("jk", "move")
-            .push("^d/^u", "page")
+            .push("Ctrl+d/Ctrl+u", "page")
             .push("g/G", "ends")
             .push("a", "new");
         line.push("enter/l", primary_action_label(row));
@@ -374,6 +380,10 @@ impl AgentsDialog {
             return;
         }
         self.reveal();
+        let description_width = (area.width as usize)
+            .saturating_sub(AGENT_MARKER_WIDTH + AGENT_NAME_WIDTH + AGENT_BADGE_WIDTH)
+            .min(MAX_DESCRIPTION_WIDTH);
+        let show_description = description_width >= MIN_DESCRIPTION_WIDTH;
         let height = area.height as usize;
         let mut lines: Vec<Line> = Vec::with_capacity(height);
         for (index, row) in self
@@ -390,7 +400,6 @@ impl AgentsDialog {
                 Style::default().fg(theme.foreground)
             };
             let marker = if selected { "▸" } else { " " };
-            // Origin decides where a write lands, so it leads the badge.
             let badge = Style::default().fg(match row.origin {
                 AgentOrigin::Default => theme.muted,
                 AgentOrigin::Global => theme.warning,
@@ -401,15 +410,32 @@ impl AgentsDialog {
             } else {
                 Style::default().fg(theme.muted)
             };
-            lines.push(Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!("{marker} "), base),
                 Span::styled(
-                    format!("{:<18}", truncate(&row.name, 18)),
+                    format!(
+                        "{:<width$}",
+                        truncate(&row.name, AGENT_NAME_WIDTH),
+                        width = AGENT_NAME_WIDTH
+                    ),
                     base.add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("{:<24}", truncate(&badge_text(row), 24)), badge),
-                Span::styled(truncate(&row.description, 60), description),
-            ]));
+                Span::styled(
+                    format!(
+                        "{:<width$}",
+                        truncate(&badge_text(row), AGENT_BADGE_WIDTH),
+                        width = AGENT_BADGE_WIDTH
+                    ),
+                    badge,
+                ),
+            ];
+            if show_description {
+                spans.push(Span::styled(
+                    crate::wrap::ellipsize_to_width(&row.description, description_width),
+                    description,
+                ));
+            }
+            lines.push(Line::from(spans));
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
@@ -699,6 +725,61 @@ mod tests {
         let mut dialog = AgentsDialog::new(Arc::new(Theme::default()));
         dialog.set_rows(rows);
         dialog
+    }
+
+    fn rendered_rows(dialog: &mut AgentsDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let screen = Rect::new(0, 0, width, height);
+        let area = dialog.preferred_area(screen);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+                .expect("test terminal");
+        terminal
+            .draw(|frame| {
+                crate::components::component::Component::render(dialog, frame, area, &theme)
+            })
+            .expect("render dialog");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn page_hint_spells_control_keys_consistently() {
+        let dialog = dialog_with(vec![authored("reviewer")]);
+        let hint = dialog.hint().render(0);
+        assert!(hint.contains("Ctrl+d/Ctrl+u page"), "{hint:?}");
+        assert!(!hint.contains("^d/^u"), "{hint:?}");
+    }
+
+    #[test]
+    fn a_narrow_roster_omits_an_unreadable_description_stub() {
+        let mut agent = authored("agent-zero");
+        agent.description = "WXQ-description-marker must remain readable".to_string();
+        let mut dialog = dialog_with(vec![agent]);
+        let rows = rendered_rows(&mut dialog, 80, 24);
+        let text = rows.concat();
+        assert!(
+            !text.contains("WX"),
+            "an unreadable description prefix must be omitted at 80x24: {rows:#?}"
+        );
+    }
+
+    #[test]
+    fn a_wide_roster_keeps_its_existing_description() {
+        let mut agent = authored("agent-zero");
+        agent.description = "WXQ-description-marker must remain readable".to_string();
+        let mut dialog = dialog_with(vec![agent]);
+        let rows = rendered_rows(&mut dialog, 150, 45);
+        let text = rows.concat();
+        assert!(
+            text.contains("WXQ-description-marker must remain readable"),
+            "wide output changed: {rows:#?}"
+        );
     }
 
     /// `d` states the verb, the subject and the consequence before it acts.

@@ -387,8 +387,17 @@ impl App {
             }
         }
 
+        // Logs are a careful-reading surface: confine them to the main pane so
+        // notification history never paints over an occupied panel column. Other
+        // dialogs retain their frame-wide placement.
+        let dialog_available = if self.focus_manager.active_dialog_type() == DialogType::Logs {
+            self.frame_plan.pane
+        } else {
+            area
+        };
+
         // Dialog — failures close only that dialog
-        if let Some(popup_area) = self.dialog_rect(area) {
+        if let Some(popup_area) = self.dialog_rect(dialog_available) {
             // The hit-test rect is the rect the dialog paints into: one path.
             self.dialog_area = Some(popup_area);
             let dialog_result =

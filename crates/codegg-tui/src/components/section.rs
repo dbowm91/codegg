@@ -180,6 +180,29 @@ impl<'a> Section<'a> {
         Some(chrome_title(&label, false))
     }
 
+    /// Keep a title's subtitle only when the border has room for it.
+    fn title_for_width(&self, width: u16) -> Option<String> {
+        let title = self.title()?;
+        let budget = usize::from(width.saturating_sub(2));
+        if unicode_width::UnicodeWidthStr::width(title.as_str()) <= budget {
+            return Some(title);
+        }
+
+        let Some(bare) = title_surface_name(self.title?) else {
+            return Some(title);
+        };
+        let bare = if self.verbatim {
+            bare.to_string()
+        } else {
+            normalise_title(bare)
+        };
+        let fallback = chrome_title(&bare, false);
+        // Even when the bare name does not fit, keep it as the label and let
+        // the border clip it. Restoring the decorated title here would make a
+        // tiny width show a fragment of the subtitle instead of the surface.
+        Some(fallback)
+    }
+
     /// The area left for content, without painting.
     ///
     /// The hosted arm answers the rect the host's own edge leaves, derived
@@ -209,7 +232,7 @@ impl<'a> Section<'a> {
             .border_style(styles.border)
             .title_style(styles.title)
             .style(Style::default().bg(self.theme.background));
-        if let Some(title) = self.title() {
+        if let Some(title) = self.title_for_width(area.width) {
             block = block.title(title);
         }
         if let Some(hint) = self.hint {
@@ -221,6 +244,24 @@ impl<'a> Section<'a> {
         block.render(area, buf);
         inner
     }
+}
+
+/// The leading surface name of a title with a separator-delimited subtitle.
+fn title_surface_name(label: &str) -> Option<&str> {
+    let label = label
+        .trim()
+        .trim_matches(|c: char| FOCUS_MARKER.contains(c))
+        .trim();
+    let mut boundary = [" — ", " · ", ": "]
+        .iter()
+        .filter_map(|separator| label.find(separator))
+        .min();
+    if boundary.is_none() && label.ends_with(')') {
+        boundary = label.rfind(" (");
+    }
+    boundary
+        .map(|index| label[..index].trim())
+        .filter(|name| !name.is_empty())
 }
 
 /// `label` as a section title: trimmed, unmarked, Title Case.
@@ -310,6 +351,61 @@ mod tests {
             Some(" TUI Stats "),
             "Title Case capitalises the first letter of a word and leaves the rest alone"
         );
+    }
+
+    #[test]
+    fn a_narrow_title_drops_its_subtitle_and_wide_title_is_unchanged() {
+        let theme = theme();
+        let narrow = Rect::new(0, 0, 12, 4);
+        let mut narrow_buffer = Buffer::empty(narrow);
+        Section::verbatim("Agents (24)", &theme).draw(narrow, &mut narrow_buffer);
+        let narrow_title: String = (0..narrow.width)
+            .map(|x| {
+                narrow_buffer
+                    .cell((x, 0))
+                    .expect("title cell")
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        assert!(narrow_title.contains("Agents"), "{narrow_title:?}");
+        assert!(!narrow_title.contains("24"), "{narrow_title:?}");
+
+        let wide = Rect::new(0, 0, 40, 4);
+        let mut wide_buffer = Buffer::empty(wide);
+        Section::verbatim("Agents (24)", &theme).draw(wide, &mut wide_buffer);
+        let wide_title: String = (0..wide.width)
+            .map(|x| {
+                wide_buffer
+                    .cell((x, 0))
+                    .expect("title cell")
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        assert!(wide_title.contains("Agents (24)"), "{wide_title:?}");
+
+        // At four columns neither decorated title nor bare name fits the
+        // border budget. The clipped output must still be the bare label.
+        let tiny = Rect::new(0, 0, 4, 4);
+        let mut decorated = Buffer::empty(tiny);
+        Section::verbatim("Agents (24)", &theme).draw(tiny, &mut decorated);
+        let decorated_row: String = (0..tiny.width)
+            .map(|x| {
+                decorated
+                    .cell((x, 0))
+                    .expect("title cell")
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+
+        let mut bare = Buffer::empty(tiny);
+        Section::verbatim("Agents", &theme).draw(tiny, &mut bare);
+        let bare_row: String = (0..tiny.width)
+            .map(|x| bare.cell((x, 0)).expect("title cell").symbol().to_string())
+            .collect();
+        assert_eq!(decorated_row, bare_row, "the clipped title stays bare");
     }
 
     #[test]

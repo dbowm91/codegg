@@ -402,6 +402,9 @@ pub fn open_queue_box(app: &mut App) {
 
     let session_id = app.active_session_id().map(str::to_owned);
     let Some(session_id) = session_id else {
+        app.messages_state
+            .toasts
+            .warning("No active session. Open one to use /queue.");
         return;
     };
 
@@ -1039,15 +1042,10 @@ mod tests {
     use super::*;
     use codegg_core::session::user_prompt_queue::UserPromptQueueError;
 
-    /// With no session attached there is no queue to show.
-    ///
-    /// The refusal used to be a toast repeating the empty session state the TUI
-    /// already renders. The notification-surface workstream removed it, so the
-    /// box neither opens nor announces its absence — and the session-bound half
-    /// is the control that makes the silence a decision rather than a command
-    /// that never ran.
+    /// A missing session gets a visible refusal, while an already-mounted box
+    /// stays silent because the command has already produced its result.
     #[test]
-    fn opening_the_queue_box_is_silent_when_no_session_is_attached() {
+    fn opening_the_queue_box_reports_when_no_session_is_attached() {
         let mut unattached = App::new_for_testing("/tmp".into());
         assert!(
             unattached.active_session_id().is_none(),
@@ -1059,9 +1057,15 @@ mod tests {
             "no session means no queue to show, got {:?}",
             unattached.ui_state.dialog
         );
-        assert!(
-            unattached.messages_state.toasts.is_empty(),
-            "the empty session state is the explanation; a toast would duplicate it"
+        let refusal = unattached
+            .messages_state
+            .toasts
+            .iter()
+            .next()
+            .expect("the missing-session precondition must be reported");
+        assert_eq!(
+            refusal.message,
+            "No active session. Open one to use /queue."
         );
 
         let mut attached = App::new_for_testing("/tmp".into());
@@ -1075,6 +1079,13 @@ mod tests {
             matches!(attached.ui_state.dialog, Dialog::Queue),
             "the control must open the box, got {:?}",
             attached.ui_state.dialog
+        );
+        let toast_count = attached.messages_state.toasts.len();
+        open_queue_box(&mut attached);
+        assert_eq!(
+            attached.messages_state.toasts.len(),
+            toast_count,
+            "opening an already visible queue remains silent"
         );
     }
 

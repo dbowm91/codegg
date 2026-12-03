@@ -422,7 +422,6 @@ fn render_view(
     if area.height < 8 || area.width < 30 {
         return;
     }
-    let width = area.width as usize;
     // Only the modal owns a box. A hosted column already has the host's border
     // and ` Project Tasks ` title in this same rect, so `block.inner` here would
     // inset a second time and the `Block` would repaint over the focus marker.
@@ -435,6 +434,10 @@ fn render_view(
     if inner.height == 0 || inner.width < 10 {
         return;
     }
+    // `area` includes the modal border; every row must be measured against
+    // the exact interior it is painted into. Hosted content receives an
+    // already-inset rect, so the same value works for both surfaces.
+    let width = inner.width as usize;
     let _ = project_id;
     let mut lines = vec![Line::from(Span::styled(
         truncate(&snapshot.summary_line, width),
@@ -550,10 +553,11 @@ fn render_view(
         )));
     }
     if let Some(error) = snapshot.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            truncate(&format!("Error: {error}"), width),
+        lines.extend(wrapped_lines(
+            &format!("Error: {error}"),
+            inner.width,
             Style::default().fg(theme.error),
-        )));
+        ));
     }
     if let Some(notice) = snapshot.notice.as_deref() {
         lines.push(Line::from(Span::styled(
@@ -565,27 +569,25 @@ fn render_view(
     // `keymap_hint`, and two of the five keys it used to spell (`J/K`, `Esc`)
     // are answered by the panel host before this widget is ever consulted.
     if chrome == SectionFrame::Owned {
-        lines.push(Line::from(Span::styled(
+        lines.extend(wrapped_lines(
             "j/k move · J/K reorder · Enter open · d detail · r refresh · x cancel · u resume · t trigger setup · T rotate · X revoke · e trigger refresh · Esc close",
+            inner.width,
             Style::default().fg(theme.muted),
-        )));
+        ));
     }
     let paragraph = Paragraph::new(lines).style(Style::default().fg(theme.foreground));
     frame.render_widget(paragraph, inner);
 }
 
 fn truncate(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= width {
-        return text.to_string();
-    }
-    if width <= 1 {
-        return chars.into_iter().take(width).collect();
-    }
-    chars.into_iter().take(width - 1).collect::<String>() + "…"
+    crate::wrap::ellipsize_to_width(text, width)
+}
+
+fn wrapped_lines(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    crate::wrap::wrap_to_strings(text, width)
+        .into_iter()
+        .map(|line| Line::from(Span::styled(line, style)))
+        .collect()
 }
 
 #[cfg(test)]
