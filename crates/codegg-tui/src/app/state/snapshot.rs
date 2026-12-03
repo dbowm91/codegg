@@ -14,6 +14,16 @@ use crate::app::state::project_tabs::ProjectTabs;
 /// NOT persisted — the daemon-typed `project_id` is the durable
 /// identity.
 pub fn snapshot_from_tabs(tabs: &ProjectTabs) -> PersistedSnapshot {
+    snapshot_from_tabs_with_sidebar(tabs, None)
+}
+
+/// Build a [`PersistedSnapshot`] that records the sidebar visibility the
+/// caller actually observed. `None` records that the value is unknown rather
+/// than inventing a default the application never had.
+pub fn snapshot_from_tabs_with_sidebar(
+    tabs: &ProjectTabs,
+    sidebar_visible: Option<bool>,
+) -> PersistedSnapshot {
     let ordered = tabs.ordered();
     let mut manifest = TuiWorkspaceManifest {
         ordered_tabs: ordered
@@ -37,10 +47,7 @@ pub fn snapshot_from_tabs(tabs: &ProjectTabs) -> PersistedSnapshot {
         manifest.active_session_id = active.session_id.clone();
     }
 
-    // Snapshot preferences with a sane default sidebar_visible.
-    manifest.preferences = ManifestPreferences {
-        sidebar_visible: Some(true),
-    };
+    manifest.preferences = ManifestPreferences { sidebar_visible };
 
     PersistedSnapshot { manifest }
 }
@@ -143,6 +150,24 @@ mod tests {
             snap.manifest.ordered_tabs[0].label_hint.as_deref(),
             Some("My Project")
         );
+    }
+
+    #[test]
+    fn a_snapshot_records_the_sidebar_visibility_it_was_given() {
+        let mut tabs = ProjectTabs::new();
+        tabs.add_and_activate(tab("a", Some("p1")));
+        let hidden = snapshot_from_tabs_with_sidebar(&tabs, Some(false));
+        assert_eq!(hidden.manifest.preferences.sidebar_visible, Some(false));
+        let shown = snapshot_from_tabs_with_sidebar(&tabs, Some(true));
+        assert_eq!(shown.manifest.preferences.sidebar_visible, Some(true));
+    }
+
+    #[test]
+    fn an_unknown_sidebar_preference_is_omitted_rather_than_invented() {
+        let mut tabs = ProjectTabs::new();
+        tabs.add_and_activate(tab("a", Some("p1")));
+        let snap = snapshot_from_tabs(&tabs);
+        assert_eq!(snap.manifest.preferences.sidebar_visible, None);
     }
 
     #[test]

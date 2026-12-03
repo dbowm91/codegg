@@ -3945,8 +3945,11 @@ impl App {
     /// set model, set agent, etc.). The persistence service
     /// debounces, deduplicates, and writes atomically.
     pub fn schedule_manifest_save(&mut self) {
-        use crate::app::state::snapshot::snapshot_from_tabs;
-        let snap = snapshot_from_tabs(&self.project_tabs);
+        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar;
+        let snap = snapshot_from_tabs_with_sidebar(
+            &self.project_tabs,
+            Some(self.ui_state.sidebar_visible),
+        );
         self.manifest_persistence.schedule_save(snap);
     }
 
@@ -3958,10 +3961,13 @@ impl App {
     pub fn flush_manifest(
         &mut self,
     ) -> Result<bool, crate::app::state::persistence::PersistenceError> {
-        use crate::app::state::snapshot::snapshot_from_tabs;
+        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar;
         // Refresh the snapshot first so the on-disk file matches
         // the in-memory state at flush time.
-        let snap = snapshot_from_tabs(&self.project_tabs);
+        let snap = snapshot_from_tabs_with_sidebar(
+            &self.project_tabs,
+            Some(self.ui_state.sidebar_visible),
+        );
         self.manifest_persistence.schedule_force_save(snap);
         self.manifest_persistence.flush()
     }
