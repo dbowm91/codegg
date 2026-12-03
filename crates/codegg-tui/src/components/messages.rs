@@ -2180,68 +2180,6 @@ impl MessagesWidget {
             })
             .count()
     }
-
-    #[allow(dead_code)]
-    fn get_message_content_for_search(&self, idx: usize) -> String {
-        let mut content = String::new();
-        if let Some(msg) = self.messages.get(idx) {
-            for part in &msg.parts {
-                match part {
-                    MsgPart::Text { content: c } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(c);
-                    }
-                    MsgPart::Reasoning { content: c, .. } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(c);
-                    }
-                    MsgPart::ToolCall { name, output, .. } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(name);
-                        content.push_str(output);
-                    }
-                    MsgPart::Image { alt_text, .. } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(&format!("[Image: {}]", alt_text));
-                    }
-                    MsgPart::ShellCell {
-                        command,
-                        stdout_preview,
-                        stderr_preview,
-                        ..
-                    } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(&format!(
-                            "$ {}\nstdout: {}\nstderr: {}",
-                            command, stdout_preview, stderr_preview
-                        ));
-                    }
-                    MsgPart::RunCell {
-                        title,
-                        status,
-                        backend_label,
-                        ..
-                    } => {
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(&format!("run: {} [{}] {}", title, status, backend_label));
-                    }
-                }
-            }
-        }
-        content
-    }
 }
 
 impl Default for MessagesWidget {
@@ -4842,6 +4780,72 @@ mod advisor_elapsed_tests {
 mod tests {
     use super::*;
     use crate::wrap::wrap_count;
+
+    impl MessagesWidget {
+        fn get_message_content_for_search(&self, idx: usize) -> String {
+            let mut content = String::new();
+            if let Some(msg) = self.messages.get(idx) {
+                for part in &msg.parts {
+                    match part {
+                        MsgPart::Text { content: c } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(c);
+                        }
+                        MsgPart::Reasoning { content: c, .. } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(c);
+                        }
+                        MsgPart::ToolCall { name, output, .. } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(name);
+                            content.push_str(output);
+                        }
+                        MsgPart::Image { alt_text, .. } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(&format!("[Image: {}]", alt_text));
+                        }
+                        MsgPart::ShellCell {
+                            command,
+                            stdout_preview,
+                            stderr_preview,
+                            ..
+                        } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(&format!(
+                                "$ {}\nstdout: {}\nstderr: {}",
+                                command, stdout_preview, stderr_preview
+                            ));
+                        }
+                        MsgPart::RunCell {
+                            title,
+                            status,
+                            backend_label,
+                            ..
+                        } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(&format!(
+                                "run: {} [{}] {}",
+                                title, status, backend_label
+                            ));
+                        }
+                    }
+                }
+            }
+            content
+        }
+    }
 
     /// Row count for a single-message buffer, measured through the row index
     /// the renderer and the scrollbar both read.

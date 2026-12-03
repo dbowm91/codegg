@@ -1,8 +1,7 @@
 //! Session handler functions for the TUI.
 //!
 //! Contains start/apply async command pairs for session CRUD operations,
-//! tree dialog loading, message loading, template creation, share/unshare,
-//! and legacy test-only synchronous handlers.
+//! tree dialog loading, message loading, template creation, and share/unshare.
 
 use crate::app::send_tui;
 use crate::app::App;
@@ -13,10 +12,6 @@ use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use std::sync::Arc;
-
-// ---------------------------------------------------------------------------
-// Production start/apply pairs
-// ---------------------------------------------------------------------------
 
 /// Re-read one session's metadata after the daemon reported an update.
 ///
@@ -32,8 +27,7 @@ pub(crate) fn start_refresh_session(app: &mut App, session_id: String) {
     if session_id.is_empty() {
         return;
     }
-    // Same source as `start_reload_sessions`: the active tab's project key,
-    // never process cwd. `None` (no tab/context yet) means skip, not `""`.
+    // Use active-tab project context, never process cwd; missing context means skip.
     let Some(project_id) = app.active_project_key().filter(|key| !key.is_empty()) else {
         tracing::debug!(%session_id, "session refresh skipped: no active project context");
         return;
@@ -57,8 +51,7 @@ pub(crate) fn start_refresh_session(app: &mut App, session_id: String) {
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
-            // `SessionList` is the only bounded read that returns titles; a
-            // single-session read is not on the wire protocol.
+            // Only bounded `SessionList` returns titles; a single-session read is not on the wire.
             let request = codegg::core::new_request(
                 format!("session-refresh-{}", uuid::Uuid::new_v4()),
                 CoreRequest::SessionList {
@@ -259,8 +252,7 @@ pub(crate) fn apply_session_refreshed(
     let Some(title) = title else {
         return;
     };
-    // Project tab labels name the PROJECT, not the session, so they must not
-    // be overwritten with a session title.
+    // Tab labels name the project, so session titles must not overwrite them.
     if let Some(session) = app.session_state.session.as_mut() {
         if session.id == session_id {
             session.title = title.clone();
@@ -367,10 +359,7 @@ pub(crate) fn start_reload_sessions(app: &mut App) {
                 }
             };
 
-            // The managed checkouts, so the dialog can say where
-            // each session runs. A failure here is not a failure of the
-            // session list: the sessions are still worth showing, they
-            // just do not carry a checkout annotation.
+            // Checkout annotations show where sessions run; lookup failure leaves the list usable.
             let checkouts = match core_client
                 .request(codegg::core::new_request(
                     format!("managed-worktree-list-{}", uuid::Uuid::new_v4()),
@@ -1072,10 +1061,7 @@ pub(crate) fn start_bulk_export(app: &mut App, session_ids: Vec<String>) {
     let count = session_ids.len();
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // The daemon owns the effect. Each exported session is the
-    // catalog's `export` command, and the session it acts on travels as
-    // the command's argument — so a bulk export opens one `Run` per
-    // exported session, which is what it did.
+    // The daemon owns each catalog `export`; its session ID argument opens one `Run` per session.
     let scope = crate::command_route::scope_for(app);
 
     spawn_registered_tui_task(
@@ -1096,10 +1082,7 @@ pub(crate) fn start_bulk_export(app: &mut App, session_ids: Vec<String>) {
             };
             let mut succeeded = 0usize;
             let mut failed = 0usize;
-            // The daemon owns the effect. Each exported session is
-            // the catalog's `export` command, and the session it acts on
-            // travels as the command's argument — so a bulk export opens
-            // one `Run` per exported session, which is what it did.
+            // The daemon owns each catalog `export`; its session ID argument opens one `Run` per session.
             for id in &session_ids {
                 match crate::command_route::send_command(
                     &core_client,
@@ -1123,8 +1106,7 @@ pub(crate) fn start_bulk_export(app: &mut App, session_ids: Vec<String>) {
                         );
                         failed += 1;
                     }
-                    // A refusal that never reached the effect arrives as
-                    // the command execution's own result.
+                    // A pre-effect refusal arrives as the command execution result.
                     Ok(CoreResponse::CommandExecute { result }) => {
                         let (code, message) = crate::command_route::refusal_parts(&result);
                         tracing::warn!(
@@ -1313,9 +1295,7 @@ pub(crate) fn start_undo_delete(app: &mut App, session_id: String) {
 pub(crate) fn start_share_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // The daemon owns the effect. The session the share acts on
-    // is the one the caller named, so it travels as the command's
-    // argument; the scope names where the share is made.
+    // The daemon owns this effect; the named session is the argument and scope names where.
     let scope = crate::command_route::scope_for(app);
     let argument = session_id.clone();
 
@@ -1345,8 +1325,7 @@ pub(crate) fn start_share_session(app: &mut App, session_id: String) {
                     session: None,
                     error: Some(format!("Failed to share: {}", message)),
                 }),
-                // A refusal that never reached the effect arrives as the
-                // command execution's own result.
+                // A pre-effect refusal arrives as the command execution result.
                 Ok(CoreResponse::CommandExecute { result }) => {
                     let (_code, message) = crate::command_route::refusal_parts(&result);
                     Some(TuiCommand::ShareSessionFinished {
@@ -1398,9 +1377,7 @@ pub(crate) fn apply_share_session_finished(
 pub(crate) fn start_unshare_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // The daemon owns the effect. The session the unshare acts
-    // on is the one the caller named, so it travels as the command's
-    // argument.
+    // The daemon owns this effect; the named session is the command argument.
     let scope = crate::command_route::scope_for(app);
     let argument = session_id.clone();
 
@@ -1432,8 +1409,7 @@ pub(crate) fn start_unshare_session(app: &mut App, session_id: String) {
                         error: Some(format!("Failed to unshare: {}", message)),
                     })
                 }
-                // A refusal that never reached the effect arrives as the
-                // command execution's own result.
+                // A pre-effect refusal arrives as the command execution result.
                 Ok(CoreResponse::CommandExecute { result }) => {
                     let (_code, message) = crate::command_route::refusal_parts(&result);
                     Some(TuiCommand::UnshareSessionFinished {
@@ -1475,9 +1451,7 @@ pub(crate) fn apply_unshare_session_finished(
 pub(crate) fn start_export_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // The daemon owns the effect. The session the export acts
-    // on is the one the caller named, so it travels as the command's
-    // argument.
+    // The daemon owns this effect; the named session is the command argument.
     let scope = crate::command_route::scope_for(app);
     let argument = session_id.clone();
 
@@ -1512,8 +1486,7 @@ pub(crate) fn start_export_session(app: &mut App, session_id: String) {
                         error: Some(format!("Failed to export: {}", message)),
                     })
                 }
-                // A refusal that never reached the effect arrives as the
-                // command execution's own result.
+                // A pre-effect refusal arrives as the command execution result.
                 Ok(CoreResponse::CommandExecute { result }) => {
                     let (_code, message) = crate::command_route::refusal_parts(&result);
                     Some(TuiCommand::ExportSessionFinished {
@@ -1561,137 +1534,6 @@ pub(crate) fn apply_export_session_finished(
             }
         }
     }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_open_tree_dialog(app: &mut App) {
-    use crate::components::dialogs::tree::TreeNode;
-    use std::collections::HashMap;
-
-    let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-    let Some(current_session) = app.session_state.session.clone() else {
-        app.dialog_state.tree_dialog.load_nodes(Vec::new(), None);
-        return;
-    };
-
-    let list_request = codegg::core::new_request(
-        format!("session-tree-list-{}", uuid::Uuid::new_v4()),
-        CoreRequest::SessionList {
-            project_id: app.active_project_key().unwrap_or_default(),
-            show_archived: true,
-            limit: 1000,
-        },
-    );
-    let sessions = match core_client.request(list_request).await {
-        Ok(CoreResponse::SessionList { sessions }) => sessions,
-        Ok(CoreResponse::Error { message, .. }) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to load tree sessions: {}", message));
-            return;
-        }
-        Ok(_other) => {
-            app.messages_state.toasts.error("Unexpected tree response");
-            return;
-        }
-        Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to load tree sessions: {}", e));
-            return;
-        }
-    };
-
-    let by_id: HashMap<String, codegg::session::Session> = sessions
-        .iter()
-        .cloned()
-        .filter_map(|s| {
-            let id = s.id.clone();
-            codegg::protocol_conversions::dto_to_session(s)
-                .map_err(|e| tracing::error!(error = %e, "dto_to_session conversion failed"))
-                .ok()
-                .map(|session| (id, session))
-        })
-        .collect();
-    let mut root_id = current_session.id.clone();
-    while let Some(parent_id) = by_id.get(&root_id).and_then(|s| s.parent_id.clone()) {
-        if !by_id.contains_key(&parent_id) {
-            break;
-        }
-        root_id = parent_id;
-    }
-
-    let mut children_map: HashMap<String, Vec<codegg::session::Session>> = HashMap::new();
-    for session in &sessions {
-        if let Some(parent_id) = &session.parent_id {
-            if let Ok(s) = codegg::protocol_conversions::dto_to_session(session.clone()) {
-                children_map.entry(parent_id.clone()).or_default().push(s);
-            } else {
-                tracing::error!(
-                    "dto_to_session conversion failed for session {}",
-                    session.id
-                );
-            }
-        }
-    }
-
-    let counts_request = codegg::core::new_request(
-        format!("session-tree-counts-{}", uuid::Uuid::new_v4()),
-        CoreRequest::SessionMessageCounts {
-            session_ids: sessions.iter().map(|s| s.id.clone()).collect(),
-        },
-    );
-    let counts = match core_client.request(counts_request).await {
-        Ok(CoreResponse::SessionMessageCounts { counts }) => counts,
-        _ => HashMap::new(),
-    };
-
-    fn build_node(
-        session: &codegg::session::Session,
-        depth: usize,
-        current_session_id: &str,
-        children_map: &HashMap<String, Vec<codegg::session::Session>>,
-        counts: &HashMap<String, usize>,
-    ) -> TreeNode {
-        let mut children = children_map.get(&session.id).cloned().unwrap_or_default();
-        children.sort_by_key(|s| s.time_updated);
-        let child_nodes = children
-            .iter()
-            .map(|child| build_node(child, depth + 1, current_session_id, children_map, counts))
-            .collect();
-        TreeNode {
-            id: session.id.clone(),
-            session_id: session.id.clone(),
-            label: session.title.clone(),
-            time_updated: session.time_updated,
-            message_count: counts.get(&session.id).copied(),
-            is_current: session.id == current_session_id,
-            is_archived: session.time_archived.is_some(),
-            children: child_nodes,
-            depth,
-        }
-    }
-
-    let tree_nodes = if let Some(root) = by_id.get(&root_id) {
-        vec![build_node(
-            root,
-            0,
-            &current_session.id,
-            &children_map,
-            &counts,
-        )]
-    } else {
-        Vec::new()
-    };
-    app.dialog_state
-        .tree_dialog
-        .load_nodes(tree_nodes, Some(current_session.id));
 }
 
 pub(crate) fn start_open_tree_dialog(app: &mut App) {
@@ -1911,7 +1753,6 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
         },
         codegg::session::message::PartData::Reasoning { reasoning } => MsgPart::Reasoning {
             content: reasoning.clone(),
-            // A reasoning block is one row until the user asks for its body
             collapsed: true,
         },
         codegg::session::message::PartData::ToolCall {
@@ -1941,115 +1782,6 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
         codegg::session::message::PartData::File { .. } => MsgPart::Text {
             content: "[File]".to_string(),
         },
-    }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_load_session_messages(app: &mut App, session_id: String) {
-    use crate::components::messages::{MessageRole, MsgPart, UIMessage};
-
-    async fn load_via_core(
-        app: &mut App,
-        session_id: &str,
-    ) -> Option<Vec<codegg::session::message::Message>> {
-        let client = app.core_client.clone()?;
-        let request = codegg::core::new_request(
-            uuid::Uuid::new_v4().to_string(),
-            CoreRequest::SessionMessagesLoad {
-                session_id: session_id.to_string(),
-            },
-        );
-        match client.request(request).await {
-            Ok(CoreResponse::SessionMessages { messages, .. }) => {
-                codegg::protocol_conversions::dtos_to_messages(messages)
-                    .map_err(|e| tracing::error!(error = %e, "dtos_to_messages conversion failed"))
-                    .ok()
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to load messages: {}", message));
-                None
-            }
-            Ok(CoreResponse::Ack)
-            | Ok(CoreResponse::SessionList { .. })
-            | Ok(CoreResponse::Session { .. })
-            | Ok(CoreResponse::SessionMessageCounts { .. })
-            | Ok(CoreResponse::Json { .. })
-            | Ok(CoreResponse::SnapshotSession { .. })
-            | Ok(CoreResponse::SnapshotDaemon { .. })
-            | Ok(CoreResponse::ModelsSnapshot { .. })
-            | Ok(CoreResponse::Events { .. })
-            | Ok(CoreResponse::ResyncRequired { .. })
-            | Ok(CoreResponse::WorkspaceList { .. })
-            | Ok(CoreResponse::WorkspaceSnapshot { .. })
-            | Ok(CoreResponse::WorkspaceServicesSnapshot { .. })
-            | Ok(CoreResponse::WorkspaceConfigReload { .. })
-            | Ok(CoreResponse::RunList { .. })
-            | Ok(CoreResponse::RunGet { .. })
-            | Ok(CoreResponse::RunArtifactChunk { .. })
-            | Ok(CoreResponse::JobGet { .. })
-            | Ok(CoreResponse::JobList { .. })
-            | Ok(CoreResponse::JobAttempts { .. })
-            | Ok(CoreResponse::JobCancelResult { .. })
-            | Ok(CoreResponse::JobSubmitted { .. })
-            | Ok(CoreResponse::JobWaited { .. })
-            | Ok(CoreResponse::SchedulerSnapshot { .. })
-            | Ok(CoreResponse::JobRetryStarted { .. })
-            | Ok(CoreResponse::ScheduleCreated { .. })
-            | Ok(CoreResponse::ScheduleList { .. })
-            | Ok(CoreResponse::ScheduleGet { .. })
-            | Ok(CoreResponse::SchedulePaused { .. })
-            | Ok(CoreResponse::ScheduleResumed { .. })
-            | Ok(CoreResponse::ScheduleDeleted { .. })
-            | Ok(CoreResponse::JobRecoveryReport { .. })
-            | Ok(CoreResponse::EggpoolConnectionCreated { .. })
-            | Ok(CoreResponse::EggpoolConnectionStatus { .. })
-            | Ok(CoreResponse::EggpoolConnectionCancelled { .. })
-            | Ok(CoreResponse::ProviderConnections { .. })
-            | Ok(CoreResponse::ProviderConnectionModels { .. })
-            | Ok(CoreResponse::SessionSelection { .. })
-            | Ok(CoreResponse::SessionSelectionUpdated { .. })
-            | Ok(CoreResponse::AssetRefresh { .. })
-            | Ok(CoreResponse::AssetRefreshStatus { .. })
-            | Ok(CoreResponse::AssetRefreshCapabilities { .. }) => None,
-            Ok(_) => None,
-            Err(e) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to load messages: {}", e));
-                None
-            }
-        }
-    }
-
-    app.messages_state.messages.clear();
-
-    let messages = if app.core_client.is_some() {
-        match load_via_core(app, &session_id).await {
-            Some(messages) => messages,
-            None => return,
-        }
-    } else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-
-    for msg in messages {
-        let role = transcript_role(&msg);
-        let parts: Vec<MsgPart> = msg.data.parts.iter().map(transcript_part).collect();
-
-        if !parts.is_empty() || role == MessageRole::Assistant {
-            app.messages_state.messages.messages.push(UIMessage {
-                role,
-                parts,
-                timestamp: None,
-                is_plan_mode: None,
-            });
-        }
     }
 }
 
@@ -2353,588 +2085,6 @@ pub(crate) fn apply_template_session_created(
             tracing::debug!(%session_id, ?error, "failed to queue session message load");
         }
     }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_create_from_template(
-    app: &mut App,
-    _key: String,
-    template: codegg::config::schema::SessionTemplate,
-) {
-    let project_dir = app.active_workspace_root().unwrap_or_default();
-    let project_id = app.active_project_key().unwrap_or_default();
-    let agent = template.agent.clone();
-    let model = template.model.clone();
-    let created = if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-create-template-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionCreateFromTemplate {
-                template: codegg::protocol_conversions::session_template_to_dto(template.clone())
-                    .unwrap_or_default(),
-                project_id: Some(project_id),
-                directory: project_dir.to_string_lossy().into_owned(),
-                workspace_id: None,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Session { session }) => Ok(session),
-            Ok(CoreResponse::Error { message, .. }) => Err(message),
-            Ok(_other) => Err("Unexpected core response".to_string()),
-            Err(e) => Err(e.to_string()),
-        }
-    } else {
-        Err("Core unavailable — check daemon status with /doctor".to_string())
-    };
-    match created {
-        Ok(session) => {
-            if !assign_session_from_dto(app, session.clone()) {
-                return;
-            }
-            app.ui_state
-                .routes
-                .navigate_to(crate::Route::Session(session.id.clone()));
-
-            if let Some(agent_name) = agent {
-                if let Some(idx) = app
-                    .agent_state
-                    .agents
-                    .iter()
-                    .position(|a| a.name == agent_name)
-                {
-                    app.agent_state.current_agent = idx;
-                }
-            }
-
-            if let Some(model_name) = model {
-                if let Some(idx) = app.agent_state.models.iter().position(|m| m == &model_name) {
-                    app.agent_state.current_model = model_name.clone();
-                    app.agent_state.model_idx = idx;
-                }
-            }
-
-            if let Some(ref tx) = app.tui_cmd_tx {
-                let session_id = session.id.clone();
-                if let Err(error) = tx.try_send(TuiCommand::LoadSessionMessages {
-                    session_id: session_id.clone(),
-                }) {
-                    tracing::debug!(%session_id, ?error, "failed to queue session message load");
-                }
-            }
-        }
-        Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to create session from template: {}", e));
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Legacy test-only handlers
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn reload_sessions(app: &mut App) {
-    use std::collections::HashMap;
-
-    let project_id = app.active_project_key().unwrap_or_default();
-    let show_archived = app.dialog_state.session_dialog.show_archived;
-
-    app.dialog_state.session_dialog.set_loading(true);
-
-    let sessions = if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-list-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionList {
-                project_id: project_id.clone(),
-                show_archived,
-                limit: 100,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::SessionList { sessions }) => sessions,
-            Ok(CoreResponse::Error { code, message }) => {
-                tracing::warn!("failed to load sessions via core ({}): {}", code, message);
-                return;
-            }
-            Ok(other) => {
-                tracing::warn!("unexpected core response for session list: {:?}", other);
-                return;
-            }
-            Err(e) => {
-                tracing::warn!("failed to load sessions via core: {}", e);
-                return;
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for session list");
-        return;
-    };
-
-    let session_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
-    let message_counts: HashMap<String, usize> = if session_ids.is_empty() {
-        HashMap::new()
-    } else if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-message-counts-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionMessageCounts {
-                session_ids: session_ids.clone(),
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::SessionMessageCounts { counts }) => counts,
-            Ok(CoreResponse::Error { code, message }) => {
-                tracing::warn!(
-                    "failed to load session message counts via core ({}): {}",
-                    code,
-                    message
-                );
-                HashMap::new()
-            }
-            Ok(other) => {
-                tracing::warn!(
-                    "unexpected core response for session message counts: {:?}",
-                    other
-                );
-                HashMap::new()
-            }
-            Err(e) => {
-                tracing::warn!("failed to load session message counts via core: {}", e);
-                HashMap::new()
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for session message counts");
-        HashMap::new()
-    };
-
-    app.dialog_state.session_dialog.load_sessions(
-        codegg::protocol_conversions::dtos_to_sessions(sessions).unwrap_or_else(|e| {
-            tracing::error!(error = %e, "dtos_to_sessions conversion failed");
-            Default::default()
-        }),
-    );
-    for (id, count) in message_counts {
-        app.dialog_state
-            .session_dialog
-            .set_message_count(&id, count);
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_delete_session(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-delete-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionDelete {
-                session_id: session_id.clone(),
-                permanent: false,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Ack) => {}
-            Ok(CoreResponse::Error { code, message }) => {
-                tracing::warn!("failed to delete session via core ({}): {}", code, message);
-            }
-            Ok(other) => {
-                tracing::warn!("unexpected core response for session delete: {:?}", other);
-            }
-            Err(e) => {
-                tracing::warn!("failed to delete session via core: {}", e);
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for delete session");
-    }
-
-    reload_sessions(app).await;
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_archive_session(app: &mut App, session_id: String, unarchive: bool) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-archive-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionArchive {
-                session_id: session_id.clone(),
-                unarchive,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Ack) => {}
-            Ok(CoreResponse::Error { code, message }) => {
-                tracing::warn!("failed to archive session via core ({}): {}", code, message);
-            }
-            Ok(other) => {
-                tracing::warn!("unexpected core response for session archive: {:?}", other);
-            }
-            Err(e) => {
-                tracing::warn!("failed to archive session via core: {}", e);
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for archive session");
-    }
-
-    reload_sessions(app).await;
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_fork_session(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-fork-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionFork {
-                session_id: session_id.clone(),
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Ack) => {}
-            Ok(CoreResponse::Error { code, message }) => {
-                tracing::warn!("failed to fork session via core ({}): {}", code, message);
-            }
-            Ok(other) => {
-                tracing::warn!("unexpected core response for session fork: {:?}", other);
-            }
-            Err(e) => {
-                tracing::warn!("failed to fork session via core: {}", e);
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for fork session");
-    }
-
-    reload_sessions(app).await;
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_bulk_delete(app: &mut App, session_ids: Vec<String>) {
-    if let Some(core_client) = app.core_client.clone() {
-        for id in &session_ids {
-            let request = codegg::core::new_request(
-                format!("session-delete-{}", uuid::Uuid::new_v4()),
-                CoreRequest::SessionDelete {
-                    session_id: id.clone(),
-                    permanent: true,
-                },
-            );
-            match core_client.request(request).await {
-                Ok(CoreResponse::Ack) => {}
-                Ok(CoreResponse::Error { code, message }) => {
-                    tracing::warn!(
-                        "failed to permanently delete session {} via core ({}): {}",
-                        id,
-                        code,
-                        message
-                    );
-                }
-                Ok(other) => {
-                    tracing::warn!(
-                        "unexpected core response for permanent session delete {}: {:?}",
-                        id,
-                        other
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "failed to permanently delete session {} via core: {}",
-                        id,
-                        e
-                    );
-                }
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for bulk delete");
-    }
-
-    reload_sessions(app).await;
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_bulk_archive(app: &mut App, session_ids: Vec<String>, unarchive: bool) {
-    if let Some(core_client) = app.core_client.clone() {
-        for id in &session_ids {
-            let request = codegg::core::new_request(
-                format!("session-archive-{}", uuid::Uuid::new_v4()),
-                CoreRequest::SessionArchive {
-                    session_id: id.clone(),
-                    unarchive,
-                },
-            );
-            match core_client.request(request).await {
-                Ok(CoreResponse::Ack) => {}
-                Ok(CoreResponse::Error { code, message }) => {
-                    tracing::warn!(
-                        "failed to archive session {} via core ({}): {}",
-                        id,
-                        code,
-                        message
-                    );
-                }
-                Ok(other) => {
-                    tracing::warn!(
-                        "unexpected core response for session archive {}: {:?}",
-                        id,
-                        other
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!("failed to archive session {} via core: {}", id, e);
-                }
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for bulk archive");
-    }
-
-    reload_sessions(app).await;
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_bulk_export(app: &mut App, session_ids: Vec<String>) {
-    let count = session_ids.len();
-    if let Some(core_client) = app.core_client.clone() {
-        for id in &session_ids {
-            let request = codegg::core::new_request(
-                format!("session-export-{}", uuid::Uuid::new_v4()),
-                CoreRequest::SessionExport {
-                    session_id: id.clone(),
-                },
-            );
-            match core_client.request(request).await {
-                Ok(CoreResponse::Json { .. }) => tracing::info!("exported session {}", id),
-                Ok(CoreResponse::Error { code, message }) => {
-                    tracing::warn!(
-                        "failed to export session {} via core ({}): {}",
-                        id,
-                        code,
-                        message
-                    )
-                }
-                Ok(other) => tracing::warn!(
-                    "unexpected core response for session export {}: {:?}",
-                    id,
-                    other
-                ),
-                Err(e) => tracing::warn!("failed to export session {} via core: {}", id, e),
-            }
-        }
-    } else {
-        tracing::warn!("core client unavailable for bulk export");
-    }
-    app.show_short_or_info(
-        crate::components::dialogs::info::InfoType::Usage,
-        vec![format!("{} sessions exported", count)],
-    );
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_share_session(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-share-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionShare { session_id },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Session { session: shared }) => {
-                if !assign_session_from_dto(app, shared.clone()) {
-                    return;
-                }
-                let url = shared.share_url.unwrap_or_default();
-                let mut dialog = crate::components::dialogs::share::ShareDialog::new(Arc::clone(
-                    &app.ui_state.theme,
-                ));
-                dialog.set_theme(&app.ui_state.theme);
-                dialog.set_url(url);
-                app.dialog_state.share_dialog = Some(dialog);
-                app.open_dialog(crate::app::Dialog::Share);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to share: {}", message));
-            }
-            Ok(_other) => {
-                app.messages_state.toasts.error("Unexpected share response");
-            }
-            Err(e) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to share: {}", e));
-            }
-        }
-    } else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_unshare_session(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-unshare-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionUnshare { session_id },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Session { session }) => {
-                assign_session_from_dto(app, session);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to unshare: {}", message));
-            }
-            Ok(_other) => {
-                app.messages_state
-                    .toasts
-                    .error("Unexpected unshare response");
-            }
-            Err(e) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to unshare: {}", e));
-            }
-        }
-    } else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_export_session(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-export-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionExport { session_id },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Json { data: export }) => {
-                let json = serde_json::to_string_pretty(&export).unwrap_or_default();
-                match codegg::util::clipboard::copy_to_clipboard(&json) {
-                    Ok(_) => {
-                        // The live completion path owns this notice.
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "clipboard error while exporting session");
-                    }
-                }
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to export: {}", message));
-            }
-            Ok(_other) => {
-                app.messages_state
-                    .toasts
-                    .error("Unexpected export response");
-            }
-            Err(e) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to export: {}", e));
-            }
-        }
-    } else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_rename_session(app: &mut App, session_id: String, new_title: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-rename-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionRename {
-                session_id,
-                new_title,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Session { session }) => {
-                // The session list already shows the updated name, so the
-                // assignment is the whole outcome.
-                assign_session_from_dto(app, session);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to rename: {}", message));
-            }
-            Ok(_other) => {
-                app.messages_state
-                    .toasts
-                    .error("Unexpected rename response");
-            }
-            Err(e) => {
-                app.messages_state
-                    .toasts
-                    .error(&format!("Failed to rename: {}", e));
-            }
-        }
-    } else {
-        app.messages_state
-            .toasts
-            .error("Core unavailable — check daemon status with /doctor");
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_undo_delete(app: &mut App, session_id: String) {
-    if let Some(core_client) = app.core_client.clone() {
-        let request = codegg::core::new_request(
-            format!("session-restore-{}", uuid::Uuid::new_v4()),
-            CoreRequest::SessionRestore { session_id },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Session { .. }) | Ok(CoreResponse::Ack) => {
-                // Reloaded session list shows the restored session.
-                reload_sessions(app).await;
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                tracing::error!("Failed to restore session: {}", message);
-                app.messages_state
-                    .toasts
-                    .error(&format!("Restore failed: {}", message));
-            }
-            Ok(other) => {
-                tracing::error!("Unexpected session restore response: {:?}", other);
-                app.messages_state
-                    .toasts
-                    .error("Restore failed: unexpected response");
-            }
-            Err(e) => {
-                tracing::error!("Failed to restore session: {}", e);
-                app.messages_state
-                    .toasts
-                    .error(&format!("Restore failed: {}", e));
-            }
-        }
-    } else {
-        tracing::warn!("No core client available for undo");
-    }
-    app.undo_session_id = None;
-    app.undo_until = None;
 }
 
 #[cfg(test)]
@@ -3571,7 +2721,6 @@ mod transcript_reload_tests {
             ..Default::default()
         });
 
-        // A pre-`role` row: no role recorded, but it called a tool.
         let mut legacy = persisted(session_id, "m1", MessageRole::User, "run it", 1_000);
         legacy.data.role = None;
         legacy.data.parts = vec![PartInfo {
@@ -3604,10 +2753,6 @@ mod transcript_reload_tests {
 }
 
 pub(crate) fn dispatch_new(app: &mut App) {
-    // `/new` (alias `/clear`) previously only cleared the message
-    // list, which left the TUI attached to the old session and
-    // never actually created a new one. Route it through the same
-    // path as Ctrl+N so both produce a real new session.
     app.new_session();
 }
 
@@ -3641,9 +2786,6 @@ pub(crate) fn dispatch_share(app: &mut App) {
 }
 
 pub(crate) fn dispatch_unshare(app: &mut App) {
-    // Dispatch a real unshare round-trip. This used to only
-    // toast "Session unshared", leaving the share URL live
-    // server-side while reporting success.
     if let Some(session) = app.session_state.session.as_ref() {
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::UnshareSession { session_id });
@@ -3664,9 +2806,6 @@ pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
     if sub == "handoff" {
         app.export_handoff();
     } else if let Some(session) = app.session_state.session.as_ref() {
-        // Dispatch a real export round-trip. This used to
-        // only toast "Exporting session - copy to clipboard"
-        // without copying anything.
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::ExportSession { session_id });
     } else {

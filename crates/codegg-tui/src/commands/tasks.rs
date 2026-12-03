@@ -443,20 +443,6 @@ pub(crate) fn apply_notification_sent(app: &mut App, error: Option<String>) {
     }
 }
 
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_send_notification(
-    app: &mut App,
-    notification_type: crate::components::notification::NotificationType,
-    body: String,
-) {
-    if let Some(ref notification_mgr) = app.notification_manager {
-        if let Err(e) = notification_mgr.send(notification_type, &body).await {
-            tracing::warn!("Failed to send notification: {}", e);
-        }
-    }
-}
-
 pub(crate) fn handle_open_diff_dialog(
     app: &mut App,
     old_content: Box<str>,
@@ -630,9 +616,9 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
         },
     );
     if task_id.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Could not start subagent work because the TUI command channel is unavailable.");
+        app.messages_state.toasts.warning(
+            "Could not start subagent work because the TUI command channel is unavailable.",
+        );
     }
 }
 
@@ -732,9 +718,10 @@ pub(crate) fn dispatch_schedules(app: &mut App) {
 mod tests {
     use super::{
         apply_subagent_spawn_finished, apply_task_operation_finished, durable_schedule_spec,
-        durable_schedule_task_line, durable_schedule_task_value, durable_schedule_task_value_with_label,
-        handle_spawn_subagent, resolve_schedule_id, schedule_display_id, schedule_label,
-        start_list_tasks, start_task_schedule, ScheduleIdResolutionError, SCHEDULE_DISPLAY_ID_LEN,
+        durable_schedule_task_line, durable_schedule_task_value,
+        durable_schedule_task_value_with_label, handle_spawn_subagent, resolve_schedule_id,
+        schedule_display_id, schedule_label, start_list_tasks, start_task_schedule,
+        ScheduleIdResolutionError, SCHEDULE_DISPLAY_ID_LEN,
     };
     use crate::app::App;
     use serde_json::json;
@@ -999,7 +986,11 @@ mod tests {
 
         apply_task_operation_finished(&mut app, delete_id, "delete".to_string(), None, None);
 
-        assert!(app.dialog_state.task_view.schedule_request.is_current(schedule_id));
+        assert!(app
+            .dialog_state
+            .task_view
+            .schedule_request
+            .is_current(schedule_id));
         assert!(app.dialog_state.task_view.schedule_request.is_loading());
         assert!(!app.dialog_state.task_delete_request.is_loading());
     }
@@ -1018,8 +1009,10 @@ mod tests {
         );
 
         assert!(app.messages_state.messages.messages.is_empty());
-        assert!(app.messages_state.toasts.iter().any(|toast| {
-            toast.message.contains("daemon refused")
-        }));
+        assert!(app
+            .messages_state
+            .toasts
+            .iter()
+            .any(|toast| { toast.message.contains("daemon refused") }));
     }
 }

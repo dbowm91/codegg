@@ -11,51 +11,40 @@ use super::super::app::state::session::GitSidebarInfo;
 use super::super::app::{send_tui, App, TuiCommand};
 use crate::components::hint_line::HintLine;
 
-#[allow(unused_imports)]
 use super::super::commands::agents::{apply_asset_refresh_finished, start_refresh_assets};
-#[allow(unused_imports)]
 use super::super::commands::diagnostics::{
     apply_doctor_result, handle_tool_contracts, start_run_doctor,
 };
-#[allow(unused_imports)]
 use super::super::commands::goals::{
     apply_goal_operation_finished, apply_session_state_refreshed, handle_goal_budget,
     handle_goal_from_file, handle_goal_set, handle_goal_simple, start_goal_checkpoint,
     start_goal_show, start_refresh_session_state,
 };
-#[allow(unused_imports)]
 use super::super::commands::interactive_terminal::{
     apply_terminal_attach_finished, apply_terminal_create_finished, apply_terminal_list_finished,
     apply_terminal_op_finished, apply_terminal_resume_finished, handle_terminal_show,
 };
-#[allow(unused_imports)]
 use super::super::commands::memory::{
     apply_habit_result, apply_memory_result, start_habit_dismiss, start_habit_list,
     start_memory_forget, start_memory_remember, start_memory_search, start_memory_summary,
 };
-#[allow(unused_imports)]
 use super::super::commands::plugins::{
     apply_plugin_command_finished, apply_plugin_ui_effect, start_plugin_command,
 };
-#[allow(unused_imports)]
 use super::super::commands::project_catalog::{
     apply_project_catalog_refreshed, start_refresh_project_catalog,
 };
 use super::super::commands::project_init::{
     start_project_init_draft, start_project_init_publish, start_project_init_refresh,
 };
-#[allow(unused_imports)]
 use super::super::commands::provider_connections::start_connection_lifecycle;
-#[allow(unused_imports)]
 use super::super::commands::research::{
     apply_research_run_loaded, apply_research_runs_loaded, apply_research_section_loaded,
     start_research_list_runs, start_research_load_run, start_research_load_section,
 };
-#[allow(unused_imports)]
 use super::super::commands::security::{
     handle_security_review_finished, handle_security_review_run,
 };
-#[allow(unused_imports)]
 use super::super::commands::sessions::{
     apply_export_session_finished, apply_session_messages_loaded, apply_session_mutation_finished,
     apply_sessions_reloaded, apply_share_session_finished, apply_template_session_created,
@@ -69,13 +58,11 @@ use super::super::commands::shell::{
     handle_run_human_shell, handle_shell_event, handle_shell_expand, handle_shell_include,
     handle_shell_kill, handle_shell_list, handle_shell_rerun, handle_shell_show,
 };
-#[allow(unused_imports)]
 use super::super::commands::tasks::{
     apply_notification_sent, apply_subagent_spawn_finished, apply_task_operation_finished,
     apply_tasks_listed, handle_file_diff_stats_ready, handle_open_diff_dialog,
     handle_spawn_subagent, start_list_tasks, start_send_notification, start_task_schedule,
 };
-#[allow(unused_imports)]
 use super::super::commands::test::{apply_test_run_finished, start_test_run};
 
 use codegg::protocol::core::{CoreRequest, CoreResponse};
@@ -2399,14 +2386,10 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             outcome,
         } => {
             // The daemon refused the submit, the socket is gone, or a turn was
-            // already running. This arm used to discard the reason entirely:
-            // the only thing that recorded it was a `tracing::debug!`, so the
-            // composer kept its message in the transcript, stayed pinned on
-            // `Working`, and produced no output and no error until the 5-minute
-            // stall watchdog fired with a generic "the core produced no
-            // event". Worse, it treated every refusal as a turn that never
-            // started, so `turn_already_active` nulled the identity and elapsed
-            // age of a turn that was still running and reported an error state
+            // already running. Every refusal is surfaced: a log-only record
+            // left the composer pinned on `Working` with no output and no
+            // error, and a refusal read as a turn that never started, which
+            // nulled the identity and elapsed age of a turn still running.
             // for a session that was actively working.
             app.apply_turn_submission_finished(&request_id, generation, outcome);
         }

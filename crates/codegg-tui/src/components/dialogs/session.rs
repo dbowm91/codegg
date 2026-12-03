@@ -66,17 +66,6 @@ impl DatePreset {
             Self::ThisMonth => Self::All,
         }
     }
-
-    #[allow(dead_code)]
-    fn label(&self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Today => "today",
-            Self::Last7Days => "7d",
-            Self::Last30Days => "30d",
-            Self::ThisMonth => "month",
-        }
-    }
 }
 
 /// One live subagent, as the dialog renders it.
@@ -1261,9 +1250,8 @@ impl Component for SessionDialog {
         self.set_theme(theme);
         let mut lines: Vec<Line> = Vec::new();
 
-        // The box's one title is the section's border title. The body used to
-        // repeat it as a bold first line, which was the drift the primitive
-        // exists to remove.
+        // The section's border title is the box's only title; the body does not
+        // repeat it.
         if let Some(status) = &self.projection_status {
             let label = match status {
                 crate::app::state::projection_client::PrimaryProjectionStatus::Loading => {
@@ -2054,10 +2042,9 @@ mod pending_section_tests {
 
     #[test]
     fn a_stale_selection_index_past_the_end_does_not_panic_or_strand_the_cursor() {
-        // `selected` is a public field the click handlers and the legacy
-        // router assign directly, so an index past the end of the row space is
-        // reachable. `select_up` walks backwards from it, which is exactly the
-        // shape that indexes out of bounds.
+        // `selected` is a public field the click handlers assign directly, so an
+        // index past the end of the row space is reachable; `select_up` walks
+        // backwards from it, the shape that indexes out of bounds.
         let mut d = loaded(1);
         d.set_pending_rows(vec![subagent("t1", "Sally")], vec![job("j1", "test")]);
         d.selected = 99;

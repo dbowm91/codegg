@@ -37,9 +37,6 @@ pub struct TreeNode {
 /// answers the arrow keys as panel directions before consulting the widget.
 /// `Esc` is absent for a different reason — it is the mode switch, so it means
 /// "close" in the modal box and "leave the widget's mode" in a column.
-/// Repeating the footer's old
-/// `"↑/↓ navigate … | Esc close"` would teach a docked panel two keys that
-/// cannot fire.
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -134,13 +131,6 @@ impl TreeDialog {
             }
             self.flatten();
         }
-    }
-
-    pub fn fork_selected(&mut self) -> Option<String> {
-        if let Some((node, _)) = self.flat.get(self.selected()) {
-            return Some(node.session_id.clone());
-        }
-        None
     }
 
     fn flatten(&mut self) {

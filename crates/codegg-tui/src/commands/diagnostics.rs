@@ -399,8 +399,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
                     Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
                         (Vec::new(), Some(format!("{code}: {message}")))
                     }
-                    // An older daemon answers with some other shape. Treat that as an
-                    // absent surface, not a failure the user must act on.
+                    // Older daemons may return another shape; show absence, not a user-facing failure.
                     Ok(_) => (Vec::new(), None),
                     Err(error) => (Vec::new(), Some(error.to_string())),
                 };
@@ -491,53 +490,6 @@ fn metric_bytes(
         Some(NodeMetricStateDto::Unsupported) => "unsupported".to_string(),
         None => "n/a".to_string(),
     }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_run_doctor(app: &mut App) {
-    let config = match codegg::config::schema::Config::load() {
-        Ok(c) => c,
-        Err(e) => {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::DoctorReport,
-                vec![format!("doctor: failed to load config: {e}")],
-            );
-            return;
-        }
-    };
-    let mut lines: Vec<String> = Vec::new();
-    let search_backend = config
-        .search
-        .as_ref()
-        .and_then(|search| search.backend.as_ref())
-        .map(|backend| format!("{backend:?}"))
-        .unwrap_or_else(|| "not configured".to_string());
-    lines.push(format!(
-        "search: configured backend {search_backend}; no backend was started"
-    ));
-
-    let integrated = codegg::tool::integrated_config::resolve_integrated_config(&config);
-    if let Some(det) = &integrated.deterministic {
-        if det.enabled {
-            lines.push(format!(
-                "deterministic: {} profile={}",
-                det.backend, det.profile
-            ));
-        } else {
-            lines.push("deterministic: disabled".to_string());
-        }
-    }
-
-    if let Some(pf) = &integrated.preflight {
-        lines.push(format!("preflight: mode={}", pf.mode));
-    }
-
-    let summary = lines.join("\n");
-    app.show_short_or_info(
-        crate::components::dialogs::info::InfoType::DoctorReport,
-        summary.split('\n').map(str::to_string).collect(),
-    );
 }
 
 pub(crate) fn start_run_doctor(app: &mut App) {
@@ -652,7 +604,6 @@ pub(crate) fn handle_tool_contracts(app: &mut App) {
 }
 
 pub(crate) fn dispatch_doctor(app: &mut App) {
-    // Async (it awaits the eggsearch MCP spawn): fire it in a background task.
     if let Some(ref tx) = app.tui_cmd_tx {
         if !send_tui(tx, TuiCommand::RunDoctor) {
             app.messages_state
@@ -688,8 +639,7 @@ pub(crate) fn dispatch_lsp_status(app: &mut App) {
 
 pub(crate) fn dispatch_advisor_status(app: &mut App, argument: &str) {
     app.ui_state.command_mode = false;
-    // The bare form opens the advisor-target picker in the frontend; every
-    // other form is a daemon effect, and each names its own form.
+    // Bare opens the frontend picker; each other form names its daemon effect.
     let (form, rest) = crate::command_route::split_form("advisor", argument);
     match form {
         "" => {
@@ -774,16 +724,13 @@ pub(crate) fn apply_advisor_status(app: &mut App, message: String, is_error: boo
     }
 }
 pub(crate) fn dispatch_nodes(app: &mut App) {
-    // A read-only operator read of the remote
-    // nodes' host telemetry. It never touches the queue and
-    // never creates a job.
+    // Read-only remote host telemetry; it never touches the queue or creates a job.
     app.ui_state.command_mode = false;
     app.enqueue_tui_command(TuiCommand::NodeTelemetryRequested);
 }
 
 pub(crate) fn dispatch_tool_backends(app: &mut App) {
-    // Built synchronously from resolved config: the App holds no live
-    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`).
+    // Resolved config builds this report; no live `ToolRegistry` means no `/mcps` connectivity.
     // never consult the deprecated search-backend process-global slots.
     let config = codegg::config::schema::Config::load_or_default();
     let search_cfg = config.search.clone().unwrap_or_default();

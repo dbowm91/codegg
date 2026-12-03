@@ -69,11 +69,6 @@ fn read_log_tail(path: &Path) -> std::io::Result<Vec<String>> {
 }
 
 impl App {
-    #[allow(dead_code)]
-    fn active_dialog_type(&self) -> crate::components::component::DialogType {
-        self.focus_manager.active_dialog_type()
-    }
-
     pub(crate) fn open_info_dialog(
         &mut self,
         info_type: crate::components::dialogs::info::InfoType,
@@ -468,9 +463,8 @@ impl App {
             }
             Dialog::Agents => {
                 // An empty roster on purpose: `open_agents_box` loads it before
-                // the push returns, and a route that mounts the box without
-                // going through that seam gets an empty list rather than a
-                // roster left over from a surface that is no longer open.
+                // the push returns, so a route that mounts the box directly
+                // gets an empty list rather than a stale roster.
                 let dialog = crate::components::dialogs::agents::AgentsDialog::new(Arc::clone(
                     &self.ui_state.theme,
                 ));

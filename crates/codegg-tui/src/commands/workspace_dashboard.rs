@@ -312,13 +312,6 @@ fn start_dashboard_refresh(app: &mut App) {
     }
 }
 
-/// Compatibility shim: the modal `WorkspaceDashboardDialog` no
-/// longer owns normal Workspace navigation (the primary `Route::Workspace`
-/// view reads state directly during render). Kept as a no-op so legacy
-/// call sites migrate without a second dialog model.
-#[allow(dead_code)]
-fn sync_dashboard_dialog(_app: &mut App) {}
-
 /// Apply one dashboard page with generation + reconnect guards.
 /// Whole-page replacement: revoked projects vanish (fail-closed) and
 /// the inline expansion is dropped rather than shown for a possibly
@@ -871,119 +864,6 @@ pub(crate) fn handle_workspace_view_key(app: &mut App, key: crossterm::event::Ke
     // router in `workspace_view` owns NOR/INS, the tree, the detail and the
     // launch sheet.
     crate::commands::workspace_view::handle_workspace_view_key(app, key)
-}
-
-#[allow(dead_code)]
-fn legacy_workspace_view_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
-    use crossterm::event::{KeyCode, KeyModifiers};
-    if app.dialog_state.workspace_dashboard.is_none() {
-        return false;
-    }
-    let actioned = match key.code {
-        KeyCode::Esc => {
-            leave_workspace_view(app);
-            true
-        }
-        KeyCode::Up => {
-            move_dashboard_selection(app, -1);
-            true
-        }
-        KeyCode::Down => {
-            move_dashboard_selection(app, 1);
-            true
-        }
-        KeyCode::PageUp => {
-            move_dashboard_selection(app, -10);
-            true
-        }
-        KeyCode::PageDown => {
-            move_dashboard_selection(app, 10);
-            true
-        }
-        KeyCode::Home => {
-            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                dashboard.go_top();
-            }
-            sync_workspace_chat_panel(app);
-            true
-        }
-        KeyCode::End => {
-            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                dashboard.go_bottom();
-            }
-            sync_workspace_chat_panel(app);
-            true
-        }
-        KeyCode::Enter => {
-            // Non-empty prompt submits the composer for the selected
-            // project; empty prompt descends to the Task view.
-            if !app.prompt_state.prompt.get_text().trim().is_empty() {
-                false
-            } else {
-                open_selected_dashboard_project(app);
-                true
-            }
-        }
-        KeyCode::Tab => {
-            // Tab stays composer-mode owned; expansion uses Space.
-            false
-        }
-        KeyCode::Char('k') | KeyCode::Char('j') | KeyCode::Char('g') | KeyCode::Char('G') => {
-            if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT {
-                // Normal-mode list aliases; Insert-mode text must reach
-                // the prompt, so only handle here when not in Insert.
-                if app.ui_state.input_mode != crate::input::InputMode::Insert {
-                    match key.code {
-                        KeyCode::Char('k') => move_dashboard_selection(app, -1),
-                        KeyCode::Char('j') => move_dashboard_selection(app, 1),
-                        KeyCode::Char('g') => {
-                            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                                dashboard.go_top();
-                            }
-                            sync_workspace_chat_panel(app);
-                        }
-                        KeyCode::Char('G') => {
-                            if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
-                                dashboard.go_bottom();
-                            }
-                            sync_workspace_chat_panel(app);
-                        }
-                        _ => {}
-                    }
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        KeyCode::Char(' ') => {
-            if key.modifiers == KeyModifiers::NONE {
-                toggle_dashboard_expand(app);
-                true
-            } else {
-                false
-            }
-        }
-        _ => {
-            if key.modifiers == KeyModifiers::CONTROL
-                && matches!(key.code, KeyCode::Char('r') | KeyCode::Char('R'))
-            {
-                app.process_msg(crate::app::TuiMsg::WorkspaceDashboardRefresh);
-                true
-            } else {
-                false
-            }
-        }
-    };
-    if actioned {
-        return true;
-    }
-    // Non-modal filter: only Normal-mode unbound text reaches the
-    // dashboard query; Insert-mode text stays in the composer. Handled
-    // by `App::on_key` (which owns `input_mode`); nothing to do here.
-    false
 }
 
 pub(crate) fn dispatch_projects(app: &mut App) {

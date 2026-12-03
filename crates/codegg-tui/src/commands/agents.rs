@@ -193,12 +193,6 @@ fn load_registry_for_root(
     AgentRegistry::load_for_context(&config, &ctx)
 }
 
-/// Format `/agents` output: visible agents grouped by mode.
-#[allow(dead_code)]
-pub(crate) fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Vec<String> {
-    format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
-}
-
 pub(crate) fn format_axes(agent: &codegg::agent::Agent) -> String {
     let (selectable, subagent, default) = agent.resolved_axes();
     format!(
@@ -366,12 +360,6 @@ fn format_agents_list_for_root(
     lines
 }
 
-/// Format `/agents show <name>` output: resolved agent metadata.
-#[allow(dead_code)]
-pub(crate) fn format_agent_show(name: &str) -> Vec<String> {
-    format_agent_show_for_root(name, std::path::Path::new("."))
-}
-
 pub(crate) fn format_agent_show_for_root(
     name: &str,
     workspace_root: &std::path::Path,
@@ -501,12 +489,6 @@ pub(crate) fn format_agent_show_for_root(
     }
 
     lines
-}
-
-/// Format `/agents diff <name>` output: overlay changes.
-#[allow(dead_code)]
-pub(crate) fn format_agent_diff(name: &str) -> Vec<String> {
-    format_agent_diff_for_root(name, std::path::Path::new("."))
 }
 
 pub(crate) fn format_agent_diff_for_root(
@@ -671,13 +653,6 @@ pub(crate) fn format_agent_diff_for_root(
     lines
 }
 
-/// Format `/agents validate` output: registry diagnostics.
-#[allow(dead_code)]
-pub(crate) fn format_agents_validate() -> Vec<String> {
-    let (lines, _has_errors) = format_agents_validate_inner(std::path::Path::new("."));
-    lines
-}
-
 /// Validate agents and return diagnostics with error status.
 /// Returns (lines, has_errors) for headless/CLI mode.
 pub(crate) fn format_agents_validate_inner(
@@ -745,14 +720,6 @@ pub(crate) fn format_agents_validate_inner(
     }
 
     (lines, has_errors)
-}
-
-/// Rebuild the agent registry from scratch and return new agent list + diagnostics.
-/// Unlike reload, this uses the full AgentRegistry to capture source provenance
-/// and diagnostics, then converts to plain agents.
-#[allow(dead_code)]
-pub(crate) fn rebuild_agents() -> (Vec<codegg::agent::Agent>, Vec<String>) {
-    rebuild_agents_for_root(std::path::Path::new("."))
 }
 
 pub(crate) fn rebuild_agents_for_root(
@@ -886,6 +853,22 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Vec<String> {
+        format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
+    }
+
+    fn format_agent_show(name: &str) -> Vec<String> {
+        format_agent_show_for_root(name, std::path::Path::new("."))
+    }
+
+    fn format_agent_diff(name: &str) -> Vec<String> {
+        format_agent_diff_for_root(name, std::path::Path::new("."))
+    }
+
+    fn format_agents_validate() -> Vec<String> {
+        let (lines, _has_errors) = format_agents_validate_inner(std::path::Path::new("."));
+        lines
+    }
 
     #[test]
     fn workspace_agent_browse_shows_axes_and_source() {

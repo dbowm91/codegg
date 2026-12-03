@@ -28,7 +28,7 @@
 //!   key reaches the map in Insert mode.
 
 use codegg_tui::app::state::WorkspaceDashboardState;
-use codegg_tui::app::{App, Dialog, SessionStatus, TuiCommand};
+use codegg_tui::app::{App, Dialog, SessionStatus};
 use codegg_tui::components::component::DialogType;
 use codegg_tui::components::dialogs::help::{HelpDialog, HelpRoute};
 use codegg_tui::composer_claims::{self, ComposerFit, COMPOSER_CLAIMS};

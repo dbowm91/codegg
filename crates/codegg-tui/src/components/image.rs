@@ -10,9 +10,7 @@ use ratatui_image::protocol::{ImageSource, StatefulProtocol, StatefulProtocolTyp
 
 #[cfg(feature = "image")]
 pub struct ImageViewer {
-    #[allow(dead_code)]
     state: RefCell<Option<StatefulProtocol>>,
-    #[allow(dead_code)]
     font_size: (u16, u16),
 }
 

@@ -1,15 +1,11 @@
 //! Memory command handlers for summary, search, remember, and forget operations.
 
-use codegg::protocol::core::CoreResponse;
-// The test-only handlers below still build the request directly; the live
-// handlers go through the daemon's command executor.
 use crate::app::send_tui;
 use crate::app::App;
 use crate::app::TuiCommand;
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
-#[cfg(test)]
-use codegg::protocol::core::CoreRequest;
+use codegg::protocol::core::CoreResponse;
 
 fn project_memory_namespaces(
     project_id: Option<&str>,
@@ -20,276 +16,13 @@ fn project_memory_namespaces(
         .project_namespaces()
 }
 
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_memory_summary(app: &mut App) {
-    let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-    let workspace_root = app.active_workspace_root();
-    let project_namespaces =
-        project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
-    let req_prefs = codegg::core::new_request(
-        format!("memory-list-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemoryList {
-            namespace: "user/preferences".to_string(),
-        },
-    );
-    let prefs = match core_client.request(req_prefs).await {
-        Ok(CoreResponse::Json { data }) => data
-            .get("memories")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-    let mut proj = Vec::new();
-    for (_, namespace) in &project_namespaces {
-        let request = codegg::core::new_request(
-            format!("memory-list-{}", uuid::Uuid::new_v4()),
-            CoreRequest::MemoryList {
-                namespace: namespace.clone(),
-            },
-        );
-        if let Ok(CoreResponse::Json { data }) = core_client.request(request).await {
-            proj.extend(
-                data.get("memories")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-        }
-    }
-    let total = prefs.len() + proj.len();
-    if total == 0 {
-        app.show_short_or_info(
-            crate::components::dialogs::info::InfoType::MemoryResults,
-            vec!["No memories yet. Use /memory-remember <text> to save something.".to_string()],
-        );
-        return;
-    }
-    let mut lines = vec![format!("Memory Summary ({} total):", total)];
-    if !prefs.is_empty() {
-        lines.push(format!("  user/preferences ({}):", prefs.len()));
-        for m in prefs.iter().take(5) {
-            let id = m
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .chars()
-                .take(8)
-                .collect::<String>();
-            let title = m
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("(untitled)");
-            lines.push(format!("    - [{}] {}", id, title));
-        }
-    }
-    if !proj.is_empty() {
-        lines.push(format!("  project memories ({}):", proj.len()));
-        for m in proj.iter().take(5) {
-            let id = m
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .chars()
-                .take(8)
-                .collect::<String>();
-            let title = m
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("(untitled)");
-            lines.push(format!("    - [{}] {}", id, title));
-        }
-    }
-    // Multi-line summaries belong in the scrollable info surface; a
-    // joined toast of 5+ rows eats the toast column and pushes other
-    // toasts out before they can be read.
-    app.show_short_or_info(
-        crate::components::dialogs::info::InfoType::MemoryResults,
-        lines,
-    );
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_memory_search(app: &mut App, query: String) {
-    if query.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory search <query>");
-        return;
-    }
-    let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-    let request = codegg::core::new_request(
-        format!("memory-search-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemorySearch {
-            query: query.clone(),
-        },
-    );
-    match core_client.request(request).await {
-        Ok(CoreResponse::Json { data }) => {
-            let results = data
-                .get("memories")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            if results.is_empty() {
-                app.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::MemoryResults,
-                    vec![format!("No memories found matching '{}'", query)],
-                );
-            } else {
-                let lines: Vec<String> = results
-                    .iter()
-                    .take(10)
-                    .map(|m| {
-                        let id = m
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .chars()
-                            .take(8)
-                            .collect::<String>();
-                        let title = m
-                            .get("title")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("(untitled)");
-                        format!("- [{}] {}", id, title)
-                    })
-                    .collect();
-                let mut result_lines = vec![format!("Found {} memories:", results.len())];
-                result_lines.extend(lines);
-                app.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::MemoryResults,
-                    result_lines,
-                );
-            }
-        }
-        Ok(CoreResponse::Error { message, .. }) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory search failed: {}", message)),
-        Ok(_other) => app
-            .messages_state
-            .toasts
-            .warning("Unexpected memory response"),
-        Err(e) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory search failed: {}", e)),
-    }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_memory_remember(app: &mut App, text: String) {
-    if text.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory-remember <text to remember>");
-        return;
-    }
-    let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-    let request = codegg::core::new_request(
-        format!("memory-remember-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemoryRemember {
-            text,
-            namespace: Some("user/preferences".to_string()),
-        },
-    );
-    match core_client.request(request).await {
-        Ok(CoreResponse::Json { .. }) | Ok(CoreResponse::Ack) => app.show_short_or_info(
-            crate::components::dialogs::info::InfoType::MemoryResults,
-            vec!["Remembered".to_string()],
-        ),
-        Ok(CoreResponse::Error { message, .. }) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory remember failed: {}", message)),
-        Ok(_other) => app
-            .messages_state
-            .toasts
-            .warning("Unexpected memory response"),
-        Err(e) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory remember failed: {}", e)),
-    }
-}
-
-#[allow(dead_code)]
-#[cfg(test)]
-pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
-    if id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory forget <id>");
-        return;
-    }
-    let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Core unavailable — check daemon status with /doctor");
-        return;
-    };
-    let request = codegg::core::new_request(
-        format!("memory-forget-{}", uuid::Uuid::new_v4()),
-        CoreRequest::MemoryForget { id: id.clone() },
-    );
-    match core_client.request(request).await {
-        Ok(CoreResponse::Json { data }) => {
-            let deleted = data
-                .get("deleted")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if deleted {
-                app.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::MemoryResults,
-                    vec!["Memory deleted".to_string()],
-                );
-            } else {
-                app.messages_state
-                    .toasts
-                    .warning(&format!("Memory '{}' not found", id));
-            }
-        }
-        Ok(CoreResponse::Error { message, .. }) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory forget failed: {}", message)),
-        Ok(_other) => app
-            .messages_state
-            .toasts
-            .warning("Unexpected memory response"),
-        Err(e) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Memory forget failed: {}", e)),
-    }
-}
-
 pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: String) {
     let core_client = app.core_client.clone();
     let workspace_root = app.active_workspace_root();
     let project_namespaces =
         project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
-    // The scope names the project, the workspace and the session
-    // the command acts on.
+
+    // The scope names the project, workspace and session this command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
 
@@ -406,8 +139,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
     }
 
     let core_client = app.core_client.clone();
-    // The scope names the project, the workspace and the session
-    // the command acts on.
+
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
 
@@ -501,8 +233,7 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
     }
 
     let core_client = app.core_client.clone();
-    // The scope names the project, the workspace and the session
-    // the command acts on.
+
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
 
@@ -563,8 +294,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     }
 
     let core_client = app.core_client.clone();
-    // The scope names the project, the workspace and the session
-    // the command acts on.
+
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
 

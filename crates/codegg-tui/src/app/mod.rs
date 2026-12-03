@@ -53,16 +53,8 @@ pub fn default_tui_state_root() -> std::path::PathBuf {
     std::path::PathBuf::from(".codegg/tui")
 }
 
-/// Join `parts` with the hint vocabulary's one separator, dropping whole
-/// parts that do not fit — through the rule, not through a second copy of it.
-///
-/// This file used to carry its own `fit_parts` with a caller-supplied
-/// separator and no protection rule, which made the I6 guarantee an
-/// argument-order convention at one call site. The row's producer now goes
-/// through `hint_line::fit_parts`. The parts here are pre-built strings rather
-/// than `(key, verb)` pairs — the situational line is a fact, not a gesture —
-/// so the row joins them with the same rule rather than building a
-/// `HintLine`.
+/// Join pre-built situational parts with the shared hint separator, dropping
+/// whole parts that do not fit rather than constructing key/verb hints.
 fn fit_row(parts: &[&str], budget: usize) -> String {
     crate::components::hint_line::fit_parts(parts, budget)
 }
@@ -119,8 +111,6 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 use std::collections::HashMap;
-#[allow(unused_imports)]
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
@@ -2332,19 +2322,12 @@ impl App {
                 self.messages_state
                     .messages
                     .begin_activity(crate::components::messages::ActivityPhase::Thinking);
-                // Reasoning deltas must go to `add_reasoning`, which opens a
-                // real `MsgPart::Reasoning` block. This arm used to call
-                // `add_assistant_text`, which is a parser for *literal*
-                // `<think>` tags: a raw delta carries no such tag, so it fell
-                // through to `MsgPart::Text` and the model's thinking was
-                // rendered as ordinary assistant prose with no "Thought for"
-                // header — and no way to collapse it. The standalone
-                // `AppEvent::ReasoningDelta` arm has always used
-                // `add_reasoning`; the two transports must agree. This arm
-                // deliberately does not set `streaming_active`: no daemon arm
-                // clears that flag, so setting it here would latch the 16ms
-                // render interval on for the life of the process. The 80ms
-                // animation pump runs while `Working` either way.
+                // Route raw deltas through `add_reasoning`; `add_assistant_text` parses only
+                // literal `<think>` tags, so a delta would render as plain prose
+                // without a collapsible reasoning block. Keep both transports
+                // consistent, and do not set `streaming_active`: no daemon arm clears it,
+                // so the 16ms render interval would stay latched (the 80ms
+                // `Working` pump is sufficient).
                 self.messages_state.messages.add_reasoning(delta);
                 true
             }
@@ -2717,6 +2700,7 @@ impl App {
     /// Gating on the mode alone is what previously left a brand-new repo unable
     /// to submit a prompt (`send_prompt` refused, and the event loop never started
     /// the continuation it had armed).
+
     pub fn is_ws_attach_transport(&self) -> bool {
         matches!(
             self.ui_state.mode,
@@ -3317,9 +3301,6 @@ impl App {
             let outcome = crate::app::turn_submit::submit(client, request).await;
             let error = outcome.failure_text();
             if let Some(reason) = &error {
-                // A submission failure used to be reachable only through a
-                // `debug!`, buried deep enough that a refused turn looked
-                // exactly like a slow one.
                 tracing::warn!("core facade turn.submit failed: {}", reason);
             }
             if let Some(tx) = &tui_tx {
@@ -4758,564 +4739,6 @@ impl App {
         }
     }
 
-    /// Legacy app-side dialog router retained only as source history while
-    /// component dispatch converges. It is intentionally unreachable: the
-    /// FocusManager-owned component is the sole input authority.
-    #[cfg(any())]
-    fn handle_dialog_key_legacy(&mut self, key: KeyEvent) {
-        debug_log!(
-            "handle_dialog_key: dialog={:?}, key_code={:?}",
-            self.ui_state.dialog,
-            key.code
-        );
-
-        if let Dialog::ProjectPicker = &self.ui_state.dialog {
-            self.handle_project_picker_key(key);
-            return;
-        }
-
-        if let Dialog::Keybind = &self.ui_state.dialog {
-            self.handle_keybind_key(key);
-            return;
-        }
-        if let Dialog::Terminal = &self.ui_state.dialog {
-            if crate::commands::interactive_terminal::handle_terminal_key(self, key) {
-                return;
-            }
-        }
-        if let Dialog::Model = &self.ui_state.dialog {
-            if key.code == crossterm::event::KeyCode::Tab {
-                self.dialog_state.model_dialog.next_tab();
-                return;
-            }
-        }
-        if let Dialog::ShellShow = &self.ui_state.dialog {
-            if let Some(id) = self.dialog_state.shell_detail_id {
-                match key.code {
-                    crossterm::event::KeyCode::Char('i') => {
-                        if let Some(ref tx) = self.tui_cmd_tx {
-                            let _ = send_tui(
-                                tx,
-                                TuiCommand::ShellInclude {
-                                    id,
-                                    mode: "all".to_string(),
-                                    question: None,
-                                },
-                            );
-                        }
-                        self.close_dialog();
-                        return;
-                    }
-                    crossterm::event::KeyCode::Char('a') => {
-                        self.close_dialog();
-                        crate::commands::shell::begin_shell_ask(self, id);
-                        return;
-                    }
-                    crossterm::event::KeyCode::Char('r') => {
-                        if let Some(ref tx) = self.tui_cmd_tx {
-                            let _ = send_tui(tx, TuiCommand::ShellRerun { id });
-                        }
-                        self.close_dialog();
-                        return;
-                    }
-                    crossterm::event::KeyCode::Char('k') => {
-                        if let Some(ref tx) = self.tui_cmd_tx {
-                            let _ = send_tui(tx, TuiCommand::ShellKill { id });
-                        }
-                        self.close_dialog();
-                        return;
-                    }
-                    crossterm::event::KeyCode::Char('e') => {
-                        self.prompt_state.prompt.clear();
-                        self.prompt_state
-                            .prompt
-                            .set_text(format!("/shell expand {} stdout", id));
-                        self.ui_state.command_mode = true;
-                        self.close_dialog();
-                        return;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let action = handle_event_with_bindings_moded(
-            crossterm::event::Event::Key(key),
-            Some(&self.ui_state.bindings),
-            InputMode::Insert,
-        );
-        debug_log!("handle_dialog_key: action={:?}", action);
-        match action {
-            Some(InputAction::Cancel) => {
-                self.dialog_state.theme_picker = None;
-                if let Some(ref mut mcp) = self.dialog_state.mcp_dialog {
-                    if mcp.action_mode {
-                        mcp.exit_action_mode();
-                    } else {
-                        self.dialog_state.mcp_dialog = None;
-                        self.close_dialog();
-                    }
-                } else if matches!(self.ui_state.dialog, Dialog::Session) {
-                    if self.dialog_state.session_dialog.bulk_mode {
-                        self.dialog_state.session_dialog.toggle_bulk_mode();
-                    } else {
-                        self.dialog_state.session_dialog.clear_message_preview();
-                        self.close_dialog();
-                    }
-                } else if matches!(self.ui_state.dialog, Dialog::Connect) {
-                    if let Some(ref mut cd) = self.dialog_state.connect_dialog {
-                        if !cd.back_step() {
-                            self.dialog_state.connect_dialog = None;
-                            self.close_dialog();
-                        }
-                    }
-                } else if matches!(
-                    self.ui_state.dialog,
-                    Dialog::Context
-                        | Dialog::Cost
-                        | Dialog::Usage
-                        | Dialog::ShellShow
-                        | Dialog::Terminal
-                        | Dialog::Stats
-                        | Dialog::TaskList
-                        | Dialog::MemoryResults
-                        | Dialog::DoctorReport
-                ) {
-                    self.close_dialog();
-                } else {
-                    self.dialog_state.import_dialog = None;
-                    self.close_dialog();
-                }
-            }
-            Some(InputAction::NavigateUp) => {
-                debug_log!(
-                    "NavigateUp: calling select_up on {:?}",
-                    self.ui_state.dialog
-                );
-                match &mut self.ui_state.dialog {
-                    Dialog::Model => self.dialog_state.model_dialog.select_up(),
-                    Dialog::Session => self.dialog_state.session_dialog.select_up(),
-                    Dialog::Tree => self.dialog_state.tree_dialog.select_up(),
-                    Dialog::Theme => {
-                        if let Some(picker) = &mut self.dialog_state.theme_picker {
-                            picker.select_up();
-                        }
-                    }
-                    Dialog::Question => {
-                        if let Some(qd) = &mut self.dialog_state.question_dialog {
-                            qd.select_up();
-                        }
-                    }
-                    Dialog::Permission => {
-                        if let Some(pd) = &mut self.dialog_state.permission_dialog {
-                            pd.cursor_up();
-                        }
-                    }
-                    Dialog::Mcp => {
-                        if let Some(ref mut mcp) = self.dialog_state.mcp_dialog {
-                            mcp.select_up();
-                        }
-                    }
-                    Dialog::Template => {
-                        if let Some(ref mut td) = self.dialog_state.template_dialog {
-                            td.select_up();
-                        }
-                    }
-                    Dialog::Connect => {
-                        if let Some(ref mut cd) = self.dialog_state.connect_dialog {
-                            if cd.step
-                                == crate::components::dialogs::connect::ConnectStep::SelectTls
-                            {
-                                cd.cycle_tls_policy(false);
-                            } else {
-                                cd.cursor_up();
-                            }
-                        }
-                    }
-                    Dialog::Context
-                    | Dialog::Cost
-                    | Dialog::Usage
-                    | Dialog::ShellShow
-                    | Dialog::Terminal
-                    | Dialog::Stats
-                    | Dialog::TaskList
-                    | Dialog::MemoryResults
-                    | Dialog::DoctorReport => {}
-                    _ => {}
-                }
-            }
-            Some(InputAction::NavigateDown) => {
-                debug_log!(
-                    "NavigateDown: calling select_down on {:?}",
-                    self.ui_state.dialog
-                );
-                match &mut self.ui_state.dialog {
-                    Dialog::Model => self.dialog_state.model_dialog.select_down(),
-                    Dialog::Session => self.dialog_state.session_dialog.select_down(),
-                    Dialog::Tree => self.dialog_state.tree_dialog.select_down(),
-                    Dialog::Theme => {
-                        if let Some(picker) = &mut self.dialog_state.theme_picker {
-                            picker.select_down();
-                        }
-                    }
-                    Dialog::Question => {
-                        if let Some(qd) = &mut self.dialog_state.question_dialog {
-                            qd.select_down();
-                        }
-                    }
-                    Dialog::Permission => {
-                        if let Some(pd) = &mut self.dialog_state.permission_dialog {
-                            pd.cursor_down();
-                        }
-                    }
-                    Dialog::Mcp => {
-                        if let Some(ref mut mcp) = self.dialog_state.mcp_dialog {
-                            mcp.select_down();
-                        }
-                    }
-                    Dialog::Template => {
-                        if let Some(ref mut td) = self.dialog_state.template_dialog {
-                            td.select_down();
-                        }
-                    }
-                    Dialog::Connect => {
-                        if let Some(ref mut cd) = self.dialog_state.connect_dialog {
-                            if cd.step
-                                == crate::components::dialogs::connect::ConnectStep::SelectTls
-                            {
-                                cd.cycle_tls_policy(true);
-                            } else {
-                                cd.cursor_down();
-                            }
-                        }
-                    }
-                    Dialog::Context
-                    | Dialog::Cost
-                    | Dialog::Usage
-                    | Dialog::ShellShow
-                    | Dialog::Terminal
-                    | Dialog::Stats
-                    | Dialog::TaskList
-                    | Dialog::MemoryResults
-                    | Dialog::DoctorReport => {}
-                    _ => {}
-                }
-            }
-            Some(InputAction::Send) => match &self.ui_state.dialog {
-                Dialog::Model => {
-                    if self.dialog_state.model_dialog.adding_model {
-                        if let Some(model) = self.dialog_state.model_dialog.add_custom_model() {
-                            let full_name = format!("{}/{}", model.provider, model.name);
-                            if !self.agent_state.models.contains(&full_name) {
-                                self.agent_state.models.push(full_name);
-                            }
-                        }
-                    } else if let Some(model) = self.dialog_state.model_dialog.selected() {
-                        self.agent_state.current_model = model.clone();
-                        if let Some(idx) = self.agent_state.models.iter().position(|m| m == &model)
-                        {
-                            self.agent_state.model_idx = idx;
-                        }
-                        self.close_dialog();
-                    }
-                }
-                Dialog::Session => {
-                    if self.dialog_state.session_dialog.bulk_mode {
-                        self.dialog_state.session_dialog.toggle_bulk_mode();
-                    } else {
-                        // Row-type dispatch, matching the component's own
-                        // `handle_key`. This arm is `#[cfg(any())]`-disabled
-                        // today (the FocusManager-owned component is the sole
-                        // input authority); it is kept in step deliberately so
-                        // the retained source history does not contradict the
-                        // live route.
-                        match self.dialog_state.session_dialog.activate_selected() {
-                            Some(crate::app::TuiMsg::SelectSession(session)) => {
-                                crate::commands::sessions::start_activate_session(self, session.id);
-                                self.close_dialog();
-                            }
-                            Some(msg) => {
-                                self.process_msg(msg);
-                                self.close_dialog();
-                            }
-                            None => {}
-                        }
-                    }
-                }
-                Dialog::Theme => {
-                    if let Some(picker) = &self.dialog_state.theme_picker {
-                        if let Some(theme) = picker.selected_theme() {
-                            self.ui_state.theme = Arc::new(theme.clone());
-                        }
-                    }
-                    self.dialog_state.theme_picker = None;
-                    self.close_dialog();
-                }
-                Dialog::Question => {
-                    self.submit_question_answers();
-                }
-                Dialog::Permission => {
-                    self.on_permission_confirm();
-                }
-                Dialog::Mcp => {
-                    if let Some(ref mut mcp) = self.dialog_state.mcp_dialog {
-                        if mcp.action_mode {
-                            if let Some(action) = mcp.selected_action_name() {
-                                match action {
-                                    "Browse Resources" => {
-                                        mcp.browse_mode = BrowseMode::Resources { selected: 0 };
-                                        mcp.action_mode = false;
-                                    }
-                                    // The rest describe where a server's lifecycle is
-                                    // configured (".codegg/mcp.json"); not one of them was
-                                    // ever wired to an effect. Each used to acknowledge
-                                    // itself with a toast — several claiming work that never
-                                    // happened ("Disconnecting foo...") — so the
-                                    // acknowledgements are gone. That the dialog still offers
-                                    // them is a known defect in this surface.
-                                    _ => {}
-                                }
-                            }
-                        } else {
-                            mcp.enter_action_mode();
-                        }
-                    }
-                }
-                Dialog::Share => {
-                    if let Some(ref mut share) = self.dialog_state.share_dialog {
-                        let _ = share.copy_url();
-                    }
-                }
-                Dialog::Import => {
-                    self.handle_import_send();
-                }
-                Dialog::Template => {
-                    if let Some(ref template_dialog) = self.dialog_state.template_dialog {
-                        if let Some((key, template)) = template_dialog.selected() {
-                            self.apply_template(key, template);
-                        }
-                    }
-                    self.dialog_state.template_dialog = None;
-                    self.close_dialog();
-                }
-                Dialog::Connect => {
-                    self.handle_connect_send();
-                }
-                _ => {}
-            },
-            Some(InputAction::Char(c)) => match &mut self.ui_state.dialog {
-                Dialog::Model => {
-                    if self.dialog_state.model_dialog.adding_model {
-                        if self.dialog_state.model_dialog.new_model_name.is_empty() {
-                            self.dialog_state.model_dialog.new_model_name.push(c);
-                        } else if self.dialog_state.model_dialog.new_model_provider.is_empty() {
-                            self.dialog_state.model_dialog.new_model_provider.push(c);
-                        } else if self.dialog_state.model_dialog.new_model_api_key.is_empty() {
-                            self.dialog_state.model_dialog.new_model_api_key.push(c);
-                        } else {
-                            self.dialog_state.model_dialog.new_model_base_url.push(c);
-                        }
-                    } else if self.dialog_state.model_dialog.tab
-                        == crate::components::dialogs::model::ModelDialogTab::Configure
-                    {
-                        match c {
-                            'a' => {
-                                self.dialog_state.model_dialog.start_adding_model();
-                            }
-                            'd' => {
-                                self.dialog_state
-                                    .model_dialog
-                                    .remove_custom_model(self.dialog_state.model_dialog.selected);
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
-                            self.dialog_state.model_dialog.set_filter(c);
-                        }
-                    }
-                }
-                Dialog::Session => {
-                    if self.dialog_state.session_dialog.bulk_mode {
-                        match c {
-                            'a' => {
-                                let count = self.dialog_state.session_dialog.selected_count();
-                                if count > 0 {
-                                    let msg = format!("Archive {} selected sessions?", count);
-                                    let ids = self.dialog_state.session_dialog.get_selected_ids();
-                                    self.dialog_state.pending_bulk_archive = Some((count, false));
-                                    self.dialog_state.pending_bulk_archive_ids = Some(ids);
-                                    self.push_dialog(
-                                        Dialog::Confirm,
-                                        Box::new(ConfirmDialog::new(
-                                            "Archive Sessions".to_string(),
-                                            msg,
-                                        )),
-                                    );
-                                }
-                            }
-                            'd' => {
-                                let count = self.dialog_state.session_dialog.selected_count();
-                                if count > 0 {
-                                    let msg = format!(
-                                        "Delete {} selected sessions? This cannot be undone.",
-                                        count
-                                    );
-                                    let ids = self.dialog_state.session_dialog.get_selected_ids();
-                                    self.dialog_state.pending_bulk_delete = Some(count);
-                                    self.dialog_state.pending_bulk_delete_ids = Some(ids);
-                                    self.push_dialog(
-                                        Dialog::Confirm,
-                                        Box::new(ConfirmDialog::new(
-                                            "Delete Sessions".to_string(),
-                                            msg,
-                                        )),
-                                    );
-                                }
-                            }
-                            'A' => {
-                                self.dialog_state.session_dialog.select_all();
-                            }
-                            'D' => {
-                                self.dialog_state.session_dialog.deselect_all();
-                            }
-                            ' ' => {
-                                self.dialog_state.session_dialog.toggle_selection();
-                            }
-                            _ => {
-                                self.dialog_state.session_dialog.set_filter(c);
-                            }
-                        }
-                    } else {
-                        match c {
-                            's' => {
-                                self.dialog_state.session_dialog.cycle_sort();
-                            }
-                            'h' => {
-                                self.toggle_show_archived();
-                            }
-                            'b' => {
-                                self.dialog_state.session_dialog.toggle_bulk_mode();
-                            }
-                            'w' => {
-                                self.toggle_session_scope();
-                            }
-                            'e' => {
-                                self.toggle_session_show_empty();
-                            }
-                            'C' => {
-                                crate::commands::sessions::start_empty_cleanup(self);
-                            }
-                            _ => {
-                                self.dialog_state.session_dialog.set_filter(c);
-                            }
-                        }
-                    }
-                }
-                Dialog::Tree => match c {
-                    'e' => {
-                        self.dialog_state.tree_dialog.toggle_expand();
-                    }
-                    'f' => {
-                        self.fork_tree_session();
-                    }
-                    _ => {}
-                },
-                Dialog::Question => {
-                    if let Some(qd) = &mut self.dialog_state.question_dialog {
-                        qd.set_answer(c);
-                    }
-                }
-                Dialog::Import => {
-                    if let Some(ref mut import) = self.dialog_state.import_dialog {
-                        if let super::components::dialogs::import::ImportState::Input = import.state
-                        {
-                            import.set_input(c);
-                        }
-                    }
-                }
-                Dialog::Template => {
-                    if let Some(ref mut td) = self.dialog_state.template_dialog {
-                        td.set_filter(c);
-                    }
-                }
-                Dialog::Connect => {
-                    if let Some(ref mut cd) = self.dialog_state.connect_dialog {
-                        if cd.is_text_input_step() {
-                            cd.insert_char(c);
-                        }
-                    }
-                }
-                _ => {}
-            },
-            Some(InputAction::Backspace) => match &mut self.ui_state.dialog {
-                Dialog::Model => {
-                    if self.dialog_state.model_dialog.adding_model {
-                        if !self.dialog_state.model_dialog.new_model_base_url.is_empty() {
-                            self.dialog_state.model_dialog.new_model_base_url.pop();
-                        } else if !self.dialog_state.model_dialog.new_model_api_key.is_empty() {
-                            self.dialog_state.model_dialog.new_model_api_key.pop();
-                        } else if !self.dialog_state.model_dialog.new_model_provider.is_empty() {
-                            self.dialog_state.model_dialog.new_model_provider.pop();
-                        } else if !self.dialog_state.model_dialog.new_model_name.is_empty() {
-                            self.dialog_state.model_dialog.new_model_name.pop();
-                        }
-                    } else {
-                        self.dialog_state.model_dialog.backspace_filter();
-                    }
-                }
-                Dialog::Session => self.dialog_state.session_dialog.backspace_filter(),
-                Dialog::Question => {
-                    if let Some(qd) = &mut self.dialog_state.question_dialog {
-                        qd.backspace();
-                    }
-                }
-                Dialog::Import => {
-                    if let Some(ref mut import) = self.dialog_state.import_dialog {
-                        if let super::components::dialogs::import::ImportState::Input = import.state
-                        {
-                            import.backspace();
-                        }
-                    }
-                }
-                Dialog::Template => {
-                    if let Some(ref mut td) = self.dialog_state.template_dialog {
-                        td.backspace_filter();
-                    }
-                }
-                Dialog::Connect => {
-                    if let Some(ref mut cd) = self.dialog_state.connect_dialog {
-                        if cd.is_text_input_step() {
-                            cd.backspace();
-                        }
-                    }
-                }
-                _ => {}
-            },
-            Some(InputAction::Delete) => {
-                if let Dialog::Question = &self.ui_state.dialog {
-                    if let Some(qd) = &mut self.dialog_state.question_dialog {
-                        qd.delete();
-                    }
-                }
-            }
-            Some(InputAction::Left) => {
-                if let Dialog::Question = &self.ui_state.dialog {
-                    if let Some(qd) = &mut self.dialog_state.question_dialog {
-                        qd.cursor_left();
-                    }
-                }
-            }
-            Some(InputAction::Right) => {
-                if let Dialog::Question = &self.ui_state.dialog {
-                    if let Some(qd) = &mut self.dialog_state.question_dialog {
-                        qd.cursor_right();
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn handle_keybind_key(&mut self, key: KeyEvent) {
         use crate::components::dialogs::keybind::KeybindMode;
         use crossterm::event::KeyCode;
@@ -5781,8 +5204,7 @@ impl App {
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
-            // `/advisor`'s bare form is a frontend effect the wildcard used to
-            // swallow. Same box as `/models`, in advisor-target mode.
+            // The bare `/advisor` form opens the model box in advisor-target mode.
             A::OpenAdvisorPicker => {
                 self.dialog_state
                     .model_dialog
@@ -6504,11 +5926,7 @@ impl App {
                     let new_scroll = (rel_y as usize) * max_scroll / (*track_height as usize);
                     // Landing on the last track row (or anywhere already at
                     // the bottom) must resume following the stream. This
-                    // handler used to clear `auto_scroll` unconditionally,
-                    // so dragging the thumb to the bottom left the view
-                    // visibly pinned there while new output was produced
-                    // off-screen — the turn looked frozen and then
-                    // appeared all at once.
+
                     if rel_y + 1 >= *track_height || new_scroll >= max_scroll {
                         self.messages_state.messages.scroll_to_bottom();
                     } else {
@@ -6664,7 +6082,6 @@ impl App {
 
         // Now the shared borrow is dropped, we can have mutable borrows
         if let Some(idx) = idx {
-            // Update dialog_state for legacy code paths
             match &mut self.ui_state.dialog {
                 Dialog::Model => {
                     self.dialog_state.model_dialog.selected = idx;
@@ -7840,67 +7257,6 @@ impl App {
         }
     }
 
-    #[allow(dead_code)]
-    fn delete_selected_session(&mut self) {
-        let session = match self.dialog_state.session_dialog.selected_session() {
-            Some(s) => s.clone(),
-            None => return,
-        };
-        let session_id = session.id.clone();
-
-        if let Some(ref tx) = self.tui_cmd_tx {
-            let _ = send_tui(
-                tx,
-                TuiCommand::DeleteSession {
-                    session_id: session_id.clone(),
-                },
-            );
-        }
-        self.undo_session_id = Some(session_id);
-        self.undo_until = Some(Instant::now() + std::time::Duration::from_secs(30));
-        self.status_bar
-            .set_undo_message("Session deleted — press U to undo");
-    }
-
-    #[allow(dead_code)]
-    fn archive_selected_session(&mut self) {
-        let session = match self.dialog_state.session_dialog.selected_session() {
-            Some(s) => s.clone(),
-            None => return,
-        };
-        let session_id = session.id.clone();
-        let is_archived = session.time_archived.is_some();
-
-        if let Some(ref tx) = self.tui_cmd_tx {
-            let _ = send_tui(
-                tx,
-                TuiCommand::ArchiveSession {
-                    session_id,
-                    unarchive: is_archived,
-                },
-            );
-        }
-    }
-
-    #[allow(dead_code)]
-    fn fork_selected_session(&mut self) {
-        let session = match self.dialog_state.session_dialog.selected_session() {
-            Some(s) => s.clone(),
-            None => return,
-        };
-        let session_id = session.id.clone();
-
-        if let Some(ref tx) = self.tui_cmd_tx {
-            let _ = send_tui(tx, TuiCommand::ForkSession { session_id });
-        }
-    }
-
-    #[allow(dead_code)]
-    fn toggle_show_archived(&mut self) {
-        self.dialog_state.session_dialog.toggle_show_archived();
-        self.load_sessions_dialog();
-    }
-
     /// Toggle the scope on the painted dialog and mirror it back; the
     /// App-owned field alone repaints nothing.
     fn toggle_session_scope(&mut self) {
@@ -8674,20 +8030,6 @@ impl App {
         }
     }
 
-    #[allow(dead_code)]
-    fn fork_tree_session(&mut self) {
-        let session_id = match self.dialog_state.tree_dialog.fork_selected() {
-            Some(id) => id,
-            None => return,
-        };
-
-        self.close_dialog();
-
-        if let Some(ref tx) = self.tui_cmd_tx {
-            let _ = send_tui(tx, TuiCommand::ForkSession { session_id });
-        }
-    }
-
     fn handle_import_send(&mut self) {
         let import = match &mut self.dialog_state.import_dialog {
             Some(i) => i,
@@ -9109,14 +8451,7 @@ impl App {
             if pos == 0 || before_cursor.chars().nth(pos.saturating_sub(1)) == Some(' ') {
                 self.prompt_state.completion_filter = before_cursor[pos..].to_string();
                 self.prompt_state.completion_type = CompletionType::Slash;
-                // `show_completions` used to stay false in command mode, which
-                // left `CommandPalette::render` as the only thing drawing the
-                // slash popup. That produced two different-looking boxes for
-                // the same interaction — a narrow one with an unreadable
-                // selection highlight on the first `/…`, and the wide one
-                // after the user backspaced to a bare `/` (which cleared
-                // command mode). The popup is now rendered from exactly one
-                // implementation in every mode, so command mode uses it too.
+                // Slash completion uses one renderer in every mode, including command mode.
                 self.prompt_state.show_completions = true;
                 debug_log!("update_completions: slash completion - show_completions=true");
                 // A declared argument source is a list the frontend has to
@@ -9887,10 +9222,7 @@ impl App {
             // Fetch the durable session selection on bind.
             //
             // The daemon resolves a turn's model from this selection, so
-            // it is the authority on what will actually run. It used to
-            // be fetched only when the connection dialog opened, leaving
-            // the status line showing a manifest-sourced model that could
-            // differ from the one the provider received.
+
             let _ = send_tui(
                 tx,
                 TuiCommand::SessionSelectionLoad {
@@ -10228,14 +9560,8 @@ impl App {
     /// it must not become an unrelated app action while its verb is pending.
     /// The consumption is the behaviour.
     ///
-    /// The live verbs are the composer's motions (`w`, `b`, `e`, `j`, `k`) and
-    /// `i` (Helix insert-before-caret), and `i` is the app's **existing**
-    /// transition — the gesture that used to live in the `None` arm of the key
-    /// chain — moved into the table so that the table is the one place that says
-    /// who owns the key. It has to be live rather than reserved: `i` is the
-    /// app's only route back to Insert mode, so a reserved `i` would strand the
-    /// user in Normal mode with no way to type.
-    /// See `crate::composer_claims` for the full argument.
+    /// `i` must be live, not reserved: it is the composer's only route back to
+    /// Insert mode, so consuming it without behavior would strand the user.
     fn run_composer_claim(&mut self, claim: &crate::composer_claims::ComposerClaim) {
         use crate::composer_claims::{ClaimStatus, ComposerVerb};
         match claim.status {
@@ -10346,11 +9672,6 @@ impl App {
                       // disagree" from a runtime warning into a **compile
                       // error**: a verb added to `ComposerVerb` without an arm
                       // here does not build.
-                      //
-                      // The warning that used to live in this arm said that a
-                      // live verb with no behaviour is a dead key — the defect
-                      // the table exists to prevent. Making it unbuildable is
-                      // stronger than saying so loudly at runtime.
                 }
             }
             ClaimStatus::Reserved => {
@@ -10579,15 +9900,8 @@ impl App {
 
     /// What the user must know right now, whoever owns the keyboard.
     ///
-    /// Two things, and both of them used to live on the working strip's status
-    /// row:
-    ///
-    /// * A **latched turn failure**. It is latched because the toast that
-    ///   said the same thing expired, and the row is its durable reminder.
-    /// * The **armed exit** confirmation, which names the key to press again.
-    ///
-    /// They come first on the row because they are the two facts a user
-    /// cannot get back by looking anywhere else.
+    /// Retain failures after their toasts expire and name the key for an armed
+    /// exit; these are facts a user cannot recover elsewhere.
     fn situational_hints(&self) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         // The armed exit comes **first**: it is the one part with a deadline,
@@ -10597,14 +9911,10 @@ impl App {
             parts.push(armed);
         }
         if let Some(error) = self.session_state.last_error.as_deref() {
-            // The same glyph the status row used, so the shape of the message
-            // is the one the user already knows.
             parts.push(format!("✗ {error}"));
         }
-        // Prompts waiting for the next turn. This used to be a suffix on the
-        // working strip's status row; the strip is gone, and this row is the
-        // buffer's one situational surface. Text only — the row is carved, and
-        // this must never add a row or reflow the transcript.
+        // Keep queued prompts on the existing row; do not add a row or reflow
+        // the transcript.
         let queued = self.session_state.user_prompt_queue.len();
         if queued > 0 {
             parts.push(format!("{queued} queued"));
@@ -10616,30 +9926,11 @@ impl App {
         }
     }
 
-    /// The composer's own hint row: what is available **right now**.
-    ///
-    /// The row used to name the composer's **keys** — `a b d e i j k o p u w x`
-    /// and the rest — without saying what any of them did. A list of fourteen
-    /// letters is not a map: the user learns the vocabulary and still cannot
-    /// act on it, and the row that was supposed to help the buffer became the
-    /// noisiest thing in it.
-    ///
-    /// The descriptions live in the help, one keypress away (`space help`), so
-    /// the row points at that instead of repeating it. What is left is the row's
-    /// real job: a **situational** line — a latched failure, an armed exit —
-    /// which is why the row is kept open rather than filled with verbs.
-    ///
-    /// The presence is gated on the **keyboard**, never on the mode: the row
-    /// is present in Normal and in Insert alike, so `Esc` does not reflow the
-    /// transcript. The mode changes the row's *text*.
+    /// Point to help in Normal and provide text-safe hints in Insert. Keep the row
+    /// present across mode changes so the transcript does not reflow.
     fn composer_hint_row(&self, input_mode: InputMode, budget: usize) -> String {
         if input_mode == InputMode::Insert {
-            // In Insert the composer's own verbs are not available — the
-            // letters are text — so the row must not list them.
-            //
-            // No mode badge here either: the badge directly above the input
-            // box already says `[INS]`, and a second copy of it in the row
-            // below is the same fact said twice.
+            // In Insert the composer's verbs are text, so the row must not list them.
             return fit_row(&["Esc normal", "type"], budget);
         }
         // The `space` chord opens the composer's help, where every verb is
@@ -14401,9 +13692,6 @@ mod theme_integration_tests {
 
     #[test]
     fn picker_commit_message_resolves_to_the_selected_theme() {
-        // End-to-end guard on the exact regression: the picker used to emit
-        // the display name in the `theme_id` field, which the registry could
-        // not resolve, so 33 of the 50 bundled themes silently did nothing.
         use crate::components::dialogs::theme::ThemePickerDialog;
 
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -17202,9 +16490,6 @@ mod policy_selector_route_tests {
         crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
     }
 
-    /// Bare `/approval` used to answer with a status toast and no dialog at
-    /// all, which made `yolo` reachable only by typing `/approval yolo`.
-    /// This is the regression guard for "the selector actually opens".
     #[test]
     fn bare_approval_opens_the_selector() {
         let mut app = App::new_for_testing("/tmp".into());
@@ -17213,8 +16498,6 @@ mod policy_selector_route_tests {
         assert!(app.dialog_state.policy_selector.is_some());
     }
 
-    /// The alias must land on the same box, not a different one.
-    ///
     /// The alias is resolved by the registry and the argument is extracted
     /// from the spelling the user typed, so the handler never sees the
     /// command name — canonical or alias — inside its own argument.
@@ -17425,12 +16708,6 @@ mod connection_rotation_tests {
         assert_eq!(connect.providers.len(), 1);
     }
 
-    /// The rotation dialog named Eggpool for every provider. It used to
-    /// construct a fixed row, so rotating an `other:opencode_go` credential
-    /// asked for an Eggpool one — right action, wrong subject, and nothing on
-    /// screen to contradict it. The toast that carried a second copy of this
-    /// derivation is gone; the dialog's own row is now the only place it is
-    /// read, so this asserts that row.
     #[test]
     fn rotation_dialog_names_the_connection_it_rotates() {
         let mut app = App::new_for_testing("rotation-label".to_string());
@@ -17466,10 +16743,6 @@ mod connection_rotation_tests {
         );
     }
 
-    /// A failed rotation used to clear the secret and nothing else: the dialog
-    /// stayed on `EnterApiKey` with an empty masked field and no message, so
-    /// the user was silently asked for the same API key again with no idea
-    /// the first attempt failed.
     #[tokio::test]
     async fn failed_rotation_leaves_a_visible_error_and_an_empty_field() {
         let mut app = App::new_for_testing("rotation-failure".to_string());
@@ -17690,15 +16963,8 @@ mod row_precise_disclosure_tests {
     use super::*;
     use crate::components::messages::UIMessage;
 
-    /// The viewport the click handler resolves a click against.
     const VIEWPORT: Rect = Rect::new(0, 0, 80, 40);
 
-    /// An assistant message carrying **both** a reasoning block and a tool
-    /// call — the shape that made the tool call unreachable by clicking.
-    ///
-    /// The reasoning block comes first so the old handler's reasoning arm
-    /// would win: it asked "does this message have reasoning?" before it
-    /// asked anything else.
     fn mixed_message() -> UIMessage {
         UIMessage {
             role: MessageRole::Assistant,
@@ -17728,7 +16994,6 @@ mod row_precise_disclosure_tests {
         }
     }
 
-    /// An app holding the mixed message, with a viewport to click in.
     fn app_with_mixed_message() -> App {
         let mut app = App::new_for_testing("/tmp".to_string());
         app.messages_state.messages.set_width(80);
@@ -17780,12 +17045,6 @@ mod row_precise_disclosure_tests {
         )
     }
 
-    /// Clicking a tool call's header expands **that tool call**, in a message
-    /// that also carries a reasoning block.
-    ///
-    /// The click used to be answered by the message, and the reasoning arm
-    /// won: click one expanded the reasoning, click two collapsed it again,
-    /// and the tool call was never reachable by clicking at all.
     #[test]
     fn clicking_a_tool_call_row_expands_the_tool_call_and_not_the_reasoning() {
         let mut app = app_with_mixed_message();
@@ -17804,7 +17063,6 @@ mod row_precise_disclosure_tests {
         );
     }
 
-    /// Clicking a reasoning block's header expands **that reasoning block**.
     #[test]
     fn clicking_a_reasoning_row_expands_the_reasoning_block() {
         let mut app = app_with_mixed_message();

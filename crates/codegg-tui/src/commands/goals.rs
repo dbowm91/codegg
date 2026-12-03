@@ -1,6 +1,5 @@
 //! Goal-related TUI command handlers.
 //!
-//! Extracted from `crates/codegg-tui/src/lib.rs` to keep the main module manageable.
 
 use crate::app::send_tui;
 use crate::app::App;
@@ -16,12 +15,7 @@ fn show_goal_usage(app: &mut App, message: &str) {
     );
 }
 
-fn start_goal_mutation(
-    app: &mut App,
-    session_id: String,
-    op: &'static str,
-    request: CoreRequest,
-) {
+fn start_goal_mutation(app: &mut App, session_id: String, op: &'static str, request: CoreRequest) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let op = op.to_string();
@@ -288,7 +282,6 @@ pub(crate) fn start_goal_budget_raise(
                 .await;
             match response {
                 Ok(CoreResponse::Json { data }) => {
-                    // Enrich the data with label and value for the apply function.
                     let mut enriched = data;
                     enriched["label"] = serde_json::Value::String(label);
                     enriched["value"] = serde_json::json!(value);
@@ -400,7 +393,6 @@ pub(crate) fn start_refresh_session_state(app: &mut App, session_id: String) {
                     });
                 }
             };
-            // Hydrate the active goal.
             let active_goal = match crate::command_route::send_command(
                 &core_client,
                 scope,
@@ -454,44 +446,6 @@ pub(crate) fn apply_session_state_refreshed(
     app.set_active_goal(active_goal);
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_goal_show(app: &mut App, session_id: String) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
-    };
-    let response = core_client
-        .request(codegg::core::new_request(
-            format!("goal-show-{}", uuid::Uuid::new_v4()),
-            CoreRequest::GoalShow { session_id },
-        ))
-        .await;
-    match response {
-        Ok(CoreResponse::Json { data }) => {
-            if data.get("active").and_then(|v| v.as_bool()) == Some(false) {
-                app.open_info_dialog(
-                    crate::components::dialogs::info::InfoType::GoalShow,
-                    vec!["No active goal".to_string()],
-                );
-            } else if let Some(rendered) = data.get("rendered").and_then(|v| v.as_str()) {
-                app.open_info_dialog(
-                    crate::components::dialogs::info::InfoType::GoalShow,
-                    rendered.lines().map(|line| line.to_string()).collect(),
-                );
-            }
-        }
-        Ok(CoreResponse::Error { message, .. }) => {
-            app.messages_state.toasts.warning(&message);
-        }
-        Err(e) => {
-            app.messages_state
-                .toasts
-                .warning(&format!("Failed to show goal: {}", e));
-        }
-        _ => {}
-    }
-}
-
 pub(crate) fn handle_goal_simple(app: &mut App, request: CoreRequest, label: &'static str) {
     let session_id = match &request {
         CoreRequest::GoalPause { session_id }
@@ -508,90 +462,6 @@ pub(crate) fn handle_goal_simple(app: &mut App, request: CoreRequest, label: &'s
     start_goal_mutation(app, session_id, label, request);
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_refresh_session_state(app: &mut App, session_id: String) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
-    };
-    // Hydrate the todo list.
-    if let Ok(CoreResponse::Json { data }) = core_client
-        .request(codegg::core::new_request(
-            format!("todo-list-{}", uuid::Uuid::new_v4()),
-            CoreRequest::TodoList {
-                session_id: session_id.clone(),
-            },
-        ))
-        .await
-    {
-        if let Some(items) = data.get("items").and_then(|v| v.as_array()) {
-            let entries: Vec<crate::app::TodoEntry> = items
-                .iter()
-                .filter_map(|v| {
-                    Some(crate::app::TodoEntry {
-                        content: v.get("content")?.as_str()?.to_string(),
-                        status: v.get("status")?.as_str()?.to_string(),
-                        priority: v.get("priority")?.as_str()?.to_string(),
-                    })
-                })
-                .collect();
-            app.set_todos(entries);
-        }
-    }
-    // Hydrate the active goal.
-    let scope = crate::command_route::scope_for(app);
-    let scope = codegg::protocol::core::CommandCatalogScopeDto {
-        session_id: Some(session_id.clone()),
-        ..scope
-    };
-    if let Ok(CoreResponse::Json { data }) =
-        crate::command_route::send_command(&core_client, scope, "state", "", "").await
-    {
-        if data.get("active").and_then(|v| v.as_bool()) == Some(true) {
-            if let Some(goal_val) = data.get("goal") {
-                if let Ok(snap) =
-                    serde_json::from_value::<crate::bus::events::GoalSnapshot>(goal_val.clone())
-                {
-                    app.set_active_goal(Some(snap));
-                }
-            }
-        } else {
-            app.set_active_goal(None);
-        }
-    }
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) async fn handle_goal_checkpoint(app: &mut App, session_id: String, project_id: String) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
-    };
-    let response = core_client
-        .request(codegg::core::new_request(
-            format!("goal-checkpoint-{}", uuid::Uuid::new_v4()),
-            CoreRequest::GoalCheckpoint {
-                session_id,
-                project_id,
-            },
-        ))
-        .await;
-    match response {
-        Ok(CoreResponse::Json { data }) => {
-            if let Some(path) = data.get("checkpoint_path").and_then(|v| v.as_str()) {
-                tracing::info!("Goal checkpoint: {}", path);
-            }
-        }
-        Ok(CoreResponse::Error { message, .. }) => {
-            tracing::warn!("Goal checkpoint failed: {}", message);
-        }
-        Err(e) => {
-            tracing::warn!("Goal checkpoint error: {}", e);
-        }
-        _ => {}
-    }
-}
-
 /// `/goal budget …` handler. Two flavors:
 ///   * `show` — show the active goal budget/usage in a persistent dialog.
 ///   * `raise <axis> <n>` — bump a single axis of the active goal's
@@ -603,8 +473,6 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
     let rest = parts.collect::<Vec<_>>().join(" ").trim().to_string();
 
     if head == "show" {
-        // Render a compact budget/usage summary by reading the live
-        // GoalSnapshot already on the app, if any.
         if let Some(ref g) = app.active_goal {
             let line = crate::app::format_goal_status_line(g);
             app.open_info_dialog(
@@ -737,7 +605,12 @@ mod goal_completion_tests {
                 data: serde_json::json!({"title": "Goal", "id": "goal-1"}),
             },
         }));
-        handle_goal_set(&mut app, "session-1".into(), "project-1".into(), "Ship it".into());
+        handle_goal_set(
+            &mut app,
+            "session-1".into(),
+            "project-1".into(),
+            "Ship it".into(),
+        );
         handle_goal_from_file(
             &mut app,
             "session-1".into(),
@@ -757,7 +630,13 @@ mod goal_completion_tests {
             let (op, response, error) = next_goal_completion(&mut rx).await;
             assert!(response.is_some());
             assert!(error.is_none());
-            apply_goal_operation_finished(&mut app, "session-1".into(), op.clone(), response, error);
+            apply_goal_operation_finished(
+                &mut app,
+                "session-1".into(),
+                op.clone(),
+                response,
+                error,
+            );
             let toast = app.messages_state.toasts.history().next().unwrap();
             assert_eq!(toast.level, crate::components::toast::ToastLevel::Success);
             operations.push(op);
@@ -777,7 +656,12 @@ mod goal_completion_tests {
                 message: "refused by daemon".into(),
             },
         }));
-        handle_goal_set(&mut app, "session-1".into(), "project-1".into(), "Ship it".into());
+        handle_goal_set(
+            &mut app,
+            "session-1".into(),
+            "project-1".into(),
+            "Ship it".into(),
+        );
         let (op, response, error) = next_goal_completion(&mut rx).await;
         assert_eq!(op, "set");
         assert!(response.is_none());

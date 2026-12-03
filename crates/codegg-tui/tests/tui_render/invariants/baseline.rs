@@ -39,7 +39,6 @@ use std::sync::Arc;
 use codegg::theme::color::Rgb;
 use codegg::theme::schema::MIN_DERIVED_TEXT_RATIO;
 use codegg::theme::ThemeRegistry;
-use codegg_tui::app::state::ChatState;
 use codegg_tui::app::{App, TuiMsg};
 use codegg_tui::components::component::{Component, DialogType, FocusManager};
 use codegg_tui::components::dialogs::info::{InfoDialog, InfoType};
@@ -1434,14 +1433,6 @@ fn the_i6_measurement_detects_a_lost_exit_key() {
         unbounded.contains(EXIT_KEY),
         "an unbounded row must still carry the exit key, got {unbounded:?}"
     );
-}
-
-/// The chat state a panel measurement needs is only here so the module can
-/// name it; `ChatState::new()` is the unbound state, which is what a fresh
-/// app holds.
-#[allow(dead_code)]
-fn unbound_chat() -> ChatState {
-    ChatState::new()
 }
 
 #[test]

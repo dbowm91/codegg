@@ -945,15 +945,6 @@ rule = "A daemon completion the operator may have looked away from: the toast is
 messages = ["\"Goal cleared\"", "\"Goal created from file\"", "\"Goal marked done\"", "\"Goal paused\"", "\"Goal resumed\"", "\"Goal set\""]
 
 [[site]]
-path = "crates/codegg-tui/src/commands/goals.rs"
-symbol = "handle_goal_show"
-constructor = "warning"
-count = 2
-disposition = "alert"
-rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
-messages = ["&format!(\"Failed to show goal: {}\", e)", "&message"]
-
-[[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
 symbol = "apply_terminal_attach_finished"
 constructor = "error"
@@ -1177,42 +1168,6 @@ count = 1
 disposition = "alert"
 rule = "Missable failure; retain it as an alert in searchable toast history."
 messages = ["&toast_message"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_forget"
-constructor = "warning"
-count = 6
-disposition = "alert"
-rule = "Missable failures govern this symbol; its usage line and daemon-unavailable arm reuse wording shared with the other /memory verbs."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected memory response\"", "\"Usage: /memory-forget <id>\"", "&format!(\"Memory '{}' not found\", id)", "&format!(\"Memory forget failed: {}\", e)", "&format!(\"Memory forget failed: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_remember"
-constructor = "warning"
-count = 5
-disposition = "alert"
-rule = "Missable failures govern this symbol; its usage line and daemon-unavailable arm reuse wording shared with the other /memory verbs."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected memory response\"", "\"Usage: /memory-remember <text to remember>\"", "&format!(\"Memory remember failed: {}\", e)", "&format!(\"Memory remember failed: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_search"
-constructor = "warning"
-count = 5
-disposition = "alert"
-rule = "Missable failures govern this symbol; its usage line and daemon-unavailable arm reuse wording shared with the other /memory verbs."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected memory response\"", "\"Usage: /memory-search <query>\"", "&format!(\"Memory search failed: {}\", e)", "&format!(\"Memory search failed: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_summary"
-constructor = "warning"
-count = 1
-disposition = "repeated"
-rule = "Repeated wording also has sites outside this assignment; retain it in this bounded scope."
-messages = ["\"Core unavailable — check daemon status with /doctor\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
@@ -2012,78 +1967,6 @@ count = 1
 disposition = "repeated"
 rule = "Repeated wording has call sites outside this assignment; retain it in this bounded scope."
 messages = ["\"No active session\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_create_from_template"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "Missable failure; retain it as an alert in searchable toast history."
-messages = ["&format!(\"Failed to create session from template: {}\", e)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_export_session"
-constructor = "error"
-count = 4
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected export response\"", "&format!(\"Failed to export: {}\", e)", "&format!(\"Failed to export: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_open_tree_dialog"
-constructor = "error"
-count = 4
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected tree response\"", "&format!(\"Failed to load tree sessions: {}\", e)", "&format!(\"Failed to load tree sessions: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_rename_session"
-constructor = "error"
-count = 4
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected rename response\"", "&format!(\"Failed to rename: {}\", e)", "&format!(\"Failed to rename: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_share_session"
-constructor = "error"
-count = 4
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected share response\"", "&format!(\"Failed to share: {}\", e)", "&format!(\"Failed to share: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_undo_delete"
-constructor = "error"
-count = 3
-disposition = "alert"
-rule = "Missable failure; retain it as an alert in searchable toast history."
-messages = ["\"Restore failed: unexpected response\"", "&format!(\"Restore failed: {}\", e)", "&format!(\"Restore failed: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_unshare_session"
-constructor = "error"
-count = 4
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "\"Unexpected unshare response\"", "&format!(\"Failed to unshare: {}\", e)", "&format!(\"Failed to unshare: {}\", message)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "load_via_core"
-constructor = "error"
-count = 3
-disposition = "alert"
-rule = "Missable failures govern this symbol; its daemon-unavailable arm reuses wording shared with every other /session verb."
-messages = ["\"Core unavailable — check daemon status with /doctor\"", "&format!(\"Failed to load messages: {}\", e)", "&format!(\"Failed to load messages: {}\", message)"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
@@ -2947,24 +2830,6 @@ count = 0
 disposition = "removed"
 rule = "removed in the notification-surface workstream"
 messages = ["&format!( \"Connecting to {} (probe in progress)…\", entry.name )", "&format!( \"Rotating {rotation_label} credential (probe in progress)…\" )"]
-
-[[site]]
-path = "crates/codegg-tui/src/app/mod.rs"
-symbol = "handle_dialog_key_legacy"
-constructor = "error"
-count = 0
-disposition = "removed"
-rule = "The live CopyShareUrl handler retains this same failure; drop the duplicate legacy toast."
-messages = ["\"Failed to copy URL\""]
-
-[[site]]
-path = "crates/codegg-tui/src/app/mod.rs"
-symbol = "handle_dialog_key_legacy"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["\"Server is connecting, please wait...\"", "\"URL copied to clipboard!\"", "&format!( \"Configure {} - edit .codegg/mcp.json\", server.name )", "&format!( \"OAuth for {} - configure in .codegg/mcp.json\", server.name )", "&format!(\"Connecting {}...\", server.name)", "&format!(\"Disconnecting {}...\", server.name)", "&format!(\"Reconnecting {}...\", server.name)", "&format!(\"Removing {}...\", server.name)", "&format!(\"Theme: {}\", theme.name)"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -3985,15 +3850,6 @@ messages = ["\"Core client unavailable\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
-symbol = "handle_goal_show"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["\"No active goal\"", "rendered"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/goals.rs"
 symbol = "handle_goal_simple"
 constructor = "warning"
 count = 0
@@ -4360,42 +4216,6 @@ count = 0
 disposition = "removed"
 rule = "removed in the notification-surface workstream"
 messages = ["\"Habit store unavailable\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_forget"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["\"Memory deleted\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_remember"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["\"Remembered\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_search"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["&format!(\"No memories found matching '{}'\", query)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "handle_memory_summary"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "removed in the notification-surface workstream"
-messages = ["\"No memories yet. Use /memory-remember <text> to save something.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/observe.rs"
@@ -4873,7 +4693,6 @@ disposition = "alert"
 rule = "The requested box cannot open without a session; retain the actionable refusal. Re-opening an already-visible queue stays silent, which is the duplicate entry above."
 messages = ["\"No active session. Open one to use /queue.\""]
 
-
 [[site]]
 path = "crates/codegg-tui/src/commands/queue.rs"
 symbol = "start_queue_add"
@@ -5245,15 +5064,6 @@ messages = ["&format!(\"{} sessions exported\", count)"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_create_from_template"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "The session list already shows this completed mutation; delete the duplicate toast."
-messages = ["&format!( \"Session '{}' created from template\", template_name )"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "handle_delete_session"
 constructor = "info"
 count = 0
@@ -5263,48 +5073,12 @@ messages = ["\"Session deleted\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_export_session"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "Test-only duplicate of the live clipboard completion; the live path owns the notice."
-messages = ["\"Session exported to clipboard\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "handle_fork_session"
 constructor = "info"
 count = 0
 disposition = "removed"
 rule = "The session list already shows this completed mutation; delete the duplicate toast."
 messages = ["\"Session forked\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_rename_session"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "The session list already shows this completed mutation; delete the duplicate toast."
-messages = ["\"Session renamed\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_undo_delete"
-constructor = "success"
-count = 0
-disposition = "removed"
-rule = "The session list already shows this completed mutation; delete the duplicate toast."
-messages = ["\"Session restored successfully\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "handle_unshare_session"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "The session list already shows this completed mutation; delete the duplicate toast."
-messages = ["\"Session unshared\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"

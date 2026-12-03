@@ -144,20 +144,7 @@ pub struct RestoreDiagnostic {
     pub message: String,
 }
 
-impl RestoreDiagnostic {
-    #[allow(dead_code)]
-    fn truncated_message(input: &str) -> String {
-        if input.len() <= 128 {
-            input.to_string()
-        } else {
-            let mut end = 128;
-            while !input.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}…", &input[..end])
-        }
-    }
-}
+impl RestoreDiagnostic {}
 
 /// Wire-friendly view of a [`RestorePlan`] suitable for
 /// transferring across the in-process TUI command channel. The
@@ -335,10 +322,7 @@ impl DaemonLookupSnapshot {
             entries.truncate(MAX_PERSISTED_TABS);
         }
 
-        // Choose the active tab: prefer the persisted
-        // active_project_id when it resolves to a valid entry;
-        // otherwise fall back to the first entry that opens a tab;
-        // otherwise leave None.
+        // Prefer the persisted active project when it opens a tab; otherwise use the first that does.
         let mut active_tab_id = None;
         if let Some(active_pid) = manifest.active_project_id.as_deref() {
             if let Some(entry) = entries
@@ -355,8 +339,7 @@ impl DaemonLookupSnapshot {
                 .map(|e| e.tab_id.clone());
         }
 
-        // Heavy view is loaded only for the active tab and only if
-        // it has a validated session.
+        // Only an active tab with a validated session gets a heavy view.
         let pending_heavy_load = active_tab_id
             .as_ref()
             .and_then(|tid| entries.iter().find(|e| &e.tab_id == tid))
@@ -1234,7 +1217,6 @@ mod tests {
         m.active_project_id = Some("ghost".into());
         let plan = snap.build_restore_plan(&m);
         assert!(plan.active_tab_id.is_some());
-        // Active should be the first entry that opens a tab (p1).
         assert_eq!(
             plan.entries
                 .iter()
@@ -1262,8 +1244,7 @@ mod tests {
         let mut tabs = crate::app::state::project_tabs::ProjectTabs::new();
         let heavy = apply_restore_plan(&mut tabs, &plan);
         assert_eq!(tabs.len(), 2);
-        // The container should have p2 as the active tab (matches
-        // the persisted active_project_id).
+        // The persisted active_project_id selects p2.
         let active = tabs.active().expect("active tab");
         assert_eq!(active.project_id.as_deref(), Some("p2"));
         assert!(heavy.is_none());

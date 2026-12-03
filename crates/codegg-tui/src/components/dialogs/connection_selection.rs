@@ -3,8 +3,7 @@
 //! This dialog is intentionally read-only on the connection list (the
 //! daemon owns the connection catalog) and write-only on the session
 //! selection (the daemon's selection service writes back). It never
-//! constructs a provider, never stores a credential, and never resolves
-//! a secret locally.
+//! constructs a provider, stores a credential, or resolves a secret.
 
 use std::sync::Arc;
 
@@ -47,7 +46,6 @@ pub enum ConnectionColumn {
 }
 
 impl ConnectionSelectionDialog {
-    #[allow(dead_code)]
     pub fn new(session_id: String, _theme: Arc<Theme>) -> Self {
         Self {
             session_id,

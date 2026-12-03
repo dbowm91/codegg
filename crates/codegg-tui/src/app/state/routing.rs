@@ -5,14 +5,11 @@
 //!
 //! - the [`ProjectTabId`] -> canonical tab scope mapping;
 //! - the session_id -> tab_id index used by event routing;
-//! - the active heavy-view scope (which tab owns the legacy
-//!   `App::session_state` / `App::agent_state` surface);
+//! - active heavy-view scope: which tab owns legacy `App::session_state` / `App::agent_state`;
 //! - per-tab [`TabActivitySummary`] bounds (unread counts, pending
-//!   permissions / questions, last error, and last accepted sequence);
-//! - the monotonic reconnect_epoch (used to reject pre-reconnect
-//!   completions after a transport drop);
-//! - the monotonic last-accepted event sequence (used by the gap
-//!   detector to trigger a bounded resync).
+//!   permissions/questions, last error, and last accepted sequence);
+//! - monotonic reconnect_epoch rejects completions from before a transport drop;
+//! - monotonic last-accepted event sequence lets the gap detector request bounded resync.
 //!
 //! [`RouteDecision`] is the result of the pure [`classify_event`]
 //! function. The classifier never mutates state; it consumes the
@@ -194,11 +191,6 @@ pub struct TabActivitySummary {
 }
 
 impl TabActivitySummary {
-    #[allow(dead_code)]
-    fn new() -> Self {
-        Self::default()
-    }
-
     /// Apply a uniform summary update. Increments the activity revision
     /// so consumers can detect changes cheaply.
     pub fn touch(&mut self) {
