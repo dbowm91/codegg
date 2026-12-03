@@ -141,8 +141,9 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `TuiMsg::ChatComposerSeed`.
 - **Panels get named borrows via `PanelCtx`, never `&App`,** and express every mutation as a
   `TuiMsg` into an existing command. Do not grow per-panel footers.
-- **`SidePanel::composer_hints` is the one hint seam:** hosted panels advertise unfocused, leading
-  with `PanelPlacement::toward`; a bespoke panel answers `None`; an empty panel is silent.
+- **`SidePanel::composer_hints` is the one hint seam:** hosted panels advertise unfocused,
+  leading with `PanelPlacement::toward`; a bespoke panel answers `None`; an empty panel is silent.
+  `hint_line::fit_parts` fits the row to the panel edge.
 - **The hint row is carved and the input box does not move with it.** `session_layout` fixes the
   prompt chunk to a bottom-anchored height and takes the hint line and todo strip off its top;
 - **A widget with chrome of its own overrides `Component::render_in_panel`, not `render`,** with
@@ -452,8 +453,8 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **One approval on screen; the rest queue, and the queued row is the way back.**
   `show_permission_dialog` appends; assigning straight into `permission_dialog` destroyed the
   previous request with its `perm_id` and stranded the daemon's waiter.
-- **A toast is its message and a border, nothing else.** The live column is a fixed 60×10 overlay,
-  so every row hides transcript; height is `wrapped_lines + 2`, and the durable record is `/logs`.
+- **A toast is a banner above the prompt, not a transcript overlay.** See
+  `FramePlan::toast` in `architecture/tui.md`; `/logs` keeps the durable record.
 - **Human shell cells render via `MsgPart::ShellCell`,** with `/shell-*` in `commands/shell.rs` (see
   the `human-shell` skill).
 - **Remote protocol is event/state-driven.** The `/tui` WebSocket speaks
@@ -530,9 +531,8 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **A mutation applies its own response's projection.** `queue_projection` returns the post-write
   projection in the write's response; `commands::queue` must never follow it with a
   `UserPromptQueueList`.
-- **Do not add key arms to `handle_dialog_key_legacy`** for a new `Dialog` variant. It is
-  `#[cfg(any())]`-disabled and `FocusManager` is the sole key authority, so such an arm compiles and
-  does nothing.
+- **A new `Dialog` variant gets its keys in its component via `FocusManager`; never add an app-side
+  router.**
 - `close_dialog`'s `Dialog::Queue` arm cancels `DialogState::queue_delete_request` (and M005's
   add/edit/reorder states) so a late completion mutates nothing. It must **not** call
   `requeue_open_permission` — the box has a cursor, not a pending human decision.

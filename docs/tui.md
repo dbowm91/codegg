@@ -139,6 +139,8 @@ The project picker and panel manager have their own key hints. Press `?` or `Spa
 
 Every row carries the agent's name, where it comes from (built-in, global, project or worktree), its description, and the badges that describe its authority: `subagent`, `disabled` and `default`. A disabled agent is listed — it has to be, or it could not be restored.
 
+On a narrow terminal, the description column is omitted rather than squeezed into stubs. An empty info box shows one dim em dash rather than an empty frame.
+
 | Key | Action |
 |---|---|
 | `a` | Add an agent. You are asked for the scope first — global, project or worktree — and project is the default. The new file opens in the editor on a template that lists every option an agent file accepts: `name`, `description`, `mode`, `selectable`, `subagent`, `hidden`, `default`, `capability`, `permissions`, `model`, `tools` and the `role` field. |
@@ -224,6 +226,8 @@ A toast announces something you might have missed: a subagent that finished whil
 elsewhere, a job that failed, a message that arrived. It is not a receipt for a key you pressed, and
 not a second copy of a panel you are already looking at — when you can see the change, the change is
 the feedback.
+
+A transient message occupies its own row above the prompt and never covers transcript text.
 
 An error is never only a toast. The same message is also in the transcript, in the panel that
 failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
@@ -1122,3 +1126,10 @@ Also checked the panel placement/arrangement wording against
 no sidebar-visibility persistence claim was added. The file-tree guide's relative-scope
 indent was checked against `crates/codegg-tui/src/app/state/file_tree.rs`; no wording
 change was needed.
+
+Checked 2026-12-03 against `crates/codegg-tui/src/components/dialogs/agents.rs`
+(`MIN_DESCRIPTION_WIDTH`, `MAX_DESCRIPTION_WIDTH`),
+`crates/codegg-tui/src/components/dialogs/info.rs` (the dim, muted empty marker),
+and `crates/codegg-tui/src/layout.rs` / `crates/codegg-tui/src/app/render.rs`
+(`FramePlan::toast`): the column, empty-info-box, and transient-message guidance
+matches the rendered behavior.

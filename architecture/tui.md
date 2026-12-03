@@ -1517,11 +1517,10 @@ the TUI does not have:
 
 Two wiring facts that are easy to get wrong:
 
-- `Dialog::Queue` has **no key arms** in `handle_dialog_key_legacy`, and must
-  not get any. That router is `#[cfg(any())]`-disabled and `FocusManager` is
-  the sole key authority, so such an arm would compile and do nothing.
-  `Dialog::Queue` is also absent from `App::dock_target`, so the box is a modal
-  and never docks even though it declares `docks_as_viewer()`.
+- `Dialog::Queue` owns its keys in its component, reached through `FocusManager`,
+  the sole key authority; there is no app-side dialog router. It is absent from
+  `App::dock_target`, so the box remains modal and never docks despite declaring
+  `docks_as_viewer()`.
 - `close_dialog`'s `Dialog::Queue` arm cancels `DialogState::queue_delete_request`,
   `queue_add_request`, `queue_edit_request`, `queue_reorder_request`, and (M006)
   `queue_send_request`, so a mutation still in flight when the box closes cannot
@@ -3883,6 +3882,12 @@ is a function of width — its height is its wrapped row count — and the calle
 measures it at the pane's width, which `FrameOuter` publishes; the width is
 the plan's own output and cannot be read back out of the plan it feeds.
 
+Transient banners claim rows through `FrameClaims::toast_rows`; `FramePlan::toast`
+publishes the banner rect, which is painted above the prompt rather than over the
+transcript. It covers no transcript row and does not move the transcript floor:
+`composer_budget` and `strip_budget` clamp every strip against
+`MIN_TRANSCRIPT_HEIGHT`.
+
 ## Key Types & APIs
 
 ### App (`crates/codegg-tui/src/app/mod.rs:328`)
@@ -4451,6 +4456,9 @@ need their own key model:
 | `Help` | `[HELP]` | the keybinding reference |
 | `Agents` | `[AGENTS]` | the M006-F management rows |
 
+Agent rows omit the description column when fewer than 20 columns remain for it,
+and cap that column at 60.
+
 The other **27** are **hosted**: each is a `/` command that brings up a box,
 and the panel holds that box's component rather than a lookalike. They are one
 implementation (`panels/hosted.rs`), not 28:
@@ -4759,8 +4767,9 @@ rules replace the original "consumes every key" contract:
 
 **Panels advertise their own keys.** `SidePanel::composer_hints` is the
 generalisation seam: a panel declares the verbs it owns, and they appear on
-the shared hint line above the composer. It takes a narrow `PanelHints`
-(`focused`, `placement`, `chat_project`, `input_mode`) rather than the full
+the shared hint line above the composer. `hint_line::fit_parts` fits it to the
+panel edge. It takes a narrow `PanelHints` (`focused`, `placement`, `chat_project`,
+`input_mode`) rather than the full
 `PanelCtx`, so the composer row can ask for a string during render without
 taking `&mut` borrows of the sidebar and chat state. Adding the next panel — a
 multiplexer-style region that brings up a box where `/chat` used to — is still
@@ -5380,12 +5389,9 @@ Three ordering rules, all load-bearing:
   way to reach the switcher from inside a panel at all. `/panels` is the
   second route — the chord alone would strand the manager in Normal mode,
   since `Shift+S` is the letter `S` in Insert and has to stay typeable.
-- **A toast's height is `wrapped_lines + 2`.** The live column is a fixed
-  60×10 overlay at the top right (`App::render`), so each row a toast spends
-  is a row of transcript it covers. The countdown bar that used to sit under
-  the message cost one row per toast to restate the expiry, and read as a
-  progress indicator for whatever was beside it. Nothing is lost: the
-  retained ring in `/logs` is the durable record.
+- **A toast is an allocated banner above the prompt, never a transcript overlay.**
+  `FrameClaims::toast_rows` claims its rows and `FramePlan::toast` publishes the
+  rect; the renderer paints it there. `/logs` retains the durable record.
 - **Opening the manager does not take focus; committing does.** If opening
   stole the keyboard, a user who pressed it from the composer and then
   cancelled would find their next keystroke going to a panel they never
@@ -7830,7 +7836,7 @@ The **selector modal is deleted, not hidden** (D5).
 `components/dialogs/agent.rs` is gone, and with it `TuiMsg::SelectAgent`,
 its handler, its dispatch arm, the selector variant of `Dialog::Agent`,
 and `FrontendAction::SelectAgent` (slug `select_agent`). That action
-lost its only producer, and the repo forbids `#[allow(dead_code)]`, so
+lost its only producer, and the repo forbids dead-code allowances, so
 keeping it would assert a capability no surface can reach.
 `scripts/check_frontend_action_set.py` is the guard that says whether the
 declared set and the dispatchable set still agree — run it, do not
@@ -9582,3 +9588,12 @@ Re-verified 2026-12-03 against `crates/codegg-tui/src/input.rs`,
 spelling is absent, `OpenDiff` dispatch is inert, tree indentation clamps row depth
 relative to its scope, and transcript click resolution checks part-row ranges after
 excluding rendered search chrome.
+
+Re-verified 2026-12-03 against `crates/codegg-tui/src/layout.rs` (`FrameClaims`,
+`plan_frame`, and `FramePlan`), `crates/codegg-tui/src/app/render.rs` (toast
+painting), `crates/codegg-tui/src/components/dialogs/agents.rs` (description-column
+bounds), `crates/codegg-tui/src/components/component/focus.rs` (modal component
+authority), and `crates/codegg-tui/src/app/mod.rs` (`dock_target`): banner
+placement, transcript floor, width limits, and queue docking match the contract.
+Hint-row fitting was checked against `crates/codegg-tui/src/app/mod.rs`
+(`hint_line::fit_parts`).
