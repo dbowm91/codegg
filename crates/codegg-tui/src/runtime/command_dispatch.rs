@@ -889,12 +889,21 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ResearchLoadSection { run_id, section } => {
             start_research_load_section(app, run_id, section);
         }
-        TuiCommand::OpenRunDetailLoaded { dialog } => {
+        TuiCommand::OpenRunDetailLoaded { request_id, dialog } => {
+            if !app.dialog_state.run_detail_request.finish(request_id) {
+                return;
+            }
             app.push_dialog(crate::Dialog::RunDetail, Box::new(dialog));
         }
-        TuiCommand::OpenRunDetailError { error } => {
+        TuiCommand::OpenRunDetailError { request_id, error } => {
+            if !app.dialog_state.run_detail_request.fail(request_id, error.clone()) {
+                return;
+            }
             app.messages_state.toasts.error(&error);
             record_completion_message(app, &error);
+        }
+        TuiCommand::LogsTailLoaded { request_id, log_path, tail } => {
+            app.apply_logs_tail_loaded(request_id, log_path, tail);
         }
         TuiCommand::OpenJobDetailLoaded {
             request_id,
@@ -954,11 +963,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::SubagentSpawnFinished {
             agent_name,
+            session_id,
             task_id,
             prompt,
             error,
         } => {
-            apply_subagent_spawn_finished(app, agent_name, task_id, prompt, error);
+            apply_subagent_spawn_finished(app, agent_name, task_id, prompt, session_id, error);
         }
         TuiCommand::GitSidebarRefreshFinished {
             generation,
@@ -1165,8 +1175,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             apply_goal_operation_finished(app, session_id, op, response, error);
         }
-        TuiCommand::ChangeReviewOpened { response, error } => {
-            crate::commands::change_review::apply_opened(app, response, error);
+        TuiCommand::ChangeReviewOpened {
+            request_id,
+            response,
+            error,
+        } => {
+            crate::commands::change_review::apply_opened(app, request_id, response, error);
         }
         TuiCommand::RevertFinished { response, error } => {
             crate::commands::revert::apply_revert_finished(app, response, error);
@@ -2581,11 +2595,22 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::PluginCommandFinished {
             invocation_id,
             command,
+            tab_id,
+            session_id,
+            active_view_epoch,
             response,
             stdout,
             stderr,
             error,
         } => {
+            let current_tab_id = app.active_tab_id().map(|id| id.as_str().to_string());
+            let current_session_id = app.active_session_id().map(str::to_string);
+            if tab_id != current_tab_id
+                || session_id != current_session_id
+                || active_view_epoch != app.view_switch.active_view_epoch
+            {
+                return;
+            }
             apply_plugin_command_finished(
                 app,
                 invocation_id,

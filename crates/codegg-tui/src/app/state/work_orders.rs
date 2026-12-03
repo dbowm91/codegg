@@ -717,6 +717,8 @@ pub struct TaskViewState {
     pub loading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    /// Legacy schedule command request, independent of task deletion.
+    pub schedule_request: crate::app::state::AsyncUiRequestState,
 }
 
 impl TaskViewState {

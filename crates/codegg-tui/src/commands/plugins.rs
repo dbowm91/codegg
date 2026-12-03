@@ -25,13 +25,25 @@ pub(crate) fn start_plugin_command(
     let invocation_id = uuid::Uuid::new_v4().to_string();
     let command_name = spec.command.clone();
     let tx = app.tui_cmd_tx.clone();
+    let tab_id = app.active_tab_id().map(|id| id.as_str().to_string());
+    // The caller's session wins; the active tab is the fallback scope.
+    let session_id = session_id.or_else(|| app.active_session_id().map(str::to_string));
+    let active_view_epoch = app.view_switch.active_view_epoch;
 
-    crate::async_cmd::spawn_tui_task(tx, "plugin_command_run", async move {
+    crate::async_cmd::spawn_scoped_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        crate::task_lifecycle::TuiTaskKind::Command,
+        "plugin_command_run",
+        tab_id.clone(),
+        session_id.clone(),
+        Some(active_view_epoch),
+        async move {
         let result = execute_via_runtime_scoped(
             &spec,
             &args,
             &invocation_id,
-            session_id,
+            session_id.clone(),
             model,
             workspace_root,
         )
@@ -40,6 +52,9 @@ pub(crate) fn start_plugin_command(
             Ok(response) => Some(TuiCommand::PluginCommandFinished {
                 invocation_id,
                 command: command_name,
+                tab_id,
+                session_id,
+                active_view_epoch,
                 response: Some(Box::new(response)),
                 stdout: None,
                 stderr: None,
@@ -48,6 +63,9 @@ pub(crate) fn start_plugin_command(
             Err(e) => Some(TuiCommand::PluginCommandFinished {
                 invocation_id,
                 command: command_name,
+                tab_id,
+                session_id,
+                active_view_epoch,
                 response: None,
                 stdout: None,
                 stderr: None,

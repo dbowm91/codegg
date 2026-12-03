@@ -219,12 +219,16 @@ async fn request_schedule_detail(
 }
 
 pub(crate) fn start_list_tasks(app: &mut App) {
-    let Some(workspace_id) = app
-        .session_state
-        .session
-        .as_ref()
-        .and_then(|session| session.workspace_id.clone())
-    else {
+    let Some(session) = app.session_state.session.as_ref() else {
+        app.messages_state
+            .toasts
+            .warning("Listing tasks requires an active session.");
+        return;
+    };
+    let Some(workspace_id) = session.workspace_id.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Listing tasks requires a session bound to a workspace.");
         return;
     };
     let request_id = app.dialog_state.task_list_request.begin();
@@ -310,16 +314,17 @@ pub(crate) fn apply_tasks_listed(
 pub(crate) fn apply_task_operation_finished(
     app: &mut App,
     request_id: u64,
-    _op: String,
+    op: String,
     _task_id: Option<String>,
     error: Option<String>,
 ) {
+    let request = if op == "schedule" {
+        &mut app.dialog_state.task_view.schedule_request
+    } else {
+        &mut app.dialog_state.task_delete_request
+    };
     if let Some(err) = error {
-        if !app
-            .dialog_state
-            .task_delete_request
-            .fail(request_id, err.clone())
-        {
+        if !request.fail(request_id, err.clone()) {
             return;
         }
         app.messages_state.toasts.warning(&err);
@@ -327,17 +332,23 @@ pub(crate) fn apply_task_operation_finished(
     }
     // Nothing follows, so the completion is the whole tail: a request this
     // frontend no longer owns is discarded by finish() returning false.
-    let _ = app.dialog_state.task_delete_request.finish(request_id);
+    let _ = request.finish(request_id);
 }
 
 pub(crate) fn start_task_schedule(app: &mut App, interval_secs: u64, message: String) {
     let Some(session) = app.session_state.session.as_ref() else {
+        app.messages_state
+            .toasts
+            .warning("Scheduling a task requires an active session.");
         return;
     };
     let Some(workspace_id) = session.workspace_id.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Scheduling a task requires a session bound to a workspace.");
         return;
     };
-    let request_id = app.dialog_state.task_delete_request.begin();
+    let request_id = app.dialog_state.task_view.schedule_request.begin();
     let core_client = app.core_client.clone();
     let session_id = session.id.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -425,9 +436,10 @@ pub(crate) fn start_send_notification(
     );
 }
 
-pub(crate) fn apply_notification_sent(_app: &mut App, error: Option<String>) {
+pub(crate) fn apply_notification_sent(app: &mut App, error: Option<String>) {
     if let Some(err) = error {
         tracing::warn!("{}", err);
+        app.messages_state.toasts.warning(&err);
     }
 }
 
@@ -461,19 +473,33 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
     use crate::task_lifecycle::TuiTaskKind;
 
     if prompt.trim().is_empty() {
+        app.messages_state
+            .toasts
+            .warning("A subagent prompt cannot be empty.");
         return;
     }
 
     let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Spawning a subagent requires an available daemon.");
         return;
     };
 
     let Some(session) = app.session_state.session.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Spawning a subagent requires an active session.");
         return;
     };
     let context = match app.project_execution_context() {
         Ok(context) => context,
-        Err(_) => return,
+        Err(_) => {
+            app.messages_state
+                .toasts
+                .warning("Spawning a subagent requires an active workspace.");
+            return;
+        }
     };
     let session_id = context
         .session_id
@@ -481,12 +507,8 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
         .unwrap_or_else(|| session.id.clone());
     let workspace_root = context.workspace_root.to_string_lossy().into_owned();
 
-    app.messages_state
-        .messages
-        .add_user_message(format!("@{} {}", agent_name, prompt), None);
-
     let tx = app.tui_cmd_tx.clone();
-    spawn_registered_tui_task(
+    let task_id = spawn_registered_tui_task(
         tx,
         &mut app.task_registry,
         TuiTaskKind::Command,
@@ -507,6 +529,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                 Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
                     return Some(crate::app::TuiCommand::SubagentSpawnFinished {
                         agent_name,
+                        session_id: session_id.clone(),
                         task_id: 0,
                         prompt,
                         error: Some(message),
@@ -515,6 +538,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                 Ok(other) => {
                     return Some(crate::app::TuiCommand::SubagentSpawnFinished {
                         agent_name,
+                        session_id: session_id.clone(),
                         task_id: 0,
                         prompt,
                         error: Some(format!("unexpected workspace response: {other:?}")),
@@ -523,6 +547,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                 Err(e) => {
                     return Some(crate::app::TuiCommand::SubagentSpawnFinished {
                         agent_name,
+                        session_id: session_id.clone(),
                         task_id: 0,
                         prompt,
                         error: Some(format!("workspace registration failed: {e}")),
@@ -572,6 +597,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                         .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
                     Some(crate::app::TuiCommand::SubagentSpawnFinished {
                         agent_name,
+                        session_id: session_id.clone(),
                         task_id,
                         prompt,
                         error: None,
@@ -580,6 +606,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                 Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
                     Some(crate::app::TuiCommand::SubagentSpawnFinished {
                         agent_name,
+                        session_id: session_id.clone(),
                         task_id: 0,
                         prompt,
                         error: Some(message),
@@ -587,12 +614,14 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
                 }
                 Ok(other) => Some(crate::app::TuiCommand::SubagentSpawnFinished {
                     agent_name,
+                    session_id: session_id.clone(),
                     task_id: 0,
                     prompt,
                     error: Some(format!("unexpected job response: {other:?}")),
                 }),
                 Err(e) => Some(crate::app::TuiCommand::SubagentSpawnFinished {
                     agent_name,
+                    session_id: session_id.clone(),
                     task_id: 0,
                     prompt,
                     error: Some(format!("subagent submission failed: {e}")),
@@ -600,17 +629,32 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
             }
         },
     );
+    if task_id.is_none() {
+        app.messages_state
+            .toasts
+            .warning("Could not start subagent work because the TUI command channel is unavailable.");
+    }
 }
 
 pub(crate) fn apply_subagent_spawn_finished(
     app: &mut App,
-    _agent_name: String,
+    agent_name: String,
     _task_id: u64,
-    _prompt: String,
+    prompt: String,
+    session_id: String,
     error: Option<String>,
 ) {
     if let Some(err) = error {
         app.messages_state.toasts.error(&err);
+    } else if app
+        .session_state
+        .session
+        .as_ref()
+        .is_some_and(|session| session.id == session_id)
+    {
+        app.messages_state
+            .messages
+            .add_user_message(format!("@{} {}", agent_name, prompt), None);
     }
 }
 
@@ -687,10 +731,12 @@ pub(crate) fn dispatch_schedules(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        durable_schedule_spec, durable_schedule_task_line, durable_schedule_task_value,
-        durable_schedule_task_value_with_label, resolve_schedule_id, schedule_display_id,
-        schedule_label, ScheduleIdResolutionError, SCHEDULE_DISPLAY_ID_LEN,
+        apply_subagent_spawn_finished, apply_task_operation_finished, durable_schedule_spec,
+        durable_schedule_task_line, durable_schedule_task_value, durable_schedule_task_value_with_label,
+        handle_spawn_subagent, resolve_schedule_id, schedule_display_id, schedule_label,
+        start_list_tasks, start_task_schedule, ScheduleIdResolutionError, SCHEDULE_DISPLAY_ID_LEN,
     };
+    use crate::app::App;
     use serde_json::json;
 
     fn summary(id: &str, workspace_id: &str) -> codegg::protocol::dto::ScheduleSummaryDto {
@@ -903,5 +949,77 @@ mod tests {
             durable_schedule_task_line(&task),
             "schedule: abcdefghijklmnopqrstuvwxyz1234 (60s, active)"
         );
+    }
+
+    #[test]
+    fn task_refusals_name_missing_session_workspace_and_daemon_without_echoing() {
+        let mut no_session = App::new_for_testing("/tmp".to_string());
+        start_list_tasks(&mut no_session);
+        start_task_schedule(&mut no_session, 60, "check status".to_string());
+        assert!(no_session
+            .messages_state
+            .toasts
+            .iter()
+            .all(|toast| toast.message.contains("active session")));
+
+        let mut no_workspace = App::new_for_testing("/tmp".to_string());
+        no_workspace.session_state.session = Some(codegg::session::Session {
+            id: "session-1".to_string(),
+            project_id: "project-1".to_string(),
+            directory: "/tmp".to_string(),
+            ..Default::default()
+        });
+        start_list_tasks(&mut no_workspace);
+        start_task_schedule(&mut no_workspace, 60, "check status".to_string());
+        assert!(no_workspace
+            .messages_state
+            .toasts
+            .iter()
+            .all(|toast| toast.message.contains("workspace")));
+
+        let mut no_daemon = App::new_for_testing("/tmp".to_string());
+        handle_spawn_subagent(
+            &mut no_daemon,
+            "agent".to_string(),
+            "check status".to_string(),
+        );
+        assert!(no_daemon
+            .messages_state
+            .toasts
+            .iter()
+            .any(|toast| toast.message.contains("available daemon")));
+        assert!(no_daemon.messages_state.messages.messages.is_empty());
+    }
+
+    #[test]
+    fn delete_completion_does_not_finish_a_schedule_request() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let schedule_id = app.dialog_state.task_view.schedule_request.begin();
+        let delete_id = app.dialog_state.task_delete_request.begin();
+
+        apply_task_operation_finished(&mut app, delete_id, "delete".to_string(), None, None);
+
+        assert!(app.dialog_state.task_view.schedule_request.is_current(schedule_id));
+        assert!(app.dialog_state.task_view.schedule_request.is_loading());
+        assert!(!app.dialog_state.task_delete_request.is_loading());
+    }
+
+    #[test]
+    fn refused_subagent_completion_does_not_echo_a_delegation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+
+        apply_subagent_spawn_finished(
+            &mut app,
+            "agent".to_string(),
+            0,
+            "check status".to_string(),
+            "session-1".to_string(),
+            Some("daemon refused".to_string()),
+        );
+
+        assert!(app.messages_state.messages.messages.is_empty());
+        assert!(app.messages_state.toasts.iter().any(|toast| {
+            toast.message.contains("daemon refused")
+        }));
     }
 }

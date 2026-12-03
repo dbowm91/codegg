@@ -172,10 +172,16 @@ pub fn open_via_daemon(app: &mut App, preview_id: &str) {
             .warning("The daemon is unavailable, so the preview cannot be read");
         return;
     };
+    let Some(tx) = app.tui_cmd_tx.clone() else {
+        app.messages_state
+            .toasts
+            .warning("The TUI command channel is unavailable, so the preview cannot be read");
+        return;
+    };
+    let request_id = app.change_review_state.request.begin();
     let scope = crate::command_route::scope_for(app);
-    let tx = app.tui_cmd_tx.clone();
     crate::async_cmd::spawn_registered_tui_task(
-        tx,
+        Some(tx),
         &mut app.task_registry,
         crate::task_lifecycle::TuiTaskKind::Command,
         "review_change_open",
@@ -186,17 +192,37 @@ pub fn open_via_daemon(app: &mut App, preview_id: &str) {
                 Ok(response) => (Some(response), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-            Some(crate::app::TuiCommand::ChangeReviewOpened { response, error })
+            Some(crate::app::TuiCommand::ChangeReviewOpened {
+                request_id,
+                response,
+                error,
+            })
         },
     );
 }
 
-/// Render the daemon's answer to a preview read.
-pub fn apply_opened(app: &mut App, response: Option<CoreResponse>, error: Option<String>) {
+/// Render the daemon's answer to a preview read if it still belongs to the
+/// current open request.
+pub fn apply_opened(
+    app: &mut App,
+    request_id: u64,
+    response: Option<CoreResponse>,
+    error: Option<String>,
+) {
     if let Some(error) = error {
+        if !app
+            .change_review_state
+            .request
+            .fail(request_id, error.clone())
+        {
+            return;
+        }
         app.messages_state
             .toasts
             .warning(&format!("The preview could not be read: {error}"));
+        return;
+    }
+    if !app.change_review_state.request.finish(request_id) {
         return;
     }
     let Some(response) = response else {
@@ -449,6 +475,29 @@ mod tests {
 
     /// The on-disk content the staged change is computed against.
     const BASE_CONTENT: &str = "fn main() {\n    old();\n}\n";
+
+    #[test]
+    fn stale_review_open_completion_is_dropped() {
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        let stale_request = app.change_review_state.request.begin();
+        let _current_request = app.change_review_state.request.begin();
+
+        apply_opened(
+            &mut app,
+            stale_request,
+            Some(CoreResponse::LspPreviewRead { candidate: None }),
+            None,
+        );
+
+        assert!(
+            app.change_review_state.request.is_loading(),
+            "a stale response must not finish the newer open request"
+        );
+        assert!(
+            !app.change_review_state.is_open(),
+            "a stale response must not open or replace the review"
+        );
+    }
 
     /// SHA-256 hex, matching `egglsp::edit::sha256_hex` — the same algorithm
     /// the registry's staleness refresh uses. Recomputed here rather than

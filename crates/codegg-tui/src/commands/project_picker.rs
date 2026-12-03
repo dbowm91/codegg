@@ -745,7 +745,7 @@ pub(crate) fn begin_lifecycle_from(
     // Recreating an open picker would drop the filter the caller is looking at.
     if app.dialog_state.project_picker.is_none() {
         if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
-            let transport_local = matches!(app.ui_state.mode, crate::app::state::AppMode::Embedded);
+            let transport_local = !app.is_ws_attach_transport();
             let catalog_generation = app.project_catalog.list_request.request_id();
             let mut picker =
                 crate::app::state::ProjectPickerState::new(transport_local, catalog_generation);
@@ -1518,13 +1518,60 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
     // (already done by remove_tab which bumps via AsyncUiRequestState)
 }
 
+#[cfg(test)]
+mod picker_transport_tests {
+    use super::*;
+
+    fn socket_app() -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
+            endpoint: "unix:///tmp/core.sock".into(),
+        };
+        app
+    }
+
+    #[test]
+    fn project_picker_open_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket.open_project_picker();
+        assert!(socket.dialog_state.project_picker.as_ref().unwrap().transport_local);
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach.open_project_picker();
+        assert!(!attach.dialog_state.project_picker.as_ref().unwrap().transport_local);
+    }
+
+    #[test]
+    fn workspace_inline_picker_uses_transport_identity() {
+        let mut socket = socket_app();
+        socket.ui_state.routes.navigate_to(crate::route::Route::Workspace);
+        socket.dialog_state.workspace_dashboard = Some(
+            crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0),
+        );
+        assert!(begin_lifecycle_from(&mut socket, ProjectLifecycleEntry::Register, None));
+        let picker = socket.dialog_state.project_picker.as_ref().unwrap();
+        assert!(picker.transport_local);
+        assert_eq!(picker.phase, crate::app::state::PickerPhase::RegistrationInput);
+
+        let mut attach = socket_app();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        attach.remote_send_tx = Some(tx);
+        attach.ui_state.routes.navigate_to(crate::route::Route::Workspace);
+        attach.dialog_state.workspace_dashboard = Some(
+            crate::app::state::workspace_dashboard::WorkspaceDashboardState::new(None, 0),
+        );
+        assert!(begin_lifecycle_from(&mut attach, ProjectLifecycleEntry::Register, None));
+        let picker = attach.dialog_state.project_picker.as_ref().unwrap();
+        assert!(!picker.transport_local);
+        assert_eq!(picker.phase, crate::app::state::PickerPhase::Error);
+    }
+}
+
 /// Start registering a workspace by path (local only).
 pub(crate) fn start_register_workspace(app: &mut App, path: String) {
-    // Gate: only Embedded (in-process) TUI mode is trusted for raw
-    // path registration. RemoteCore (TUI talking to a daemon over
-    // socket/WebSocket) must not be able to register raw paths because
-    // the daemon may be on a different filesystem.
-    if !matches!(app.ui_state.mode, crate::app::state::AppMode::Embedded) {
+    if app.is_ws_attach_transport() {
         app.messages_state
             .toasts
             .error("Raw path registration requires a local TUI context");

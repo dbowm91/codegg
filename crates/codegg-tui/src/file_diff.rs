@@ -76,15 +76,41 @@ pub fn spawn_sidebar_diff_stats(
     registry.spawn(TuiTaskKind::FileDiff, "sidebar_diff", future);
 }
 
+fn resolve_contained_path(
+    project_dir: &str,
+    path: &str,
+) -> Result<PathBuf, FileDiffStatsResult> {
+    let workspace_root = std::fs::canonicalize(project_dir).map_err(|error| {
+        FileDiffStatsResult::Error {
+            message: format!("workspace canonicalization failed: {error}"),
+        }
+    })?;
+    let candidate = if std::path::Path::new(path).is_absolute() {
+        PathBuf::from(path)
+    } else {
+        workspace_root.join(path)
+    };
+    let canonical_path = std::fs::canonicalize(candidate).map_err(|error| {
+        FileDiffStatsResult::Error {
+            message: format!("metadata read failed: {error}"),
+        }
+    })?;
+    if !canonical_path.starts_with(&workspace_root) {
+        return Err(FileDiffStatsResult::Skipped {
+            reason: "outside workspace",
+        });
+    }
+    Ok(canonical_path)
+}
+
 fn compute_diff_stats(
     project_dir: &str,
     path: &str,
     old_content: Option<&str>,
 ) -> FileDiffStatsResult {
-    let abs_path = if std::path::Path::new(path).is_absolute() {
-        PathBuf::from(path)
-    } else {
-        std::path::Path::new(project_dir).join(path)
+    let abs_path = match resolve_contained_path(project_dir, path) {
+        Ok(path) => path,
+        Err(result) => return result,
     };
 
     // Check metadata before reading.
@@ -193,6 +219,77 @@ mod tests {
             }
             other => panic!("expected Ready, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn absolute_path_outside_workspace_is_skipped() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("outside.txt");
+        std::fs::write(&path, "outside\n").unwrap();
+
+        let result = compute_diff_stats(
+            &workspace.path().to_string_lossy(),
+            &path.to_string_lossy(),
+            None,
+        );
+
+        assert!(
+            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            "expected outside-workspace skip, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn relative_path_climbing_outside_workspace_is_skipped() {
+        let parent = tempfile::tempdir().unwrap();
+        let workspace = parent.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let path = parent.path().join("outside.txt");
+        std::fs::write(&path, "outside\n").unwrap();
+
+        let result = compute_diff_stats(&workspace.to_string_lossy(), "../outside.txt", None);
+
+        assert!(
+            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            "expected outside-workspace skip, got {result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_resolving_outside_workspace_is_skipped() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.txt");
+        std::fs::write(&target, "outside\n").unwrap();
+        let link = workspace.path().join("linked.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let result = compute_diff_stats(
+            &workspace.path().to_string_lossy(),
+            "linked.txt",
+            None,
+        );
+
+        assert!(
+            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            "expected outside-workspace skip, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn path_inside_workspace_is_accepted() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("inside.txt");
+        std::fs::write(&path, "inside\n").unwrap();
+
+        let result = compute_diff_stats(&workspace.path().to_string_lossy(), "inside.txt", None);
+
+        assert!(
+            matches!(result, FileDiffStatsResult::Ready { .. }),
+            "expected Ready for in-workspace path, got {result:?}"
+        );
     }
 
     #[test]

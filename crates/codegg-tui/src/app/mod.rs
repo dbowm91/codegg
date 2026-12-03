@@ -1168,6 +1168,8 @@ impl App {
             },
             dialog_state: DialogState {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
@@ -1749,6 +1751,8 @@ impl App {
             },
             dialog_state: DialogState {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
@@ -7214,7 +7218,14 @@ impl App {
                 // every dismissal path truthful without double-detach.
                 self.dialog_state.terminal_detail_handle = None;
             }
-            Dialog::RunDetail => {}
+            Dialog::RunDetail => {
+                self.task_registry.cancel_kind(TuiTaskKind::RunDetail);
+                self.dialog_state.run_detail_request.cancel();
+            }
+            Dialog::Logs => {
+                self.task_registry.cancel_kind(TuiTaskKind::LogTail);
+                self.dialog_state.logs_tail_request.cancel();
+            }
             Dialog::TaskSchedule => {
                 // Sheet cancel: the editable prompt text was never
                 // moved, so nothing restores. In-flight prefetch is

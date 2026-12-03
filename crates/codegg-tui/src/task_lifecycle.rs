@@ -74,6 +74,10 @@ pub enum TuiTaskKind {
     /// closes and on project switch, so a walk for a workspace the user has
     /// left can never render against the new one.
     FileTree,
+    /// Run-detail reads owned by the Run Detail dialog.
+    RunDetail,
+    /// Bounded log-tail reads owned by the Logs dialog.
+    LogTail,
 }
 
 impl std::fmt::Display for TuiTaskKind {
@@ -92,6 +96,8 @@ impl std::fmt::Display for TuiTaskKind {
             Self::Workspace => write!(f, "Workspace"),
             Self::Editor => write!(f, "Editor"),
             Self::FileTree => write!(f, "FileTree"),
+            Self::RunDetail => write!(f, "RunDetail"),
+            Self::LogTail => write!(f, "LogTail"),
         }
     }
 }

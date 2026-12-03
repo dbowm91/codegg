@@ -1098,45 +1098,43 @@ impl App {
             TuiMsg::OpenRunDetail { run_id } => {
                 use crate::components::dialogs::run_detail::RunDetailDialog;
                 use codegg_core::run_store::RunDetailView;
-                if let Some(ref run_store) = self.run_store {
-                    let run_id_val = codegg_core::run_store::RunId(run_id.clone());
-                    let run_store = Arc::clone(run_store);
-                    let tx = self.tui_cmd_tx.clone();
-                    tokio::spawn(async move {
+                let Some(run_store) = self.run_store.clone() else {
+                    self.messages_state.toasts.error("Run store not available");
+                    return;
+                };
+                let Some(tx) = self.tui_cmd_tx.clone() else {
+                    self.messages_state
+                        .toasts
+                        .error("TUI command channel unavailable; run detail was not requested");
+                    return;
+                };
+                let request_id = self.dialog_state.run_detail_request.begin();
+                let run_id_val = codegg_core::run_store::RunId(run_id.clone());
+                crate::async_cmd::spawn_registered_tui_task(
+                    Some(tx),
+                    &mut self.task_registry,
+                    crate::task_lifecycle::TuiTaskKind::RunDetail,
+                    "run_detail_load",
+                    async move {
                         match run_store.get_run(&run_id_val).await {
                             Ok(Some(manifest)) => {
                                 let detail = RunDetailView::from_manifest(&manifest);
-                                let dialog = RunDetailDialog::new(detail);
-                                if let Some(ref tx) = tx {
-                                    let _ =
-                                        send_tui(tx, TuiCommand::OpenRunDetailLoaded { dialog });
-                                }
+                                Some(TuiCommand::OpenRunDetailLoaded {
+                                    request_id,
+                                    dialog: RunDetailDialog::new(detail),
+                                })
                             }
-                            Ok(None) => {
-                                if let Some(ref tx) = tx {
-                                    let _ = send_tui(
-                                        tx,
-                                        TuiCommand::OpenRunDetailError {
-                                            error: format!("Run not found: {}", run_id),
-                                        },
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                if let Some(ref tx) = tx {
-                                    let _ = send_tui(
-                                        tx,
-                                        TuiCommand::OpenRunDetailError {
-                                            error: format!("Failed to load run: {}", e),
-                                        },
-                                    );
-                                }
-                            }
+                            Ok(None) => Some(TuiCommand::OpenRunDetailError {
+                                request_id,
+                                error: format!("Run not found: {}", run_id),
+                            }),
+                            Err(error) => Some(TuiCommand::OpenRunDetailError {
+                                request_id,
+                                error: format!("Failed to load run: {}", error),
+                            }),
                         }
-                    });
-                } else {
-                    self.messages_state.toasts.error("Run store not available");
-                }
+                    },
+                );
             }
             TuiMsg::OpenJobDetail { job_id } => {
                 use crate::components::dialogs::job_detail::JobDetailDialog;

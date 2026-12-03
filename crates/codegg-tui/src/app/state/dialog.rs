@@ -2,6 +2,8 @@
 
 pub struct DialogState {
     pub job_detail_request: crate::app::state::async_request::AsyncUiRequestState,
+    pub run_detail_request: crate::app::state::async_request::AsyncUiRequestState,
+    pub logs_tail_request: crate::app::state::async_request::AsyncUiRequestState,
     pub project_init_draft: Option<codegg::protocol::core::ProjectInitDraftDto>,
     // Transitional seeds for stateful dialogs whose async reducers are being
     // moved to FocusManager-owned instances. They are not render/input

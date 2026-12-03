@@ -16,39 +16,65 @@ fn show_goal_usage(app: &mut App, message: &str) {
     );
 }
 
+fn start_goal_mutation(
+    app: &mut App,
+    session_id: String,
+    op: &'static str,
+    request: CoreRequest,
+) {
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let op = op.to_string();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "goal_mutation",
+        async move {
+            let result = match core_client {
+                Some(core_client) => {
+                    let request = codegg::core::new_request(
+                        format!("goal-{}-{}", op, uuid::Uuid::new_v4()),
+                        request,
+                    );
+                    match core_client.request(request).await {
+                        Ok(CoreResponse::Error { message, .. }) => Err(message),
+                        Ok(response) => Ok(response),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+                None => Err("Core unavailable — check daemon status with /doctor".to_string()),
+            };
+            let (response, error) = match result {
+                Ok(response) => (Some(response), None),
+                Err(message) => (None, Some(format!("Goal {op} failed: {message}"))),
+            };
+            Some(TuiCommand::GoalOperationFinished {
+                session_id,
+                op,
+                response,
+                error,
+            })
+        },
+    );
+}
+
 pub(crate) fn handle_goal_set(
     app: &mut App,
     session_id: String,
     project_id: String,
     objective: String,
 ) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
-    };
-    tokio::spawn(async move {
-        let request = codegg::core::new_request(
-            format!("goal-set-{}", uuid::Uuid::new_v4()),
-            CoreRequest::GoalSet {
-                session_id,
-                project_id,
-                objective,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Json { data }) => {
-                let title = data.get("title").and_then(|v| v.as_str()).unwrap_or("Goal");
-                let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                tracing::info!("Goal created: {} ({})", title, id);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                tracing::warn!("Goal set failed: {}", message);
-            }
-            Err(e) => {
-                tracing::warn!("Goal set error: {}", e);
-            }
-            _ => {}
-        }
-    });
+    start_goal_mutation(
+        app,
+        session_id.clone(),
+        "set",
+        CoreRequest::GoalSet {
+            session_id,
+            project_id,
+            objective,
+        },
+    );
 }
 
 pub(crate) fn handle_goal_from_file(
@@ -57,33 +83,16 @@ pub(crate) fn handle_goal_from_file(
     project_id: String,
     path: String,
 ) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
-    };
-    tokio::spawn(async move {
-        let request = codegg::core::new_request(
-            format!("goal-from-file-{}", uuid::Uuid::new_v4()),
-            CoreRequest::GoalFromFile {
-                session_id,
-                project_id,
-                path,
-            },
-        );
-        match core_client.request(request).await {
-            Ok(CoreResponse::Json { data }) => {
-                let title = data.get("title").and_then(|v| v.as_str()).unwrap_or("Goal");
-                let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                tracing::info!("Goal from file: {} ({})", title, id);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                tracing::warn!("Goal from-file failed: {}", message);
-            }
-            Err(e) => {
-                tracing::warn!("Goal from-file error: {}", e);
-            }
-            _ => {}
-        }
-    });
+    start_goal_mutation(
+        app,
+        session_id.clone(),
+        "from-file",
+        CoreRequest::GoalFromFile {
+            session_id,
+            project_id,
+            path,
+        },
+    );
 }
 
 pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
@@ -168,6 +177,12 @@ pub(crate) fn apply_goal_operation_finished(
                 }
             }
         }
+        "set" => app.messages_state.toasts.success("Goal set"),
+        "from-file" => app.messages_state.toasts.success("Goal created from file"),
+        "pause" => app.messages_state.toasts.success("Goal paused"),
+        "resume" => app.messages_state.toasts.success("Goal resumed"),
+        "clear" => app.messages_state.toasts.success("Goal cleared"),
+        "done" => app.messages_state.toasts.success("Goal marked done"),
         "budget-raise" => {
             if let CoreResponse::Json { data } = response {
                 let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
@@ -477,31 +492,20 @@ pub(crate) async fn handle_goal_show(app: &mut App, session_id: String) {
     }
 }
 
-pub(crate) fn handle_goal_simple(app: &mut App, request: CoreRequest, label: &str) {
-    let Some(core_client) = app.core_client.clone() else {
-        return;
+pub(crate) fn handle_goal_simple(app: &mut App, request: CoreRequest, label: &'static str) {
+    let session_id = match &request {
+        CoreRequest::GoalPause { session_id }
+        | CoreRequest::GoalResume { session_id }
+        | CoreRequest::GoalClear { session_id }
+        | CoreRequest::GoalDone { session_id } => session_id.clone(),
+        _ => app
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.id.clone())
+            .unwrap_or_default(),
     };
-    let label = label.to_string();
-    tokio::spawn(async move {
-        let response = core_client
-            .request(codegg::core::new_request(
-                format!("goal-{}-{}", label, uuid::Uuid::new_v4()),
-                request,
-            ))
-            .await;
-        match response {
-            Ok(CoreResponse::Json { data }) => {
-                tracing::info!("Goal {} response: {}", label, data);
-            }
-            Ok(CoreResponse::Error { message, .. }) => {
-                tracing::warn!("Goal {} failed: {}", label, message);
-            }
-            Err(e) => {
-                tracing::warn!("Goal {} error: {}", label, e);
-            }
-            _ => {}
-        }
-    });
+    start_goal_mutation(app, session_id, label, request);
 }
 
 #[cfg(test)]
@@ -674,6 +678,130 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
     }
 
     show_goal_usage(app, "Usage: /goal budget [show | raise <axis> <n>]");
+}
+
+#[cfg(test)]
+mod goal_completion_tests {
+    use super::*;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{CoreEvent, EventEnvelope, RequestEnvelope};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    struct FixedGoalClient {
+        response: CoreResponse,
+    }
+
+    #[async_trait::async_trait]
+    impl CoreClient for FixedGoalClient {
+        async fn request(
+            &self,
+            _request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            Ok(self.response.clone())
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            mpsc::channel(1).1
+        }
+    }
+
+    async fn next_goal_completion(
+        rx: &mut mpsc::Receiver<TuiCommand>,
+    ) -> (String, Option<CoreResponse>, Option<String>) {
+        let command = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match command {
+            TuiCommand::GoalOperationFinished {
+                session_id,
+                op,
+                response,
+                error,
+            } => {
+                assert!(!session_id.is_empty());
+                (op, response, error)
+            }
+            other => panic!("expected goal completion, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn goal_mutations_return_registered_success_completions() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        app.set_core_client(Arc::new(FixedGoalClient {
+            response: CoreResponse::Json {
+                data: serde_json::json!({"title": "Goal", "id": "goal-1"}),
+            },
+        }));
+        handle_goal_set(&mut app, "session-1".into(), "project-1".into(), "Ship it".into());
+        handle_goal_from_file(
+            &mut app,
+            "session-1".into(),
+            "project-1".into(),
+            "goal.md".into(),
+        );
+        handle_goal_simple(
+            &mut app,
+            CoreRequest::GoalPause {
+                session_id: "session-1".into(),
+            },
+            "pause",
+        );
+
+        let mut operations = Vec::new();
+        for _ in 0..3 {
+            let (op, response, error) = next_goal_completion(&mut rx).await;
+            assert!(response.is_some());
+            assert!(error.is_none());
+            apply_goal_operation_finished(&mut app, "session-1".into(), op.clone(), response, error);
+            let toast = app.messages_state.toasts.history().next().unwrap();
+            assert_eq!(toast.level, crate::components::toast::ToastLevel::Success);
+            operations.push(op);
+        }
+        operations.sort();
+        assert_eq!(operations, ["from-file", "pause", "set"]);
+    }
+
+    #[tokio::test]
+    async fn goal_mutation_refusal_and_missing_client_are_completions() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        app.set_core_client(Arc::new(FixedGoalClient {
+            response: CoreResponse::Error {
+                code: "goal_refused".into(),
+                message: "refused by daemon".into(),
+            },
+        }));
+        handle_goal_set(&mut app, "session-1".into(), "project-1".into(), "Ship it".into());
+        let (op, response, error) = next_goal_completion(&mut rx).await;
+        assert_eq!(op, "set");
+        assert!(response.is_none());
+        assert!(error.as_deref().unwrap().contains("refused by daemon"));
+        apply_goal_operation_finished(&mut app, "session-1".into(), op, response, error);
+        assert_eq!(
+            app.messages_state.toasts.history().next().unwrap().level,
+            crate::components::toast::ToastLevel::Warning
+        );
+
+        let mut disconnected = App::new_for_testing("/tmp".into());
+        let (tx, mut rx) = mpsc::channel(8);
+        disconnected.tui_cmd_tx = Some(tx);
+        handle_goal_set(
+            &mut disconnected,
+            "session-1".into(),
+            "project-1".into(),
+            "Ship it".into(),
+        );
+        let (op, response, error) = next_goal_completion(&mut rx).await;
+        assert_eq!(op, "set");
+        assert!(response.is_none());
+        assert!(error.as_deref().unwrap().contains("Core unavailable"));
+    }
 }
 
 pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {

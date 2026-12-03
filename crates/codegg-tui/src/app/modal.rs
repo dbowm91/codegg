@@ -39,6 +39,16 @@ pub(crate) enum LogsView {
 /// A read that starts mid-file can cut the first record in half, so that
 /// fragment is dropped. Undecodable bytes are replaced rather than
 /// rejecting the whole tail.
+/// The daemon log tail a Logs body can show.
+///
+/// Opening the surface paints `Pending` and reads off the event loop; the
+/// completion replaces it with the read's outcome.
+#[derive(Clone)]
+enum LogTail {
+    Pending,
+    Loaded(Result<Vec<String>, String>),
+}
+
 fn read_log_tail(path: &Path) -> std::io::Result<Vec<String>> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -113,27 +123,87 @@ impl App {
     pub(crate) fn open_logs_window(&mut self, view: LogsView) {
         use crate::components::dialogs::info::InfoDialog;
         let view = self.pending_logs_view.take().unwrap_or(view);
-        let lines = self.logs_window_lines(view);
+        let request_id = self.dialog_state.logs_tail_request.begin();
+        let reads_tail = view == LogsView::All;
+        let lines = self.logs_window_lines(view, LogTail::Pending);
         self.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
         // The window is append-only; land on its newest entry so the
         // most recent log line is visible without scrolling.
         self.focus_manager
             .with_component_mut::<InfoDialog, _>(|dialog| dialog.scroll_to_end());
+
+        if !reads_tail {
+            self.dialog_state.logs_tail_request.cancel();
+            return;
+        }
+        let Some(tx) = self.tui_cmd_tx.clone() else {
+            let lines = self.logs_window_lines(
+                LogsView::All,
+                LogTail::Loaded(Err("no command channel".to_string())),
+            );
+            self.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
+            return;
+        };
+        let path = codegg_client::LocalDaemonPaths::resolve().log_path;
+        let log_path = path.display().to_string();
+        crate::async_cmd::spawn_registered_tui_task(
+            Some(tx),
+            &mut self.task_registry,
+            crate::task_lifecycle::TuiTaskKind::Command,
+            "logs_tail_read",
+            async move {
+                let read = tokio::task::spawn_blocking(move || read_log_tail(&path)).await;
+                let tail = match read {
+                    Ok(Ok(lines)) => Ok(lines),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                Some(crate::app::TuiCommand::LogsTailLoaded {
+                    request_id,
+                    log_path,
+                    tail,
+                })
+            },
+        );
+    }
+
+    /// Fill in the daemon log tail once the registered read finishes.
+    ///
+    /// The completion is dropped when a newer Logs open has started, so a slow
+    /// read cannot overwrite the body the user is looking at.
+    pub(crate) fn apply_logs_tail_loaded(
+        &mut self,
+        request_id: u64,
+        _log_path: String,
+        tail: Result<Vec<String>, String>,
+    ) {
+        if !self.dialog_state.logs_tail_request.finish(request_id) {
+            return;
+        }
+        let lines = self.logs_window_lines(LogsView::All, LogTail::Loaded(tail));
+        self.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
+        self.focus_manager
+            .with_component_mut::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.scroll_to_end()
+            });
     }
 
     /// Build the Logs body, optionally omitting the bounded daemon log tail.
-    fn logs_window_lines(&self, view: LogsView) -> Vec<String> {
+    fn logs_window_lines(&self, view: LogsView, tail: LogTail) -> Vec<String> {
         use crate::components::toast::MAX_TOAST_HISTORY;
 
         let mut lines: Vec<String> = Vec::new();
         if view == LogsView::All {
             let log_path = codegg_client::LocalDaemonPaths::resolve().log_path;
             lines.push(format!("== Daemon log: {} ==", log_path.display()));
-            match read_log_tail(&log_path) {
-                Ok(tail) if tail.is_empty() => {
+            match tail {
+                LogTail::Pending => {
+                    lines.push("(reading the daemon log)".to_string());
+                }
+                LogTail::Loaded(Ok(tail)) if tail.is_empty() => {
                     lines.push("(log file is empty)".to_string());
                 }
-                Ok(tail) => {
+                LogTail::Loaded(Ok(tail)) => {
                     lines.push(format!(
                         "(last {} line{} of at most {} KiB)",
                         tail.len(),
@@ -142,7 +212,7 @@ impl App {
                     ));
                     lines.extend(tail);
                 }
-                Err(err) => {
+                LogTail::Loaded(Err(err)) => {
                     lines.push(format!("(daemon log unavailable: {err})"));
                 }
             }
@@ -228,7 +298,7 @@ impl App {
     /// catalog to be loaded — the picker shows an explicit loading or
     /// unsupported state until the first refresh completes.
     pub fn open_project_picker(&mut self) {
-        let transport_local = matches!(self.ui_state.mode, crate::app::state::AppMode::Embedded);
+        let transport_local = !self.is_ws_attach_transport();
         let catalog_generation = self.project_catalog.list_request.request_id();
         let mut picker =
             crate::app::state::ProjectPickerState::new(transport_local, catalog_generation);
@@ -666,5 +736,94 @@ impl App {
             _ => {}
         }
         self.ui_state.dialog = dialog;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::dialogs::info::InfoDialog;
+
+    fn dialog_body(app: &App) -> Vec<String> {
+        let mut body = Vec::new();
+        app.focus_manager
+            .with_component::<InfoDialog, _>(|dialog| body = dialog.content_lines().to_vec());
+        body
+    }
+
+    fn test_app() -> App {
+        App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn opening_the_logs_surface_paints_a_placeholder_not_a_read() {
+        let app = test_app();
+        let pending = app.logs_window_lines(LogsView::All, LogTail::Pending);
+        assert!(
+            pending
+                .iter()
+                .any(|line| line.contains("reading the daemon log")),
+            "the open body names the read that has not finished: {pending:?}"
+        );
+        assert!(
+            !pending.iter().any(|line| line.starts_with("(last ")),
+            "the open body must not claim a tail it has not read: {pending:?}"
+        );
+    }
+
+    #[test]
+    fn a_log_tail_completion_replaces_the_placeholder() {
+        let mut app = test_app();
+        let request_id = app.dialog_state.logs_tail_request.begin();
+
+        app.apply_logs_tail_loaded(
+            request_id,
+            String::new(),
+            Ok(vec!["first daemon line".to_string()]),
+        );
+
+        let body = dialog_body(&app);
+        assert!(
+            body.iter().any(|line| line == "first daemon line"),
+            "the read's lines reach the body: {body:?}"
+        );
+        assert!(
+            !body
+                .iter()
+                .any(|line| line.contains("reading the daemon log")),
+            "the placeholder is gone once the read lands: {body:?}"
+        );
+    }
+
+    #[test]
+    fn a_superseded_log_tail_completion_is_dropped() {
+        let mut app = test_app();
+        let stale_request = app.dialog_state.logs_tail_request.begin();
+        let current_request = app.dialog_state.logs_tail_request.begin();
+
+        app.apply_logs_tail_loaded(
+            stale_request,
+            String::new(),
+            Ok(vec!["stale daemon line".to_string()]),
+        );
+
+        assert!(
+            !dialog_body(&app)
+                .iter()
+                .any(|line| line == "stale daemon line"),
+            "a superseded read must not overwrite the current body"
+        );
+
+        app.apply_logs_tail_loaded(
+            current_request,
+            String::new(),
+            Ok(vec!["current daemon line".to_string()]),
+        );
+        assert!(
+            dialog_body(&app)
+                .iter()
+                .any(|line| line == "current daemon line"),
+            "the current read still lands"
+        );
     }
 }

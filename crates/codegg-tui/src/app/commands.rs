@@ -380,10 +380,18 @@ pub enum TuiCommand {
         section: String,
     },
     OpenRunDetailLoaded {
+        request_id: u64,
         dialog: crate::components::dialogs::run_detail::RunDetailDialog,
     },
     OpenRunDetailError {
+        request_id: u64,
         error: String,
+    },
+    /// Completion carrying the bounded daemon log tail for the Logs dialog.
+    LogsTailLoaded {
+        request_id: u64,
+        log_path: String,
+        tail: Result<Vec<String>, String>,
     },
     OpenJobDetailLoaded {
         request_id: u64,
@@ -623,6 +631,7 @@ pub enum TuiCommand {
     /// never awaits the subagent pool directly.
     SubagentSpawnFinished {
         agent_name: String,
+        session_id: String,
         task_id: u64,
         prompt: String,
         error: Option<String>,
@@ -933,6 +942,7 @@ pub enum TuiCommand {
     /// The candidate comes from the daemon's preview store,
     /// so the TUI reads the daemon's answer and never a local copy.
     ChangeReviewOpened {
+        request_id: u64,
         response: Option<CoreResponse>,
         error: Option<String>,
     },
@@ -1033,6 +1043,9 @@ pub enum TuiCommand {
     PluginCommandFinished {
         invocation_id: String,
         command: String,
+        tab_id: Option<String>,
+        session_id: Option<String>,
+        active_view_epoch: u64,
         response: Option<Box<codegg::protocol::plugin::PluginResponse>>,
         stdout: Option<String>,
         stderr: Option<String>,
