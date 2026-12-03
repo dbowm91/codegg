@@ -462,6 +462,15 @@ run_guards() {
     echo "==> python3 scripts/check_tui_width_and_theme_ownership.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_width_and_theme_ownership.py)
 
+    # A raw Tokio spawn outside a named budget is an effect nobody registered,
+    # and a diff read that resolves its own path is a containment bypass. Both
+    # regressions are silent, so the guard runs here with its self-test.
+    echo "==> python3 scripts/check_tui_effect_registration.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_effect_registration.py --self-test)
+
+    echo "==> python3 scripts/check_tui_effect_registration.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_effect_registration.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 

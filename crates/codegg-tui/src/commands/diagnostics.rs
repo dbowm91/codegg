@@ -654,7 +654,11 @@ pub(crate) fn handle_tool_contracts(app: &mut App) {
 pub(crate) fn dispatch_doctor(app: &mut App) {
     // Async (it awaits the eggsearch MCP spawn): fire it in a background task.
     if let Some(ref tx) = app.tui_cmd_tx {
-        let _ = send_tui(tx, TuiCommand::RunDoctor);
+        if !send_tui(tx, TuiCommand::RunDoctor) {
+            app.messages_state
+                .toasts
+                .warning("doctor: command channel unavailable; request not sent");
+        }
     } else {
         app.messages_state
             .toasts
@@ -801,7 +805,7 @@ pub(crate) fn dispatch_tool_backends(app: &mut App) {
 
 #[cfg(test)]
 mod tool_contract_projection_tests {
-    use super::handle_tool_contracts;
+    use super::{dispatch_doctor, handle_tool_contracts};
     use crate::app::App;
     use crate::components::dialogs::info::InfoDialog;
     use codegg::protocol::projection::dto::ToolContractProjection;
@@ -904,6 +908,23 @@ mod tool_contract_projection_tests {
         assert!(
             text.contains("daemon's tool contracts are unavailable"),
             "an unattached projection is named, not faked: {text}"
+        );
+    }
+
+    #[test]
+    fn doctor_dispatch_reports_a_failed_command_send() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        app.tui_cmd_tx = Some(tx);
+
+        dispatch_doctor(&mut app);
+
+        assert!(
+            app.messages_state.toasts.iter().any(
+                |toast| toast.message.contains("doctor:") && toast.message.contains("not sent")
+            ),
+            "a failed command-channel send must be visible to the user"
         );
     }
 

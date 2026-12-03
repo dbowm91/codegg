@@ -571,6 +571,12 @@ jobs:
       - name: TUI width and theme ownership guard
         run: python3 scripts/check_tui_width_and_theme_ownership.py
 
+      - name: TUI effect registration self-test
+        run: python3 scripts/check_tui_effect_registration.py --self-test
+
+      - name: TUI effect registration guard
+        run: python3 scripts/check_tui_effect_registration.py
+
       - name: No hardcoded model catalog guard (self-test)
         run: python3 scripts/check_no_hardcoded_models.py --self-test
 

@@ -896,13 +896,21 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             app.push_dialog(crate::Dialog::RunDetail, Box::new(dialog));
         }
         TuiCommand::OpenRunDetailError { request_id, error } => {
-            if !app.dialog_state.run_detail_request.fail(request_id, error.clone()) {
+            if !app
+                .dialog_state
+                .run_detail_request
+                .fail(request_id, error.clone())
+            {
                 return;
             }
             app.messages_state.toasts.error(&error);
             record_completion_message(app, &error);
         }
-        TuiCommand::LogsTailLoaded { request_id, log_path, tail } => {
+        TuiCommand::LogsTailLoaded {
+            request_id,
+            log_path,
+            tail,
+        } => {
             app.apply_logs_tail_loaded(request_id, log_path, tail);
         }
         TuiCommand::OpenJobDetailLoaded {
@@ -3382,4 +3390,120 @@ fn apply_connect_error(app: &mut App, error: &str) {
                 live.set_error(error.to_string());
             },
         );
+}
+
+#[cfg(test)]
+mod stale_completion_tests {
+    use super::dispatch_tui_command;
+    use crate::app::{App, TuiCommand};
+    use crate::components::dialogs::run_detail::RunDetailDialog;
+    use codegg_core::run_store::{
+        ContextPromotionState, RunCellView, RunDetailView, RunId, RunInvocationView, RunKind,
+        RunPolicyView, RunStatus,
+    };
+
+    fn run_detail_dialog() -> RunDetailDialog {
+        RunDetailDialog::new(RunDetailView {
+            cell: RunCellView {
+                run_id: RunId("stale-run".into()),
+                title: String::new(),
+                kind: RunKind::RawShell,
+                status: RunStatus::Running,
+                backend_label: String::new(),
+                duration: None,
+                risk_label: String::new(),
+                sandbox_label: None,
+                summary: String::new(),
+                changed_file_count: 0,
+                artifact_count: 0,
+                can_rerun: false,
+                can_rollback: false,
+                can_promote: false,
+                can_view_artifact: false,
+                context_state: ContextPromotionState::default(),
+            },
+            invocation: RunInvocationView {
+                command: String::new(),
+                argv: None,
+                script_hash: None,
+                cwd: std::path::PathBuf::new(),
+                workspace_root: std::path::PathBuf::new(),
+                backend_family: String::new(),
+                backend_detail: None,
+            },
+            permissions: Vec::new(),
+            policy: RunPolicyView {
+                risk_level: String::new(),
+                has_subprocess: false,
+                has_git_mutation: false,
+                has_destructive_mutation: false,
+                os_isolation: false,
+                network_isolation: false,
+                read_roots: Vec::new(),
+                write_roots: Vec::new(),
+            },
+            artifacts: Vec::new(),
+            projection: None,
+            changes: Vec::new(),
+            parent_run_id: None,
+            child_run_ids: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn superseded_run_detail_completion_does_not_mount_dialog() {
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        let stale_request = app.dialog_state.run_detail_request.begin();
+        let _current_request = app.dialog_state.run_detail_request.begin();
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::OpenRunDetailLoaded {
+                request_id: stale_request,
+                dialog: run_detail_dialog(),
+            },
+        )
+        .await;
+
+        assert!(
+            !app.focus_manager.has_component::<RunDetailDialog>(),
+            "a superseded run-detail completion must not mount its dialog"
+        );
+        assert!(
+            app.dialog_state.run_detail_request.is_loading(),
+            "the stale completion must not finish the current open request"
+        );
+    }
+
+    #[tokio::test]
+    async fn plugin_completion_with_moved_view_scope_is_rejected() {
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        let active_view_epoch = app.view_switch.active_view_epoch;
+        let tab_id = app.active_tab_id().map(|id| id.as_str().to_string());
+        let session_id = app.active_session_id().map(str::to_string);
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::PluginCommandFinished {
+                invocation_id: "stale-invocation".into(),
+                command: "stale-plugin".into(),
+                tab_id,
+                session_id,
+                active_view_epoch: active_view_epoch.wrapping_add(1),
+                response: None,
+                stdout: None,
+                stderr: None,
+                error: Some("stale plugin completion".into()),
+            },
+        )
+        .await;
+
+        assert!(
+            !app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("stale plugin completion")),
+            "a completion for a moved tab/session/view must not be applied"
+        );
+    }
 }

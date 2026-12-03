@@ -75,10 +75,10 @@ allowed-constructors = ["add", "error", "info", "success", "warning"]
 path = "crates/codegg-tui/src/app/input.rs"
 symbol = "process_msg"
 constructor = "error"
-count = 7
+count = 8
 disposition = "alert"
 rule = "A refused action that changes nothing on screen keeps its cause in retained /toast history, so the reason survives the surface that reported it."
-messages = ["&error", "\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
+messages = ["&error", "\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "TUI command channel unavailable; run detail was not requested\"", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/input.rs"
@@ -561,10 +561,10 @@ messages = ["&format!( \"This preview cannot be applied — {}.\", invalid.messa
 path = "crates/codegg-tui/src/commands/change_review.rs"
 symbol = "open_via_daemon"
 constructor = "warning"
-count = 1
+count = 2
 disposition = "alert"
-rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history."
-messages = ["\"The daemon is unavailable, so the preview cannot be read\""]
+rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history. Both transports are recorded: an absent daemon and an absent command channel are different causes of the same refusal."
+messages = ["\"The daemon is unavailable, so the preview cannot be read\"", "\"The TUI command channel is unavailable, so the preview cannot be read\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
@@ -709,6 +709,15 @@ count = 1
 disposition = "alert"
 rule = "Keep the failure/refusal toast; its message remains available in the retained toast history."
 messages = ["\"doctor: not connected to a core client\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/diagnostics.rs"
+symbol = "dispatch_doctor"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "A request the command channel could not carry is the refusal itself; without it /doctor leaves the screen unchanged, and the sentence stays in retained history."
+messages = ["\"doctor: command channel unavailable; request not sent\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/diagnostics.rs"
@@ -925,6 +934,15 @@ count = 1
 disposition = "alert"
 rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
 messages = ["&err"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/goals.rs"
+symbol = "apply_goal_operation_finished"
+constructor = "success"
+count = 6
+disposition = "alert"
+rule = "A daemon completion the operator may have looked away from: the toast is the immediate notice and the same sentence stays in retained /toast history."
+messages = ["\"Goal cleared\"", "\"Goal created from file\"", "\"Goal marked done\"", "\"Goal paused\"", "\"Goal resumed\"", "\"Goal set\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
@@ -4847,6 +4865,7 @@ disposition = "removed"
 rule = "Duplicate: the queue dialog is already visible."
 messages = ["\"No session is bound yet, so there is no prompt queue to show.\"", "\"The prompt queue box is already open.\""]
 
+
 [[site]]
 path = "crates/codegg-tui/src/commands/queue.rs"
 symbol = "start_queue_add"
@@ -5499,19 +5518,37 @@ messages = ["\"Task schedules require an active workspace\""]
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_list_tasks"
 constructor = "warning"
-count = 0
-disposition = "removed"
-rule = "Rule 4: the command input is the action surface; direct output is not an alert."
-messages = ["\"Task schedules require an active workspace\""]
+count = 2
+disposition = "alert"
+rule = "A command that cannot run says why. The earlier Rule 4 removal treated a refusal as an echo of the operator's own press; a refusal names a precondition the operator cannot otherwise see, and it leaves no mark on screen, so it is a rule-1 alert with retained history."
+messages = ["\"Listing tasks requires a session bound to a workspace.\"", "\"Listing tasks requires an active session.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_task_schedule"
 constructor = "warning"
-count = 0
-disposition = "removed"
-rule = "Rule 4: the command input is the action surface; direct output is not an alert."
-messages = ["\"Task schedules require an active session\"", "\"Task schedules require an active workspace\""]
+count = 2
+disposition = "alert"
+rule = "The same refusal class as start_list_tasks: both verbs stop on the same two preconditions and neither changes anything on screen, so the sentence is the whole outcome."
+messages = ["\"Scheduling a task requires a session bound to a workspace.\"", "\"Scheduling a task requires an active session.\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "apply_notification_sent"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "An asynchronous failure the operator may have looked away from; the message stays in retained /toast history."
+messages = ["&err"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "handle_spawn_subagent"
+constructor = "warning"
+count = 5
+disposition = "alert"
+rule = "A refused spawn changes nothing on screen, so the precondition it names is the whole outcome: prompt, daemon, session, workspace and command channel, each with retained history."
+messages = ["\"A subagent prompt cannot be empty.\"", "\"Could not start subagent work because the TUI command channel is unavailable.\"", "\"Spawning a subagent requires an active session.\"", "\"Spawning a subagent requires an active workspace.\"", "\"Spawning a subagent requires an available daemon.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/team.rs"
