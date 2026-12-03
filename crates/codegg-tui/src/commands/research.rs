@@ -21,6 +21,18 @@ fn bullet_list(items: &[String]) -> String {
     out
 }
 
+fn report_research_failure(app: &mut App, message: &str) {
+    app.messages_state.toasts.error(message);
+}
+
+fn report_section_failure(app: &mut App, message: &str) {
+    app.messages_state.toasts.warning(message);
+}
+
+fn report_missing_research_section(app: &mut App) {
+    report_section_failure(app, "Could not load section content");
+}
+
 #[allow(dead_code)]
 #[cfg(test)]
 pub(crate) async fn handle_research_list_runs(app: &mut App) {
@@ -31,16 +43,10 @@ pub(crate) async fn handle_research_list_runs(app: &mut App) {
             if let Some(ref mut browser) = app.dialog_state.research_browser {
                 browser.loading = false;
                 browser.set_runs(runs);
-            } else {
-                app.messages_state
-                    .toasts
-                    .info("No research browser dialog open");
             }
         }
         Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to list research runs: {}", e));
+            report_research_failure(app, &format!("Failed to list research runs: {}", e));
             if let Some(ref mut browser) = app.dialog_state.research_browser {
                 browser.loading = false;
             }
@@ -58,16 +64,10 @@ pub(crate) async fn handle_research_load_run(app: &mut App, run_id: String) {
             if let Some(ref mut browser) = app.dialog_state.research_browser {
                 browser.loading = false;
                 browser.set_bundle(bundle);
-            } else {
-                app.messages_state
-                    .toasts
-                    .info("No research browser dialog open");
             }
         }
         Err(e) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to load research run: {}", e));
+            report_research_failure(app, &format!("Failed to load research run: {}", e));
             if let Some(ref mut browser) = app.dialog_state.research_browser {
                 browser.loading = false;
             }
@@ -196,9 +196,7 @@ pub(crate) async fn handle_research_load_section(app: &mut App, run_id: String, 
         if let Some((section, content)) = result {
             browser.set_report_content(section, content);
         } else {
-            app.messages_state
-                .toasts
-                .warning("Could not load section content");
+            report_missing_research_section(app);
         }
     }
 }
@@ -250,7 +248,7 @@ pub(crate) fn apply_research_runs_loaded(
         {
             return;
         }
-        app.messages_state.toasts.error(&err);
+        report_research_failure(app, &err);
         if let Some(ref mut browser) = app.dialog_state.research_browser {
             browser.loading = false;
         }
@@ -316,7 +314,7 @@ pub(crate) fn apply_research_run_loaded(
         {
             return;
         }
-        app.messages_state.toasts.error(&err);
+        report_research_failure(app, &err);
         if let Some(ref mut browser) = app.dialog_state.research_browser {
             browser.loading = false;
         }
@@ -487,7 +485,7 @@ pub(crate) fn apply_research_section_loaded(
         if let Some(ref mut browser) = app.dialog_state.research_browser {
             browser.loading = false;
         }
-        app.messages_state.toasts.warning(&err);
+        report_section_failure(app, &err);
         return;
     }
 
@@ -499,9 +497,7 @@ pub(crate) fn apply_research_section_loaded(
         if let Some((section_type, content)) = content {
             browser.set_report_content(section_type, content);
         } else {
-            app.messages_state
-                .toasts
-                .warning("Could not load section content");
+            report_missing_research_section(app);
         }
     }
 }
@@ -510,9 +506,10 @@ pub(crate) fn dispatch_research(app: &mut App, argument: &str) {
     let args = argument;
     app.ui_state.command_mode = false;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /research <question> [--mode <mode>] [--depth <depth>]");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /research <question> [--mode <mode>] [--depth <depth>]".to_string()],
+        );
     } else {
         app.handle_research_command(args);
     }
@@ -527,9 +524,10 @@ pub(crate) fn dispatch_research_open(app: &mut App, argument: &str) {
     let run_id = argument;
     app.ui_state.command_mode = false;
     if run_id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /research open <run_id>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /research open <run_id>".to_string()],
+        );
     } else {
         app.handle_research_open_command(run_id);
     }
@@ -545,8 +543,12 @@ pub(crate) fn dispatch_research_show(app: &mut App, argument: &str) {
         let section = parts[0];
         let run_id = parts.get(1).copied().unwrap_or("").trim();
         if run_id.is_empty() {
-            app.messages_state.toasts.warning(
-                "Usage: /research show <section> <run_id> (section: report, brief, claims, handoff)",
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![
+                    "Usage: /research show <section> <run_id> (section: report, brief, claims, handoff)"
+                        .to_string(),
+                ],
             );
         } else {
             app.open_dialog(Dialog::ResearchBrowser);

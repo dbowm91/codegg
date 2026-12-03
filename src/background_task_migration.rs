@@ -178,7 +178,7 @@ pub async fn migrate_legacy_background_tasks(
         let job_template = JobTemplate::for_subagent(
             JobKind::Subagent,
             description.clone(),
-            "build".to_string(),
+            "general".to_string(),
             session_id.clone(),
         );
         let template = ScheduleTemplate {

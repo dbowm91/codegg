@@ -1,7 +1,7 @@
-//! Project chat commands (Project Collaboration M002).
+//! Project chat commands.
 //!
 //! The TUI owns no chat truth. Every operation performs an explicit
-//! `chat.v1` round-trip through the daemon-owned `CoreClient` (M001
+//! `chat.v1` round-trip through the daemon-owned `CoreClient` (the
 //! contract): capability negotiation, then channel ensure / history /
 //! sync / send / edit / redact / read-marker / composing. Results land
 //! back on the event loop as `TuiCommand::Chat*` completions guarded by
@@ -21,7 +21,7 @@
 //! module never invents authorship and never infers permission
 //! client-side. Daemon denials (`project_not_found`) render cleanly as
 //! the generic unavailable panel. Free text sent here has no execution
-//! semantics (M003 owns structured actions separately).
+//! semantics (structured actions are owned separately).
 
 use crate::app::state::chat::extract_mentions;
 use crate::app::App;
@@ -31,6 +31,13 @@ use crate::commands::close_command_mode;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{ChatChannelDto, ChatMessageDto, CoreRequest, CoreResponse};
 use std::sync::Arc;
+
+fn show_chat_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
 
 /// Maximum body bytes accepted by the composer (matches the daemon
 /// bound; oversized input fails fast with a typed error and the draft
@@ -137,9 +144,6 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
         app.chat.begin_history(&project_id, &bind_channel)
     };
     let Some(request_id) = request_id else {
-        app.messages_state
-            .toasts
-            .warning("Invalid project locator — chat history not loaded");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -147,7 +151,7 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -214,7 +218,7 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
             // paging with no anchor is the "newest N" query the window
             // actually wants. Older daemons keep the forward path.
             if backward_paging {
-                // M007-D: the daemon owns the effect. The channel travels
+                // The daemon owns the effect. The channel travels
                 // as the command's argument and the newest window is an
                 // unanchored cursor.
                 let argument = channel_id.clone();
@@ -386,7 +390,7 @@ pub(crate) fn apply_chat_history_loaded(
             false,
             reconnect_epoch,
         );
-        // M005: Workspace revocation is fail-closed across both surfaces:
+        // Workspace revocation is fail-closed across both surfaces:
         // drop the dashboard row/expansion so denied projects vanish from
         // the list and never linger under another selection.
         if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
@@ -423,16 +427,13 @@ pub(crate) fn apply_chat_history_loaded(
                 false,
                 reconnect_epoch,
             );
-            app.messages_state
-                .toasts
-                .warning(&format!("Chat history failed: {err}"));
         }
         refresh_chat_panel(app);
     }
 }
 
 /// Incremental sync from the cached cursor (`next_cursor`). Resumes the
-/// M001 cursor on reconnect; an expired cursor receives a bounded resync
+/// Cursor on reconnect; an expired cursor receives a bounded resync
 /// page with `resync_required` set.
 pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
@@ -460,7 +461,7 @@ pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
     let reconnect_epoch = app.chat.reconnect_epoch;
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -498,7 +499,7 @@ pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
                     reconnect_epoch,
                 });
             }
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // channel and the cursor the frontend holds.
             let argument = format!("{channel_id} {from_seq}");
             match crate::command_route::send_command(&core_client, scope, "chat", "sync", &argument)
@@ -637,9 +638,6 @@ pub(crate) fn apply_chat_sync_loaded(
             false,
             reconnect_epoch,
         );
-        app.messages_state
-            .toasts
-            .warning(&format!("Chat sync failed: {err}"));
         refresh_chat_panel(app);
     }
 }
@@ -658,9 +656,7 @@ pub(crate) fn start_chat_send(
 ) {
     let trimmed = body.trim().to_string();
     if trimmed.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /chat send <text> — message body is empty");
+        show_chat_usage(app, "Usage: /chat send <text> — message body is empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
@@ -669,9 +665,6 @@ pub(crate) fn start_chat_send(
             trimmed.clone(),
             "chat_body_too_large: message exceeds 8 KiB".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Message exceeds 8 KiB and was not sent — draft retained; shorten and retry");
         refresh_chat_panel(app);
         return;
     }
@@ -680,9 +673,6 @@ pub(crate) fn start_chat_send(
             || reply.len() > crate::app::state::chat::MAX_CHAT_LOCATOR_LEN
             || reply.bytes().any(|b| b == 0 || b.is_ascii_control())
         {
-            app.messages_state
-                .toasts
-                .warning("Invalid reply target — message not sent");
             return;
         }
     }
@@ -700,9 +690,6 @@ pub(crate) fn start_chat_send(
             trimmed.clone(),
             "Core unavailable — check daemon status with /doctor".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat send failed: core unavailable — draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -822,7 +809,7 @@ pub(crate) fn apply_chat_message_sent(
     project_id: String,
     channel_id: String,
     message: Option<ChatMessageDto>,
-    duplicate: bool,
+    _duplicate: bool,
     draft: String,
     error: Option<String>,
     unauthorized: bool,
@@ -836,9 +823,6 @@ pub(crate) fn apply_chat_message_sent(
             draft,
             "Chat unavailable — daemon does not support project chat".to_string(),
         );
-        app.messages_state
-            .toasts
-            .warning("Chat unavailable — daemon does not support project chat; draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -849,9 +833,6 @@ pub(crate) fn apply_chat_message_sent(
             "project_not_found: not authorized for project chat".to_string(),
         );
         // Privacy-preserving: identical message for denied vs absent.
-        app.messages_state
-            .toasts
-            .warning("Chat unavailable for this project — draft retained");
         refresh_chat_panel(app);
         return;
     }
@@ -864,23 +845,14 @@ pub(crate) fn apply_chat_message_sent(
         } else {
             channel_id.clone()
         };
-        if app
+        let _ = app
             .chat
-            .apply_sent(&project_id, &channel, &message, reconnect_epoch)
-            && !duplicate
-        {
-            app.messages_state
-                .toasts
-                .info(&format!("Sent to chat (#{})", message.seq));
-        }
+            .apply_sent(&project_id, &channel, &message, reconnect_epoch);
         refresh_chat_panel(app);
         return;
     }
     if let Some(err) = error {
         app.chat.note_failed_send(&project_id, draft, err.clone());
-        app.messages_state
-            .toasts
-            .warning(&format!("Chat send failed: {err} — draft retained"));
         refresh_chat_panel(app);
     }
 }
@@ -898,21 +870,13 @@ pub(crate) fn start_chat_edit(
 ) {
     let trimmed = new_body.trim().to_string();
     if trimmed.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Edited message body cannot be empty");
+        show_chat_usage(app, "Edited message body cannot be empty");
         return;
     }
     if trimmed.len() > CHAT_COMPOSER_MAX_BYTES {
-        app.messages_state
-            .toasts
-            .warning("Edited body exceeds 8 KiB — edit not sent");
         return;
     }
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the message window loads");
         return;
     };
     let Some(expected_revision) = app.chat.get(&project_id).and_then(|e| {
@@ -921,15 +885,13 @@ pub(crate) fn start_chat_edit(
             .find(|m| m.message_id == message_id)
             .map(|m| m.revision)
     }) else {
-        app.messages_state
-            .toasts
-            .warning("Message not in the local window — run /chat history first, then retry");
+        show_chat_usage(
+            app,
+            "Message not in the local window — run /chat history first, then retry",
+        );
         return;
     };
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat edit failed: core unavailable");
         return;
     }
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1024,11 +986,7 @@ pub(crate) fn apply_chat_edit_finished(
         return;
     }
     if let Some(message) = message {
-        if app.chat.apply_event_edited(&message) {
-            app.messages_state
-                .toasts
-                .info(&format!("Edited message (r{})", message.revision));
-        }
+        let _ = app.chat.apply_event_edited(&message);
         refresh_chat_panel(app);
         let _ = (project_id, channel_id);
         return;
@@ -1049,9 +1007,6 @@ pub(crate) fn start_chat_redact(
     reason: Option<String>,
 ) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the message window loads");
         return;
     };
     let expected_revision = app.chat.get(&project_id).and_then(|e| {
@@ -1061,9 +1016,6 @@ pub(crate) fn start_chat_redact(
             .map(|m| m.revision)
     });
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat redact failed: core unavailable");
         return;
     }
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1152,12 +1104,9 @@ pub(crate) fn apply_chat_redact_finished(
         return;
     }
     if error.is_none() {
-        if app
+        let _ = app
             .chat
-            .apply_event_redacted(&project_id, &channel_id, &message_id, revision)
-        {
-            app.messages_state.toasts.info("Message redacted");
-        }
+            .apply_event_redacted(&project_id, &channel_id, &message_id, revision);
         refresh_chat_panel(app);
         return;
     }
@@ -1180,18 +1129,10 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
                 (channel, newest)
             }
             None => {
-                app.messages_state
-                    .toasts
-                    .info("No chat channel cached — open /chat first");
                 return;
             }
         },
-        None => {
-            app.messages_state
-                .toasts
-                .info("No chat loaded for this project — open /chat first");
-            return;
-        }
+        None => return,
     };
     if app.core_client.is_none() {
         // Local-only fallback still clears the badge optimistically;
@@ -1205,7 +1146,7 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
     let cid = channel_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -1221,7 +1162,7 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
                     error: Some("Core unavailable".to_string()),
                 });
             };
-            // M007-D: the argument carries the channel and the sequence the
+            // The argument carries the channel and the sequence the
             // frontend marked.
             let argument = format!("{cid} {last_seq}");
             match crate::command_route::send_command(&core_client, scope, "chat", "read", &argument)
@@ -1278,15 +1219,9 @@ pub(crate) fn apply_chat_read_marker_set(
 /// Set or clear the caller's ephemeral composing lease (content-free).
 pub(crate) fn start_chat_composing(app: &mut App, project_id: String, composing: bool) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel cached — open /chat first so the channel resolves");
         return;
     };
     if app.core_client.is_none() {
-        app.messages_state
-            .toasts
-            .warning("Chat composing failed: core unavailable");
         return;
     }
     let core_client = app.core_client.clone();
@@ -1490,15 +1425,9 @@ pub(crate) fn start_chat_switch_channel(app: &mut App, project_id: String, chann
 /// issuing a round-trip that would fail opaquely.
 pub(crate) fn start_chat_load_older(app: &mut App, project_id: String) {
     if !app.chat.backward_paging {
-        app.messages_state.toasts.warning(
-            "This daemon does not support loading older chat history — it must be restarted or upgraded",
-        );
         return;
     }
     let Some(channel_id) = active_channel_for(app, &project_id) else {
-        app.messages_state
-            .toasts
-            .warning("No chat channel loaded — nothing older to fetch");
         return;
     };
     // Anchor strictly before the oldest retained message so the page
@@ -1508,9 +1437,6 @@ pub(crate) fn start_chat_load_older(app: &mut App, project_id: String) {
         .get(&project_id)
         .and_then(|entry| entry.messages.front().map(|m| m.seq));
     let Some(request_id) = app.chat.begin_history_older(&project_id, &channel_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid channel locator — older history not loaded");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1646,7 +1572,7 @@ pub(crate) fn apply_chat_history_older_loaded(
 
 /// Route observer-mode insert text to project chat.
 ///
-/// This is the M002 collaboration seam: while observing another session,
+/// This is the collaboration seam: while observing another session,
 /// bare insert-mode input (Enter) targets the observed project's chat
 /// instead of the read-only session. Only `Chat*` core requests are
 /// issued here — turn submit/steer/cancel and permission/question answers
@@ -1726,7 +1652,7 @@ pub(crate) fn on_chat_message_committed(app: &mut App, message: ChatMessageDto) 
     if app.chat.apply_event_committed(&message) {
         refresh_chat_panel(app);
     } else if app.chat.note_hint(&message.project_id) {
-        // M005: Workspace selection owns the chat target while the view
+        // Workspace selection owns the chat target while the view
         // is active; otherwise the active tab.
         let is_target =
             app.chat_target_project_id().as_deref() == Some(message.project_id.as_str());
@@ -1775,7 +1701,7 @@ pub(crate) fn on_chat_message_redacted(
 /// authorized composing-list path only when the chat panel is showing
 /// (no polling storm from background typing).
 pub(crate) fn on_chat_composing_hint(app: &mut App, project_id: String, channel_id: String) {
-    // M005: the Workspace side panel counts as showing when the view is
+    // The Workspace side panel counts as showing when the view is
     // active and bound to this project; otherwise the modal dialog.
     let workspace_showing = crate::commands::workspace_dashboard::is_workspace_view_active(app)
         && app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -1853,7 +1779,7 @@ fn start_chat_composing_refresh(app: &mut App, project_id: String) {
     );
 }
 
-// ── M003: Structured chat action projection ─────────────────────────
+// ── Structured chat action projection ───────────────────────────────
 
 use codegg::protocol::core::ChatActionDto;
 
@@ -1866,16 +1792,14 @@ pub(crate) fn start_chat_action_list(
 ) {
     if let Some(ref target) = message_id {
         if target.is_empty() || target.len() > 128 {
-            app.messages_state
-                .toasts
-                .warning("Usage: /chat actions [message-id] — invalid message id");
+            show_chat_usage(
+                app,
+                "Usage: /chat actions [message-id] — invalid message id",
+            );
             return;
         }
     }
     let Some(request_id) = app.chat.begin_action(&project_id) else {
-        app.messages_state
-            .toasts
-            .warning("Invalid project for chat action list");
         return;
     };
     let reconnect_epoch = app.chat.reconnect_epoch;
@@ -1891,7 +1815,7 @@ pub(crate) fn start_chat_action_list(
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -1942,7 +1866,7 @@ pub(crate) fn start_chat_action_list(
                     }
                 },
             };
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // channel and the optional message id, in that order.
             let argument = match &message_id {
                 Some(id) => format!("{channel_id} {id}"),
@@ -2042,7 +1966,7 @@ pub(crate) fn on_chat_action_updated(app: &mut App, action: ChatActionDto) {
 
 pub(crate) fn dispatch_chat(app: &mut App) {
     close_command_mode(app);
-    // M005: Workspace side panel owns chat while the view is
+    // Workspace side panel owns chat while the view is
     // active (explicit focus, no modal); otherwise the modal.
     if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
         crate::commands::workspace_dashboard::focus_workspace_chat(app);
@@ -2055,9 +1979,6 @@ pub(crate) fn dispatch_chat_send(app: &mut App, argument: &str) {
     close_command_mode(app);
     let body = argument.to_string();
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_send(app, project_id, body, None);
@@ -2066,9 +1987,6 @@ pub(crate) fn dispatch_chat_send(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_chat_history(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(app);
@@ -2084,9 +2002,6 @@ pub(crate) fn dispatch_chat_history(app: &mut App) {
 pub(crate) fn dispatch_chat_sync(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_sync(app, project_id);
@@ -2095,9 +2010,6 @@ pub(crate) fn dispatch_chat_sync(app: &mut App) {
 pub(crate) fn dispatch_chat_read(app: &mut App) {
     close_command_mode(app);
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_read(app, project_id);
@@ -2112,9 +2024,6 @@ pub(crate) fn dispatch_chat_action_list(app: &mut App, argument: &str) {
         Some(rest.to_string())
     };
     let Some(project_id) = app.chat_target_project_id() else {
-        app.messages_state.toasts.warning(
-            "No project selected — select a Workspace project or open a project tab first",
-        );
         return;
     };
     crate::commands::chat::start_chat_action_list(app, project_id, message_id);

@@ -1,4 +1,4 @@
-//! Integration tests for the read-only call cache (M006).
+//! Integration tests for the read-only call cache.
 //!
 //! Validates cache correctness, TTL expiry, workspace isolation,
 //! eviction, invalidation, and broker integration.

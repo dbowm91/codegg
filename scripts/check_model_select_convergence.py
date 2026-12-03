@@ -17,14 +17,23 @@ Fails when:
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TURNS = ROOT / "src" / "core" / "daemon_turns.rs"
 SESSIONS = ROOT / "src" / "core" / "daemon_sessions.rs"
-TUI_INPUT = ROOT / "src" / "tui" / "app" / "input.rs"
-TUI_COMMANDS = ROOT / "src" / "tui" / "app" / "commands.rs"
+# The TUI is its own crate (codegg-tui owns crates/codegg-tui/src/).
+# These constants named the pre-split src/tui/ tree and had drifted into a
+# FileNotFoundError, so the guard crashed instead of checking the /model
+# commit path it exists to pin.
+TUI_INPUT = ROOT / "crates" / "codegg-tui" / "src" / "app" / "input.rs"
+TUI_COMMANDS = ROOT / "crates" / "codegg-tui" / "src" / "app" / "commands.rs"
 
 
 def extract_arm(path: pathlib.Path, marker: str, length: int = 220) -> str:
@@ -58,7 +67,198 @@ def extract_fn_body(path: pathlib.Path, signature: str) -> str:
     return "\n".join(lines[start:])
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard reads four named files plus three derived from ROOT, so pointing
+# those at a fixture repoints every rule at once.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "TURNS": "src/core/daemon_turns.rs",
+    "SESSIONS": "src/core/daemon_sessions.rs",
+    "TUI_INPUT": "crates/codegg-tui/src/app/input.rs",
+    "TUI_COMMANDS": "crates/codegg-tui/src/app/commands.rs",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/core/daemon_turns.rs",
+    "src/core/daemon_sessions.rs",
+    "src/core/session_selection.rs",
+    "crates/codegg-core/src/approval.rs",
+    "crates/codegg-tui/src/app/input.rs",
+    "crates/codegg-tui/src/app/commands.rs",
+    "crates/codegg-tui/src/app/mod.rs",
+)
+
+_CLEAN_RESULT = "model-select convergence guard: pass"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def insert_after_marker(text: str, marker: str, inserted: str) -> str:
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if marker in line:
+                return "\n".join(lines[: index + 1] + [inserted] + lines[index + 1 :])
+        raise AssertionError(f"self-test could not locate {marker!r}")
+
+    def runtime_only_selection(tree: Path) -> None:
+        # The pre-M004 shape: the arm mutates the runtime cache and never
+        # reaches the durable selection, so the next turn runs a different
+        # model than the status line advertises.
+        edit(
+            tree,
+            "src/core/daemon_turns.rs",
+            lambda text: insert_after_marker(
+                text, "CoreRequest::ModelSelect", "            *selected = Some(model.clone());"
+            ),
+        )
+
+    def durable_resolution_removed(tree: Path) -> None:
+        edit(
+            tree,
+            "src/core/daemon_turns.rs",
+            lambda text: text.replace("resolve_model_select_target", "resolve_target"),
+        )
+
+    def tui_arm_marker_missing(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-tui/src/app/input.rs",
+            lambda text: text.replace("TuiMsg::SelectModel", "TuiMsg::ChooseModel"),
+        )
+
+    def set_session_adopts_unconditionally(tree: Path) -> None:
+        # The gate matters as much as the call: without it a restored session's
+        # own durable selection is overwritten at attach time.
+        edit(
+            tree,
+            "crates/codegg-tui/src/app/mod.rs",
+            lambda text: text.replace("if !session_has_own_selection", "if true"),
+        )
+
+    def tui_command_variant_missing(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-tui/src/app/commands.rs",
+            lambda text: text.replace("ModelSelectPersist", "ModelSelectSave"),
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "ModelSelect mutates only the runtime cache",
+        runtime_only_selection,
+        1,
+        "still uses runtime-only",
+    )
+    case(
+        "durable resolution removed from the arm",
+        durable_resolution_removed,
+        1,
+        "ModelSelect arm missing resolve_model_select_target",
+    )
+    case(
+        "the TUI /model arm no longer persists",
+        tui_arm_marker_missing,
+        1,
+        "missing 'TuiMsg::SelectModel'",
+    )
+    case(
+        "set_session adopts without a gate",
+        set_session_adopts_unconditionally,
+        1,
+        "must adopt the pending model only when the session has no selection of its own",
+    )
+    case(
+        "the TUI command variant is renamed",
+        tui_command_variant_missing,
+        1,
+        "TuiCommand missing ModelSelectPersist",
+    )
+
+    # Anti-vacuity: two rules locate a marker and then read a window after it.
+    # A marker that moved would make the window empty rather than wrong, so the
+    # windows are asserted to carry the marker itself.
+    turns = (real_root / "src/core/daemon_turns.rs").read_text(encoding="utf-8")
+    if "CoreRequest::ModelSelect" not in turns:
+        failures.append(
+            "anti-vacuity: daemon_turns.rs no longer contains the ModelSelect arm, "
+            "so the 260-line window would check nothing"
+        )
+    set_session = (real_root / "crates/codegg-tui/src/app/mod.rs").read_text(encoding="utf-8")
+    if "pub fn set_session_with_workspace_root(" not in set_session:
+        failures.append(
+            "anti-vacuity: App::set_session_with_workspace_root is not where the "
+            "guard looks, so the adoption rule would check nothing"
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"model-select-convergence self-test failed: {failure}")
+        return 1
+    print("model-select-convergence self-test ok (6 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     failures: list[str] = []
 
     turns_arm = extract_arm(TURNS, "CoreRequest::ModelSelect", 260)
@@ -66,7 +266,13 @@ def main() -> int:
         "resolve_model_select_target",
         ".update(",
         "durable_selected_runtime_model",
-        "set_model_preference",
+        # The store's combined write is the live seam: the older
+        # `set_model_preference` was replaced by a call that records the
+        # reasoning override in the same row. The invariant is unchanged —
+        # the arm records the last-used preference — so the guard pins the
+        # call that now performs it rather than the name that no longer
+        # appears.
+        "set_model_and_reasoning_preference",
         "selection_outcome_code",
     ):
         if required not in turns_arm:
@@ -126,8 +332,14 @@ def main() -> int:
     # `session_id: null`. A `/model` choice made then has no durable row
     # to write, so the session created afterwards must adopt it — otherwise
     # the same divergence reappears one step later, at session creation.
+    # `set_session` is a one-line delegation to
+    # `set_session_with_workspace_root`, which is where the adoption lives.
+    # Extracting the delegating body would check a body that cannot contain
+    # the call; the entry point always reaches the inner function, so the
+    # invariant is the same one.
     set_session = extract_fn_body(
-        ROOT / "src" / "tui" / "app" / "mod.rs", "pub fn set_session("
+        ROOT / "crates" / "codegg-tui" / "src" / "app" / "mod.rs",
+        "pub fn set_session_with_workspace_root(",
     )
     if "persist_durable_model_selection" not in set_session:
         failures.append(

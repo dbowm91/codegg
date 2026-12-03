@@ -12,6 +12,12 @@ use crate::task_lifecycle::TuiTaskKind;
 // Command handlers (spawn + completion pattern)
 // ---------------------------------------------------------------------------
 
+pub(crate) fn plugin_manager_unavailable(app: &mut App) {
+    app.messages_state
+        .toasts
+        .error("Plugin manager not available");
+}
+
 /// List all registered plugins (builtins + installed).
 pub(crate) fn show_plugins(app: &mut App) {
     if crate::commands::plugin_catalogue::daemon_owns_plugins(app) {
@@ -19,9 +25,7 @@ pub(crate) fn show_plugins(app: &mut App) {
         return;
     }
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -64,9 +68,7 @@ pub(crate) fn show_plugin_info(app: &mut App, query: &str) {
     }
     let query = query.to_string();
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -104,9 +106,7 @@ pub(crate) fn enable_plugin(app: &mut App, query: &str) {
     }
     let query = query.to_string();
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -138,9 +138,7 @@ pub(crate) fn disable_plugin(app: &mut App, query: &str) {
     }
     let query = query.to_string();
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -175,9 +173,7 @@ pub(crate) fn doctor_plugin(app: &mut App, query: Option<&str>) {
     }
     let query = query.map(|s| s.to_string());
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -234,9 +230,7 @@ pub(crate) fn remove_plugin(app: &mut App, query: &str) {
     }
     let query = query.to_string();
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -279,9 +273,7 @@ pub(crate) fn install_plugin(app: &mut App, source_path: &str) {
     }
     let source_path = source_path.to_string();
     let Some(mgr) = app.plugin_manager.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        plugin_manager_unavailable(app);
         return;
     };
     let tx = app.tui_cmd_tx.clone();
@@ -339,7 +331,7 @@ pub(crate) fn apply_plugin_list_finished(app: &mut App, lines: Vec<String>, erro
             .error(&format!("Plugin list failed: {err}"));
         return;
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 /// Apply the result of a plugin info operation.
@@ -355,7 +347,7 @@ pub(crate) fn apply_plugin_info_finished(
             .error(&format!("Plugin info: {err}"));
         return;
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 /// Apply the result of a plugin enable operation.
@@ -404,7 +396,7 @@ pub(crate) fn apply_plugin_doctor_finished(
             .error(&format!("Plugin doctor: {err}"));
         return;
     }
-    app.show_short_or_info(
+    app.open_info_dialog(
         crate::components::dialogs::info::InfoType::DoctorReport,
         lines,
     );
@@ -467,15 +459,16 @@ pub(crate) fn apply_plugin_install_finished(
             .error(&format!("Install failed: {err}"));
         return;
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 pub(crate) fn dispatch_plugin_enable(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /plugin enable <plugin-id-or-name>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /plugin enable <plugin-id-or-name>".to_string()],
+        );
     } else {
         crate::commands::plugin_management::enable_plugin(app, args);
     }
@@ -484,9 +477,10 @@ pub(crate) fn dispatch_plugin_enable(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_plugin_disable(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /plugin disable <plugin-id-or-name>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /plugin disable <plugin-id-or-name>".to_string()],
+        );
     } else {
         crate::commands::plugin_management::disable_plugin(app, args);
     }
@@ -495,9 +489,10 @@ pub(crate) fn dispatch_plugin_disable(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_plugin_remove(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /plugin remove <plugin-id-or-name>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /plugin remove <plugin-id-or-name>".to_string()],
+        );
     } else {
         crate::commands::plugin_management::remove_plugin(app, args);
     }
@@ -506,9 +501,10 @@ pub(crate) fn dispatch_plugin_remove(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_plugin_install(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /plugin install <path>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /plugin install <path>".to_string()],
+        );
     } else {
         crate::commands::plugin_management::install_plugin(app, args);
     }
@@ -601,7 +597,8 @@ mod tests {
         let dialog_open = app
             .focus_manager
             .has_component::<crate::components::dialogs::info::InfoDialog>();
-        assert!(!toasts.is_empty() || dialog_open);
+        assert!(toasts.is_empty());
+        assert!(dialog_open);
     }
 
     #[test]
@@ -746,7 +743,8 @@ mod tests {
         let dialog_open = app
             .focus_manager
             .has_component::<crate::components::dialogs::info::InfoDialog>();
-        assert!(!toasts.is_empty() || dialog_open);
+        assert!(toasts.is_empty());
+        assert!(dialog_open);
     }
 
     #[test]

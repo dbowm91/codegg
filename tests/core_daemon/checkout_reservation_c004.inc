@@ -1,6 +1,6 @@
-//! C004 qualification: CodeGG's non-broker checkout writers are mediated.
+//! Qualification: CodeGG's non-broker checkout writers are mediated.
 //!
-//! The C003 suite (`tests/core_daemon/writer_fence_c003.inc`) covers the model's *native*
+//! The suite (`tests/core_daemon/writer_fence_c003.inc`) covers the model's *native*
 //! writers. This suite covers the writers the model never reaches: the
 //! document service, the change-review LSP applier, project initialization,
 //! checkpoint restore, the managed-worktree admin requests, and the HTTP file
@@ -16,7 +16,7 @@
 //!
 //! They do **not** claim that shared mutation is available. Nothing in
 //! production places two runs on one checkout yet. The shared case here is
-//! constructed directly — the same construction the C003 suite uses — so the
+//! constructed directly — the same construction the suite uses — so the
 //! mediation is proved before any product path may depend on it.
 //!
 //! The HTTP surface is proved separately in
@@ -192,7 +192,7 @@ async fn a_managed_worktree_cleanup_of_a_reserved_checkout_is_refused() {
 // ---------------------------------------------------------------------------
 
 /// The refusal leaves a durable audit row. It is the deny side of the
-/// restricted writer profile, which C003 recorded as missing.
+/// restricted writer profile, which the fence previously lacked.
 #[tokio::test]
 async fn a_refused_writer_leaves_a_durable_audit_row() {
     let fixture = ReservedCheckout::build().await;

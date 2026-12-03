@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M004: shared-session controller lease (ADR-0007).
+//! Shared-session controller lease (ADR-0007).
 //!
 //! Turn-scoped controller helpers for `CoreDaemon`. The lease narrows
 //! existing project/session capability: every in-flight control path
@@ -629,7 +629,7 @@ impl CoreDaemon {
     /// Spawn the per-turn reaper that releases the lease (and parks the
     /// runtime) on the first terminal event for `(session_id, turn_id)`.
     ///
-    /// Readiness contract (C002 WP1): the broadcast receiver is created
+    /// Readiness contract: the broadcast receiver is created
     /// synchronously BEFORE the reaper task is spawned, so when this
     /// function returns the terminal-event subscription already exists
     /// and a `TurnCompleted`/`TurnFailed` published immediately after
@@ -645,7 +645,7 @@ impl CoreDaemon {
     pub fn spawn_turn_reaper(&self, session_id: String, turn_id: String) {
         let daemon_sessions = self.sessions.clone();
         let pool = self.pool.clone();
-        // M003: the reaper is the post-terminal hook queue delivery hangs off,
+        // The reaper is the post-terminal hook queue delivery hangs off,
         // and it clones only `sessions` and `pool`. Re-entering the daemon needs
         // the same `Weak` upgrade the idle-continuation fanout uses, so the
         // reaper carries the already-published wake cell rather than adding a
@@ -707,7 +707,7 @@ impl CoreDaemon {
                     let mut status = runtime.status.write().await;
                     *status = crate::core::session_runtime::RuntimeSessionStatus::Idle;
                 }
-                // M003 (ADR-0038): the session is free and the durable
+                // The session is free and the durable
                 // controller row is gone, so deliver at most one queued prompt.
                 // Both preconditions are established above — the lease is
                 // released and `active_turn` is cleared — which is why delivery
@@ -727,7 +727,7 @@ impl CoreDaemon {
         });
     }
 
-    /// M003 (ADR-0038): permitted caller 1 of
+    /// Permitted caller 1 of
     /// [`submit_queued_prompt_turn`](super::daemon_queue_delivery::CoreDaemon::submit_queued_prompt_turn).
     ///
     /// The post-terminal wake: once a turn has finished and the controller lease
@@ -736,7 +736,7 @@ impl CoreDaemon {
     ///
     /// This is a **wake, not a poll**. It runs on a terminal transition and at
     /// daemon restart, and nowhere else — the daemon has no periodic session
-    /// observation loop and M003 does not add one. A trigger that ran on a timer
+    /// observation loop and adds none. A trigger that ran on a timer
     /// would keep the daemon awake for every session forever to deliver prompts
     /// that only ever arrive as a side effect of a turn ending.
     ///
@@ -768,11 +768,11 @@ impl CoreDaemon {
         }
     }
 
-    /// M003 (ADR-0038): push a fresh queue projection to every attached client.
+    /// Push a fresh queue projection to every attached client.
     ///
     /// Delivery is daemon-initiated with no response channel, so the client that
     /// queued a prompt learns about it running only if the daemon pushes. Before
-    /// M003 the queue was re-read solely on the session-change edge
+    /// The queue was re-read solely on the session-change edge
     /// (`crates/codegg-tui/src/app/mod.rs`), which a delivery never produces — an entry would
     /// sit shown as pending while its turn ran.
     ///

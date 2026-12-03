@@ -317,14 +317,16 @@ fn security_review_panel_selection_clamps_on_filter_change() {
     let mut dialog = SecurityReviewDialog::with_receipt(sample_receipt());
     // Sample receipt has 2 findings + 1 prompt + 1 note = 4 items.
     assert_eq!(dialog.visible_items.len(), 4);
-    dialog.selected_index = 3;
+    dialog.cursor.set_index(3);
 
     dialog.filter = SecurityReviewFilter::Findings;
     dialog.set_receipt(Some(sample_receipt()));
-    dialog.selected_index = dialog
-        .selected_index
-        .min(dialog.visible_items.len().saturating_sub(1));
-    assert!(dialog.selected_index < dialog.visible_items.len());
+    dialog.cursor.set_index(
+        dialog
+            .selected_index()
+            .min(dialog.visible_items.len().saturating_sub(1)),
+    );
+    assert!(dialog.selected_index() < dialog.visible_items.len());
 }
 
 // ---------------------------------------------------------------------------
@@ -333,7 +335,7 @@ fn security_review_panel_selection_clamps_on_filter_change() {
 
 #[test]
 fn the_show_and_cancel_forms_belong_to_the_one_security_review_row() {
-    // M003 folded `/security-review-show` and `/security-review-cancel` into
+    // `/security-review-show` and `/security-review-cancel` are folded into
     // forms of `/security-review`, so the workflow is one row and neither
     // retired spelling survives as a name that resolves.
     let cmd = COMMAND_REGISTRY

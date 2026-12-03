@@ -1,7 +1,7 @@
-//! M002: the file tree's row model, counted.
+//! The file tree's row model, counted.
 //!
-//! `tui_render_cost.inc` measures the content caches C006 introduced and
-//! `tui_frame_cost.inc` measures the per-frame cost M001 removed from the
+//! `tui_render_cost.inc` measures the content caches and
+//! `tui_frame_cost.inc` measures the per-frame cost removed from the
 //! frame composition. This member measures the **file tree**: the `Ctrl+T`
 //! pane and the `/files` box
 //! flatten and filter a listing at most once per frame, per surface, behind a
@@ -23,8 +23,8 @@
 //! which is exactly what makes them guard rails rather than evidence.
 //!
 //! The stale-path tests are the milestone's load-bearing ones: a cache that
-//! survives a listing change displays a path that is gone, and C006 stopped
-//! short of this milestone for exactly that reason.
+//! survives a listing change displays a path that is gone, which is exactly
+//! why the cache must not outlive the listing.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -342,7 +342,7 @@ fn a_docked_files_panel_that_changed_nothing_builds_and_filters_nothing() {
 
 // ── WP3: a stale path is never displayed ────────────────────────────────
 
-/// The C006 stop condition, at the frame: a listing that no longer holds a
+/// The stop condition, at the frame: a listing that no longer holds a
 /// path must not draw it on the next frame.
 #[test]
 fn a_removed_path_never_reaches_a_drawn_frame() {

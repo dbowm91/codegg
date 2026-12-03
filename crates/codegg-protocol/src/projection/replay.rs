@@ -136,7 +136,7 @@ pub enum ProjectionSnapshotBundle {
         #[serde(default)]
         truncated: bool,
     },
-    /// M006-B: the authoritative diagnostics a gated subscription starts
+    /// The authoritative diagnostics a gated subscription starts
     /// from.
     ///
     /// A diagnostics subscriber has no session snapshot, so this variant

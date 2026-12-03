@@ -22,7 +22,7 @@ indicator is exactly where a second cadence creeps in: it is the obvious
 place to hang a spinner that "shows the reasoning is active", and it would
 compete with the one activity indicator for the user's attention.
 
-This guard proves four properties that are easy to regress silently:
+This guard proves five properties that are easy to regress silently:
 
 1. **The reasoning surface defines no frame table.** An animation frame
    table is recognised by its *glyphs*, not by the binding's name: an array
@@ -36,6 +36,13 @@ This guard proves four properties that are easy to regress silently:
    activity list, and the status bar's own layout never mentions the
    reasoning state. A conditional chip would make the bar's contents — and
    therefore its width budget — depend on the selection.
+5. **The segment registry holds the reasoning id as data.** M007 made the
+   element selectable — the owner may hide it (D9, decided 2026-12-02) — so the
+   registry may name the id and read the selection. It may **not** branch on the
+   reasoning value to omit the segment: hiding is a preference over the footer,
+   never a condition on the state. The same conditional regex therefore runs
+   over `components/status_segments.rs` as well as over
+   `build_status_summary`.
 
 The indicator's surface moved once already. The branch that introduced it
 put the chip in the working strip's reserved row 0; `main` later deleted the
@@ -85,6 +92,12 @@ REASONING_RENDER = TUI_SRC / "app" / "render.rs"
 # mention the reasoning state at all, so the bar's height and width budget
 # can never become a function of the selection.
 STATUS_BAR = TUI_SRC / "components" / "status_bar.rs"
+
+# The segment registry: the footer's one table of ids and its composer. It owns
+# the `reasoning` id as **data** and reads the selection, but it must never
+# branch on the reasoning *value* to omit the segment. Hiding the segment is a
+# preference over the footer; it is not a condition on the state.
+STATUS_SEGMENTS = TUI_SRC / "components" / "status_segments.rs"
 
 # Frame tables that are known and are **not** the activity indicator's.
 #
@@ -318,7 +331,11 @@ def _function_body(source: str, signature: str) -> str | None:
         char = source[cursor]
         if in_string:
             if escaped:
-                escaped = True
+                # The escape is consumed here: leaving the flag set made every
+                # later quote invisible, so one escaped character inside a
+                # string hid the rest of the function from the brace match and
+                # the check reported "not found" instead of reading the body.
+                escaped = False
             elif char == chr(92):
                 escaped = True
             elif char == chr(34):
@@ -392,6 +409,21 @@ def check_indicator_is_unconditional_content(root: Path) -> bool:
                 break
         print("         the bar's height and width budget must not depend on the selection")
         return False
+
+    segments = root / STATUS_SEGMENTS
+    if not segments.is_file():
+        print(f"  [FAIL] the segment registry is missing: {STATUS_SEGMENTS}")
+        return False
+    segments_source = _strip_test_modules(_read(segments))
+    conditional = CONDITIONAL_ON_REASONING.search(segments_source)
+    if conditional is not None:
+        print("  [FAIL] the segment registry branches on the reasoning state:")
+        print(f"         {conditional.group(0).strip()[:200]}")
+        print(
+            "         the registry holds the id as data; only the persisted selection may hide it"
+        )
+        return False
+    print("  [ok] the segment registry holds the reasoning id as data only")
 
     print("  [ok] the reasoning indicator is unconditional content in the status bar")
     return True
@@ -469,18 +501,38 @@ def _self_test() -> int:
         """The chip made conditional on the reasoning state."""
         target = tree / REASONING_RENDER
         source = target.read_text(encoding="utf-8")
+        needle = '        activity.push(format!("reasoning:{reasoning}"));'
+        assert needle in source, "the reasoning push moved; update this self-test to match"
         target.write_text(
             source.replace(
-                "        activity.push(format!(\n"
-                "            \"reasoning:{}\",\n"
-                "            self.ui_state.reasoning_mode.detail()\n"
-                "        ));",
+                needle,
                 "        if !self.ui_state.reasoning_mode.requests_reasoning() {\n"
-                "            activity.push(format!(\n"
-                "                \"reasoning:{}\",\n"
-                "                self.ui_state.reasoning_mode.detail()\n"
-                "            ));\n"
+                '            activity.push(format!("reasoning:{reasoning}"));\n'
                 "        }",
+            ),
+            encoding="utf-8",
+        )
+
+    def inject_conditional_segment(tree: Path) -> None:
+        """The segment registry omitting the segment on the reasoning value.
+
+        This is the D9 consequence in mechanical form: the fact stays
+        unconditional, and the only thing that may hide the segment is the
+        persisted selection. A branch on the mode inside the composer is the
+        defect this check exists for.
+        """
+        target = tree / STATUS_SEGMENTS
+        source = target.read_text(encoding="utf-8")
+        needle = "fn segments_for(id: SegmentId, facts: &StatusFacts) -> Vec<RenderedSegment> {\n"
+        assert needle in source, "the segment renderer moved; update this self-test to match"
+        target.write_text(
+            source.replace(
+                needle,
+                needle
+                + "    if mode == ReasoningMode::Off {\n"
+                + "        return None\n"
+                + "    }\n",
+                1,
             ),
             encoding="utf-8",
         )
@@ -489,11 +541,12 @@ def _self_test() -> int:
         """The status bar itself made to depend on the reasoning state."""
         target = tree / STATUS_BAR
         source = target.read_text(encoding="utf-8")
+        needle = "    pub fn set_theme(&mut self, theme: &Arc<Theme>) {"
+        assert needle in source, "the bar's setter moved; update this self-test to match"
         target.write_text(
             source.replace(
-                "    pub fn set_status(&mut self, status: String) {",
-                "    pub fn set_status(&mut self, status: String) {\n"
-                "        let _reasoning_rows = self.reasoning_height();\n",
+                needle,
+                needle + "\n        let _reasoning_rows = self.reasoning_height();\n",
             ),
             encoding="utf-8",
         )
@@ -502,6 +555,7 @@ def _self_test() -> int:
     run_case("a timer in the reasoning surface", inject_timer)
     run_case("the reasoning surface reaching for the frame table", inject_frame_reference)
     run_case("the reasoning chip made conditional", inject_conditional_chip)
+    run_case("the segment registry made conditional", inject_conditional_segment)
     run_case("the status bar made to depend on the reasoning state", inject_bar_dependency)
 
     if failures:

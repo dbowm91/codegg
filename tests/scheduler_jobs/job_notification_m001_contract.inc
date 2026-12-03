@@ -1,4 +1,4 @@
-//! Async-background-jobs M001: generic job notification contract.
+//! Generic job notification contract.
 //!
 //! Proves submit/notify/replay atomically or with durable crash
 //! reconciliation, exact-owner security, and bounded terminal semantics:

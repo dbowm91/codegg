@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem};
@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -54,29 +55,31 @@ pub struct ReviewItem {
 #[derive(Clone)]
 pub struct ReviewDialog {
     pub items: Vec<ReviewItem>,
-    pub selected: usize,
-    pub scroll: usize,
+    /// One cursor for the file list: it owns both the highlighted row and the
+    /// window, so the row a user sees and the row Enter opens cannot drift.
+    pub cursor: ListCursor,
     pub mode: ReviewMode,
     pub diff_content: Option<(String, String)>,
     pub diff_scroll: usize,
+    /// The list's painted height, read by the cursor's window arithmetic.
+    visible_height: usize,
 }
 
 impl ReviewDialog {
     pub fn new() -> Self {
         Self {
             items: Vec::new(),
-            selected: 0,
-            scroll: 0,
+            cursor: ListCursor::new(),
             mode: ReviewMode::FileList,
             diff_content: None,
             diff_scroll: 0,
+            visible_height: 10,
         }
     }
 
     pub fn set_items(&mut self, items: Vec<ReviewItem>) {
         self.items = items;
-        self.selected = 0;
-        self.scroll = 0;
+        self.cursor.reset();
     }
 
     pub fn set_diff(&mut self, old: String, new: String) {
@@ -86,23 +89,18 @@ impl ReviewDialog {
     }
 
     pub fn selected_item(&self) -> Option<&ReviewItem> {
-        self.items.get(self.selected)
+        self.items.get(self.cursor.index(self.items.len()))
     }
 
+    /// Move the highlight one row. ListCursor clamps at both ends and follows
+    /// with the window, so a move inside the fold never scrolls the list and a
+    /// move past it never leaves the cursor off screen.
     fn select_up(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
-            if self.selected < self.scroll {
-                self.scroll = self.selected;
-            }
-        }
+        self.cursor.up(self.items.len(), self.visible_height);
     }
 
     fn select_down(&mut self) {
-        if self.selected + 1 < self.items.len() {
-            self.selected += 1;
-            self.scroll = self.scroll.saturating_add(1);
-        }
+        self.cursor.down(self.items.len(), self.visible_height);
     }
 }
 
@@ -131,7 +129,7 @@ impl Component for ReviewDialog {
                     None
                 }
                 crossterm::event::KeyCode::Enter => {
-                    if let Some(item) = self.items.get(self.selected) {
+                    if let Some(item) = self.selected_item() {
                         let path = item.path.clone();
                         Some(TuiMsg::ReviewOpenDiff { path })
                     } else {
@@ -184,10 +182,7 @@ impl Component for ReviewDialog {
     /// `DiffView` deliberately does not name `j/k`, even though it dispatches
     /// them. That scroll is inert today — both the `Up|k` and `Down|j` arms do
     /// `diff_scroll.saturating_add(1)`, and the diff renderer never reads the
-    /// field — so the honest hint is the one verb that does move. The
-    /// direction bug and the unread field are reported, not fixed here: this
-    /// milestone changes chrome and keymaps, and a hint must describe what the
-    /// box delivers rather than what it intends to.
+    /// field — so the honest hint is the one verb that does move.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(match self.mode {
             ReviewMode::FileList => file_list_hint(),
@@ -222,25 +217,40 @@ impl Component for ReviewDialog {
 }
 
 impl ReviewDialog {
+    /// The verbs this box paints on its own bottom edge: the hosted keymap
+    /// plus the exit the modal owns, which leads because the edge drops whole
+    /// items from its tail.
+    fn footer_hint(&self) -> HintLine {
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close");
+        match self.mode {
+            ReviewMode::FileList => {
+                hint.push_line(&file_list_hint());
+            }
+            ReviewMode::DiffView => {
+                hint.push("Esc/Backspace", "back to file list");
+            }
+        }
+        hint
+    }
+
     /// One body routine for both render paths, and both modes.
     ///
-    /// The borders and the two footers below were the only difference between
-    /// drawing this box as a modal and drawing it in a side column, and both
-    /// are gone from the hosted path: the host has painted a border, a title
-    /// and the `●` focus marker into the same rect, so a second copy
-    /// overwrites all three instead of layering. The footers were worse than
-    /// cosmetic — a docked column destroyed them, and the verbs they carried
-    /// (`↑/↓ navigate`, `Esc close`) cannot fire from a column in the first
-    /// place, because `SidePanelHost::handle_key` claims the arrows as panel
-    /// directions before this widget is consulted, and `Esc` is the mode
-    /// switch — it means "close" modally and something else in a column.
-    /// `keymap_hint` is where a docked box now says what it does.
+    /// The modal keeps its own edge; on the hosted path the host's border,
+    /// title and focus marker replace a second copy, and the host's edge owns
+    /// the docked column's verbs. `keymap_hint` says what a docked box does.
     ///
     /// Keeping the two modes in one routine is the point rather than tidiness:
     /// `FileList` and `DiffView` used to be two render functions with two
     /// footers between them, which is exactly the shape where one mode gets
     /// converted and the other does not.
-    fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
+    fn render_body(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Arc<Theme>,
+        chrome: SectionFrame,
+    ) {
         if area.height < 5 {
             return;
         }
@@ -250,13 +260,20 @@ impl ReviewDialog {
                 let inner = match chrome {
                     SectionFrame::Owned => {
                         let title = format!("Changed Files ({})", self.items.len());
+                        let hint_text = self
+                            .footer_hint()
+                            .render(usize::from(area.width.saturating_sub(4)).max(1));
                         Section::new(&title, theme)
                             .focused(true)
+                            .hint(&hint_text)
                             .draw(area, frame.buffer_mut())
                     }
                     SectionFrame::Hosted => area,
                 };
 
+                // The cursor's window is the height it was painted at, so a
+                // resize cannot leave the highlighted file off the fold.
+                self.visible_height = inner.height as usize;
                 if self.items.is_empty() {
                     let empty = Line::from(Span::styled(
                         "No changed files",
@@ -271,9 +288,9 @@ impl ReviewDialog {
                     .items
                     .iter()
                     .enumerate()
-                    .skip(self.scroll)
+                    .skip(self.cursor.offset())
                     .map(|(i, item)| {
-                        let is_selected = i == self.selected;
+                        let is_selected = i == self.cursor.index(self.items.len());
                         let style = if is_selected {
                             Style::default()
                                 .bg(theme.selection)
@@ -313,34 +330,22 @@ impl ReviewDialog {
                     .collect();
                 let list = List::new(items);
 
-                match chrome {
-                    SectionFrame::Owned => {
-                        let footer = Line::from(Span::styled(
-                            HintLine::from_items(&[
-                                ("Esc", "close"),
-                                ("j/k", "move"),
-                                ("Enter", "diff"),
-                            ])
-                            .render(0),
-                            Style::default().fg(theme.muted),
-                        ));
-
-                        let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
-                            .split(area);
-
-                        frame.render_widget(list, chunks[0]);
-                        frame.render_widget(footer, chunks[1]);
-                    }
-                    SectionFrame::Hosted => {
-                        frame.render_widget(list, inner);
-                    }
-                }
+                // Both paths paint the rows into the rect the frame left: the
+                // modal's own edge owns the verbs, and the host's edge owns
+                // the docked column's. Neither is a body row any more.
+                frame.render_widget(list, inner);
             }
             ReviewMode::DiffView => {
                 let inner = match chrome {
-                    SectionFrame::Owned => Section::new("Diff", theme)
-                        .focused(true)
-                        .draw(area, frame.buffer_mut()),
+                    SectionFrame::Owned => {
+                        let hint_text = self
+                            .footer_hint()
+                            .render(usize::from(area.width.saturating_sub(4)).max(1));
+                        Section::new("Diff", theme)
+                            .focused(true)
+                            .hint(&hint_text)
+                            .draw(area, frame.buffer_mut())
+                    }
                     SectionFrame::Hosted => area,
                 };
 
@@ -389,19 +394,8 @@ impl ReviewDialog {
                     frame.render_widget(line, line_area);
                 }
 
-                if chrome == SectionFrame::Owned {
-                    let footer = Line::from(Span::styled(
-                        "Esc/Backspace: back to file list",
-                        Style::default().fg(theme.muted),
-                    ));
-                    let footer_area = Rect::new(
-                        inner.x,
-                        inner.y + inner.height.saturating_sub(1),
-                        inner.width,
-                        1,
-                    );
-                    frame.render_widget(footer, footer_area);
-                }
+                // The way back is on the box's bottom edge; the body keeps the
+                // row it used to spend on it.
             }
         }
     }
@@ -412,5 +406,70 @@ impl ReviewDialog {
 impl Default for ReviewDialog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut ReviewDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_list_and_diff_verbs_ride_their_bottom_edges() {
+        let mut list = ReviewDialog::new();
+        list.set_items(vec![ReviewItem {
+            path: "src/main.rs".to_string(),
+            kind: "Modified".to_string(),
+            additions: 2,
+            deletions: 1,
+        }]);
+        let rows = painted(&mut list, 80, 20);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · j/k move · enter diff"),
+            "the file list's verbs must ride its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the file list's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("enter diff")),
+            "a body row still carries the file list's verbs: {rows:#?}"
+        );
+
+        let mut diff = ReviewDialog::new();
+        diff.set_diff("old\n".to_string(), "new\n".to_string());
+        let rows = painted(&mut diff, 80, 20);
+        let last = rows.last().expect("the diff box paints at least one row");
+        assert!(
+            last.contains("Esc/Backspace back to file list"),
+            "the diff view's only way back must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("back to file list")),
+            "a body row still carries the way back: {rows:#?}"
+        );
     }
 }

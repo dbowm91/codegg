@@ -1,4 +1,4 @@
-//! Long-horizon M003 integration: WorkPlan tools, Todo sync, and arbiter.
+//! Long-horizon integration: WorkPlan tools, Todo sync, and arbiter.
 //!
 //! Deterministic store-backed coverage for the model-facing projection,
 //! host-evidence authority, Goal-bound gating, Todo one-way contract, and
@@ -600,6 +600,8 @@ async fn todo_completed_alone_never_completes_host_only_item() {
         status: codegg_core::task_state::TodoStatus::Completed,
         priority: codegg_core::task_state::TodoPriority::Medium,
         blocker: None,
+        plan_ref: None,
+        plan_digest: None,
     };
     let translated =
         codegg::work_plan_todo_sync::try_translate_todo_feedback(&pool, "sess-1", &[todo]).await;

@@ -1,4 +1,4 @@
-//! Explicit runtime-owned search/MCP service context (M005).
+//! Explicit runtime-owned search/MCP service context.
 //!
 //! Ownership contract:
 //!

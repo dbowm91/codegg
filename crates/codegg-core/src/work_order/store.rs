@@ -1,4 +1,4 @@
-//! Durable `WorkOrder`/`WorkOrderOccurrence`/`SequenceLane` store (Project Work Orders M001).
+//! Durable `WorkOrder`/`WorkOrderOccurrence`/`SequenceLane` store.
 //!
 //! One store/service owner with CAS semantics. Simultaneous updates and
 //! reorders return an explicit [`WorkOrderError::RevisionConflict`]
@@ -40,7 +40,7 @@ use crate::identity::{
 
 // ── Schema ───────────────────────────────────────────────────────────────
 
-/// Additive M001 schema. Safe on existing databases via `IF NOT EXISTS`.
+/// Additive schema. Safe on existing databases via `IF NOT EXISTS`.
 /// Existing databases gain empty work-order tables; no `schedule` row is
 /// ever backfilled. Length/state CHECKs mirror domain validation as a
 /// defense-in-depth backstop.
@@ -138,7 +138,7 @@ pub const WORK_ORDER_SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_lane_member_work_order ON sequence_lane_member(work_order_id)",
 ];
 
-/// Additive M005 schema: narrow external task-trigger capability.
+/// Additive schema: narrow external task-trigger capability.
 ///
 /// `task_trigger` stores verifier-only credentials (SHA-256 hex over the
 /// high-entropy secret segment) plus the occurrence-gate binding and
@@ -1147,8 +1147,8 @@ impl WorkOrderService {
 
     // ── Occurrences ──────────────────────────────────────────────────
 
-    /// Record one `Waiting` occurrence for a work order (explicit M001
-    /// primitive; the M002 coordinator will own claim transitions).
+    /// Record one `Waiting` occurrence for a work order (an explicit
+    /// primitive; the coordinator will own claim transitions).
     /// The index assigns deterministically as `MAX + 1` per work order
     /// with a `UNIQUE` backstop and one contention retry.
     pub async fn create_occurrence(
@@ -2044,7 +2044,7 @@ impl WorkOrderService {
     }
 }
 
-// ── M002 release coordinator / materialization primitives ──────────────
+// ── Release coordinator / materialization primitives ───────────────────
 
 /// Outcome of creating the next finite-repeat occurrence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2181,7 +2181,7 @@ impl WorkOrderService {
     }
 
     /// Latch an external trigger gate through the internal service method
-    /// (M005 owns the network endpoint). Idempotent: duplicate fires for
+    /// Idempotent: duplicate fires for
     /// the same occurrence/gate converge without a second execution.
     pub async fn latch_external_trigger(
         &self,
@@ -2682,7 +2682,7 @@ impl WorkOrderService {
     }
 }
 
-// ── Task triggers (M005) ─────────────────────────────────────────────
+// ── Task triggers ────────────────────────────────────────────────────
 
 /// Privacy-safe trigger failure: identical for unknown locators, wrong
 /// secrets, and inactive triggers so the public fire endpoint never

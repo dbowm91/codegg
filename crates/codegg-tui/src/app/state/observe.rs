@@ -1,4 +1,4 @@
-//! Authorized read-only session observation (Presence M003).
+//! Authorized read-only session observation.
 //!
 //! Daemon-owned canonical projections are the authority; this module is a
 //! bounded frontend projection of the observer session plus the central
@@ -414,7 +414,7 @@ impl ObserverState {
         ))
     }
 
-    /// Collaboration input seam (project-collaboration M002 consumes
+    /// Collaboration input seam (project-collaboration consumes
     /// this). Bare observer insert-mode input routes to project chat via
     /// `crate::commands::chat::route_observer_insert_to_chat`; this
     /// returns the stable user-facing fallback explaining that observer
@@ -485,7 +485,7 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
             .unwrap_or_default()
             .to_string()
     };
-    // M003 folds command ids into families whose forms mix inspection and
+    // Command ids are folded into families whose forms mix inspection and
     // mutation. Match each folded id on its **form** so a family cannot widen
     // observer authority: only previously allowed forms remain allowed, and
     // bare or undeclared forms stay blocked.
@@ -527,6 +527,16 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "habit" => Some(matches!(form.as_str(), "" | "ready")),
         "plugin" => Some(matches!(form.as_str(), "" | "info" | "doctor")),
         "research" => Some(matches!(form.as_str(), "open" | "runs" | "show")),
+        // The fold moved the refresh under `/models`. Only the refresh form
+        // was ever allowed here, so the bare picker stays blocked.
+        "models" => Some(form == "refresh"),
+        // `/tool` folds the two diagnostics. Only the backends read was ever
+        // allowed here, and the bare placeholder stays blocked with every
+        // other undeclared form.
+        "tool" => Some(form == "backends"),
+        // `/edit` is a mutation family. `checkpoints` is a read, but no
+        // `/edit` form was allowed here before, so none is now: the fold may
+        // not widen observer authority.
         _ => None,
     };
     if let Some(allowed) = folded {
@@ -536,9 +546,9 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         normalized.as_str(),
         // Observer lifecycle itself.
         "observe" | "watch" | "stop-observing" | "unwatch" |
-        // Project chat (M002 collaboration seam). Read/write through the
+        // Project chat. Read/write through the
         // daemon-authorized `chat.v1` surface only; never session control.
-        // M003 structured actions are explicit typed operations through
+        // Structured actions are explicit typed operations through
         // the same gate plus the ordinary semantic capability
         // (`agent.delegate` / `job.submit` / `session.read`); the daemon
         // denies callers lacking the capability and creates nothing.
@@ -548,21 +558,18 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
         "collaborators" | "presence" | "team" |
         "context" | "cost" | "usage" | "stats" | "state" |
         "search" | "timeline" | "export" |
-        "timestamps" | "toggle-timestamps" | "thinking" | "toggle-thinking" |
+        "timestamps" | "toggle-timestamps" |
         "tui" | "fullscreen" | "themes" | "theme" | "keybinds" |
         "tts" | "voice" |
         "doctor" | "tree" |
-        "tests" |
         // Read-only tool inspection and the surviving aliases of `/plugin`.
-        "tool-backends" | "tools" | "backends" |
         "plugin-list" | "plugin-ls" |
-        // `/tui-stats` survived M003 as an alias of `/stats`, so it is still
+        // `/tui-stats` is an alias of `/stats`, so it is still
         // a spelling an observer can type.
         "tui-stats" |
-        // Eggwork M002: a read-only operator read of remote node host
+        // A read-only operator read of remote node host
         // telemetry. It observes hosts; it creates no work.
-        "nodes" |
-        "models-refresh" | "refresh-models"
+        "nodes"
     )
 }
 
@@ -736,6 +743,7 @@ mod tests {
             "/research open run-1",
             "/research runs",
             "/research show run-1",
+            "/tool backends",
         ] {
             assert!(
                 !state.blocks_command(allowed),
@@ -754,7 +762,7 @@ mod tests {
             "permission_respond",
             "question_respond",
             "/permission",
-            // M004 shared-session control handoff (every subcommand,
+            // Shared-session control handoff (every subcommand,
             // including read-only get: observers already see the
             // controller through the session projection).
             "/control",
@@ -766,7 +774,6 @@ mod tests {
             "session_control_takeover",
             // Model/provider/agent settings.
             "/models",
-            "/agent",
             "/agents",
             "/connections",
             "/connect",
@@ -782,12 +789,10 @@ mod tests {
             // File/worktree mutations.
             "/revert",
             "/worktree",
-            "/edit-undo",
-            "/edit-reapply",
-            "/edit-checkpoints",
-            "/checkpoints",
-            "/history",
-            "/tool-contracts",
+            "/edit undo",
+            "/edit reapply",
+            "/edit checkpoints",
+            "/tool contracts",
             "/shell kill 42",
             "/shell",
             "/terminal",
@@ -816,7 +821,6 @@ mod tests {
             "/issue",
             // Jobs/schedules.
             "/loop",
-            "/task-del",
             "/test",
             // Shell/terminal control.
             "/shell rerun 42",

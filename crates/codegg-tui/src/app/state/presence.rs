@@ -1,4 +1,4 @@
-//! TUI collaborator presence projection (Presence M002).
+//! TUI collaborator presence projection.
 //!
 //! Daemon-owned ephemeral presence rendered as a bounded per-project
 //! projection. The TUI owns no presence truth: every entry here is
@@ -540,7 +540,7 @@ impl PresenceState {
                     lines.push(String::new());
                     lines.push("Stale — refresh to resync.".to_string());
                 }
-                // Presence M003: chooser-to-action seam. Session locators
+                // Chooser-to-action seam. Session locators
                 // are already listed per collaborator above; this bounded
                 // hint points at `/observe` without carrying content.
                 lines.push(String::new());

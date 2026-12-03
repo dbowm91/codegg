@@ -1,9 +1,9 @@
-//! Integration fixtures for M002: bounded attach/resume protocol.
+//! Integration fixtures for the bounded attach/resume protocol.
 //!
 //! These tests drive the daemon-owned [`InteractiveProcessProtocol`]
 //! (attachment registry, transport-derived ownership, cursor/resync)
-//! over the real supported-host M001 PTY engine, plus the `CoreDaemon`
-//! dispatch arms. They are the M002 acceptance matrix: create/list,
+//! over the real supported-host PTY engine, plus the `CoreDaemon`
+//! dispatch arms. They are the acceptance matrix: create/list,
 //! attach/detach, input/resize/terminate/remove, spoofed IDs, two-client
 //! policy, disconnect survival, explicit kill, sequence/lag/resync,
 //! saturation bounds, writer failure, shutdown/restart gone-handles, and
@@ -1002,7 +1002,7 @@ async fn constrained_profile_refuses_before_pty_spawn() {
         // that. A silent `return` is reported as a pass.
         //
         // This half asserts the shape of the refusal on a host that CANNOT
-        // reach the M004 owner. Once the native route is enabled, or once the
+        // reach the owner. Once the native route is enabled, or once the
         // host can probe the process scopes, the qualified half of the
         // contract is covered by
         // `m004_daemon_constrained_pty_uses_principal_profile_and_cancels_descendant`
@@ -1290,7 +1290,7 @@ async fn legacy_session_create_fixture_still_decodes() {
 
 /// Stack probe: the interactive dispatch path (capabilities + list on an
 /// empty daemon) must fit a default 2 MiB multi-thread worker stack. The
-/// dispatch match is documented near its limit, so this pins the M002
+/// dispatch match is documented near its limit, so this pins the
 /// addition against pushing worker threads over the edge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_daemon_worker_stack_probe() {

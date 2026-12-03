@@ -1,4 +1,4 @@
-//! M007-D: the declared frontend-action set.
+//! The declared frontend-action set.
 //!
 //! ADR-0052 (accepted 2026-10-24) gives the frontend one bounded set of actions it
 //! may dispatch locally; every **frontend-effect** form resolves to exactly one.
@@ -53,7 +53,6 @@ pub enum FrontendAction {
     UndoLocalMessages,
     RedoLocalMessages,
     ToggleTimestamps,
-    ToggleThinking,
     ExpandAllDisclosures,
     OpenExternalEditor,
     OpenWorkspaceDashboard,
@@ -61,15 +60,31 @@ pub enum FrontendAction {
     FocusTerminal,
     ShowSkills,
     ShowStatus,
+    /// Open the footer's element picker (`/statusline`).
+    ///
+    /// Frontend-local: it opens a box over the footer and writes the
+    /// selection the user commits. The selection is a display preference, so
+    /// the action is non-mutating in the disposition sense.
+    ShowStatusLine,
     ShowToolContracts,
+    /// The bare spelling of a two-level family: the frontend prints the
+    /// family's own verbs and performs no effect. `/edit` and `/tool` are
+    /// **placeholders** under that rule (D1, D2), and this is the action that
+    /// classifies them, so neither parent invents an effect to have a kind.
+    ShowParentForms,
     ShowWorktrees,
+    /// Request a new managed worktree. The frontend submits `SessionLaunch`
+    /// and performs no effect of its own; the daemon authorizes the checkout
+    /// under `worktree_create` (ADR-0052 rule 5: a frontend effect that
+    /// requests a daemon effect's precondition goes through the daemon like
+    /// any other request).
+    CreateWorktree,
     ShowShellRuns,
     ShowTerminal,
     ShowPlugins,
     ShowPluginInfo,
     ShowPluginDoctor,
     ShowLogs,
-    SelectAgent,
     ShowDoctor,
     OpenImportDialog,
     ShowPlan,
@@ -78,7 +93,6 @@ pub enum FrontendAction {
     ShowResearchSection,
     SearchTranscript,
     OpenTerminal,
-    ShowTestState,
     BeginDraftSession,
     /// Review the files a change touched (the `/review-change files` dialog row).
     OpenReviewDialog,
@@ -87,6 +101,10 @@ pub enum FrontendAction {
     OpenFilesPanel,
     OpenKeybindDialog,
     InsertCommandTemplate,
+    /// `/toast`: the retained notification history, without the daemon log
+    /// tail. Frontend-local for the same reason as `ShowLogs`.
+    ShowNotifications,
+    OpenAdvisorPicker,
 }
 
 impl FrontendAction {
@@ -115,7 +133,6 @@ impl FrontendAction {
             Self::UndoLocalMessages => "undo_local_messages",
             Self::RedoLocalMessages => "redo_local_messages",
             Self::ToggleTimestamps => "toggle_timestamps",
-            Self::ToggleThinking => "toggle_thinking",
             Self::ExpandAllDisclosures => "expand_all_disclosures",
             Self::OpenExternalEditor => "open_external_editor",
             Self::OpenWorkspaceDashboard => "open_workspace_dashboard",
@@ -123,15 +140,17 @@ impl FrontendAction {
             Self::FocusTerminal => "focus_terminal",
             Self::ShowSkills => "show_skills",
             Self::ShowStatus => "show_status",
+            Self::ShowStatusLine => "show_status_line",
             Self::ShowToolContracts => "show_tool_contracts",
+            Self::ShowParentForms => "show_parent_forms",
             Self::ShowWorktrees => "show_worktrees",
+            Self::CreateWorktree => "create_worktree",
             Self::ShowShellRuns => "show_shell_runs",
             Self::ShowTerminal => "show_terminal",
             Self::ShowPlugins => "show_plugins",
             Self::ShowPluginInfo => "show_plugin_info",
             Self::ShowPluginDoctor => "show_plugin_doctor",
             Self::ShowLogs => "show_logs",
-            Self::SelectAgent => "select_agent",
             Self::ShowDoctor => "show_doctor",
             Self::OpenImportDialog => "open_import_dialog",
             Self::ShowPlan => "show_plan",
@@ -140,7 +159,6 @@ impl FrontendAction {
             Self::ShowResearchSection => "show_research_section",
             Self::SearchTranscript => "search_transcript",
             Self::OpenTerminal => "open_terminal",
-            Self::ShowTestState => "show_test_state",
             Self::BeginDraftSession => "begin_draft_session",
             Self::OpenReviewDialog => "open_review_dialog",
             Self::OpenModelsDialog => "open_models_dialog",
@@ -148,6 +166,8 @@ impl FrontendAction {
             Self::OpenFilesPanel => "open_files_panel",
             Self::OpenKeybindDialog => "open_keybind_dialog",
             Self::InsertCommandTemplate => "insert_command_template",
+            Self::ShowNotifications => "show_notifications",
+            Self::OpenAdvisorPicker => "open_advisor_picker",
         }
     }
 
@@ -175,7 +195,6 @@ impl FrontendAction {
         FrontendAction::UndoLocalMessages,
         FrontendAction::RedoLocalMessages,
         FrontendAction::ToggleTimestamps,
-        FrontendAction::ToggleThinking,
         FrontendAction::ExpandAllDisclosures,
         FrontendAction::OpenExternalEditor,
         FrontendAction::OpenWorkspaceDashboard,
@@ -183,15 +202,17 @@ impl FrontendAction {
         FrontendAction::FocusTerminal,
         FrontendAction::ShowSkills,
         FrontendAction::ShowStatus,
+        FrontendAction::ShowStatusLine,
         FrontendAction::ShowToolContracts,
+        FrontendAction::ShowParentForms,
         FrontendAction::ShowWorktrees,
+        FrontendAction::CreateWorktree,
         FrontendAction::ShowShellRuns,
         FrontendAction::ShowTerminal,
         FrontendAction::ShowPlugins,
         FrontendAction::ShowPluginInfo,
         FrontendAction::ShowPluginDoctor,
         FrontendAction::ShowLogs,
-        FrontendAction::SelectAgent,
         FrontendAction::ShowDoctor,
         FrontendAction::OpenImportDialog,
         FrontendAction::ShowPlan,
@@ -200,7 +221,6 @@ impl FrontendAction {
         FrontendAction::ShowResearchSection,
         FrontendAction::SearchTranscript,
         FrontendAction::OpenTerminal,
-        FrontendAction::ShowTestState,
         FrontendAction::BeginDraftSession,
         FrontendAction::OpenReviewDialog,
         FrontendAction::OpenModelsDialog,
@@ -208,6 +228,8 @@ impl FrontendAction {
         FrontendAction::OpenFilesPanel,
         FrontendAction::OpenKeybindDialog,
         FrontendAction::InsertCommandTemplate,
+        FrontendAction::ShowNotifications,
+        FrontendAction::OpenAdvisorPicker,
     ];
 }
 
@@ -288,6 +310,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("themes", "")],
     },
     FrontendActionDeclaration {
+        action: FrontendAction::ShowStatusLine,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("statusline", "")],
+    },
+    FrontendActionDeclaration {
         action: FrontendAction::ToggleFullscreen,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("tui", "")],
@@ -343,11 +370,6 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("timestamps", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::ToggleThinking,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("thinking", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::ExpandAllDisclosures,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("expand_all_disclosures", "")],
@@ -360,19 +382,19 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::OpenWorkspaceDashboard,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("workspace", "")],
+        forms: &[("projects", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowToolBackends,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tool_backends", "")],
+        forms: &[("tool", "backends")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::FocusTerminal,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("terminal", "focus")],
     },
-    // The six forms M007-017 reclassified from daemon effects to frontend
+    // The six forms reclassified from daemon effects to frontend
     // effects. Each arm performs its own effect, so each gets its own
     // action. `terminal_show` is **not** `focus_terminal`: it opens the
     // terminal box on a handle; `/terminal-focus` only takes the keyboard.
@@ -389,12 +411,31 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
     FrontendActionDeclaration {
         action: FrontendAction::ShowToolContracts,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tool_contracts", "")],
+        forms: &[("tool", "contracts")],
+    },
+    // The two new parents' bare forms are placeholders. They
+    // are frontend effects because the whole of what they do is print the
+    // family's verbs, and they are declared here because a frontend-effect
+    // form with no action could not be classified at all.
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowParentForms,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("edit", ""), ("tool", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowWorktrees,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("worktree", "")],
+    },
+    // `/worktree new [<name>]` requests a checkout and the session on it. The
+    // frontend dispatches it, but it mutates nothing itself: the launch is a
+    // daemon request and the daemon refuses it without `worktree_create`. That
+    // is ADR-0052 rule 5, and it is why this action carries the non-mutating
+    // disposition the set requires while its effect is a real creation.
+    FrontendActionDeclaration {
+        action: FrontendAction::CreateWorktree,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("worktree", "new")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowShellRuns,
@@ -406,7 +447,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("terminal", "show")],
     },
-    // M007-G (ADR-0057): the three read-only plugin forms each read the
+    // The three read-only plugin forms each read the
     // daemon's published catalogue, and each gets its own action.
     FrontendActionDeclaration {
         action: FrontendAction::ShowPlugins,
@@ -423,19 +464,23 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("plugin", "doctor")],
     },
-    // M007-H (D6): the log tail is permanently frontend-local — the daemon
+    // The log tail is permanently frontend-local — the daemon
     // discloses no log contents to a frontend. The compact form moved in
-    // C002 (ADR-0060): the daemon owns compaction, so no frontend action
+    // The daemon owns compaction, so no frontend action
     // serves it.
     FrontendActionDeclaration {
         action: FrontendAction::ShowLogs,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("logs", "")],
     },
+    // (Notification surface): /toast reads the retained history, which
+    // lives in the TUI process. It sends no CoreRequest, so the action is a
+    // non-mutating frontend effect and the form is declared here rather than
+    // left to the catalogue alone.
     FrontendActionDeclaration {
-        action: FrontendAction::SelectAgent,
+        action: FrontendAction::ShowNotifications,
         disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("agent_select", "")],
+        forms: &[("toast", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::ShowDoctor,
@@ -478,16 +523,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         forms: &[("terminal", "")],
     },
     FrontendActionDeclaration {
-        action: FrontendAction::ShowTestState,
-        disposition: FrontendActionDisposition::NonMutating,
-        forms: &[("tests", "")],
-    },
-    FrontendActionDeclaration {
         action: FrontendAction::BeginDraftSession,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("new", "")],
     },
-    // M003: the `/review-change files` dialog form. It mounts the change-review
+    // The `/review-change files` dialog form. It mounts the change-review
     // dialog over the state the frontend already holds and writes nothing,
     // so it is non-mutating like the other dialog openers.
     FrontendActionDeclaration {
@@ -519,6 +559,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::InsertCommandTemplate,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("pr", ""), ("issue", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenAdvisorPicker,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("advisor", "")],
     },
 ];
 

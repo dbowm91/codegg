@@ -1,4 +1,4 @@
-//! C003: the typed Git read-consistency contract and its admissibility fence.
+//! The typed Git read-consistency contract and its admissibility fence.
 //!
 //! A Git read observes the repository under very different guarantees, and the
 //! difference decides whether the result may feed a generation-bound consumer.

@@ -14,6 +14,13 @@ use crate::route::RouteManager;
 use crate::theme::Theme;
 use codegg::tts::Tts;
 
+/// The footer's cached element selection.
+///
+/// The type is declared beside the segment table it refers to; it is re-exported
+/// here because the cached selection is UI state, and this module is where the
+/// rest of that state is declared.
+pub use crate::components::status_segments::StatusLineSelection;
+
 /// Determines how the TUI operates with respect to resource ownership.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppMode {
@@ -53,7 +60,7 @@ pub struct UiState {
     /// Do not branch behavior on this: it looks like the answer and silently
     /// answers a coarser question than the one being asked.
     pub sidebar_visible: bool,
-    /// M006-D: whether the file-tree pane holds keyboard focus.
+    /// Whether the file-tree pane holds keyboard focus.
     ///
     /// Separate from the editor's own buffer/composer focus so the
     /// non-modal contract stays explicit: when the tree is focused its keys

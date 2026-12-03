@@ -1,4 +1,4 @@
-//! M003: daemon shutdown and join ownership.
+//! Daemon shutdown and join ownership.
 //!
 //! Stop and join scheduler jobs before runtime teardown, then abort remaining
 //! background tasks and release singleton metadata in `main.rs`.
@@ -45,7 +45,7 @@ impl CoreDaemon {
         if let Some(handle) = self._worktree_reconcile_handle.take() {
             handle.abort();
         }
-        // C001 idle driver: request cooperative shutdown first so the loop
+        // Idle driver: request cooperative shutdown first so the loop
         // finishes its current bounded tick, then abort the handle.
         if let Some(driver) = self.ci_watch_driver.take() {
             driver.request_shutdown();
@@ -53,7 +53,7 @@ impl CoreDaemon {
         if let Some(handle) = self._ci_watch_driver_handle.take() {
             handle.abort();
         }
-        // M004 schedule driver: request cooperative shutdown first so the
+        // Schedule driver: request cooperative shutdown first so the
         // loop finishes its current bounded tick, then abort the handle.
         // An occurrence that was materialized but not yet recorded stays
         // due and is retried on the next daemon's first tick.
@@ -63,7 +63,7 @@ impl CoreDaemon {
         if let Some(handle) = self._schedule_driver_handle.take() {
             handle.abort();
         }
-        // C004 completion fanout: abort the forwarder; the unbounded
+        // Completion fanout: abort the forwarder; the unbounded
         // channel is dropped with the notifier, so in-flight terminals
         // already committed stay durable and are recovered via the notice
         // row + next-turn session event on restart.

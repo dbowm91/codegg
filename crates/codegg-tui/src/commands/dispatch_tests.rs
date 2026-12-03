@@ -1,4 +1,4 @@
-//! M010 — the built-in dispatcher's family delegation.
+//! The built-in dispatcher's family delegation.
 //!
 //! `App::dispatch_builtin_command` is a delegation match: every arm calls the
 //! one family function that owns its body. These tests pin the properties the
@@ -7,7 +7,6 @@
 //! and a check that ran before an effect still runs before it.
 
 use crate::app::App;
-use crate::app::Dialog;
 use crate::command::all_builtin_variants;
 use crate::command::BuiltinSlashAction as B;
 
@@ -24,6 +23,34 @@ fn fixture() -> App {
     app
 }
 
+/// The same fixture, with a session bound.
+///
+/// Session-scoped commands refuse on a sessionless frontend (the reachability
+/// loop below proves each refusal is silent), so a fixture with no session
+/// cannot see what they do when one is bound. This one can, and it is what the
+/// reachability loop uses: a command that reaches its handler must leave a
+/// trace, and most of them need a session to reach it at all.
+fn fixture_with_session() -> App {
+    let mut app = fixture();
+    app.session_state.session = Some(codegg::session::Session {
+        id: "fixture-session".into(),
+        project_id: "fixture-project".into(),
+        workspace_id: Some("fixture-workspace".into()),
+        directory: "/tmp".into(),
+        ..Default::default()
+    });
+    // The active tab carries the daemon-typed ids that `active_project_id`,
+    // `active_workspace_id` and `active_session_id` read. `new_for_testing`
+    // leaves all three `None`, so a session-scoped command that resolves its
+    // scope from the tab finds nothing to address.
+    if let Some(tab) = app.project_tabs.active_mut() {
+        tab.project_id = Some("fixture-project".into());
+        tab.workspace_id = Some("fixture-workspace".into());
+        tab.session_id = Some("fixture-session".into());
+    }
+    app
+}
+
 /// Every observable a dispatched command can leave behind.
 ///
 /// Deliberately wider than the three fields the teardown touches: an action
@@ -34,6 +61,8 @@ struct Effect {
     toasts: Vec<String>,
     dialog: String,
     dialog_open: bool,
+    info_lines: Vec<String>,
+    pending_logs_view: String,
     command_mode: bool,
     prompt: String,
     completions: bool,
@@ -42,7 +71,12 @@ struct Effect {
     fullscreen: bool,
     tasks: usize,
     timestamps: bool,
-    thinking: bool,
+    /// The selected side panel. `/toast` and `/tasks` open one, and the
+    /// pending-view field alone does not prove it: selecting the panel
+    /// consumes that field, so `pending_logs_view` returns to `None` either
+    /// way. The panel is where the message actually lands.
+    panel: String,
+    tts: bool,
 }
 
 fn effect(app: &mut App) -> Effect {
@@ -61,6 +95,13 @@ fn effect(app: &mut App) -> Effect {
             .collect(),
         dialog: format!("{:?}", app.ui_state.dialog),
         dialog_open: app.ui_state.dialog.is_open(),
+        info_lines: app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().to_vec()
+            })
+            .unwrap_or_default(),
+        pending_logs_view: format!("{:?}", app.pending_logs_view),
         command_mode: app.ui_state.command_mode,
         prompt: app.prompt_state.prompt.get_text(),
         completions: app.prompt_state.show_completions,
@@ -69,7 +110,8 @@ fn effect(app: &mut App) -> Effect {
         fullscreen: app.ui_state.fullscreen,
         tasks: app.task_registry.active_count(),
         timestamps: app.ui_state.show_timestamps,
-        thinking: app.ui_state.show_thinking,
+        panel: format!("{:?}", app.panel_host.active()),
+        tts: app.ui_state.tts_enabled,
     }
 }
 
@@ -81,6 +123,16 @@ fn dispatch(action: B, argument: Option<&str>) -> Effect {
 
 fn toast_lines(effect: &Effect) -> String {
     effect.toasts.join("\n")
+}
+
+fn displayed_text(effect: &Effect) -> String {
+    effect
+        .toasts
+        .iter()
+        .chain(&effect.info_lines)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
@@ -116,16 +168,70 @@ const DAEMON_ONLY_NO_EFFECT: &[(&str, &str)] = &[(
      connection means there is nothing to refresh",
 )];
 
+/// The actions that legitimately change nothing when no turn is in flight.
+///
+/// `/stop` and `/start` address a turn; the fixture has none running, so both
+/// refuse before they do anything. They used to answer with a toast
+/// ("Nothing to stop - the agent is not working"), which the
+/// notification-surface workstream removed: the turn state is already on
+/// screen, and the request was the user's own. Silence is the design, not an
+/// omission — an entry here still fails the loop once the action starts
+/// changing state.
+const IDLE_TURN_NO_EFFECT: &[(&str, &str)] = &[
+    (
+        "Stop",
+        "stopping a turn needs a turn in flight, and the idle state is the visible \
+         explanation for the refusal",
+    ),
+    (
+        "StartTurn",
+        "carrying on needs a stopped turn, and there is none to carry on from",
+    ),
+];
+
+/// The actions that legitimately change nothing in this fixture.
+///
+/// Each needs a surface the fixture does not own: an observation in flight, a
+/// daemon-supplied chat binding, or a transcript with content in it. They all
+/// ended in a toast once, and that toast was the only thing they wrote — which
+/// is why the notification-surface workstream removed it and why this fixture
+/// stopped seeing them. An entry still fails the loop once the action starts
+/// changing state, so a record cannot outlive the limitation that justified
+/// it.
+const SURFACE_NOT_IN_THIS_FIXTURE: &[(&str, &str)] = &[
+    (
+        "StopObserving",
+        "there is no observation to stop, and the stopped state is the visible \
+         explanation",
+    ),
+    (
+        "ChatSync",
+        "the chat surface is bound to a project chat target, which is a daemon \
+         binding this fixture has none of",
+    ),
+    (
+        "ChatRead",
+        "reading chat needs the same daemon-supplied chat target as ChatSync",
+    ),
+    (
+        "ExpandAllDisclosures",
+        "expanding every disclosure needs a transcript with a disclosure in it, \
+         and this fixture's transcript is empty",
+    ),
+];
+
 #[tokio::test]
 async fn every_builtin_action_reaches_a_handler() {
-    let baseline = effect(&mut fixture());
+    let baseline = effect(&mut fixture_with_session());
     for action in all_builtin_variants() {
         let name = format!("{action:?}");
-        let mut app = fixture();
+        let mut app = fixture_with_session();
         app.dispatch_builtin_command(action, None);
         let observed = effect(&mut app);
         match DAEMON_ONLY_NO_EFFECT
             .iter()
+            .chain(IDLE_TURN_NO_EFFECT.iter())
+            .chain(SURFACE_NOT_IN_THIS_FIXTURE.iter())
             .find(|(recorded, _)| *recorded == name)
         {
             Some((_, reason)) => assert_eq!(
@@ -145,13 +251,13 @@ async fn every_builtin_action_reaches_a_handler() {
 async fn empty_and_whitespace_arguments_dispatch_identically() {
     let actions = [
         B::Skill,
-        B::AgentSelect,
+        B::Edit,
         B::OpenDocument,
         B::Revert,
         B::Terminal,
         B::Plugin,
         B::Search,
-        B::TaskDel,
+        B::Tool,
         B::Habit,
         B::Chat,
     ];
@@ -170,28 +276,36 @@ async fn empty_and_whitespace_arguments_dispatch_identically() {
 
 #[tokio::test]
 async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it() {
-    // `/task-del` checks the id before it enqueues the delete. The check must
-    // still run *before* the effect: an empty id queues nothing, and a real id
-    // reaches the same enqueue point it always did.
-    let refused = dispatch(B::TaskDel, Some(""));
+    // `/loop` checks the interval before it enqueues the schedule. The check
+    // must still run *before* the effect: an empty argument queues nothing,
+    // and a real interval reaches the same enqueue point it always did.
+    let refused = dispatch(B::Loop, Some(""));
     assert!(
         refused.queued.is_empty(),
-        "an empty id must not reach the scheduler"
+        "an empty interval must not reach the scheduler"
     );
     assert!(
-        toast_lines(&refused).contains("Usage: /task-del <id>"),
-        "the refusal must be the same usage warning it always was"
+        refused.dialog_open,
+        "a missing interval opens its persistent usage dialog"
+    );
+    assert!(
+        refused
+            .info_lines
+            .join("\n")
+            .contains("Usage: /loop <interval>"),
+        "the refusal remains readable in the usage dialog, got {:?}",
+        refused.info_lines
     );
 
-    let accepted = dispatch(B::TaskDel, Some("7"));
+    let accepted = dispatch(B::Loop, Some("5m \"check status\""));
     assert_eq!(
         accepted.queued.len(),
         1,
-        "a valid id queues exactly one command"
+        "a valid interval queues exactly one command"
     );
     assert!(
-        accepted.queued[0].contains(r#"DeleteTask { id: "7" }"#),
-        "the queued command is the delete for the typed id: {:?}",
+        accepted.queued[0].contains("TaskSchedule { interval_secs: 300"),
+        "the queued command is the schedule for the typed interval: {:?}",
         accepted.queued
     );
     assert!(
@@ -216,41 +330,51 @@ async fn an_empty_argument_refuses_before_the_effect_and_a_valid_one_performs_it
             "{action:?} must refuse before it enqueues anything"
         );
         assert!(
-            toast_lines(&refused).contains(usage),
-            "{action:?} must explain the missing argument: {:?}",
-            refused.toasts
+            displayed_text(&refused).contains(usage),
+            "{action:?} must explain the missing argument on its visible surface: \
+             toasts={:?}, info={:?}",
+            refused.toasts,
+            refused.info_lines
         );
     }
 }
 
 #[tokio::test]
 async fn one_representative_command_per_family_reaches_its_stated_state() {
-    // An agent selection: bare `/agents` opens the agent dialog, not a panel
-    // picker.
-    let selected = dispatch(B::AgentSelect, None);
-    assert!(selected.dialog_open, "bare /agents opens a dialog");
+    // Agent management: bare `/agents` pops out the **box** (ADR-0078 / D5).
+    let mut app = fixture_with_session();
+    let agent_before = app.agent_state.current_agent;
+    app.dispatch_builtin_command(B::Agents, None);
+    let selected = effect(&mut app);
+    assert!(
+        selected.dialog_open,
+        "bare /agents manages agents; it pops out the agents box"
+    );
     assert_eq!(
-        selected.dialog,
-        format!("{:?}", Dialog::Agent),
-        "bare /agents opens the agent dialog"
+        selected.dialog, "Agents",
+        "the box that opens is the agents surface"
+    );
+    assert_eq!(
+        app.agent_state.current_agent, agent_before,
+        "opening the management surface must not select an agent (M004 I1)"
     );
 
-    // Transcript toggles. `show_thinking` starts on, so the command turns it
-    // off — the toggle is the observable, not a fixed literal.
+    // Transcript toggles. `show_timestamps` starts off, so the command turns
+    // it on — the toggle is the observable, not a fixed literal.
     let timestamps = dispatch(B::Timestamps, None);
     assert!(timestamps.timestamps, "/timestamps shows them on first use");
-    assert_eq!(timestamps.toasts, vec!["timestamps shown".to_string()]);
-    let thinking = dispatch(B::Thinking, None);
     assert!(
-        !thinking.thinking,
-        "/thinking flips the fixture's default instead of assigning a constant"
+        timestamps.toasts.is_empty(),
+        "the visible timestamp state is enough; a direct action must not toast its acknowledgement"
     );
-    assert_eq!(thinking.toasts, vec!["thinking hidden".to_string()]);
 
     // Appearance: `/tui` toggles fullscreen rather than opening anything.
     let tui = dispatch(B::Tui, None);
     assert!(tui.fullscreen, "/tui enters fullscreen from the default");
-    assert_eq!(tui.toasts, vec!["Fullscreen mode enabled".to_string()]);
+    assert!(
+        tui.toasts.is_empty(),
+        "the fullscreen state is already visible; a direct action must not toast its acknowledgement"
+    );
 
     // Diagnostics: `/doctor` is a daemon round-trip, not a local render.
     let doctor = dispatch(B::Doctor, None);
@@ -265,9 +389,8 @@ async fn one_representative_command_per_family_reaches_its_stated_state() {
     let chat = dispatch(B::Chat, Some("send hello"));
     assert!(chat.queued.is_empty(), "no project means no chat send");
     assert!(
-        toast_lines(&chat).contains("No project selected"),
-        "the refusal names the missing project: {:?}",
-        chat.toasts
+        chat.toasts.is_empty(),
+        "a direct /chat-send with no project must not create a transient toast"
     );
 
     // Editor: `/open` with no path keeps the composer's key.

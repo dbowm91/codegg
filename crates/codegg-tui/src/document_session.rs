@@ -1,9 +1,9 @@
 //! Minimal TUI ownership adapter for the shared document controller.
 //!
-//! This is an M005 seam only: presentation position is separate from text,
+//! This is an seam only: presentation position is separate from text,
 //! and no widget or second mutable text buffer lives here.
 //!
-//! M006-A makes this the real ownership seam for the TUI editor. The
+//! This is the real ownership seam for the TUI editor. The
 //! controller remains the sole owner of canonical text; the presentation
 //! record below holds cursor, selection, viewport, buffer mode, and a
 //! bounded frontend undo history — and **no text**. See
@@ -82,7 +82,7 @@ pub struct TuiDocumentPresentation {
     ///
     /// A third slot for the same reason [`last_selection_motion`](Self) is a
     /// second one: `FindMotion` carries a `char` to scan for and
-    /// [`SelectionMotion`](Self) names one of M008's verbs, and neither can
+    /// [`SelectionMotion`](Self) names one of the verbs, and neither can
     /// describe "move to the next paragraph" without becoming a union of three
     /// unrelated things. One slot, every motion overwrites it, exactly as
     /// Helix's does — `note_motion` clears it, so `j` between two `]p` presses
@@ -207,7 +207,7 @@ pub struct TuiDocumentPresentation {
     pub recorder: KeyRecorder,
     /// Horizontal scroll in display columns.
     pub viewport_column: usize,
-    /// The horizontal clamp's memo (M005).
+    /// The horizontal clamp's memo.
     ///
     /// An **integer** — the widest visible line, in columns — and nothing
     /// else: no text, no cached document, no second buffer. See
@@ -708,7 +708,7 @@ impl TuiDocumentPresentation {
 
     /// Seed the unnamed register from the system clipboard.
     ///
-    /// D1 of the M007 plan: the buffer never reads the clipboard, so the App
+    /// D1 of the plan: the buffer never reads the clipboard, so the App
     /// layer reads it **once**, at document open, and hands the bytes here.
     /// That is what makes `p` paste what the reader copied in another
     /// application while the paste path stays synchronous and clipboard-free.
@@ -1384,6 +1384,10 @@ impl TuiDocumentSession {
         self.controller
             .create(project_id, workspace_id, relative_path, initial_text, scope)
             .await
+    }
+
+    pub async fn close(&self) -> Result<(), DocumentControllerError> {
+        self.controller.close().await
     }
 
     /// Delete one file under `scope` through a fresh controller over the same

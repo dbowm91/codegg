@@ -1,4 +1,4 @@
-//! Model-facing `job` control tool (async-background-jobs M001).
+//! Model-facing `job` control tool.
 //!
 //! One narrowly authorized adapter over the existing daemon
 //! `CoreRequest::JobGet/JobWait/JobCancel` surface for background jobs
@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use crate::error::ToolError;
-use crate::scheduler::job_notifications::{JobNotificationService, RecoveredJobTerminal};
+use crate::scheduler::job_notifications::JobNotificationService;
 use crate::tool::backend::{StructuredToolResult, ToolExecutionContext, ToolProvenance, ToolTrust};
 use crate::tool::{Tool, ToolCategory};
 
@@ -240,9 +240,8 @@ impl JobTool {
                     "session_id": job.session_id,
                     "turn_id": job.turn_id,
                 });
-                // F3: terminal states carry the verify-style structured
-                // envelope; pending states carry the pending envelope.
-                // Both derive from the typed `JobState`, never from text.
+                // Terminal states carry the verify-style envelope, pending
+                // states the pending one; both derive from the typed `JobState`.
                 if let Some((machine_code, exit_code, reason, recommendation, next_action)) =
                     job_state_terminal_envelope(&job.state)
                 {
@@ -287,9 +286,8 @@ impl JobTool {
                     .wait_for_completion(&job_id, Duration::from_millis(timeout_ms))
                     .await
                 {
-                    // F3: verify-style envelope from the typed
-                    // `ExecutorStatus`; agents branch on `machine_code`,
-                    // not on the summary prose.
+                    // The verify-style envelope comes from the typed `ExecutorStatus`;
+                    // agents branch on `machine_code`, not the summary prose.
                     Ok(completion) => {
                         let (machine_code, exit_code, reason, recommendation, next_action) =
                             executor_terminal_envelope(&completion.status);
@@ -639,11 +637,6 @@ fn job_state_pending_envelope(
 
 fn truncate_bounded(s: &str, cap: usize) -> String {
     s.chars().take(cap).collect()
-}
-
-#[allow(dead_code)]
-fn _keep_recovered_import() {
-    let _ = std::mem::size_of::<RecoveredJobTerminal>();
 }
 
 #[cfg(test)]

@@ -1074,6 +1074,7 @@ async fn walking_the_panel_list_loads_the_panel_it_lands_on() {
     let mut app = test_app();
     app.ui_state.input_mode = InputMode::Normal;
     // Session -> Chat -> Terminal -> Workspace -> Help -> Tree.
+    // Workspace is a registered panel between Terminal and Help.
     for _ in 0..5 {
         app.on_key(key(KeyCode::Down, KeyModifiers::SHIFT));
     }

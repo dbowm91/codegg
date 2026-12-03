@@ -28,7 +28,7 @@ pub const WORKTREE_MUTATION_EXCLUSIVITY_KEY: &str = "exclusive:worktree-mutation
 pub const DEFAULT_WORKTREE_DIRECTORY: &str = "worktrees";
 /// The bound on a **display** list of managed worktrees.
 ///
-/// M005 corrective C008: this is a presentation bound, not an authority
+/// This is a presentation bound, not an authority
 /// bound. The checkout reservation authority must be able to find a managed
 /// checkout whatever the size of the user's catalog, so it never reads
 /// through this surface — it uses
@@ -161,14 +161,14 @@ pub struct CreateWorktreeRequest {
     /// Optional explicit base. When omitted, the current HEAD of the
     /// supplied worktree is used, which is the nested-run continuation rule.
     pub base_commit: Option<String>,
-    /// M006: an optional base **ref** — a branch or tag name — resolved to
+    /// An optional base **ref** — a branch or tag name — resolved to
     /// a commit when the checkout is reserved.
     ///
     /// A ref, not a revision expression: `..`, `~`, `^`, `:` and `@{` are
     /// refused. The resolved commit is what the record stores, so the
     /// base is an immutable object id, never a moving name.
     pub base_ref: Option<String>,
-    /// M006: an optional target branch for the new checkout.
+    /// An optional target branch for the new checkout.
     ///
     /// When omitted the worktree service mints `codegg/worktree/<id>`.
     /// The name is validated as a Git branch name before it is used, and
@@ -181,8 +181,15 @@ pub struct CreateWorktreeRequest {
 
 #[derive(Debug, Clone, Default)]
 pub struct WorktreeQuery {
+    /// The workspace a record was **created from**. Not the checkout's identity:
+    /// a launch fills it with its source workspace, so every checkout of one
+    /// project can share it.
     pub workspace_id: Option<WorkspaceId>,
     pub repository_id: Option<RepositoryId>,
+    /// The project whose worktrees are wanted. This is the identity a list asks
+    /// by: worktrees belong to a project, so the answer does not depend on which
+    /// checkout the caller is standing in.
+    pub project_id: Option<ProjectId>,
     pub owner_run_id: Option<AgentRunId>,
     pub include_removed: bool,
 }
@@ -296,7 +303,7 @@ pub trait WorktreeStore: Send + Sync {
         &self,
         query: &WorktreeQuery,
     ) -> Result<Vec<WorktreeRecord>, WorktreeServiceError>;
-    /// M005 corrective C008: the **unbounded authority read**.
+    /// The **unbounded authority read**.
     ///
     /// The checkout reservation authority resolves the managed checkout that
     /// contains a path by canonical containment, and it must find that
@@ -351,6 +358,34 @@ pub trait WorktreeOwnerResolver: Send + Sync {
     async fn is_terminal(&self, owner: &AgentRunId) -> Result<bool, String>;
 }
 
+/// Answers how many sessions still stand on a workspace.
+///
+/// A lease is held by a **running** agent run, and an idle session
+/// deliberately holds none (`session_launch.rs`), so the lease alone leaves a
+/// checkout whose directory a session's working directory points at removable
+/// while that session is open — and the session's next turn then starts in a
+/// directory that no longer exists. The core worktree domain does not depend
+/// on the session store, so the daemon supplies this adapter, exactly as it
+/// supplies [`WorktreeOwnerResolver`] from its run store.
+///
+/// This is the deletion-side use of the rule `scheduler/executors.rs` already
+/// applies to delegated reuse: a non-archived session is a potential writer
+/// even when no turn is running at this instant.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait WorktreeSessionBindings: Send + Sync {
+    /// Count the sessions standing on `checkout` that are neither archived nor
+    /// deleted.
+    ///
+    /// The checkout's **path** identifies it, not a workspace id. A launch
+    /// records the workspace it started *from* on the worktree record, while the
+    /// session it creates is bound to the checkout's own workspace, so the two
+    /// ids never agree.
+    ///
+    /// A failure is reported, never read as zero: an unreadable session store
+    /// is not an empty one.
+    async fn open_sessions(&self, checkout: &Path) -> Result<usize, String>;
+}
 /// Default bound for one contained worktree creation.
 ///
 /// A contained child launches a sandbox, a namespace setup and a Git checkout.
@@ -490,6 +525,10 @@ impl WorktreeStore for InMemoryWorktreeStore {
                     .as_ref()
                     .is_none_or(|id| &record.workspace_id == id)
                     && query
+                        .project_id
+                        .as_ref()
+                        .is_none_or(|id| &record.project_id == id)
+                    && query
                         .repository_id
                         .as_ref()
                         .is_none_or(|id| &record.repository_id == id)
@@ -505,12 +544,12 @@ impl WorktreeStore for InMemoryWorktreeStore {
         Ok(values)
     }
 
-    /// M005 corrective C008: every non-removed row, no cap.
+    /// Every non-removed row, no cap.
     ///
     /// The in-memory store was already unbounded, so it keeps the durable
     /// store's semantics: the authority sees the whole catalog.
     ///
-    /// M005 corrective C008 (implementation review): the ordering is a
+    /// The ordering is a
     /// **total** order, matching the durable store's. Ordering by
     /// `created_at` alone leaves records that share a timestamp in an
     /// unspecified order — the in-memory store kept its insertion order and
@@ -785,6 +824,9 @@ impl WorktreeStore for SqliteWorktreeStore {
         if let Some(id) = &query.repository_id {
             builder.push(" AND repository_id = ").push_bind(id.as_str());
         }
+        if let Some(id) = &query.project_id {
+            builder.push(" AND project_id = ").push_bind(id.as_str());
+        }
         if let Some(id) = &query.owner_run_id {
             builder.push(" AND owner_run_id = ").push_bind(id.as_str());
         }
@@ -802,7 +844,7 @@ impl WorktreeStore for SqliteWorktreeStore {
         rows.iter().map(row_to_record).collect()
     }
 
-    /// M005 corrective C008: every non-removed row, no `LIMIT`.
+    /// Every non-removed row, no `LIMIT`.
     ///
     /// The `list` surface above is capped at `MAX_WORKTREE_LIST` rows,
     /// oldest-first. The reservation authority cannot use it: past the cap
@@ -810,7 +852,7 @@ impl WorktreeStore for SqliteWorktreeStore {
     /// checkout — are absent from the result, so the authority would report
     /// a reserved checkout as unreserved. This read has no bound, so a cap
     /// can never hide a reserved checkout.
-    /// M005 corrective C008: every non-removed row, no cap.
+    /// Every non-removed row, no cap.
     ///
     /// The durable store's ordering is a **total** order. Ordering by
     /// `created_at` alone leaves records that share a timestamp in the
@@ -1042,6 +1084,7 @@ pub struct WorktreeService {
     locks: Arc<WorkspaceLockTable>,
     managed_root: PathBuf,
     owner_resolver: Option<Arc<dyn WorktreeOwnerResolver>>,
+    session_bindings: Option<Arc<dyn WorktreeSessionBindings>>,
     contained_creator: Option<Arc<dyn ContainedWorktreeCreator>>,
 }
 
@@ -1056,6 +1099,7 @@ impl WorktreeService {
             locks,
             managed_root,
             owner_resolver: None,
+            session_bindings: None,
             contained_creator: None,
         })
     }
@@ -1069,6 +1113,7 @@ impl WorktreeService {
             locks: self.locks.clone(),
             managed_root: self.managed_root.clone(),
             owner_resolver: Some(owner_resolver),
+            session_bindings: self.session_bindings.clone(),
             contained_creator: self.contained_creator.clone(),
         })
     }
@@ -1088,7 +1133,25 @@ impl WorktreeService {
             locks: self.locks.clone(),
             managed_root: self.managed_root.clone(),
             owner_resolver: self.owner_resolver.clone(),
+            session_bindings: self.session_bindings.clone(),
             contained_creator: Some(contained_creator),
+        })
+    }
+
+    /// Install the session-store seam the deletion path consults. Without it
+    /// `cleanup` refuses: a checkout nobody can be shown to have left is not a
+    /// checkout that is safe to remove.
+    pub fn with_session_bindings(
+        self: Arc<Self>,
+        session_bindings: Arc<dyn WorktreeSessionBindings>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store: self.store.clone(),
+            locks: self.locks.clone(),
+            managed_root: self.managed_root.clone(),
+            owner_resolver: self.owner_resolver.clone(),
+            session_bindings: Some(session_bindings),
+            contained_creator: self.contained_creator.clone(),
         })
     }
 
@@ -1126,7 +1189,7 @@ impl WorktreeService {
         self.store.list(&query).await
     }
 
-    /// M005 corrective C008: the unbounded candidate set the checkout
+    /// The unbounded candidate set the checkout
     /// reservation authority reads.
     ///
     /// `list` is capped and oldest-first, so it cannot answer "which managed
@@ -1161,7 +1224,7 @@ impl WorktreeService {
         ObjectId::new(&base_commit).map_err(|e| {
             WorktreeServiceError::InvalidInput(format!("invalid base commit from Git: {e}"))
         })?;
-        // M006: a base *ref* is resolved to an immutable commit here, so
+        // A base *ref* is resolved to an immutable commit here, so
         // the record never stores a moving name.
         let base_commit = match request.base_ref.as_deref() {
             Some(base_ref) => {
@@ -1183,7 +1246,7 @@ impl WorktreeService {
         let worktree_id = WorktreeId::new();
         let id_short = worktree_id.as_str().replace('-', "");
         let id_short = &id_short[..id_short.len().min(12)];
-        // M006: an explicit target branch wins over the minted name.
+        // An explicit target branch wins over the minted name.
         let branch = match request.target_branch.as_deref() {
             Some(target) => {
                 if target.trim().is_empty() || target.len() > 255 {
@@ -1520,8 +1583,46 @@ impl WorktreeService {
         Ok(record)
     }
 
+    /// Refuse to remove a checkout a session still stands on.
+    ///
+    /// This is the daemon-side half of the rule the picker applies in the
+    /// frontend: the frontend refuses the session's own checkout, and this
+    /// refuses **any** checkout a non-archived session is still bound to.
+    /// That is deliberately broader than "this caller's checkout", because
+    /// the request carries no caller identity — a rule that needed one could
+    /// only stop a caller from removing its own, leaving every other client
+    /// free to remove it.
+    ///
+    /// Missing or unreadable session authority is a refusal, never a pass:
+    /// "we could not find out" is not "nobody is there".
+    async fn open_session_gate(&self, record: &WorktreeRecord) -> Result<(), WorktreeServiceError> {
+        let Some(bindings) = self.session_bindings.as_ref() else {
+            return Err(WorktreeServiceError::UnsafeCleanup(
+                "session bindings are not available, so this checkout cannot be proven unused"
+                    .into(),
+            ));
+        };
+        match bindings.open_sessions(&record.path).await {
+            Ok(0) => Ok(()),
+            Ok(1) => Err(WorktreeServiceError::UnsafeCleanup(
+                "checkout is still in use by 1 open session; archive that session before \
+                 removing the checkout"
+                    .into(),
+            )),
+            Ok(count) => Err(WorktreeServiceError::UnsafeCleanup(format!(
+                "checkout is still in use by {count} open sessions; archive them before \
+                 removing the checkout"
+            ))),
+            Err(error) => Err(WorktreeServiceError::UnsafeCleanup(format!(
+                "session bindings could not be read, so this checkout cannot be proven \
+                 unused: {error}"
+            ))),
+        }
+    }
+
     /// Remove only a released, clean, still-managed worktree. The owner and
-    /// generation are checked before and after the final status refresh.
+    /// generation are checked before and after the final status refresh, and
+    /// the checkout is not removed while a session still stands on it.
     pub async fn cleanup(
         &self,
         id: &WorktreeId,
@@ -1544,6 +1645,10 @@ impl WorktreeService {
                 "worktree is still leased".into(),
             ));
         }
+        // After the lease, because an active writer outranks a standing one,
+        // and before the repository lock, because this answer needs no Git
+        // work and a refusal should cost nothing.
+        self.open_session_gate(&record).await?;
         let _guard = self.locks.acquire_repository(&record.repository_root).await;
         record = self.refresh(id).await?;
         if record.owner_run_id.is_some() || record.lease_generation != expected_generation {
@@ -1892,6 +1997,255 @@ mod tests {
         )
     }
 
+    /// A binding answer the tests control.
+    struct StubBindings {
+        answer: Result<usize, String>,
+    }
+
+    #[async_trait]
+    impl WorktreeSessionBindings for StubBindings {
+        async fn open_sessions(&self, _checkout: &Path) -> Result<usize, String> {
+            self.answer.clone()
+        }
+    }
+
+    /// A binding that records what the gate asked about.
+    struct PathRecordingBindings {
+        seen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    }
+
+    #[async_trait]
+    impl WorktreeSessionBindings for PathRecordingBindings {
+        async fn open_sessions(&self, checkout: &Path) -> Result<usize, String> {
+            *self.seen.lock().expect("record the checkout") = Some(checkout.to_path_buf());
+            Ok(1)
+        }
+    }
+
+    fn record_of(project: ProjectId, workspace: WorkspaceId, path: &str) -> WorktreeRecord {
+        WorktreeRecord {
+            project_id: project,
+            workspace_id: workspace,
+            path: PathBuf::from(path),
+            ..record_on(WorkspaceId::new())
+        }
+    }
+
+    fn record_on(workspace: WorkspaceId) -> WorktreeRecord {
+        WorktreeRecord {
+            worktree_id: WorktreeId::new(),
+            project_id: ProjectId::new(),
+            repository_id: RepositoryId::new(),
+            workspace_id: workspace,
+            node_id: None,
+            repository_root: PathBuf::from("/repo"),
+            path: PathBuf::from("/managed/wt"),
+            branch: Some("codegg/worktree/x".into()),
+            base_commit: "a".repeat(40),
+            managed: true,
+            state: ManagedWorktreeState::Ready,
+            health: WorktreeHealth::Clean,
+            lease_generation: 0,
+            owner_run_id: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    /// A service whose session store answers exactly what a test asks.
+    fn service_with(answer: Result<usize, String>) -> Arc<WorktreeService> {
+        WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(StubBindings { answer }))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_checkout_an_open_session_stands_on_is_not_removable() {
+        let service = service_with(Ok(1));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("an open session must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("1 open session"),
+            "the refusal must say how many sessions stand on the checkout: {message}"
+        );
+        assert!(
+            message.contains("archive"),
+            "the refusal must name the remedy the picker cannot: {message}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_refusal_counts_every_open_session() {
+        let service = service_with(Ok(4));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("four open sessions must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("4 open sessions"),
+            "the count must reach the operator rather than a generic refusal: {message}"
+        );
+        assert!(
+            !message.contains("1 open session"),
+            "a plural count must not be reported as one: {message}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_checkout_no_session_stands_on_is_allowed() {
+        let service = service_with(Ok(0));
+        assert!(
+            service
+                .open_session_gate(&record_on(WorkspaceId::new()))
+                .await
+                .is_ok(),
+            "zero open sessions is not a refusal"
+        );
+    }
+
+    /// The gate asks about the **checkout**, not the workspace its record was
+    /// made from. A launch fills that field with its source workspace, so a gate
+    /// keyed on the workspace counts zero for every launch-created checkout and
+    /// permits a removal it was written to refuse.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_gate_asks_about_the_checkout_and_not_its_source_workspace() {
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let service = WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(PathRecordingBindings {
+            seen: Arc::clone(&seen),
+        }));
+        let record = record_on(WorkspaceId::new());
+        let _ = service.open_session_gate(&record).await;
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some(record.path.as_path()),
+            "the checkout path is what the gate asks about, not the workspace id"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unwired_session_store_refuses_instead_of_assuming_nobody_is_there() {
+        let service = WorktreeService::memory(
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        );
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("missing session authority is not an empty store");
+        assert!(
+            error.to_string().contains("cannot be proven unused"),
+            "the refusal must say the checkout is unproven, not that it is free: {error}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unreadable_session_store_refuses_instead_of_reading_as_empty() {
+        let service = service_with(Err("database is locked".into()));
+        let error = service
+            .open_session_gate(&record_on(WorkspaceId::new()))
+            .await
+            .expect_err("a failed lookup must refuse the removal");
+        let message = error.to_string();
+        assert!(
+            message.contains("could not be read"),
+            "the refusal must distinguish a failed read from an empty one: {message}"
+        );
+        assert!(
+            message.contains("database is locked"),
+            "the store's own reason must survive to the operator: {message}"
+        );
+    }
+
+    /// The gate is only worth having where it is called. `cleanup` must
+    /// refuse before it touches Git, so a stored record whose path is not even
+    /// a worktree is enough to prove the call site.
+    #[tokio::test(flavor = "current_thread")]
+    async fn cleanup_consults_the_gate_before_touching_the_checkout() {
+        let store = Arc::new(InMemoryWorktreeStore::new());
+        let record = record_on(WorkspaceId::new());
+        let id = record.worktree_id.clone();
+        store.insert_reserved(record).await.unwrap();
+        let service = WorktreeService::with_store(
+            store,
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        )
+        .with_session_bindings(Arc::new(StubBindings { answer: Ok(2) }));
+
+        let error = service
+            .cleanup(&id, 0)
+            .await
+            .expect_err("a checkout two sessions stand on must not be removed");
+        assert!(
+            error.to_string().contains("2 open sessions"),
+            "cleanup must reach the session gate, not the Git work behind it: {error}"
+        );
+    }
+
+    /// A list asks by **project**. Two checkouts of one project share the
+    /// workspace their launches started from, so a workspace filter cannot
+    /// select them; the project can, whichever checkout the caller stands in.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_list_by_project_returns_every_checkout_of_the_project() {
+        let store = Arc::new(InMemoryWorktreeStore::new());
+        let project = ProjectId::new();
+        let shared_workspace = WorkspaceId::new();
+        store
+            .insert_reserved(record_of(
+                project.clone(),
+                shared_workspace.clone(),
+                "/managed/a",
+            ))
+            .await
+            .unwrap();
+        store
+            .insert_reserved(record_of(project.clone(), shared_workspace, "/managed/b"))
+            .await
+            .unwrap();
+        store
+            .insert_reserved(record_of(
+                ProjectId::new(),
+                WorkspaceId::new(),
+                "/managed/c",
+            ))
+            .await
+            .unwrap();
+        let service = WorktreeService::with_store(
+            store,
+            PathBuf::from("/managed"),
+            Arc::new(WorkspaceLockTable::new()),
+        );
+
+        let listed = service
+            .list(WorktreeQuery {
+                project_id: Some(project),
+                ..Default::default()
+            })
+            .await
+            .expect("list the project's checkouts");
+        assert_eq!(
+            listed.len(),
+            2,
+            "both of the project's checkouts are listed"
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|record| record.path != Path::new("/managed/c")),
+            "another project's checkout is not this project's"
+        );
+    }
+
     #[test]
     fn lifecycle_transition_matrix_rejects_reopening_removed() {
         assert!(!transition_allowed(
@@ -2217,7 +2571,7 @@ mod tests {
         assert_eq!(loaded.repository_id, repository);
     }
 
-    /// M005 corrective C008: the capped `list` surface hides the newest rows
+    /// The capped `list` surface hides the newest rows
     /// of a user catalog that holds more than `MAX_WORKTREE_LIST` non-removed
     /// rows, and the reservation authority must never read through it — a
     /// cap that hides a reserved checkout admits the writer.

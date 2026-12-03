@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -37,10 +38,7 @@ use codegg::security::workflow::{
 ///   written next to the arms rather than next to the footer.
 ///
 /// The page verb is spelled `PgUp/PgDn` because those are the keys
-/// `handle_key` answers; the hint used to say `^d/^u`, which no arm has ever
-/// seen, while the footer painted a few rows below it already named `PgUp` and
-/// `PgDn`. Two advertisements on one surface disagreeing about one verb is the
-/// defect this spelling removes.
+/// `handle_key` answers; no arm has ever seen `^d/^u`.
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -66,7 +64,11 @@ pub struct SecurityReviewDialog {
     pub receipt: Box<Option<SecurityReviewReceipt>>,
     pub all_items: Vec<SecurityReviewPanelItem>,
     pub visible_items: Vec<SecurityReviewPanelItem>,
-    pub selected_index: usize,
+    /// One cursor for the finding list. The box renders every row and lets
+    /// the list widget clip, so the window is the whole list; the cursor still
+    /// owns the index because pressure to add a window later is what produced
+    /// the hand-rolled clamps this replaces.
+    pub cursor: ListCursor,
     pub detail_scroll: u16,
     pub detail_section: SecurityReviewDetailSection,
     pub filter: SecurityReviewFilter,
@@ -78,7 +80,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(None),
             all_items: Vec::new(),
             visible_items: Vec::new(),
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -92,7 +94,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(Some(receipt)),
             all_items,
             visible_items,
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -115,28 +117,32 @@ impl SecurityReviewDialog {
 
     fn recompute_visible(&mut self) {
         self.visible_items = filter_panel_items(&self.all_items, self.filter);
-        if self.selected_index >= self.visible_items.len() {
-            self.selected_index = self.visible_items.len().saturating_sub(1);
-        }
+        self.cursor.place(
+            self.cursor.index(self.visible_items.len()),
+            self.visible_items.len(),
+            self.visible_items.len(),
+        );
         self.detail_scroll = 0;
     }
 
     pub fn selected_item(&self) -> Option<&SecurityReviewPanelItem> {
-        self.visible_items.get(self.selected_index)
+        self.visible_items.get(self.selected_index())
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.cursor.index(self.visible_items.len())
     }
 
     fn select_up(&mut self) {
-        if self.selected_index > 0 {
-            self.selected_index -= 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .up(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn select_down(&mut self) {
-        if self.selected_index + 1 < self.visible_items.len() {
-            self.selected_index += 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .down(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn cycle_filter(&mut self) {
@@ -192,12 +198,12 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = (idx + 1) % self.visible_items.len();
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -213,7 +219,7 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = if idx == 0 {
@@ -222,7 +228,7 @@ impl SecurityReviewDialog {
                 idx - 1
             };
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -387,7 +393,6 @@ impl Component for SecurityReviewDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(hint())
     }
@@ -421,6 +426,22 @@ impl SecurityReviewDialog {
         if area.height < 6 || area.width < 20 {
             return;
         }
+        // One hint for every branch of this box, built once: the empty-receipt
+        // branch is a render path too, and a box that drops its verbs when it
+        // has nothing to show is the one state where the reader most needs
+        // them. The edge's real width is the budget.
+        let mut hint = HintLine::new();
+        hint.push_required("Esc", "close")
+            .push("j/k", "move")
+            .push("PgUp/PgDn", "page")
+            .push("f", &format!("filter ({})", self.filter.label()))
+            .push("]/[", "hunk nav")
+            .push("h", "jump hunk")
+            .push("H", "copy hunk")
+            .push("Enter", "preview");
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let hint_text = hint.render(budget);
+
         let Some(ref receipt) = *self.receipt else {
             let message = Line::from(Span::styled(
                 "No security review result available.",
@@ -429,6 +450,7 @@ impl SecurityReviewDialog {
             let inner = match chrome {
                 SectionFrame::Owned => Section::new("Security Review", theme)
                     .focused(true)
+                    .hint(&hint_text)
                     .draw(area, frame.buffer_mut()),
                 SectionFrame::Hosted => area,
             };
@@ -457,11 +479,7 @@ impl SecurityReviewDialog {
             SectionFrame::Owned => {
                 let chunks = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(3),
-                        Constraint::Min(5),
-                        Constraint::Length(3),
-                    ])
+                    .constraints([Constraint::Length(3), Constraint::Min(5)])
                     .split(area);
 
                 let header_inner = Section::new("Security Review", theme)
@@ -473,7 +491,10 @@ impl SecurityReviewDialog {
                 )));
                 frame.render_widget(header_para, header_inner);
 
-                (chunks[1], Some(chunks[2]))
+                // The two panes now fill everything below the header, and the
+                // verbs ride the edge of the box that holds them: the footer
+                // box they used to sit in was a third frame around one row.
+                (chunks[1], Some(chunks[1]))
             }
             SectionFrame::Hosted => {
                 // The header is a count of findings, prompts and notes, so it
@@ -500,6 +521,16 @@ impl SecurityReviewDialog {
             }
         };
 
+        // The modal's body is one box whose bottom edge is the dialog's bottom
+        // edge; the hint is rendered against that edge's real width, so a
+        // narrow frame drops whole items rather than half a key.
+        let body_area = match status_area {
+            Some(edge) => Section::plain(theme)
+                .hint(&hint_text)
+                .draw(edge, frame.buffer_mut()),
+            None => body_area,
+        };
+
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
@@ -507,25 +538,6 @@ impl SecurityReviewDialog {
 
         self.render_list(frame, split[0], theme, chrome);
         self.render_detail(frame, split[1], theme, chrome);
-
-        if let Some(status_area) = status_area {
-            let mut hint = HintLine::new();
-            hint.push_required("Esc", "close")
-                .push("j/k", "move")
-                .push("PgUp/PgDn", "page")
-                .push("f", &format!("filter ({})", self.filter.label()))
-                .push("]/[", "hunk nav")
-                .push("h", "jump hunk")
-                .push("H", "copy hunk")
-                .push("Enter", "preview");
-            let footer_inner = Section::plain(theme).draw(status_area, frame.buffer_mut());
-            let footer_text = hint.render(usize::from(footer_inner.width));
-            let footer = Paragraph::new(Line::from(Span::styled(
-                footer_text,
-                Style::default().fg(theme.muted),
-            )));
-            frame.render_widget(footer, footer_inner);
-        }
     }
 
     fn render_list(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
@@ -554,7 +566,7 @@ impl SecurityReviewDialog {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let is_selected = i == self.selected_index;
+                let is_selected = i == self.selected_index();
                 let base_style = if is_selected {
                     Style::default()
                         .bg(theme.selection)
@@ -742,8 +754,7 @@ impl SecurityReviewDialog {
     }
 }
 
-/// These constructors lost their theme parameter when the render body stopped
-/// caching one, which leaves `new()` shaped like `Default` — so it has one.
+/// `new()` is shaped like `Default`, so the type has one.
 impl Default for SecurityReviewDialog {
     fn default() -> Self {
         Self::new()
@@ -814,18 +825,55 @@ mod tests {
         );
         assert!(
             !footer_row(60, 15).contains("hunk nav"),
-            "at 58 inner columns `]/[ hunk nav` does not fit and must be dropped whole"
+            "at a 56-column budget `]/[ hunk nav` does not fit and must be dropped whole"
         );
         let wide = footer_row(100, 30);
         assert!(
             wide.contains(
-                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk · H copy hunk"
+                "Esc close · j/k move · PgUp/PgDn page · f filter (all) · ]/[ hunk nav · h jump hunk"
             ),
             "100x30 must add whole items only, got {wide:?}"
         );
         assert!(
-            !footer_row(100, 30).contains("Enter preview"),
-            "`Enter preview` is the 100th column and the inner width is 98"
+            !wide.contains("H copy hunk"),
+            "at a 96-column budget `H copy hunk` no longer fits and must be dropped whole: \
+             {wide:?}"
+        );
+        assert!(
+            !wide.contains("Enter preview"),
+            "`Enter preview` is the item after the one that did not fit"
+        );
+    }
+
+    #[test]
+    fn the_verbs_ride_the_boxes_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = SecurityReviewDialog::with_receipt(receipt());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        let rows: Vec<String> = (0..30)
+            .map(|y| {
+                (0..100)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close · j/k move · PgUp/PgDn page"),
+            "the security review's verbs must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the body box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc close")),
+            "a body row still carries the verbs: {rows:#?}"
         );
     }
 }

@@ -1,4 +1,4 @@
-//! M007-H: the daemon's new read surfaces. A minted LSP preview, a
+//! The daemon's new read surfaces. A minted LSP preview, a
 //! daemon-owned security-review run, and the human-shell run listing are
 //! daemon state: the client reads the daemon's own answer.
 
@@ -81,7 +81,7 @@ fn candidate(preview_id: &str) -> LspPreviewCandidateDto {
     }
 }
 
-/// M007-H: a minted preview is readable by the session that minted it and by
+/// A minted preview is readable by the session that minted it and by
 /// no other session, even when both sessions share the workspace.
 #[tokio::test(flavor = "current_thread")]
 async fn the_lsp_preview_read_answers_only_for_the_session_that_minted_it() {
@@ -126,7 +126,7 @@ async fn the_lsp_preview_read_answers_only_for_the_session_that_minted_it() {
     }
 }
 
-/// M007-H: the security-review run belongs to the daemon and to the session
+/// The security-review run belongs to the daemon and to the session
 /// that started it. Another session of the same workspace does not see it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_security_review_run_is_owned_by_the_daemon_and_its_session() {
@@ -204,7 +204,7 @@ async fn the_security_review_run_is_owned_by_the_daemon_and_its_session() {
     );
 }
 
-/// M007-H: the run listing carries the command and the working directory
+/// The run listing carries the command and the working directory
 /// each run used, and it is bounded by the request's own limit.
 #[tokio::test(flavor = "current_thread")]
 async fn the_human_shell_run_list_carries_the_command_and_is_bounded() {

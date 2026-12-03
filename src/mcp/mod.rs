@@ -199,14 +199,10 @@ impl McpExposurePolicy {
         }
     }
 
-    /// Whether a given fully-qualified MCP tool name (e.g.
-    /// `mcp__eggsearch__web_search`) should be visible to the model
-    /// under this policy.
     pub fn is_visible(&self, tool_name: &str) -> bool {
         if !self.show_raw {
             return false;
         }
-        // Check if the tool belongs to a server explicitly hidden.
         if let Some(server) = parse_mcp_tool_server(tool_name) {
             if self.hidden_servers.iter().any(|s| s == &server) {
                 return false;
@@ -651,7 +647,7 @@ impl McpService {
                 })
             }).collect::<Vec<_>>(),
         });
-        crate::context::stable_hash_hex(canonicalize_json(&value))
+        crate::context::stable_hash_hex(crate::context::canonicalize_json(&value))
     }
 
     pub fn server_origin(&self, server: &str) -> Option<McpServerOrigin> {
@@ -681,10 +677,10 @@ impl McpService {
             .collect()
     }
 
-    pub fn server_tools(&self) -> HashMap<&str, &Vec<McpTool>> {
+    pub fn server_tools(&self) -> HashMap<&str, &[McpTool]> {
         self.servers
             .iter()
-            .map(|(name, server)| (name.as_str(), &server.tools))
+            .map(|(name, server)| (name.as_str(), server.tools.as_slice()))
             .collect()
     }
 
@@ -1039,30 +1035,6 @@ impl McpService {
         }
         result.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.name.cmp(&b.2.name)));
         result
-    }
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by_key(|(key, _)| *key);
-            let body = entries
-                .into_iter()
-                .map(|(key, value)| format!("{}:{}", key, canonicalize_json(value)))
-                .collect::<Vec<_>>()
-                .join(",");
-            format!("{{{body}}}")
-        }
-        serde_json::Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(canonicalize_json)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        other => other.to_string(),
     }
 }
 

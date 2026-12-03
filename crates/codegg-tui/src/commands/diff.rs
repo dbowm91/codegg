@@ -1,4 +1,4 @@
-//! The `/review-change patch` handler (M007-I, work package A).
+//! The `/review-change patch` handler.
 //!
 //! The diff view is a **daemon** effect: the daemon resolves the checkout
 //! from its own durable binding and reads the bytes through the read-only
@@ -83,7 +83,9 @@ pub(crate) fn apply_diff_finished(
 
     if let Some(error) = error {
         settle(app, PlaceholderState::Failed(error.clone()));
-        app.messages_state.toasts.error(&error);
+        if !panel_waiting {
+            app.messages_state.toasts.error(&error);
+        }
         return;
     }
     let Some(response) = response else {
@@ -97,7 +99,9 @@ pub(crate) fn apply_diff_finished(
         CoreResponse::Error { code, message } => {
             let refusal = format!("{code}: {message}");
             settle(app, PlaceholderState::Failed(refusal.clone()));
-            app.messages_state.toasts.error(&refusal);
+            if !panel_waiting {
+                app.messages_state.toasts.error(&refusal);
+            }
         }
         CoreResponse::GitDiff { result } => {
             if result.old_content == result.new_content {
@@ -107,11 +111,16 @@ pub(crate) fn apply_diff_finished(
                     app,
                     PlaceholderState::Empty("No changes: the working tree matches HEAD."),
                 );
-                app.messages_state.toasts.info("No changes detected");
+                if !panel_waiting {
+                    app.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Context,
+                        vec!["No changes detected".to_string()],
+                    );
+                }
                 return;
             }
             if panel_waiting && !result.files.is_empty() {
-                // M003: the panel is the surface that can show an index and
+                // The panel is the surface that can show an index and
                 // one patch at a time. The unified patch in new_content is
                 // kept for the modal path and for an older daemon that sends
                 // no split.
@@ -139,9 +148,11 @@ pub(crate) fn apply_diff_finished(
                 app,
                 PlaceholderState::Failed("the diff returned an unexpected response".to_string()),
             );
-            app.messages_state
-                .toasts
-                .warning("The diff returned an unexpected response");
+            if !panel_waiting {
+                app.messages_state
+                    .toasts
+                    .warning("The diff returned an unexpected response");
+            }
         }
     }
 }
@@ -149,7 +160,7 @@ pub(crate) fn apply_diff_finished(
 pub(crate) fn dispatch_diff(app: &mut App, argument: &str) {
     let path_arg = argument;
     app.ui_state.command_mode = false;
-    // M007-I (work package A): the daemon owns the read. The TUI
+    // The daemon owns the read. The TUI
     // no longer spawns `git` and no longer reads the working
     // tree for this.
     crate::commands::diff::start_diff(app, path_arg.to_string());

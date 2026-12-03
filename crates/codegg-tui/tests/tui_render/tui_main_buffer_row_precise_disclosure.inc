@@ -60,6 +60,7 @@ fn tool_part(id: &str) -> MsgPart {
         output: TOOL_OUTPUT.to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(3),
         expanded: false,

@@ -94,12 +94,12 @@ impl JobDispatcher for SubAgentJobDispatcher {
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
-            // M005: durable-job fallback inherits the default ceiling.
+            // Durable-job fallback inherits the default ceiling.
             parent_sandbox_profile: None,
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,
-            // M005 corrective C009: this fallback path binds no actor, so the
+            // This fallback path binds no actor, so the
             // child's write stays unattributed.
             execution_audit: None,
         };

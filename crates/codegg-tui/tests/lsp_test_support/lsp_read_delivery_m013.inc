@@ -1,6 +1,6 @@
-//! M013 trajectory: LSP **read delivery** correctness (ADR-0012 §2 and §3).
+//! Trajectory: LSP **read delivery** correctness (ADR-0012).
 //!
-//! M013 exists because M006-B shipped a read surface whose delivery was
+//! Exists because a read surface shipped whose delivery was
 //! wrong in ways no unit test could see. Two of them are proven here, and a
 //! test for each exists because both were invisible before:
 //!
@@ -17,7 +17,7 @@
 //!
 //! A third property is load-bearing enough to pin here even though it was
 //! not a separate defect: a read against a cold root must start no process.
-//! That is ADR-0012 §3, and after M013 it is a property of the call graph
+//! That is ADR-0012, and it is a property of the call graph
 //! rather than of a check someone remembered to write first.
 
 use std::collections::HashMap;
@@ -787,7 +787,7 @@ enum RustBehaviour {
     /// Answer a hover, so a point read has something to return.
     Hover,
     Workflow,
-    /// Answer enough hovers for the bounded M002 latency sample.
+    /// Answer enough hovers for the bounded latency sample.
     LatencySample,
     SelectionRange,
     InvalidSelectionRange,
@@ -1451,7 +1451,7 @@ fn go_only_warming() -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking() {
-    // M013 W1. Before this milestone nothing called
+    // W1. Before this milestone nothing called
     // `publish_changed_diagnostics`, so no amount of waiting produced this
     // event: the daemon had a correct publisher and no driver.
     let fixture = fixture(RustBehaviour::Diagnostics, go_only_warming()).await;
@@ -1502,7 +1502,7 @@ async fn a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_resync_authority_becomes_ready_once_the_driver_has_run() {
-    // The pull and the push must agree. Before M013 the pull was permanently
+    // The pull and the push must agree. Before the pull was permanently
     // `not_ready` because nothing ever published, so a client that fell back
     // to the authority saw "still warming" forever.
     let fixture = fixture(RustBehaviour::Diagnostics, go_only_warming()).await;
@@ -1544,7 +1544,7 @@ async fn the_resync_authority_becomes_ready_once_the_driver_has_run() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn several_warm_servers_are_ambiguous_not_not_ready() {
-    // M013 W2. This is the defect: the resolver's "several clients" error was
+    // W2. This is the defect: the resolver's "several clients" error was
     // mapped to `NotReady`, so two healthy servers and no servers were the
     // same answer with the same absent payload.
     //
@@ -1677,7 +1677,7 @@ async fn the_targets_extension_selects_one_of_two_warm_servers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cold_root_still_answers_not_ready_and_starts_no_process() {
-    // ADR-0012 §3. A daemon with LSP disabled can never launch a server, so
+    // ADR-0012. A daemon with LSP disabled can never launch a server, so
     // this proves the answer without racing a process.
     let temp = TempDir::new().unwrap();
     let root = temp.path().to_path_buf();

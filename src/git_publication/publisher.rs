@@ -1,4 +1,4 @@
-//! The C007 publisher: private staging, compare-and-swap, atomic publication.
+//! The publisher: private staging, compare-and-swap, atomic publication.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -302,7 +302,7 @@ impl GitIndexPublisher {
     /// This is the compare-and-swap, the Git index lock, the object import,
     /// and the atomic replacement — everything after the staging. It is
     /// public so the publication behaviour can be exercised on a host that
-    /// cannot provide the M004/M005 staging tier, and so the window between
+    /// cannot provide the staging tier, and so the window between
     /// staging and publication can be reached deterministically.
     ///
     /// The authority boundary is unchanged: the repository is derived from
@@ -817,7 +817,7 @@ pub fn scratch_component(intent_id: &str) -> Result<String, String> {
     Ok(intent_id.to_string())
 }
 
-/// Resolve an existing path to its canonical form.
+/// Canonicalize an existing path; not the shared prefix helper: missing is refused.
 fn canonicalize_existing(path: &Path) -> Result<PathBuf, GitIndexPublicationError> {
     fs::canonicalize(path).map_err(|error| {
         GitIndexPublicationError::Io(std::io::Error::new(

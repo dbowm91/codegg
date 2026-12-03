@@ -644,8 +644,8 @@ async fn run_managed_test_process(
     if let Some(profile) =
         sandbox_profile.filter(|profile| profile.requires_filesystem_containment())
     {
-        // M005/C002: the config comes from the shared durable-payload helper,
-        // which requests the M004 process/filesystem tier for an offline
+        // The config comes from the shared durable-payload helper,
+        // which requests the process/filesystem tier for an offline
         // intent *while the config is still being built*. The tier's
         // protected mount view captures the path identities the helper
         // re-verifies at launch, and the owner can only turn the offline flag

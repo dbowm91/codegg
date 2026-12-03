@@ -1,4 +1,4 @@
-//! The daemon-side adapter for the M005 checkout writer permit (corrective C002).
+//! The daemon-side adapter for the checkout writer permit.
 //!
 //! # What this layer is for
 //!
@@ -16,9 +16,9 @@
 //!
 //! # What this layer does not do
 //!
-//! It does not route any writer. C002 builds the authority; C003 (native file
-//! and Git writers) and C004 (non-broker sinks) are what make writers consult
-//! it. Nothing here enables shared mutation, and no user-visible
+//! It does not route any writer. This service builds the authority; the
+//! native file and Git writers, and the non-broker sinks, are what make
+//! writers consult it. Nothing here enables shared mutation, and no user-visible
 //! shared-mutation selector exists.
 //!
 //! # The holder contract

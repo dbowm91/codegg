@@ -6,7 +6,7 @@
 //!
 //! A separate file from M002a's `user_prompt_queue.rs` on purpose — that file is
 //! closed and reviewed. Every test name carries the `user_prompt_queue` prefix
-//! so the plan's §11 filter selects them by name rather than by module path.
+//! so the plan's filter selects them by name rather than by module path.
 
 use codegg_core::session::user_prompt_queue::{
     UserPromptQueueError, UserPromptQueueOwnership, UserPromptQueueStatus, UserPromptQueueStore,
@@ -132,12 +132,11 @@ async fn user_prompt_queue_v81_migration_creates_the_owner_table() {
     // the current layout, and the assertion above proves the constant still
     // equals the highest wired migration.
     //
-    // It is a **floor**, not an equality. A hard-coded equality here broke the
-    // build for C002 (v84) and again for M006 (v85) without testing anything:
-    // the constant is bumped by every later migration, and the assertion above
-    // already fails closed if the constant and the wired migration ever
-    // disagree. M002b's own claim — that the owner binding bumped the layout at
-    // all — is unchanged and is what the table assertions below prove.
+    // It is a **floor**, not an equality. A hard-coded equality breaks the
+    // build on every later migration without testing anything: the constant is
+    // bumped by each one, and the assertion above already fails closed if the
+    // constant and the wired migration ever disagree. That the owner binding
+    // bumped the layout at all is what the table assertions below prove.
     //
     // The provider-reasoning-control branch's reasoning-selection column was
     // v84 on that branch and is v88 in the merged tree, so it never appears in
@@ -1111,15 +1110,15 @@ fn user_prompt_queue_mutation_variants_have_distinct_codes() {
 }
 
 // ---------------------------------------------------------------------------
-// C001: what a reorder does to a `delivering` row, and where the entry lands if
+// What a reorder does to a `delivering` row, and where the entry lands if
 // that delivery is released.
 //
-// M005 left this as an open question and recorded the answer rather than
-// engineering around it, because the only fix was in `renumber_dense` — closed
-// M002b/M003 code — and that needed a maintainer decision. C001 is that
-// decision, and these tests are where the recorded answer is replaced.
+// The open question was recorded rather than engineered around, because the
+// only fix was in `renumber_dense` — closed code — and that needed a
+// maintainer decision. The decision has been made, and these tests are where
+// the recorded answer is replaced.
 //
-// **These two tests supersede measurements, not contracts.** M005's
+// **These two tests supersede measurements, not contracts.** The
 // `..._displaces_a_delivering_row_above_the_pending_band` and
 // `..._a_released_delivery_returns_to_the_back_of_the_queue` asserted the
 // broken behaviour *correctly* — they were written to record what the store did,
@@ -1127,7 +1126,7 @@ fn user_prompt_queue_mutation_variants_have_distinct_codes() {
 // left in place, because a green suite that describes a fixed defect as correct
 // is worse than no suite.
 //
-// M005's closure record is not contradicted by this section: it measured the
+// The earlier record is not contradicted by this section: it measured the
 // behaviour accurately and disposed of it honestly within its own scope.
 // ---------------------------------------------------------------------------
 
@@ -1170,7 +1169,7 @@ async fn seeded_with_a_delivering_second_entry(store: &UserPromptQueueStore) {
 /// A reorder holds a `delivering` row at **its own rank** instead of pushing it
 /// above the pending band.
 ///
-/// The client still sends the **pending subset** — this is what M005's
+/// The client still sends the **pending subset** — this is what
 /// `pending_permutation` does, and the only shape `is_permutation` accepts. `b`
 /// was the lowest live ordinal when it was claimed, so it holds rank 0 across the
 /// reorder, and the pending rows reorder around it.
@@ -1211,8 +1210,8 @@ async fn user_prompt_queue_a_reorder_holds_a_delivering_row_at_its_rank() {
         b.ordinal
     );
 
-    // Every live row is inside the dense band. This is the assertion M005 could
-    // not make: it only ever held for the pending rows.
+    // Every live row is inside the dense band. This is the assertion the old
+    // store could not support: it only ever held for the pending rows.
     let out_of_band: Vec<&str> = reordered
         .iter()
         .filter(|e| e.ordinal >= USER_PROMPT_QUEUE_RENUMBER_BAND_OFFSET)
@@ -1240,10 +1239,10 @@ async fn user_prompt_queue_a_reorder_holds_a_delivering_row_at_its_rank() {
 /// the reorder no longer moved it, the release moves nothing at all.
 ///
 /// This is the sharpest form of the invariant: the released queue is identical
-/// to the queue the reorder produced. M005's control test
+/// to the queue the reorder produced. The control test
 /// (`..._a_release_without_a_reorder_keeps_its_place`) established that a release
-/// with no reorder is order-preserving; C001 makes the reorder case behave the
-/// same way, which is what removes the documented workaround.
+/// with no reorder is order-preserving; the reorder case behaves the same way,
+/// which is what removes the documented workaround.
 #[tokio::test]
 async fn user_prompt_queue_a_released_delivery_resumes_at_its_own_position() {
     let pool = isolated_pool().await;
@@ -1289,8 +1288,8 @@ async fn user_prompt_queue_a_released_delivery_resumes_at_its_own_position() {
         b.ordinal
     );
 
-    // The sharper claim M005 could not make: the release does not merely put the
-    // entry back, it leaves **every** row's ordinal alone.
+    // The sharper claim: the release does not merely put the entry back, it
+    // leaves **every** row's ordinal alone.
     assert_eq!(
         live.iter().map(|e| e.ordinal).collect::<Vec<i64>>(),
         vec![0, 1, 2],
@@ -1357,7 +1356,7 @@ async fn user_prompt_queue_a_reconciled_delivery_resumes_at_its_own_position() {
     );
 }
 
-/// **C001 §14 stop condition, reported rather than patched.**
+/// ** stop condition, reported rather than patched.**
 ///
 /// `retry_failed` is the one return path Option A does *not* reach, and the
 /// reason is structural rather than an oversight: it revives a row that was
@@ -1365,7 +1364,7 @@ async fn user_prompt_queue_a_reconciled_delivery_resumes_at_its_own_position() {
 /// live set, so the merge never gave it a dense ordinal, and reviving it restores
 /// a status it no longer owns an ordinal for.
 ///
-/// C001's §6 claims all three return paths are fixed with no change to those
+/// The claims all three return paths are fixed with no change to those
 /// functions. That claim holds for `release_delivery` and for
 /// `resolve_stranded_delivery(Retry)`, and this test is the measurement that
 /// falsifies it for `retry_failed`.
@@ -1572,7 +1571,7 @@ async fn user_prompt_queue_reorder_with_a_delivering_row_keeps_ordinals_unique()
     );
 }
 
-/// The refusal M005's client avoids by construction, observed: naming a
+/// The refusal the client avoids by construction, observed: naming a
 /// `delivering` row in the permutation is refused with `order_mismatch`.
 #[tokio::test]
 async fn user_prompt_queue_a_permutation_naming_a_delivering_row_is_refused() {
@@ -1611,7 +1610,7 @@ async fn user_prompt_queue_a_permutation_naming_a_delivering_row_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// C001: the invariant, over every interleaving rather than one hand-picked one.
+// The invariant, over every interleaving rather than one hand-picked one.
 //
 // This is exhaustive, not random. The state space here is small — three entries
 // and five operations — so enumerating all 780 sequences of length 1..=4 covers
@@ -1620,7 +1619,7 @@ async fn user_prompt_queue_a_permutation_naming_a_delivering_row_is_refused() {
 // and no seed to report.
 //
 // `retry_failed` is deliberately absent from the alphabet. It is the one path
-// C001 does not reach (see
+// the merge does not reach (see
 // `user_prompt_queue_a_retried_failure_is_not_reached_by_the_c001_merge`), and
 // including it here would make the density property false by design rather than
 // by defect. A `claim_fail` step still retires a row to terminal — so terminal
@@ -1641,8 +1640,8 @@ enum QueueOp {
     ///
     /// This op exists because the defect needs it. Without a step that holds a
     /// row mid-delivery, no two operations in the alphabet ever overlap a
-    /// reorder with a `delivering` row — the exact state C001 is about — and the
-    /// enumeration would pass against the *unfixed* store. It was added after
+    /// reorder with a `delivering` row — the exact state the defect is about — and
+    /// the enumeration would pass against the *unfixed* store. It was added after
     /// injection (i) demonstrated that hole.
     ClaimHold,
     /// Claim, then fail terminally.
@@ -1711,9 +1710,9 @@ async fn assert_step_invariants(
     let live = store.list_live(SESSION_ID, now_ms).await.expect("live");
 
     // P1 — no live row is ever stranded above the displacement band. This is the
-    // property the defect violated: before C001, any reorder that met a
-    // `delivering` row pushed it above the band and nothing wrote it back, so a
-    // released entry reappeared at ~1 000 000 and was *delivered* last.
+    // property the defect violated: any reorder that met a `delivering` row
+    // pushed it above the band and nothing wrote it back, so a released entry
+    // reappeared at ~1 000 000 and was *delivered* last.
     //
     // Stated as "below the band" rather than as "dense 0..n" on purpose. Density
     // is not a global invariant of this table and was never one: a row going
@@ -1782,9 +1781,9 @@ fn ids_with_status(
 
 /// `true` for the `UNIQUE` failure raised by the displacement step itself.
 ///
-/// This is a **pre-existing** defect that C001's property test found, not one
-/// C001 introduced: the displacement `UPDATE` is byte-identical before and after
-/// this milestone, and the collision happens inside that statement, before the
+/// This is a **pre-existing** defect that the property test found, not one
+/// the merge introduced: the displacement `UPDATE` is byte-identical on both
+/// sides of it, and the collision happens inside that statement, before the
 /// merge is ever consulted. A uniform offset is only collision-free while no row
 /// already sits at or above the band, so once a terminal row has been displaced
 /// into the band by an earlier renumber, the next one walks live rows straight
@@ -1804,7 +1803,8 @@ fn is_known_displacement_collision(error: &UserPromptQueueError) -> bool {
 /// The property is stated as an equality of orders rather than as "the entry is
 /// not last", because that is the stronger and more falsifiable form: a released
 /// entry resumes at its own position **and nothing else moves**. The specific
-/// case M005 recorded — release lands at the back — is one point in this space.
+/// case the earlier record captured — release lands at the back — is one point
+/// in this space.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_prompt_queue_a_released_entry_resumes_in_place_under_every_interleaving() {
     let pool = isolated_pool().await;
@@ -1999,7 +1999,7 @@ async fn user_prompt_queue_a_released_entry_resumes_in_place_under_every_interle
     );
 
     // And the first triggering state, pinned so the finding is reproducible
-    // from this test rather than from a guess. C001 §14 stops the milestone on
+    // from this test rather than from a guess. The declared stop condition is
     // exactly this: "a second displacement appears to be needed to keep
     // `UNIQUE`; stop".
     let (context, rows) = first_collision.expect(

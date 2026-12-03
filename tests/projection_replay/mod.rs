@@ -1,17 +1,17 @@
-//! Consolidated projection-replay integration test family (M003 pilot).
+//! Consolidated projection-replay integration test family.
 //!
-//! The `.inc` extension is the M003 trick that prevents Cargo's
+//! The `.inc` extension is the trick that prevents Cargo's
 //! "tests/<dir>/*.rs" auto-discovery from generating per-file test
 //! executables; the `tests/projection_replay/mod.rs` parent is
 //! auto-discovered by Cargo as the single integration target named
 //! `projection_replay`. Each `<name>.inc` is included via `#[path]` so the
 //! convention stays explicit. Consolidation replaces 11 separate Cargo test
 //! executables with 1, preserving every test body, every assertion, and every
-//! Nextest-visible module path. The M003 pilot proves that the repository's
-//! link-count bottleneck is removable for one compatible family; M004
-//! conditionally broadens the pattern.
+//! Nextest-visible module path. The pilot proves that the repository's
+//! link-count bottleneck is removable for one compatible family; the
+//! pattern is conditionally broadened.
 //!
-//! Per the M003 plan, this entry is the only file at
+//! Per the plan, this entry is the only file at
 //! `tests/projection_replay/`'s top level. `common` (the conventional
 //! shared helper module for integration tests) is referenced via an
 //! explicit `#[path]` because it now lives one directory up under

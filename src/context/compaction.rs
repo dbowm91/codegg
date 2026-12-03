@@ -865,30 +865,30 @@ pub struct ContextCompactionRequest<'a> {
     pub provider: Option<&'a dyn Provider>,
     pub provider_context: ProviderRequestContext,
     pub cancellation: Option<&'a CancellationToken>,
-    /// Authoritative continuation baseline assembled by the caller (M002).
+    /// Authoritative continuation baseline assembled by the caller.
     /// When present, the hybrid engine starts from the known objective /
     /// current task instead of `"unknown"` / `"none"`.
     pub baseline: Option<&'a crate::context::continuation::ContinuationSnapshot>,
-    /// Proposed M001 checkpoint identity allocated by the caller before
-    /// evidence materialization (M004 §6.1-6.2). When present, stable
+    /// Proposed checkpoint identity allocated by the caller before
+    /// evidence materialization. When present, stable
     /// evidence IDs are scoped to this checkpoint; the checkpoint itself is
     /// still `Prepared` until the transactional install commits. `None`
     /// preserves the pure-reduction path for compatibility callers.
     pub proposed_checkpoint_id: Option<&'a str>,
-    /// C002 (ADR-0060): the caller asserts that a compaction is wanted now.
+    /// The caller asserts that a compaction is wanted now.
     /// A forced compaction skips the threshold gate below and applies the
     /// configured policy exactly as an automatic compaction applies it.
     pub force: bool,
 }
 
 /// Typed continuation candidate carried through the compaction boundary
-/// (M004 §6.1). The agent loop persists this candidate — no persistence SQL
+/// The agent loop persists this candidate — no persistence SQL
 /// lives in pure compaction policy functions.
 ///
-/// `snapshot` is the final M002 semantic merge (host facts + advisory
+/// `snapshot` is the final semantic merge (host facts + advisory
 /// enrichment). `evidence` is the raw pass-local index; the caller selects,
 /// materializes, and verifies handles via `evidence.rs` before preparing the
-/// durable payload. Only verified M003 refs are installed.
+/// durable payload. Only verified refs are installed.
 #[derive(Debug, Clone)]
 pub struct ContinuationCandidate {
     pub snapshot: crate::context::continuation::ContinuationSnapshot,
@@ -909,7 +909,7 @@ pub struct ContextCompactionResult {
     pub provider_failure: Option<String>,
     pub diagnostics: Vec<CompactionDiagnostic>,
     /// In-memory continuation candidate for the transactional rollover
-    /// (M004). `None` when no baseline was supplied.
+    /// `None` when no baseline was supplied.
     pub continuation_candidate: Option<ContinuationCandidate>,
 }
 
@@ -1030,7 +1030,7 @@ pub async fn compact_context(request: ContextCompactionRequest<'_>) -> ContextCo
         };
     }
 
-    // M004 §6.7 production strategy reconciliation: an explicit mode is
+    // Production strategy reconciliation: an explicit mode is
     // honored via the resolved config, and an omitted one takes the resolved
     // default (Hybrid) rather than the unrelated legacy branch. Without a
     // provider the hybrid engine emits a deterministic programmatic frame.
@@ -1224,13 +1224,13 @@ pub struct EvidenceRef {
     pub kind: EvidenceKind,
     pub summary: String,
     pub content_hash: Option<String>,
-    /// Exact resolvable recovery handle (M003). Either a reused
+    /// Exact resolvable recovery handle. Either a reused
     /// `ctx://tool/...` handle or a new `ctx://evidence/...` handle.
     /// `None` means summary-only: the checkpoint summary remains usable
     /// but exact recovery is unavailable (missing optional evidence).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_handle: Option<String>,
-    /// Checkpoint-scoped stable identity (M003). Pass-local `id` values
+    /// Checkpoint-scoped stable identity. Pass-local `id` values
     /// such as `msg_0001` remain local diagnostics only; installed
     /// checkpoint refs carry a `stable_id` that includes the checkpoint
     /// scope so IDs stay stable across later compactions.
@@ -1276,7 +1276,7 @@ pub struct CompactionInput<'a> {
     pub messages: &'a [Message],
     pub config: ResolvedCompactionConfig,
     pub active_model: Option<&'a str>,
-    /// Authoritative host-owned continuation baseline (M002 §6.5). When
+    /// Authoritative host-owned continuation baseline. When
     /// present, programmatic reduction starts from the known
     /// objective/current task and semantic enrichment merges against it
     /// rather than inferring from the transcript. `None` preserves the
@@ -1290,12 +1290,12 @@ pub struct CompactionOutput {
     pub diagnostics: Vec<CompactionDiagnostic>,
     pub tokens_before: usize,
     pub tokens_after: usize,
-    /// In-memory continuation candidate (M004 §6.1). Present when the input
+    /// In-memory continuation candidate. Present when the input
     /// carried an authoritative baseline.
     pub continuation_candidate: Option<ContinuationCandidate>,
 }
 
-/// Effective production strategy after M004 reconciliation (§6.7).
+/// Effective production strategy after reconciliation.
 ///
 /// An explicit mode is always honored; an omitted one takes the resolved
 /// default (Hybrid) — deterministically programmatic with no provider, so no
@@ -1377,7 +1377,7 @@ pub async fn semantic_checkpoint(
     .await
 }
 
-/// Baseline-aware semantic enrichment (M002 §6.5).
+/// Baseline-aware semantic enrichment.
 ///
 /// `baseline` supplies the authoritative objective, current task, and
 /// carried-forward semantic state so the prompt never falls back to
@@ -2474,7 +2474,7 @@ pub fn select_retained_messages(
     }
 
     // Resolve every tool-call ID, not just the first call of a
-    // multi-tool assistant message (M002 §6.7). If an assistant message
+    // multi-tool assistant message. If an assistant message
     // with N calls is retained, all N result messages must be retained
     // together or the whole group is dropped; the validator below remains
     // a backstop, never the normal multi-tool path.
@@ -2589,7 +2589,7 @@ pub fn select_retained_messages(
     indices
 }
 
-/// Explicit recognizer for CodeGG-owned continuation frames (M002 §6.4).
+/// Explicit recognizer for CodeGG-owned continuation frames.
 ///
 /// Matches only CodeGG's own versioned/new + legacy markers at the start
 /// of a System message, never arbitrary user/system text.
@@ -2642,7 +2642,7 @@ pub fn build_programmatic_state(
     build_programmatic_state_with_baseline(messages, config, None)
 }
 
-/// Host-baseline-aware programmatic reduction (M002 §6.5).
+/// Host-baseline-aware programmatic reduction.
 ///
 /// The reduced state receives the host-owned baseline before any semantic
 /// enrichment: `user_goal`/`current_task` come from the authoritative
@@ -2753,7 +2753,7 @@ pub fn compile_hybrid_messages(
     compile_frame_messages(original, state, &frame)
 }
 
-/// Shared frame compiler (M002 §6.4): strips earlier CodeGG-owned
+/// Shared frame compiler: strips earlier CodeGG-owned
 /// continuation frames, emits exactly one current versioned frame, and
 /// preserves unrelated system/developer instructions.
 fn compile_frame_messages(
@@ -2904,50 +2904,6 @@ pub async fn compact_with_policy_cancellable(
     result
 }
 
-/// Legacy compatibility helper (M004 §6.7): retained for compatibility/tests
-/// but no longer the normal production path. Production `auto=true` uses the
-/// resolved policy engine above.
-#[allow(dead_code)]
-async fn auto_compact_async_cancellable(
-    messages: &[Message],
-    context_limit: usize,
-    threshold: f64,
-    prune: bool,
-    provider: Option<&dyn Provider>,
-    model: Option<&str>,
-    context: ProviderRequestContext,
-    cancellation: Option<&CancellationToken>,
-) -> Option<Vec<Message>> {
-    match cancellation {
-        Some(token) => {
-            tokio::select! {
-                _ = token.cancelled() => None,
-                compacted = auto_compact_async(
-                    messages,
-                    context_limit,
-                    threshold,
-                    prune,
-                    provider,
-                    model,
-                    context,
-                ) => Some(compacted),
-            }
-        }
-        None => Some(
-            auto_compact_async(
-                messages,
-                context_limit,
-                threshold,
-                prune,
-                provider,
-                model,
-                context,
-            )
-            .await,
-        ),
-    }
-}
-
 pub async fn compact_with_policy(
     input: CompactionInput<'_>,
     provider: Option<&dyn crate::provider::Provider>,
@@ -3051,12 +3007,12 @@ pub async fn compact_with_policy(
         ),
     });
 
-    // Typed continuation candidate (M004 §6.1): the final M002 semantic merge
+    // Typed continuation candidate: the final semantic merge
     // plus the raw pass-local evidence index. The caller materializes and
-    // verifies M003 handles before durable preparation; no SQL here.
+    // verifies handles before durable preparation; no SQL here.
     // The prior checkpoint's rendered continuation frame is stripped before
     // semantic input construction except where typed fields are supplied
-    // separately (M004 §6.8): `build_programmatic_state_with_baseline` starts
+    // separately: `build_programmatic_state_with_baseline` starts
     // from the authoritative snapshot and `compile_frame_messages` strips
     // earlier CodeGG-owned frames, so checkpoint N+1 derives from host state
     // + current epoch evidence + typed prior fields, never by summarizing
@@ -3792,7 +3748,7 @@ mod tests {
         assert_eq!(capacity.available_context_tokens, 112_000);
     }
 
-    /// C002 (ADR-0060): a forced compaction reduces a history the threshold
+    /// A forced compaction reduces a history the threshold
     /// would have left alone, and the automatic path is unchanged.
     #[tokio::test(flavor = "current_thread")]
     async fn a_forced_compaction_reduces_a_history_the_threshold_would_keep() {
@@ -4003,7 +3959,7 @@ mod tests {
         assert_eq!(result.messages.len(), messages.len());
     }
 
-    // === M002: authoritative intent / frame / multi-tool tests ===
+    // === Authoritative intent / frame / multi-tool tests ===
 
     fn m002_user(text: &str) -> Message {
         Message::User {

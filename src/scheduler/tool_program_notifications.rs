@@ -64,7 +64,7 @@ pub enum NotificationState {
     Failed,
 }
 
-/// M013-C1: canonical textual representation of [`NotificationState`] for
+/// Canonical textual representation of [`NotificationState`] for
 /// SQLite columns and CAS predicates. Avoids the JSON-quoted `"pending"`
 /// form produced by `serde_json::to_string` for unit-variant enums.
 pub fn notification_state_to_str(state: NotificationState) -> &'static str {
@@ -80,7 +80,7 @@ pub fn notification_state_to_str(state: NotificationState) -> &'static str {
 
 /// Error type for notification store operations.
 ///
-/// M012-D: Database transition errors are returned to the caller and
+/// Database transition errors are returned to the caller and
 /// never reported as success.
 #[derive(Debug, thiserror::Error)]
 pub enum NotificationStoreError {
@@ -146,9 +146,9 @@ pub struct ToolProgramNotification {
     pub delivered_at: Option<i64>,
     #[serde(default)]
     pub retry_count: u32,
-    /// M012-D: Injection key for durable event injection.
+    /// Injection key for durable event injection.
     pub injection_key: Option<String>,
-    /// M012-D: Injected event ID after durable injection.
+    /// Injected event ID after durable injection.
     pub injected_event_id: Option<String>,
 }
 
@@ -477,7 +477,7 @@ impl ToolProgramNotificationService {
         .await
     }
 
-    /// M012-F03: Mark a notification as injected with the durable event
+    /// Mark a notification as injected with the durable event
     /// identity. This is called after the notification message has been
     /// appended to the session so that recovery can detect the injection
     /// and acknowledge without re-injecting.
@@ -500,7 +500,7 @@ impl ToolProgramNotificationService {
         // notification has not been delivered, suppressed, or already
         // injected (prevents races where another instance may have
         // acknowledged the claim or already injected).
-        // M013-C1: state column stores raw lowercase tokens (e.g.
+        // State column stores raw lowercase tokens (e.g.
         // 'claimed'), so terminal states are matched with that form.
         if let Some(pool) = &self.pool {
             let result = sqlx::query(
@@ -526,7 +526,7 @@ impl ToolProgramNotificationService {
         Ok(())
     }
 
-    /// M012-F03: Check if a notification has already been injected into
+    /// Check if a notification has already been injected into
     /// the session. If `injected_event_id` is set, the notification was
     /// injected and recovery should acknowledge without re-injecting.
     pub async fn is_injected(&self, notification_id: &str) -> bool {
@@ -846,7 +846,7 @@ impl ToolProgramNotificationService {
         owner: Option<String>,
         injected_event_id: Option<&str>,
     ) -> Result<bool, NotificationStoreError> {
-        // M012-D: When a SQLite pool is available, use CAS as the authority.
+        // When a SQLite pool is available, use CAS as the authority.
         if let Some(pool) = &self.pool {
             let from_str = notification_state_to_str(from);
             let to_str = notification_state_to_str(to);

@@ -1,4 +1,4 @@
-//! Bounded exact context recovery references (M003).
+//! Bounded exact context recovery references.
 //!
 //! Host-owned helper for materializing selected compaction evidence into
 //! the existing durable [`FileArtifactStore`] and exposing stable
@@ -6,7 +6,7 @@
 //!
 //! Ownership: `src/context/compaction.rs` remains the single production
 //! owner of reduction policy. This module is a bounded persistence helper
-//! it (and M004) calls; it performs no provider/model calls, no semantic
+//! it calls; it performs no provider/model calls, no semantic
 //! search, and no cross-session lookup.
 //!
 //! Wire format:
@@ -30,13 +30,13 @@ use crate::context::compaction::{EvidenceKind, EvidenceRef};
 use crate::context::handle::ContextHandle;
 use crate::provider::{ContentPart, Message};
 
-/// Maximum evidence refs carried per checkpoint (M003 §6.4).
+/// Maximum evidence refs carried per checkpoint.
 pub const MAX_EVIDENCE_REFS_PER_CHECKPOINT: usize = 64;
-/// Maximum total new evidence artifact bytes per checkpoint (M003 §6.4).
+/// Maximum total new evidence artifact bytes per checkpoint.
 pub const MAX_EVIDENCE_TOTAL_BYTES: usize = 256 * 1024;
-/// Maximum single continuation-evidence artifact bytes (M003 §6.4).
+/// Maximum single continuation-evidence artifact bytes.
 pub const MAX_SINGLE_EVIDENCE_BYTES: usize = 64 * 1024;
-/// Maximum model-visible summary chars per ref (M003 §6.4).
+/// Maximum model-visible summary chars per ref.
 pub const MAX_EVIDENCE_SUMMARY_CHARS: usize = 280;
 
 static SECRET_ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -53,7 +53,7 @@ static SECRET_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid secret token regex")
 });
 
-/// Deterministic priority for checkpoint evidence selection (M003 §6.4).
+/// Deterministic priority for checkpoint evidence selection.
 ///
 /// Lower wins. `ToolCall` is never materialized as new evidence because it
 /// carries raw tool-argument JSON; it returns `u8::MAX` so selection skips
@@ -107,7 +107,7 @@ fn truncate_bytes_utf8_safe(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
-/// Redact secret-bearing material from evidence text (M003 §6.5).
+/// Redact secret-bearing material from evidence text.
 ///
 /// - Applies Git URL-credential redaction (reuses current policy);
 /// - replaces `key = value` / `key: value` secret assignments with
@@ -125,7 +125,7 @@ pub fn redact_evidence_text(text: &str) -> String {
         .into_owned()
 }
 
-/// Extract visible text for evidence materialization (M003 §6.5).
+/// Extract visible text for evidence materialization.
 ///
 /// Persists `User`/`Assistant` visible `Text` only. Provider-private
 /// `Reasoning` and `Image` parts are never persisted. Tool-call argument
@@ -214,7 +214,6 @@ pub fn stable_id_for(checkpoint_id: &str, evidence_id: &str) -> String {
 /// The returned refs have `recovery_handle = None`; callers persist them
 /// with [`persist_selected_evidence`] then verify with
 /// [`verify_evidence_artifacts`] before attaching to a checkpoint payload
-/// (M003 §6.7 ordering for M004).
 pub fn select_materializable_evidence(
     evidence: &[EvidenceRef],
     checkpoint_id: &str,
@@ -274,7 +273,7 @@ pub struct PersistOutcome {
     pub diagnostics: Vec<String>,
 }
 
-/// Persist selected evidence with a candidate checkpoint ID (M003 §6.7).
+/// Persist selected evidence with a candidate checkpoint ID.
 ///
 /// For each selected ref, in order:
 /// 1. prefer an existing `ctx://tool/...` handle when the detail already
@@ -328,7 +327,7 @@ pub async fn persist_selected_evidence(
             ));
             continue;
         }
-        // Prefer existing tool artifact handles (M003 §6.3).
+        // Prefer existing tool artifact handles.
         if let Some(call_id) = item.tool_call_id.clone() {
             if let Some(existing) = tool_handle_by_call.get(&call_id) {
                 if seen_handles.insert(existing.clone()) {
@@ -462,7 +461,7 @@ pub struct VerifyOutcome {
 /// Reads back every `recovery_handle` by exact handle, checks same-session
 /// ownership and content-digest agreement, and degrades missing or
 /// mismatched optional refs to summary-only (`recovery_handle = None`)
-/// rather than invalidating the checkpoint (M003 §8, §6.8).
+/// rather than invalidating the checkpoint.
 pub async fn verify_evidence_artifacts(
     store: &dyn ContextArtifactStore,
     session_id: &str,

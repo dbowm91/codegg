@@ -105,16 +105,16 @@ pub struct ToolProgramExecutionContext {
     pub provider_model: Option<String>,
     pub backend_policy: String,
     pub correlation_id: String,
-    /// M005/C002: the accepted filesystem profile ceiling that bounds this
+    /// The accepted filesystem profile ceiling that bounds this
     /// invocation and every job it delegates.
     ///
     /// A delegated child job inherits it as a ceiling. It may narrow it, but
     /// it can never widen it back to an uncontained launch. `None` means the
     /// invocation carried no profile ceiling, which is the historical
-    /// pre-M005 meaning and is preserved for payloads that predate it.
+    /// older meaning and is preserved for payloads that predate it.
     #[serde(default)]
     pub sandbox_profile: Option<crate::approval::SandboxProfile>,
-    /// M005/C002: the authenticated per-principal network intent accepted for
+    /// The authenticated per-principal network intent accepted for
     /// this invocation.
     ///
     /// Network intent is an independent axis: it is never implied by the
@@ -167,19 +167,16 @@ pub struct ToolAuthorityGrant {
     /// SHA-256 digest of the source code that produced this grant.
     /// Bound into the grant so a tamper between admission and replay
     /// can be detected.
-    /// M013-A2.
     #[serde(default)]
     pub source_digest: String,
     /// SHA-256 digest of the compiled IR for this program. Bound into
     /// the grant so a tamper between admission and replay can be
     /// detected.
-    /// M013-A2.
     #[serde(default)]
     pub ir_digest: String,
     /// SHA-256 digest of the contract catalog/version at admission
     /// time. Used to verify the broker has the same contract revision
     /// bound to the grant on every call.
-    /// M013-A2.
     #[serde(default)]
     pub contract_digest: String,
     /// Canonical JSON for the complete frozen runtime contract snapshot.
@@ -192,7 +189,7 @@ pub struct ToolAuthorityGrant {
 }
 
 impl ToolAuthorityGrant {
-    /// Test/seed constructor that fills the new M013 fields with
+    /// Test/seed constructor that fills the new fields with
     /// empty defaults. Production code should use
     /// `build_authority_grant` so the digest is computed correctly.
     #[allow(clippy::too_many_arguments)]
@@ -240,7 +237,7 @@ impl ToolAuthorityGrant {
         }
     }
 
-    /// M013-A2 / C-04: Compute the SHA-256 digest over every
+    /// / C-04: Compute the SHA-256 digest over every
     /// security-relevant field of the grant. Includes session/turn/agent
     /// identity, validity timestamps, and the new source/IR/contract
     /// digests so any tamper fails verification.
@@ -293,7 +290,7 @@ impl ToolAuthorityGrant {
         true
     }
 
-    /// M013-C-04: Recompute the grant digest and compare against
+    /// Recompute the grant digest and compare against
     /// `decision_digest`. Returns false if any field has been tampered
     /// with since the original decision.
     pub fn verify_integrity(&self) -> bool {
@@ -318,7 +315,7 @@ impl ToolProgramExecutionContext {
         }
     }
 
-    /// M013-F1: Compute a SHA-256 digest over every field a replay
+    /// Compute a SHA-256 digest over every field a replay
     /// safety gate depends on. Used to populate the execution context
     /// digest in the replay fingerprint.
     pub fn compute_digest(&self) -> String {
@@ -336,7 +333,7 @@ impl ToolProgramExecutionContext {
             self.policy_revision.as_deref().unwrap_or(""),
             self.principal_ref.as_deref().unwrap_or(""),
             self.contract_snapshot_json,
-            // M005/C002: the delegated-execution ceiling is part of the
+            // The delegated-execution ceiling is part of the
             // replay-safety surface. A context whose policy changed must not
             // share a digest with the one it replaced.
             self.sandbox_profile
@@ -517,8 +514,8 @@ pub enum JobKind {
     GitMutation,
     Research,
     Maintenance,
-    /// A Tool Program submission (M003+). The executor registry
-    /// reports unsupported until M005; scheduler transitions to
+    /// A Tool Program submission. The executor registry
+    /// reports unsupported; the scheduler transitions to
     /// `Blocked` rather than dispatching elsewhere.
     ToolProgram,
     /// Catch-all for forward compatibility. The daemon refuses to
@@ -729,12 +726,12 @@ pub struct ResourceRequest {
     pub io_weight: u32,
     pub network_slots: u16,
     pub exclusivity_keys: Vec<String>,
-    /// M007: typed keyed quota slots.
+    /// Typed keyed quota slots.
     ///
     /// A quota is a *counted* bound scoped to a host-computed key
     /// (a canonical `WorkspaceId` or an opt-in `RepositoryId`), where an
     /// exclusivity key is a binary mutex over a name. The field is serde-defaulted so a
-    /// request persisted before M007 decodes unchanged and keeps its
+    /// request persisted before decodes unchanged and keeps its
     /// historical admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyed_quotas: Vec<KeyedQuotaRequest>,
@@ -748,7 +745,7 @@ pub struct ResourceRequest {
     /// may be expressed, and it uses the node's own units.
     ///
     /// Absent means "no remote limits requested", which is exactly the
-    /// pre-M003 behavior.
+    /// older behavior.
     #[serde(default)]
     pub remote: Option<RemoteResourceLimits>,
 }
@@ -799,7 +796,7 @@ impl ResourceRequest {
                 process_slots: 1,
                 io_weight: 3,
                 network_slots: 0,
-                // M007: the legacy global `exclusive:workspace-mutation`
+                // The legacy global `exclusive:workspace-mutation`
                 // key is replaced by the counted, workspace-scoped build
                 // class attached below. The key was never checkout-scoped
                 // and serialized unrelated workspaces against each other.
@@ -823,7 +820,7 @@ impl ResourceRequest {
                 process_slots: 1,
                 io_weight: 1,
                 network_slots: 0,
-                // M007: see the `Build` arm.
+                // See the `Build` arm.
                 exclusivity_keys: Vec::new(),
                 keyed_quotas: Vec::new(),
                 remote: None,
@@ -1176,7 +1173,7 @@ pub enum JobPayload {
         prompt: String,
         agent: String,
         model: Option<String>,
-        /// Deterministic WorkOrder occurrence retry identity (M002).
+        /// Deterministic WorkOrder occurrence retry identity.
         /// Additive: legacy payloads decode as `None` and fail closed at
         /// coordinator reconciliation (which also checks the occurrence
         /// linkage before submitting).
@@ -1212,7 +1209,7 @@ pub enum JobPayload {
         /// Host-validated immutable Git base for a convergence child.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_commit: Option<String>,
-        /// M005 C006: where the run is placed.
+        /// Where the run is placed.
         ///
         /// Additive: a payload written before the placement existed decodes
         /// as `Auto`, which is the isolated-worktree default the run had
@@ -1346,7 +1343,7 @@ pub enum JobPayload {
         /// compatibility with old persisted jobs and denies all calls.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_tools: Vec<String>,
-        /// M013 C-01/C-03: Pre-computed authority grant serialized as JSON.
+        /// C-01/C-03: Pre-computed authority grant serialized as JSON.
         /// Built at submission time from the real permission/path-policy
         /// decision. The executor must deserialize and verify this grant
         /// rather than fabricating a replacement.
@@ -1381,15 +1378,15 @@ pub struct NewJob {
     pub deadline: Option<DateTime<Utc>>,
     pub schedule_id: Option<ScheduleId>,
     pub depends_on: Vec<JobId>,
-    /// M012-E: Parent job correlation for descendant lineage.
+    /// Parent job correlation for descendant lineage.
     pub parent_job_id: Option<JobId>,
     pub parent_attempt_id: Option<AttemptId>,
     pub parent_call_id: Option<String>,
-    /// M014-D1: Parent program ID for Tool Program child lineage.
+    /// Parent program ID for Tool Program child lineage.
     pub parent_program_id: Option<String>,
-    /// M014-D1: Parent instruction sequence for canonical child identity.
+    /// Parent instruction sequence for canonical child identity.
     pub parent_instruction_sequence: Option<u32>,
-    /// M014-D1: Typed relation kind for child lineage.
+    /// Typed relation kind for child lineage.
     pub relation_kind: Option<String>,
     /// Durable execution target selected before any remote
     /// invocation. Defaults to [`ExecutionTarget::Local`] for
@@ -1438,15 +1435,15 @@ pub struct JobRecord {
     pub cancel_requested_at: Option<DateTime<Utc>>,
     pub cancel_reason: Option<String>,
     pub depends_on: Vec<JobId>,
-    /// M012-E: Parent job correlation for descendant lineage.
+    /// Parent job correlation for descendant lineage.
     pub parent_job_id: Option<JobId>,
     pub parent_attempt_id: Option<AttemptId>,
     pub parent_call_id: Option<String>,
-    /// M014-D1: Parent program ID for Tool Program child lineage.
+    /// Parent program ID for Tool Program child lineage.
     pub parent_program_id: Option<String>,
-    /// M014-D1: Parent instruction sequence for canonical child identity.
+    /// Parent instruction sequence for canonical child identity.
     pub parent_instruction_sequence: Option<u32>,
-    /// M014-D1: Typed relation kind for child lineage.
+    /// Typed relation kind for child lineage.
     pub relation_kind: Option<String>,
     /// Durable execution target. Persisted with the job and read on
     /// every dispatch. Historical jobs without an explicit target
@@ -1476,7 +1473,7 @@ pub struct JobAttempt {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Optional bounded provenance for a remote execution substrate
-    /// (Eggwork M001). The serialized form is a JSON document with
+    /// The serialized form is a JSON document with
     /// `node_id`, `execution_id`, `generation`, and `lease_id`.
     /// Stored before the remote handle is relied on for
     /// reconciliation, restart, or cancel.
@@ -1489,7 +1486,7 @@ pub struct JobAttempt {
 
 /// CodeGG-native source identity. This intentionally has no Eggplan dependency.
 ///
-/// Schema history (M003 C001):
+/// Schema history:
 ///
 /// - v1: native `dirty_digest` only. Historical v1 rows remain readable;
 ///   clean v1 still translates to a bound Eggplan subject, but dirty v1
@@ -1703,10 +1700,10 @@ impl ExecutionSubjectRevision {
     }
 
     /// Lossless projection to Eggplan's five-field `SubjectRevision`
-    /// shape for the M002 adapter and golden fixtures. Verified against
+    /// shape for the adapter and golden fixtures. Verified against
     /// Eggplan HEAD `47e6f11` (`SubjectState::{Clean, Dirty}` serialize
     /// as `"clean"`/`"dirty"`). No production dependency on
-    /// `eggplan-repo`; M002 constructs the Eggplan value from the
+    /// `eggplan-repo`; constructs the Eggplan value from the
     /// durable CodeGG record.
     pub fn to_eggplan_fields(&self) -> EggplanSubjectFields {
         EggplanSubjectFields {
@@ -1723,7 +1720,7 @@ impl ExecutionSubjectRevision {
 }
 
 /// Reviewed-fixture view of Eggplan's five-field `SubjectRevision`.
-/// The M002 adapter constructs the Eggplan value from the durable
+/// The adapter constructs the Eggplan value from the durable
 /// CodeGG record; this struct pins the wire shape in golden tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EggplanSubjectFields {
@@ -2069,7 +2066,7 @@ pub trait JobStore: Send + Sync {
         policy: &RecoveryPolicy,
     ) -> Result<RecoveryReport, JobStoreError>;
 
-    /// M012-F04/F06: Find all non-terminal jobs that are direct
+    /// Find all non-terminal jobs that are direct
     /// descendants of `parent_job_id` (i.e. their `parent_job_id`
     /// field matches). Returns job summaries for active descendants
     /// that can be cancelled.
@@ -2081,7 +2078,7 @@ pub trait JobStore: Send + Sync {
         Ok(vec![])
     }
 
-    /// M012-F04/F06: Cancel all non-terminal descendants of a parent
+    /// Cancel all non-terminal descendants of a parent
     /// job. Returns the best-effort number of descendants that were
     /// cancelled or had cancellation requested. The descendant snapshot
     /// and individual cancellation requests can race with other lifecycle
@@ -2366,7 +2363,7 @@ mod tests {
         let agent = ResourceRequest::for_kind(JobKind::AgentTurn);
         assert!(agent.network_slots >= 1);
         let format = ResourceRequest::for_kind(JobKind::Format);
-        // M007: the build class carries a counted, workspace-scoped quota
+        // The build class carries a counted, workspace-scoped quota
         // rather than the legacy *global* exclusivity key, which
         // serialized every build in every workspace.
         assert!(format
@@ -2588,7 +2585,7 @@ mod tests {
         assert!(!drifted.validate_sealed());
     }
 
-    // ── M003 C001 nested provenance schema v2 ─────────────────────────
+    // ── Nested provenance schema v2 ───────────────────────────────────
 
     fn v2_dirty_revision() -> ExecutionSubjectRevision {
         ExecutionSubjectRevision {
@@ -2637,7 +2634,7 @@ mod tests {
         clean_with_eggplan.eggplan_dirty_digest = Some(format!("sha256:{}", "c".repeat(64)));
         assert!(!clean_with_eggplan.validate());
 
-        // Dirty v2 with both digests is the stable C001 shape.
+        // Dirty v2 with both digests is the stable shape.
         let dirty = v2_dirty_revision();
         assert!(dirty.validate());
         let roundtrip: ExecutionSubjectRevision =

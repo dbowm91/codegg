@@ -23,8 +23,9 @@ pub struct GotoDialog {
     pub error: Option<String>,
 }
 
-/// The rows the box shows: the input, its status line, and the help line.
-const GOTO_BODY_ROWS: u16 = 3;
+/// The rows the box shows: the input and its status line. The verbs ride the
+/// bottom edge, where they are chrome rather than a third body row.
+const GOTO_BODY_ROWS: u16 = 2;
 
 impl GotoDialog {
     pub fn new(total_messages: usize) -> Self {
@@ -110,46 +111,6 @@ impl GotoDialog {
     }
 }
 
-impl ratatui::widgets::Widget for &GotoDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
-        if area.height < 3 {
-            return;
-        }
-
-        let inner = Section::new("Go to Message", &self.theme)
-            .focused(true)
-            .draw(area, buf);
-
-        let input_display = if self.input.is_empty() {
-            Span::raw("Enter message number...")
-        } else {
-            Span::raw(&self.input)
-        };
-
-        let status = if let Some(ref err) = self.error {
-            Span::styled(err, Style::default().fg(self.theme.error))
-        } else if let Some(idx) = self.target_index {
-            Span::raw(format!(" → message {}", idx + 1))
-        } else {
-            Span::raw("")
-        };
-
-        let help = Span::raw(HintLine::from_items(&[("Esc", "close"), ("Enter", "go")]).render(0));
-
-        let lines = vec![
-            Line::from(input_display),
-            Line::from(status),
-            Line::from(help),
-        ];
-
-        let paragraph = Paragraph::new(lines)
-            .style(Style::default().fg(self.theme.foreground))
-            .wrap(ratatui::widgets::Wrap { trim: true });
-
-        paragraph.render(inner, buf);
-    }
-}
-
 impl Component for GotoDialog {
     fn preferred_area(&self, available: Rect) -> Rect {
         crate::components::dialog_size::preferred_rows(
@@ -186,8 +147,10 @@ impl Component for GotoDialog {
             return;
         }
 
+        let hint = HintLine::from_items(&[("Esc", "close"), ("Enter", "go")]);
         let inner = Section::new("Go to Message", theme)
             .focused(true)
+            .hint(&hint.render(0))
             .draw(area, frame.buffer_mut());
 
         let input_display = if self.input.is_empty() {
@@ -204,13 +167,7 @@ impl Component for GotoDialog {
             Span::raw("")
         };
 
-        let help = Span::raw(HintLine::from_items(&[("Esc", "close"), ("Enter", "go")]).render(0));
-
-        let lines = vec![
-            Line::from(input_display),
-            Line::from(status),
-            Line::from(help),
-        ];
+        let lines = vec![Line::from(input_display), Line::from(status)];
 
         let paragraph = Paragraph::new(lines)
             .style(Style::default().fg(theme.foreground))
@@ -221,5 +178,69 @@ impl Component for GotoDialog {
 
     fn dialog_type(&self) -> DialogType {
         DialogType::Goto
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut GotoDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_goto_box_puts_its_verbs_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = GotoDialog::new(12);
+        let screen = Rect::new(0, 0, 100, 30);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        // The stated preference is two body rows plus the border; the host's
+        // floor lifts it to the minimum, and the verbs still cost no row.
+        assert_eq!(
+            dialog.preferred_area(screen).height,
+            Section::owned_height(GOTO_BODY_ROWS),
+            "the box states its two body rows plus the border, and the verbs cost none"
+        );
+        assert_eq!(
+            rect.height,
+            crate::components::dialog_size::MIN_DIALOG_HEIGHT,
+            "the host floors the stated height at the minimum"
+        );
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc close") && last.contains("Enter go"),
+            "the box's two verbs must be on its bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter go")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

@@ -112,7 +112,10 @@ impl ProjectAssetSnapshotBuilder {
         let registry =
             AgentRegistry::load_for_context(&self.config_doc, ctx).map_err(|e| format!("{e}"))?;
         let mut agents: BTreeMap<String, ResolvedAgent> = BTreeMap::new();
-        for ra in registry.list() {
+        for ra in registry.list_managed() {
+            if ra.disabled {
+                continue;
+            }
             agents.insert(ra.agent.name.clone(), ra.clone());
         }
         let mut diagnostics = registry.diagnostics().to_vec();
@@ -179,10 +182,16 @@ impl ProjectAssetSnapshotBuilder {
                 }
                 let resolved = ResolvedAgent {
                     agent,
+                    disabled: false,
                     sources: vec![crate::agent::registry::AgentSource {
                         kind: crate::agent::registry::AgentSourceKind::PluginFile,
                         path: Some(PathBuf::from(file_agent.source)),
                         name: name.clone(),
+                        axes: vec![
+                            crate::agent::registry::AgentAxis::Selectable,
+                            crate::agent::registry::AgentAxis::Subagent,
+                            crate::agent::registry::AgentAxis::Default,
+                        ],
                     }],
                     diagnostics: agent_diagnostics.clone(),
                 };

@@ -1,6 +1,6 @@
-//! Bounded attach/resume protocol and attachment authority (M002).
+//! Bounded attach/resume protocol and attachment authority.
 //!
-//! This module exposes the M001 scheduler-owned PTY engine
+//! This module exposes the scheduler-owned PTY engine
 //! ([`InteractiveProcessService`]) through the versioned daemon operation
 //! family `create/list/attach/detach/input/resize/terminate/remove/resume`.
 //! [`InteractiveProcessProtocol`] is the daemon-owned handler family: every
@@ -31,14 +31,14 @@
 //! - Terminate/remove additionally require [`InteractiveAuthority::can_terminate`]
 //!   (local-owner transport or the semantic capability).
 //! - Detach and disconnect only drop attachments. The process follows the
-//!   M001 owner/idle policy: it keeps running until explicit terminate,
+//!   Owner/idle policy: it keeps running until explicit terminate,
 //!   natural exit, remove, or daemon shutdown.
 //!
 //! # Bounded resources
 //!
-//! Output integration reuses the M001 shared ring: reads are on-demand from a
+//! Output integration reuses the shared ring: reads are on-demand from a
 //! sequence cursor, so there is no per-attachment queue and no background
-//! task per attachment (M001 owns exactly two bounded tasks per session).
+//! task per attachment.
 //! Attachment counts are capped per client, per process, and daemon-wide.
 //! Lag is typed ([`InteractiveResync`]) rather than silently shifted.
 
@@ -66,7 +66,7 @@ use crate::protocol::interactive_process::{
 
 /// Daemon-built live-audit hook for interactive process creation.
 ///
-/// Identity / audit live-execution M002: `InteractiveProcessCreate`
+/// `InteractiveProcessCreate`
 /// is a real command-execution surface. The daemon builds this hook
 /// from transport evidence (the bound principal for `client_id`,
 /// never payload fields) plus the shared bounded emitter, and the
@@ -142,7 +142,7 @@ impl Default for InteractiveAttachmentRegistry {
 
 impl InteractiveAttachmentRegistry {
     /// Build an empty registry. Registries are ephemeral: a daemon restart
-    /// drops every attachment alongside the M001 handles they observe.
+    /// drops every attachment alongside the handles they observe.
     pub fn new() -> Self {
         Self {
             attachments: DashMap::new(),
@@ -257,7 +257,7 @@ impl InteractiveAttachmentRegistry {
     ///
     /// Connection-close/EOF cleanup path: attachments are transient
     /// subscriptions, so disconnect releases them without touching the
-    /// underlying processes (which follow the M001 owner/idle policy).
+    /// underlying processes.
     /// Returns the number of attachments released.
     pub fn handle_disconnect(&self, client_id: &str) -> usize {
         let keys: Vec<String> = self
@@ -427,7 +427,7 @@ impl From<InteractiveError> for InteractiveAttachError {
             | InteractiveError::WorkspacePolicy(_) => {
                 InteractiveAttachError::InvalidRequest("invalid create parameters")
             }
-            // M005 C005: a process refusal is a refusal, not a transport
+            // A process refusal is a refusal, not a transport
             // fault. It is reported as an upstream failure with a
             // secret-free summary, exactly like a refused spawn.
             InteractiveError::ProcessDenied(_)
@@ -495,7 +495,7 @@ fn snapshot_to_metadata(snapshot: &SessionSnapshot) -> InteractiveProcessMetadat
     }
 }
 
-/// M002: emit one structural `command_execute` event for a
+/// Emit one structural `command_execute` event for a
 /// successfully dispatched interactive process.
 ///
 /// The digest covers the normalized argv bytes only (NUL-joined, like
@@ -528,13 +528,13 @@ async fn emit_interactive_create_audit(
     .await;
 }
 
-/// Daemon-owned attach/resume handler family over the M001 engine.
+/// Daemon-owned attach/resume handler family over the engine.
 ///
 /// Constructed once per execution node with the daemon's scheduler
 /// admission controller (shared process-slot accounting). All methods take
 /// the trusted transport `client_id` so ownership never comes from the
 /// payload. No method spawns background tasks: output reads are on-demand
-/// from the shared M001 ring, and lifecycle tasks stay inside M001.
+/// from the shared ring, and lifecycle tasks stay inside this service.
 pub struct InteractiveProcessProtocol {
     service: Arc<InteractiveProcessService>,
     attachments: Arc<InteractiveAttachmentRegistry>,
@@ -549,7 +549,7 @@ impl InteractiveProcessProtocol {
         }
     }
 
-    /// M005 corrective C005: install the daemon's process admission
+    /// Install the daemon's process admission
     /// authority on the PTY engine.
     ///
     /// A PTY is a persistent process: it outlives the request that opened
@@ -563,7 +563,7 @@ impl InteractiveProcessProtocol {
         self
     }
 
-    /// Underlying M001 engine (shutdown coordination, diagnostics).
+    /// Underlying engine (shutdown coordination, diagnostics).
     pub fn service(&self) -> &Arc<InteractiveProcessService> {
         &self.service
     }
@@ -605,7 +605,7 @@ impl InteractiveProcessProtocol {
     /// Create one scheduler-admitted process. Returns the handle only; the
     /// caller holds no attachment until [`Self::attach`].
     ///
-    /// M002: when `audit` carries the daemon-built transport-bound hook,
+    /// When `audit` carries the daemon-built transport-bound hook,
     /// a successful dispatch emits one structural `command_execute`
     /// event (family `interactive`) with a digest of the argv only.
     /// Failed validation/admission emits nothing; terminal input is
@@ -1039,7 +1039,7 @@ impl InteractiveProcessProtocol {
     }
 
     /// Drop the attachment's handle, freeing scrollback. Live processes
-    /// are terminated first (bounded escalation inside M001). Requires
+    /// are terminated first. Requires
     /// attachment ownership plus terminate authority.
     pub async fn remove(
         &self,

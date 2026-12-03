@@ -77,9 +77,15 @@ remote execution.
 | `LinkedNode` | `node_id`, `alias`, `path_hint` | `node:id (alias) [hint]` |
 
 `attach_locator` validates workspace binding only for `Local`
-variants. `Ssh` and `LinkedNode` arms extract `None` for all local
-path fields — no code path calls `.canonical_root` or `.as_path()`
-on remote locators.
+variants. `Ssh` and `LinkedNode` locators remain inert catalog metadata;
+they are separate from the execution target on `WorkspaceRecord`.
+
+A remote root is never exposed as a local path: `TargetRoot` is bounded,
+validated text, and remote locator/target types provide no `Path` or
+`PathBuf` accessor or conversion. The successor checks in
+`scripts/check_project_catalog_invariants.py` cover both `Locator` and
+`TargetRoot`, including a self-test that injects path accessors and
+conversions. R001 keeps remote registration unavailable.
 
 `Locator::validate()` enforces:
 - Non-empty, bounded fields (max `MAX_LOCATOR_FIELD_LENGTH = 512`).

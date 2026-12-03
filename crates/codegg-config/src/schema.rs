@@ -373,7 +373,6 @@ pub enum SubagentTodoAccess {
 #[serde(default)]
 pub struct TaskStatePolicyConfig {
     pub mode: Option<TodoMode>,
-    pub update_frequency: Option<TodoUpdateFrequency>,
     pub max_total_items: Option<usize>,
     pub expose_completed_items: Option<CompletedTodoExposure>,
     pub allow_model_todo_read: Option<bool>,
@@ -383,6 +382,7 @@ pub struct TaskStatePolicyConfig {
     pub inject_after_tool_calls: Option<usize>,
     pub inject_on_resume: Option<bool>,
     pub inject_after_compaction: Option<bool>,
+    /// Reserved for the delegation decision; checklist access remains parent-only.
     pub subagent_todo_access: Option<SubagentTodoAccess>,
 }
 
@@ -432,10 +432,12 @@ pub struct Config {
     pub agent: Option<HashMap<String, AgentConfig>>,
     pub mcp: Option<HashMap<String, McpEntry>>,
     pub permission: Option<PermissionConfig>,
-    /// M006 automatic approval reviewer preferences (additive, all optional).
+    /// Automatic approval reviewer preferences (additive, all optional).
     /// When absent or when `model` is absent, `Automatic` escalations safely
-    /// defer to the human (M003 behavior preserved).
+    /// defer to the human.
     pub approval_reviewer: Option<ApprovalReviewerConfig>,
+    /// Optional bounded second-model consultation. It grants no tool authority.
+    pub advisor: Option<AdvisorConfig>,
     pub compaction: Option<CompactionConfig>,
     pub subagent: Option<SubagentConfig>,
     pub skills: Option<SkillsConfig>,
@@ -477,7 +479,7 @@ pub struct Config {
     pub hooks: Option<Vec<HookConfigEntry>>,
     pub notifications: Option<NotificationConfig>,
     pub daemon: Option<DaemonConfig>,
-    /// The daemon-owned scratch retention policy (M007).
+    /// The daemon-owned scratch retention policy.
     pub scratch: Option<ScratchConfig>,
     pub scheduler: Option<SchedulerConfig>,
     pub catalog: Option<CatalogConfig>,
@@ -492,6 +494,8 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
+    /// The footer's element selection.
+    pub statusline: Option<StatusLineConfig>,
     pub search: Option<SearchConfig>,
     /// Per-domain tool backend selection (Phase 3 of the native tool
     /// crates plan). Each entry is a generic selector that the
@@ -700,7 +704,7 @@ pub struct RemoteResourceLimit {
 /// A set of remote resource limits across the three supported dimensions.
 ///
 /// An absent dimension means the dimension is *not requested* — the node
-/// applies no limit for it. This preserves the pre-M003 behavior (no
+/// applies no limit for it. This preserves the older behavior (no
 /// remote limits) unless an operator configures one.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -1005,7 +1009,7 @@ pub struct EggworkNodeProfile {
     pub network_policy: Option<EggworkNetworkPolicy>,
     /// Operator ceiling for the resource limits this node may be asked to
     /// enforce. Absent means "no limits configured", which preserves the
-    /// pre-M003 behavior of running remote work unconstrained.
+    /// older behavior of running remote work unconstrained.
     pub resource_limits: Option<RemoteResourceLimits>,
     /// Maximum number of remote executions CodeGG will admit for this node
     /// at once. Absent falls back to the controller's local process-slot
@@ -1762,6 +1766,9 @@ pub struct AgentConfig {
     pub color: Option<String>,
     pub steps: Option<u32>,
     pub hidden: Option<bool>,
+    pub selectable: Option<bool>,
+    pub subagent: Option<bool>,
+    pub default: Option<bool>,
     pub disable: Option<bool>,
     pub permission: Option<HashMap<String, PermissionRule>>,
     pub tools: Option<HashMap<String, bool>>,
@@ -1863,7 +1870,7 @@ pub struct PermissionConfig {
     pub approval_timeout_secs: Option<u64>,
 }
 
-/// M006 automatic approval reviewer preferences.
+/// Automatic approval reviewer preferences.
 ///
 /// All fields are optional and bounded. This config selects the fast/cheap
 /// reviewer model and its safety bounds; it never grants authority, changes
@@ -1952,6 +1959,62 @@ impl ApprovalReviewerConfig {
         if other.max_equivalent_denials.is_some() {
             self.max_equivalent_denials
                 .clone_from(&other.max_equivalent_denials);
+        }
+    }
+}
+
+/// Configuration for one bounded second-model consultation.
+///
+/// This section is intentionally separate from the local `tool_advisor`, which
+/// only ranks tool exposure. Missing `model` keeps consultation off.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct AdvisorConfig {
+    /// `provider/model`, or a bare id resolved only against the turn provider.
+    pub model: Option<String>,
+    /// Deadline in milliseconds (default 300_000, clamp 30_000..=300_000).
+    pub deadline_ms: Option<u64>,
+    /// Advice character cap (default 6_000, clamp 1_000..=16_384).
+    pub max_output_chars: Option<usize>,
+    /// Provider-scoped reasoning effort selection.
+    pub reasoning_effort: Option<String>,
+    /// Reasoning token budget selection.
+    pub thinking_budget: Option<usize>,
+}
+
+impl AdvisorConfig {
+    pub fn resolved_model(&self) -> Option<String> {
+        self.model.as_ref().and_then(|model| {
+            let model = model.trim();
+            (!model.is_empty() && model.len() <= 256 && !model.contains('\0'))
+                .then(|| model.to_owned())
+        })
+    }
+
+    pub fn resolved_deadline_ms(&self) -> u64 {
+        self.deadline_ms.unwrap_or(300_000).clamp(30_000, 300_000)
+    }
+
+    pub fn resolved_max_output_chars(&self) -> usize {
+        self.max_output_chars.unwrap_or(6_000).clamp(1_000, 16_384)
+    }
+
+    /// Merge non-absent fields from a later config layer.
+    pub fn merge(&mut self, other: &Self) {
+        if other.model.is_some() {
+            self.model.clone_from(&other.model);
+        }
+        if other.deadline_ms.is_some() {
+            self.deadline_ms = other.deadline_ms;
+        }
+        if other.max_output_chars.is_some() {
+            self.max_output_chars = other.max_output_chars;
+        }
+        if other.reasoning_effort.is_some() {
+            self.reasoning_effort.clone_from(&other.reasoning_effort);
+        }
+        if other.thinking_budget.is_some() {
+            self.thinking_budget = other.thinking_budget;
         }
     }
 }
@@ -2353,7 +2416,7 @@ impl DaemonConfig {
     }
 }
 
-/// The daemon-owned scratch retention policy (M007).
+/// The daemon-owned scratch retention policy.
 ///
 /// The daemon owns one disposable scratch tree per session. Scratch contents
 /// are disposable by contract, so the tree is reclaimed once its session has
@@ -2480,7 +2543,7 @@ pub struct SchedulerConfig {
     pub resources: Option<SchedulerResourceConfig>,
     pub queue: Option<SchedulerQueueConfig>,
     pub fairness: Option<SchedulerFairnessConfig>,
-    /// M007: keyed quota limits. The limit belongs to the
+    /// Keyed quota limits. The limit belongs to the
     /// configuration, never to the job request.
     pub quota: Option<SchedulerQuotaConfig>,
 }
@@ -2563,7 +2626,7 @@ pub struct SchedulerFairnessConfig {
     pub aging_secs: Option<u64>,
 }
 
-/// M007: keyed quota limits.
+/// Keyed quota limits.
 ///
 /// A quota is a *count* of weighted slots per scope, where the scope is
 /// a canonical workspace. The limit is configuration-owned: a job may
@@ -2575,11 +2638,11 @@ pub struct SchedulerQuotaConfig {
     /// Maximum concurrent build-class jobs per canonical workspace.
     ///
     /// Must be greater than zero. Defaults to one, which preserves the
-    /// pre-M007 behaviour of one build-class job at a time within a
+    /// older behaviour of one build-class job at a time within a
     /// workspace while letting unrelated workspaces build concurrently.
     pub max_concurrent_builds_per_workspace: Option<u32>,
     /// Optional aggregate build-class ceiling per canonical repository.
-    /// Absent disables repository-wide admission and preserves the M007 policy.
+    /// Absent disables repository-wide admission and preserves the policy.
     pub max_concurrent_builds_per_repository: Option<u32>,
 }
 
@@ -3161,7 +3224,7 @@ pub struct ToolAdvisorConfig {
     pub max_disclosure_schema_bytes: Option<usize>,
     pub training_data: Option<ToolAdvisorTrainingDataConfig>,
     pub remote: Option<ToolAdvisorRemoteConfig>,
-    /// Causal-frontier observe-mode integration (M004). Default off.
+    /// Causal-frontier observe-mode integration. Default off.
     pub causal_frontier: Option<ToolAdvisorCausalFrontierConfig>,
 }
 
@@ -3189,10 +3252,10 @@ impl Default for ToolAdvisorConfig {
 #[serde(default)]
 pub struct ToolAdvisorCausalFrontierConfig {
     /// Causal-frontier request-preparation integration: "off" (default,
-    /// behaviorally identical to main), "observe" (evaluate the M002
+    /// behaviorally identical to main), "observe" (evaluate the
     /// frontier after `ResolvedToolSurface` resolution and record bounded
     /// local diagnostics without changing provider definitions, deferral,
-    /// or authority), or "active" (opt-in M005 bounded promotion: at most
+    /// or authority), or "active" (opt-in bounded promotion: at most
     /// two causally admissible deferred tools promoted within a 16 KiB
     /// schema budget; everything else unchanged).
     pub mode: Option<String>,
@@ -4650,6 +4713,14 @@ pub struct ThemeConfig {
     pub fallback: Option<String>,
 }
 
+/// User-facing status line configuration.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct StatusLineConfig {
+    /// The ordered ids of the footer's segments. Absent means the defaults.
+    pub segments: Option<Vec<String>>,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeSourceConfig {
@@ -4718,12 +4789,87 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn advisor_config_is_additive_and_distinct_from_tool_advisor() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.advisor.is_none());
+
+        let defaults = AdvisorConfig::default();
+        assert_eq!(defaults.resolved_deadline_ms(), 300_000);
+        assert_eq!(defaults.resolved_max_output_chars(), 6_000);
+
+        let low = AdvisorConfig {
+            deadline_ms: Some(1),
+            max_output_chars: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(low.resolved_deadline_ms(), 30_000);
+        assert_eq!(low.resolved_max_output_chars(), 1_000);
+
+        let high = AdvisorConfig {
+            deadline_ms: Some(u64::MAX),
+            max_output_chars: Some(usize::MAX),
+            ..Default::default()
+        };
+        assert_eq!(high.resolved_deadline_ms(), 300_000);
+        assert_eq!(high.resolved_max_output_chars(), 16_384);
+
+        let legacy: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","max_consultations_per_turn":2}}"#,
+        )
+        .expect("the removed legacy count is ignored");
+        let legacy_advisor = legacy.advisor.expect("advisor block is retained");
+        assert_eq!(
+            legacy_advisor.resolved_model().as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert!(serde_json::to_value(legacy_advisor)
+            .expect("advisor config serializes")
+            .get("max_consultations_per_turn")
+            .is_none());
+
+        let both: Config = serde_json::from_str(
+            r#"{"advisor":{"model":"fixture/reviewer","reasoning_effort":"high","thinking_budget":512},"tool_advisor":{"enabled":true}}"#
+        ).expect("both independent config sections parse");
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.resolved_model())
+                .as_deref(),
+            Some("fixture/reviewer")
+        );
+        assert_eq!(
+            both.advisor
+                .as_ref()
+                .and_then(|v| v.reasoning_effort.as_deref()),
+            Some("high")
+        );
+        assert_eq!(
+            both.advisor.as_ref().and_then(|v| v.thinking_budget),
+            Some(512)
+        );
+        assert_eq!(
+            both.tool_advisor.as_ref().and_then(|v| v.enabled),
+            Some(true)
+        );
+    }
+
     fn valid_discovery_root(path: &str, id: &str) -> DiscoveryRootConfig {
         DiscoveryRootConfig {
             id: Some(id.to_string()),
             path: Some(path.to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn removed_todo_update_frequency_is_ignored_and_reserved_access_still_parses() {
+        let config: TaskStatePolicyConfig =
+            serde_json::from_str(r#"{"update_frequency":"never","subagent_todo_access":"none"}"#)
+                .expect("removed unknown config key remains backward compatible");
+
+        assert_eq!(config.subagent_todo_access, Some(SubagentTodoAccess::None));
+        assert_eq!(config.max_total_items, None);
     }
 
     #[test]
@@ -5487,7 +5633,7 @@ mod tests {
         );
     }
 
-    /// M001: an absent allowlist approves no node. This is the
+    /// An absent allowlist approves no node. This is the
     /// fail-closed default for client-driven remote targeting.
     #[test]
     fn eggwork_target_allowlist_is_empty_by_default() {
@@ -5496,7 +5642,7 @@ mod tests {
         assert!(cfg.allowed_target_nodes.is_none());
     }
 
-    /// M001: an allowlist entry that names no configured node is a
+    /// An allowlist entry that names no configured node is a
     /// configuration error, not a silently ignored line.
     #[test]
     fn eggwork_validation_rejects_unknown_allowed_target_node() {
@@ -5518,7 +5664,7 @@ mod tests {
         );
     }
 
-    /// M001: an allowlist entry that names a configured node validates.
+    /// An allowlist entry that names a configured node validates.
     #[test]
     fn eggwork_validation_accepts_known_allowed_target_node() {
         let mut nodes = std::collections::HashMap::new();
@@ -5534,7 +5680,7 @@ mod tests {
         cfg.validate().expect("known node validates");
     }
 
-    /// M001: the targeting keys merge by whole-value replacement, so a
+    /// The targeting keys merge by whole-value replacement, so a
     /// later layer can narrow the allowlist without touching the node
     /// table.
     #[test]
@@ -5574,7 +5720,7 @@ mod tests {
         assert!(eggwork.node("node-2").is_some(), "nodes survive");
     }
 
-    // ── M003: remote resource limits ────────────────────────────────────
+    // ── Remote resource limits ──────────────────────────────────────────
 
     fn limit(value: u64, enforcement: RemoteLimitEnforcement) -> RemoteResourceLimit {
         RemoteResourceLimit { value, enforcement }

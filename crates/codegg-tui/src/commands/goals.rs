@@ -9,6 +9,13 @@ use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 
+fn show_goal_usage(app: &mut App, message: &str) {
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Usage,
+        vec![message.to_string()],
+    );
+}
+
 pub(crate) fn handle_goal_set(
     app: &mut App,
     session_id: String,
@@ -16,7 +23,6 @@ pub(crate) fn handle_goal_set(
     objective: String,
 ) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.warning("Core client unavailable");
         return;
     };
     tokio::spawn(async move {
@@ -52,7 +58,6 @@ pub(crate) fn handle_goal_from_file(
     path: String,
 ) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.warning("Core client unavailable");
         return;
     };
     tokio::spawn(async move {
@@ -83,7 +88,7 @@ pub(crate) fn handle_goal_from_file(
 
 pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on. The command named the session, so the scope
     // carries that one rather than the app's attached session.
     let mut scope = crate::command_route::scope_for(app);
@@ -104,7 +109,7 @@ pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
-            // M007-D: the daemon owns the effect. The goal read is executed
+            // The daemon owns the effect. The goal read is executed
             // as the catalog's `goal` command, scoped to the session the
             // command named.
             let response =
@@ -143,17 +148,16 @@ pub(crate) fn apply_goal_operation_finished(
         "show" => {
             if let CoreResponse::Json { data } = response {
                 if data.get("active").and_then(|v| v.as_bool()) == Some(false) {
-                    app.messages_state.toasts.info("No active goal");
+                    app.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::GoalShow,
+                        vec!["No active goal".to_string()],
+                    );
                 } else if let Some(rendered) = data.get("rendered").and_then(|v| v.as_str()) {
                     let lines: Vec<String> = rendered.lines().map(|l| l.to_string()).collect();
-                    if lines.len() > 3 {
-                        app.open_info_dialog(
-                            crate::components::dialogs::info::InfoType::GoalShow,
-                            lines,
-                        );
-                    } else {
-                        app.messages_state.toasts.info(rendered);
-                    }
+                    app.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::GoalShow,
+                        lines,
+                    );
                 }
             }
         }
@@ -169,10 +173,13 @@ pub(crate) fn apply_goal_operation_finished(
                 let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("ok");
                 let label = data.get("label").and_then(|v| v.as_str()).unwrap_or("?");
                 let value = data.get("value").and_then(|v| v.as_i64()).unwrap_or(0);
-                app.messages_state.toasts.info(&format!(
-                    "Goal budget: {} = {} (status: {})",
-                    label, value, status
-                ));
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::GoalShow,
+                    vec![format!(
+                        "Goal budget: {} = {} (status: {})",
+                        label, value, status
+                    )],
+                );
             }
         }
         _ => {}
@@ -305,7 +312,7 @@ pub(crate) fn start_goal_budget_raise(
 pub(crate) fn start_refresh_session_state(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The active goal is the
+    // The daemon owns the effect. The active goal is the
     // catalog's `state` command, and the session it reads is the one the
     // caller named.
     let scope = crate::command_route::scope_for(app);
@@ -436,7 +443,6 @@ pub(crate) fn apply_session_state_refreshed(
 #[allow(dead_code)]
 pub(crate) async fn handle_goal_show(app: &mut App, session_id: String) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.warning("Core client unavailable");
         return;
     };
     let response = core_client
@@ -448,9 +454,15 @@ pub(crate) async fn handle_goal_show(app: &mut App, session_id: String) {
     match response {
         Ok(CoreResponse::Json { data }) => {
             if data.get("active").and_then(|v| v.as_bool()) == Some(false) {
-                app.messages_state.toasts.info("No active goal");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::GoalShow,
+                    vec!["No active goal".to_string()],
+                );
             } else if let Some(rendered) = data.get("rendered").and_then(|v| v.as_str()) {
-                app.messages_state.toasts.info(rendered);
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::GoalShow,
+                    rendered.lines().map(|line| line.to_string()).collect(),
+                );
             }
         }
         Ok(CoreResponse::Error { message, .. }) => {
@@ -467,7 +479,6 @@ pub(crate) async fn handle_goal_show(app: &mut App, session_id: String) {
 
 pub(crate) fn handle_goal_simple(app: &mut App, request: CoreRequest, label: &str) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.warning("Core client unavailable");
         return;
     };
     let label = label.to_string();
@@ -550,7 +561,6 @@ pub(crate) async fn handle_refresh_session_state(app: &mut App, session_id: Stri
 #[allow(dead_code)]
 pub(crate) async fn handle_goal_checkpoint(app: &mut App, session_id: String, project_id: String) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state.toasts.warning("Core client unavailable");
         return;
     };
     let response = core_client
@@ -579,8 +589,7 @@ pub(crate) async fn handle_goal_checkpoint(app: &mut App, session_id: String, pr
 }
 
 /// `/goal budget …` handler. Two flavors:
-///   * `show` — fetch the active goal and render its budget/usage as
-///     a toast (sidebar already shows live status).
+///   * `show` — show the active goal budget/usage in a persistent dialog.
 ///   * `raise <axis> <n>` — bump a single axis of the active goal's
 ///     budget. Valid axes: `tokens`, `turns`, `tool-calls`, `wallclock`.
 pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: String) {
@@ -594,11 +603,15 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
         // GoalSnapshot already on the app, if any.
         if let Some(ref g) = app.active_goal {
             let line = crate::app::format_goal_status_line(g);
-            app.messages_state.toasts.info(&line);
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::GoalShow,
+                vec![line],
+            );
         } else {
-            app.messages_state
-                .toasts
-                .warning("No active goal — set one with /goal set <objective>");
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::GoalShow,
+                vec!["No active goal — set one with /goal set <objective>".to_string()],
+            );
         }
         return;
     }
@@ -608,24 +621,19 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
         let axis = parts.next().unwrap_or("").to_string();
         let value_str = parts.next().unwrap_or("").trim();
         if axis.is_empty() || value_str.is_empty() {
-            app.messages_state
-                .toasts
-                .warning("Usage: /goal budget raise <tokens|turns|tool-calls|wallclock> <n>");
+            show_goal_usage(
+                app,
+                "Usage: /goal budget raise <tokens|turns|tool-calls|wallclock> <n>",
+            );
             return;
         }
         let value: i64 = match value_str.parse() {
             Ok(v) => v,
             Err(_) => {
-                app.messages_state
-                    .toasts
-                    .warning(&format!("Invalid number: {}", value_str));
                 return;
             }
         };
         if value < 1 {
-            app.messages_state
-                .toasts
-                .warning("Budget must be a positive integer");
             return;
         }
         let mut max_turns: Option<i64> = None;
@@ -642,10 +650,13 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
             }
             "wallclock" | "wall" => max_wallclock_secs = Some(value),
             _ => {
-                app.messages_state.toasts.warning(&format!(
-                    "Unknown axis '{}'. Use tokens, turns, tool-calls, or wallclock.",
-                    axis
-                ));
+                show_goal_usage(
+                    app,
+                    &format!(
+                        "Unknown axis '{}'. Use tokens, turns, tool-calls, or wallclock.",
+                        axis
+                    ),
+                );
                 return;
             }
         }
@@ -662,9 +673,7 @@ pub(crate) fn handle_goal_budget(app: &mut App, session_id: String, subcommand: 
         return;
     }
 
-    app.messages_state
-        .toasts
-        .warning("Usage: /goal budget [show | raise <axis> <n>]");
+    show_goal_usage(app, "Usage: /goal budget [show | raise <axis> <n>]");
 }
 
 pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
@@ -674,7 +683,6 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
     let args = parts.get(1).copied().unwrap_or("").trim();
 
     let Some(session) = app.session_state.session.clone() else {
-        app.messages_state.toasts.warning("No active session");
         return;
     };
     let session_id = session.id.clone();
@@ -683,9 +691,7 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
     match subcmd {
         "set" => {
             if args.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /goal set <objective>");
+                show_goal_usage(app, "Usage: /goal set <objective>");
                 return;
             }
             if let Some(ref tx) = app.tui_cmd_tx {
@@ -701,9 +707,7 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
         }
         "from-file" => {
             if args.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /goal from-file <path>");
+                show_goal_usage(app, "Usage: /goal from-file <path>");
                 return;
             }
             if let Some(ref tx) = app.tui_cmd_tx {
@@ -755,9 +759,10 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
         }
         "budget" => {
             if args.is_empty() {
-                app.messages_state
-                    .toasts
-                    .info("Usage: /goal budget [show | raise <axis> <n> | raise clear <axis>]");
+                show_goal_usage(
+                    app,
+                    "Usage: /goal budget [show | raise <axis> <n> | raise clear <axis>]",
+                );
                 return;
             }
             if let Some(ref tx) = app.tui_cmd_tx {
@@ -797,14 +802,10 @@ pub(crate) fn dispatch_goal(app: &mut App, argument: &str) {
                         );
                     }
                 } else {
-                    app.messages_state
-                        .toasts
-                        .warning("Usage: /goal <text> or /goal set <text>");
+                    show_goal_usage(app, "Usage: /goal <text> or /goal set <text>");
                 }
             } else {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /goal <text> or /goal set <text>");
+                show_goal_usage(app, "Usage: /goal <text> or /goal set <text>");
             }
         }
     }

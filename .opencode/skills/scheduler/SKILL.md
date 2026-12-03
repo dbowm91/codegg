@@ -45,7 +45,7 @@ Load this skill when working on:
 | `src/scheduler/events.rs` | `SchedulerEvent`, `WokeReason` |
 | `src/scheduler/snapshot.rs` | `SchedulerSnapshot`, per-workspace summaries, executor health |
 | `src/scheduler/scheduler.rs` | `JobScheduler`, main loop, `wake`, `reconcile`, `admit_and_dispatch_batch` |
-| `src/scheduler/tool_program_executor.rs` | `ToolProgramExecutor`, `BrokerAdapter`, `ProgramCallCache` |
+| `src/scheduler/tool_program_executor.rs` | `ToolProgramExecutor`, `BrokerAdapter`; the call cache is `ProgramCallCache` in `src/tool/program_cache.rs` |
 | `src/scheduler/tool_program_notifications.rs` | `ToolProgramNotificationService`, projection events |
 | `tests/scheduler_jobs/scheduler_phase5.inc` | integration tests (two-workspace fairness, admission budget, exclusivity keys, executor wiring) |
 | `scripts/check_scheduler_bypass.py` | static lint guarding direct TestRunner, subagent, and legacy background dispatch bypasses |
@@ -109,9 +109,9 @@ scheduler.register_executor(my_exec).await?;
 ## Configuration
 
 The on-disk schema lives in `crates/codegg-config/src/schema.rs`:
-`SchedulerConfig` (`:2442`) with `SchedulerRolloutConfig` (`:2488`, default
-`Observe`), `SchedulerResourceConfig` (`:2497`),
-`SchedulerQueueConfig` (`:2516`), and `SchedulerFairnessConfig` (`:2525`).
+`SchedulerConfig` with `SchedulerRolloutConfig` (, default
+`Observe`), `SchedulerResourceConfig`,
+`SchedulerQueueConfig`, and `SchedulerFairnessConfig`.
 The full `[scheduler]` TOML with defaults is in `architecture/scheduler.md`.
 
 Two behaviours matter more than the numbers:
@@ -223,14 +223,14 @@ staged labels that also do not restore bypass.
 
 ## Rollout mode
 
-`SchedulerRolloutConfig` (`crates/codegg-config/src/schema.rs:2296`, aliased
-as `SchedulerRolloutMode` at `src/scheduler/config.rs:19`) has `Observe`
+`SchedulerRolloutConfig` (`crates/codegg-config/src/schema.rs` (`SchedulerRolloutConfig`), aliased
+as `SchedulerRolloutMode` at `src/scheduler/config.rs` (`SchedulerRolloutMode`)) has `Observe`
 (default), `Active`, and `Mandatory`; `ResolvedSchedulerConfig` defaults to
-`Mandatory` (`config.rs:155`). Rollout is **observability metadata, not a
+`Mandatory` (`src/scheduler/config.rs`). Rollout is **observability metadata, not a
 behaviour switch**: the only consumer is `JobScheduler::is_mandatory()`
-(`scheduler.rs:522`), and the mode is otherwise only stringified into
-`SchedulerSnapshot::rollout_mode` (`scheduler.rs:1867`,
-`snapshot.rs:152`). `observe` and `active` do not restore bypass execution —
+(`src/scheduler/scheduler.rs`), and the mode is otherwise only stringified into
+`SchedulerSnapshot::rollout_mode` (`src/scheduler/scheduler.rs` (`snapshot`),
+`src/scheduler/snapshot.rs` (`rollout_mode`)). `observe` and `active` do not restore bypass execution —
 `enabled = false` is the only setting that rejects submission, and it does so
 explicitly rather than by falling back.
 
@@ -367,62 +367,4 @@ holds a parent execution permit, so it cannot deadlock.
 
 ## Source verification
 
-Verified 2026-10-23 against `src/scheduler/{mod,types,fair_queue,config,permit,admission,executor,executors,submission,events,snapshot,scheduler,tool_program_executor,tool_program_notifications}.rs`,
-`src/managed_process.rs`, `src/job_recovery.rs`,
-`src/core/daemon_bootstrap.rs`, `crates/codegg-config/src/schema.rs`,
-`crates/codegg-core/src/jobs/quota.rs`,
-`crates/codegg-core/src/process_admission.rs`,
-`crates/codegg-core/src/shared_checkout.rs`,
-`crates/codegg-core/src/run_placement.rs`,
-`crates/codegg-core/src/writer_permit.rs`, `src/core/writer_permit.rs`,
-`docs/execution-ownership.toml`, and the `scheduler_jobs` /
-`scheduler_cancellation` test families.
-
-Confirmed unchanged: every row of the module map (all fourteen listed
-`src/scheduler/` files exist, alongside `ci_watch.rs`, `eggwork.rs`,
-`idle_continuation.rs`, `schedule_driver.rs`, `schedule_materializer.rs`,
-and others not listed here); `executor_kind_for_job`
-(`src/scheduler/executor.rs:440`); `JobSubmissionService::apply_resource_policy`
-(`src/scheduler/submission.rs:652`); `JobScheduler::recover_at_startup`
-(`src/scheduler/scheduler.rs:2186`); `RecoveryReportSummary`
-(`src/job_recovery.rs:19`) and `CoreDaemon::recover_jobs`
-(`src/core/daemon_bootstrap.rs:393`); `WokeReason::Reconciled`
-(`src/scheduler/events.rs:105`); the quota keys
-`scheduler.quota.max_concurrent_builds_per_workspace` defaulting to one and
-the opt-in `scheduler.quota.max_concurrent_builds_per_repository`
-(`crates/codegg-config/src/schema.rs:2548`); and
-`QUALIFIED_SHARED_CHECKOUT_PLATFORMS` being exactly `["linux", "macos"]`
-(`crates/codegg-core/src/run_placement.rs:101`), which is the basis of the
-"Linux and macOS are qualified; Windows lacks a backend" statement.
-
-Corrected 2026-10-27: the config-schema struct lines moved again
-(`SchedulerConfig` `:2250` → `:2442`, `SchedulerRolloutConfig` `:2296` →
-`:2488`, `SchedulerResourceConfig` `:2305` → `:2497`, `SchedulerQueueConfig`
-`:2324` → `:2516`, `SchedulerFairnessConfig` `:2333` → `:2525`);
-`apply_resource_policy` `:603` → `:652`, `recover_at_startup` `:2175` →
-`:2186`, `recover_jobs` `:367` → `:393`, `WokeReason::Reconciled` `:96` →
-`:105`, quota keys `:2353-2356` → `:2548`, platform table `:94` → `:101`.
-The quota section above now names both quotas (`Build` required per-workspace
-+ `RepositoryBuild` opt-in per-repository).
-
-Corrected: the config-schema line references had all drifted by ~550 lines —
-`SchedulerConfig` `:1704` → `:2250`, `SchedulerRolloutConfig` `:1717` →
-`:2296`, `SchedulerResourceConfig` `:1726` → `:2305`, `SchedulerQueueConfig`
-`:1736` → `:2324`, `SchedulerFairnessConfig` `:1745` → `:2333`;
-`ResolvedSchedulerConfig`'s `Mandatory` default `config.rs:94` → `:155`;
-`JobScheduler::is_mandatory()` `scheduler.rs:307` → `:522`; and the
-`rollout_mode` stringification `scheduler.rs:1495` → `:1867`.
-
-Corrected a substantive count error: the execution-ownership manifest declares
-**60** sites, not 54, and **9** of them carry the `deferred_domain_executor`
-owner, not 8 — the missing site is
-`crates/codegg-core/src/project_catalog.rs`. The six owner classifications
-(`scheduler` 16, `definition_or_adapter` 13, `standalone_compat` 10,
-`interactive` 9, `deferred_domain_executor` 9, `test_only` 3) were read
-directly from the manifest.
-
-Corrected a test count: `scheduler_submission_idempotency.inc` has 10 test
-attributes (1 `#[test]`, 8 `#[tokio::test(flavor = "current_thread")]`, 1
-`#[tokio::test(flavor = "multi_thread")]`), not 11. The other eight listed
-test-file counts were re-measured and are correct.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

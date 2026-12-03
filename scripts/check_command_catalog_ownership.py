@@ -212,6 +212,10 @@ class CatalogForm:
     form: str
     kind: str
     argument_required: bool = False
+    argument_hint: str = ""
+    #: The declared argument source (ADR-0077), or None. A form names the
+    #: *kind* of value it takes; the values themselves are the daemon's.
+    argument_source: str | None = None
 
 
 @dataclass
@@ -287,6 +291,11 @@ def parse_catalog(text: str) -> list[CatalogCommand]:
                 required_match = re.search(
                     r"argument_required:\s*(true|false)", form_text
                 )
+                hint_match = re.search(r'argument_hint:\s*"([^"]*)"', form_text)
+                source_match = re.search(
+                    r"argument_source:\s*(?:Some\(ArgumentSource::(\w+)\)|None)",
+                    form_text,
+                )
                 if form_value is None or form_kind_match is None:
                     continue
                 forms.append(
@@ -295,6 +304,12 @@ def parse_catalog(text: str) -> list[CatalogCommand]:
                         kind=form_kind_match.group(1),
                         argument_required=bool(
                             required_match and required_match.group(1) == "true"
+                        ),
+                        argument_hint=hint_match.group(1) if hint_match else "",
+                        argument_source=(
+                            source_match.group(1)
+                            if source_match and source_match.group(1) is not None
+                            else None
                         ),
                     )
                 )
@@ -1252,6 +1267,34 @@ def check_unreachable_forms(commands: list[CatalogCommand]) -> list[str]:
     return findings
 
 
+def check_argument_sources(commands: list[CatalogCommand]) -> list[str]:
+    """A declared argument source needs a form that accepts an argument.
+
+    ADR-0077 has the catalog name the *kind* of value a form takes while the
+    frontend supplies the values. A source on a form with no argument hint
+    is that contradiction: the frontend would render a list of values for a
+    form that has nowhere to put one, so the list could never be used.
+
+    The requirement is a non-empty `argument_hint`, not
+    `argument_required: true`. Requiring the argument would spend the bare
+    spelling on the hint — `/worktree` alone would print `accepted args:`
+    and never open the picker — which is the opposite of the interaction the
+    source exists to serve.
+    """
+    findings: list[str] = []
+    for command in commands:
+        for form in command.forms:
+            if form.argument_source is None:
+                continue
+            if not form.argument_hint.strip():
+                findings.append(
+                    f"{CATALOG_PATH}: argument source {form.argument_source!r} on "
+                    f"{command.command_id!r}/{form.form!r} has no argument_hint, so "
+                    f"the form accepts no value for the source to supply"
+                )
+    return findings
+
+
 def check_duplicate_command_paths(commands: list[CatalogCommand]) -> list[str]:
     findings: list[str] = []
     seen: dict[tuple[str, ...], tuple[str, str, str]] = {}
@@ -1314,6 +1357,7 @@ def check_real_tree(root: Path) -> list[str]:
     findings.extend(check_hyphenated_top_level_names(commands, read(hyphen_allowlist_path)))
     findings.extend(check_duplicate_command_paths(commands))
     findings.extend(check_unreachable_forms(commands))
+    findings.extend(check_argument_sources(commands))
     findings.extend(check_retired_spellings(commands, read(retirements_path)))
     findings.extend(check_same_set(commands, parse_tui_commands(tui_text)))
     findings.extend(check_effect_table(commands, effect_keys))
@@ -1390,30 +1434,57 @@ def _self_test(base: Path) -> int:
                 print(f"--self-test: {name}: injected defect rejected")
 
     def drop_catalog_command(tree: Path) -> None:
+        """Remove the catalog's last descriptor, keeping its TUI row.
+
+        Anchored on the file's own structure rather than on a command
+        name. This case once named `models_refresh`, and the fold that
+        retired that command left the self-test unable to find it — so
+        the guard's only anti-vacuity evidence was broken while normal
+        mode stayed green.
+        """
         path = tree / CATALOG_PATH
         text = path.read_text(encoding="utf-8")
-        marker = 'command_id: "models_refresh",'
-        idx = text.index(marker)
-        start = text.rindex("CommandDescriptor {", 0, idx)
-        end = text.index("        },\n", idx) + len("        },\n")
+        # Bound the search by the catalog's own accessor: the file's test
+        # module also builds a `CommandDescriptor`, and the first version of
+        # this case removed a test fixture instead of a catalog entry.
+        region_end = text.index("pub fn the_catalog")
+        start = text.rindex("CommandDescriptor {", 0, region_end)
+        end = text.index("        },\n", start) + len("        },\n")
         path.write_text(text[:start] + text[end:], encoding="utf-8")
 
     def drift_tui_description(tree: Path) -> None:
+        """Drift the first described row away from its catalog entry."""
         path = tree / TUI_COMMAND_PATH
         text = path.read_text(encoding="utf-8")
-        text = text.replace(
-            '.with_description("Refresh model list")',
-            '.with_description("Refresh the model list")',
-            1,
-        )
+        marker = '.with_description("'
+        idx = text.index(marker) + len(marker)
+        text = text[:idx] + "Drifted: " + text[idx:]
         path.write_text(text, encoding="utf-8")
 
     def drop_tui_row(tree: Path) -> None:
+        """Spell a TUI row as a name the catalog does not define.
+
+        The row is no longer a row for its catalog command, so that
+        command is one the TUI never dispatches — the direction the
+        catalog-side case cannot reach. Renaming rather than deleting
+        keeps the edit independent of how the row's builder chain is
+        written, which is what made the old name-anchored version break.
+        """
         path = tree / TUI_COMMAND_PATH
         text = path.read_text(encoding="utf-8")
-        idx = text.index('Command::new("/models-refresh"')
-        end = text.find("Command::new(", idx + 1)
-        path.write_text(text[:idx] + text[end:], encoding="utf-8")
+        # Bound the search by the last builtin row's own builder: the file
+        # also constructs `Command::new` in its test module, and renaming
+        # one of those would prove nothing about the builtin surface.
+        region_end = text.index("fn append_dynamic_commands")
+        idx = text.rindex("Command::new(", 0, region_end)
+        open_quote = text.index('"', idx)
+        close_quote = text.index('"', open_quote + 1)
+        text = (
+            text[: open_quote + 1]
+            + "/guard-unknown"
+            + text[close_quote:]
+        )
+        path.write_text(text, encoding="utf-8")
 
     def effect_table_names_frontend_form(tree: Path) -> None:
         path = tree / DAEMON_COMMANDS_PATH
@@ -1584,20 +1655,33 @@ def _self_test(base: Path) -> int:
         )
         path.write_text(text.rstrip("\n") + "\n" + block, encoding="utf-8")
 
-    def append_catalog_form(text: str, command_id: str, form: str, required: bool) -> str:
+    def append_catalog_form(
+        text: str,
+        command_id: str,
+        form: str,
+        required: bool,
+        hint: str = "",
+        source: str | None = None,
+    ) -> str:
         marker = f'command_id: "{command_id}",'
         descriptor = text.index(marker)
         forms = text.index("forms: &[", descriptor)
         closing = text.index("],", forms)
         argument_required = str(required).lower()
+        source_line = (
+            f"                    argument_source: Some(ArgumentSource::{source}),\n"
+            if source is not None
+            else ""
+        )
         injected = (
             "\n                CommandForm {\n"
             f'                    form: "{form}",\n'
             "                    kind: CommandKind::FrontendEffect,\n"
-            '                    argument_hint: "",\n'
+            f'                    argument_hint: "{hint}",\n'
             f"                    argument_required: {argument_required},\n"
             '                    summary: "Injected guard form",\n'
             "                    capability: None,\n"
+            f"{source_line}"
             "                },\n"
         )
         return text[:closing] + injected + text[closing:]
@@ -1611,19 +1695,27 @@ def _self_test(base: Path) -> int:
         path.write_text(text.replace(old, 'name: "/help-extra",', 1), encoding="utf-8")
 
     def inject_duplicate_command_path(tree: Path) -> None:
+        """Declare one form path twice, so two rows claim one path."""
         path = tree / CATALOG_PATH
         text = path.read_text(encoding="utf-8")
-        text = append_catalog_form(text, "models", "refresh", False)
-        old = 'name: "/models-refresh",'
-        if old not in text:
-            raise AssertionError("could not locate /models-refresh catalog name")
-        path.write_text(text.replace(old, 'name: "/models refresh",', 1), encoding="utf-8")
+        text = append_catalog_form(text, "help", "guard-dup", False)
+        text = append_catalog_form(text, "help", "guard-dup", False)
+        path.write_text(text, encoding="utf-8")
 
     def inject_unreachable_nested_form(tree: Path) -> None:
         path = tree / CATALOG_PATH
         text = path.read_text(encoding="utf-8")
         text = append_catalog_form(text, "models", "guard-parent", True)
         text = append_catalog_form(text, "models", "guard-parent child", False)
+        path.write_text(text, encoding="utf-8")
+
+    def inject_source_without_a_hint(tree: Path) -> None:
+        """A source on a form that accepts no argument (ADR-0077)."""
+        path = tree / CATALOG_PATH
+        text = path.read_text(encoding="utf-8")
+        text = append_catalog_form(
+            text, "models", "guard-source", False, source="WorktreeNames"
+        )
         path.write_text(text, encoding="utf-8")
 
     def inject_retired_alias(tree: Path) -> None:
@@ -1642,7 +1734,7 @@ def _self_test(base: Path) -> int:
         "hyphenated top-level name",
     )
     case(
-        "a command name colliding with another command's form path",
+        "a form path declared twice",
         inject_duplicate_command_path,
         "duplicate command path",
     )
@@ -1656,11 +1748,16 @@ def _self_test(base: Path) -> int:
         inject_retired_alias,
         "retired command spelling",
     )
+    case(
+        "a declared argument source on a form with no argument hint",
+        inject_source_without_a_hint,
+        "has no argument_hint",
+    )
 
     case(
-        "a catalog command the TUI never dispatches",
+        "a catalog command whose TUI row is missing from the catalog",
         drop_catalog_command,
-        "models_refresh",
+        "has no catalog identity",
     )
     case(
         "a TUI description that drifted from the catalog",

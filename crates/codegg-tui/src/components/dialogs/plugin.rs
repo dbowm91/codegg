@@ -59,29 +59,30 @@ impl PluginDialog {
 
     /// One body routine for both render paths.
     ///
-    /// The footer carries two kinds of item: `Esc`/`j/k` are verbs, and
-    /// `"12-30 of 30"` is a value — the only end-of-content signal on screen.
-    /// `j`/`k` are deliberately unbounded against the rect (`handle_key` caps
-    /// at `lines.len() - 1`, which has nothing to do with how many rows the
-    /// column has), so the value is drawn on a reserved bottom row in the
-    /// hosted path too, on its own.
+    /// The modal's verbs ride the content box's bottom edge, and the same edge
+    /// also carries the scroll position — a value, not a verb, and the only
+    /// end-of-content signal on screen. `j`/`k` are deliberately unbounded
+    /// against the rect (`handle_key` caps at `lines.len() - 1`, which has
+    /// nothing to do with how many rows the column has), so the value is drawn
+    /// on a reserved bottom row in the hosted path too, on its own.
     fn render_body(&self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>, chrome: SectionFrame) {
         let (content_area, status_area) = match chrome {
             SectionFrame::Owned => {
-                let chunks = Layout::vertical([
-                    Constraint::Length(3),
-                    Constraint::Min(1),
-                    Constraint::Length(Section::owned_height(1)),
-                ])
-                .split(area);
+                // Two boxes, not three: the content box reaches the dialog's
+                // bottom edge and carries the verbs on that edge, so the footer
+                // box that existed only to hold one hint row is gone. The
+                // content rect is read before the hint is built, because the
+                // scroll position painted there depends on it.
+                let chunks =
+                    Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(area);
 
                 // The caller supplies this title (a plugin's display name), so
                 // it is data and keeps its own casing.
                 Section::verbatim(&self.title, theme)
                     .focused(true)
                     .draw(chunks[0], frame.buffer_mut());
-                let content = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
-                (content, Some(chunks[2]))
+                let content = Section::plain(theme).inner(chunks[1]);
+                (content, Some(chunks[1]))
             }
             SectionFrame::Hosted => {
                 // One row is held back for the scroll indicator, and only when
@@ -139,19 +140,16 @@ impl PluginDialog {
                 if !scroll_indicator.is_empty() {
                     hint.push(scroll_indicator.trim(), "");
                 }
+                let edge = status_area.expect("the modal layout always has a content edge");
+                // The edge's real width is the budget: a row rendered unbounded
+                // is clipped mid-item by the frame instead, which can leave a
+                // verb spelled as a fragment of a key.
+                let budget = usize::from(edge.width.saturating_sub(4)).max(1);
+                let hint_text = hint.render(budget);
+                Section::plain(theme)
+                    .hint(&hint_text)
+                    .draw(edge, frame.buffer_mut());
                 frame.render_widget(content_para, content_area);
-                let footer_inner = Section::plain(theme).draw(
-                    status_area.expect("the modal layout always has a footer"),
-                    frame.buffer_mut(),
-                );
-                let footer_text = hint.render(usize::from(footer_inner.width));
-                frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        footer_text,
-                        Style::default().fg(theme.secondary),
-                    ))),
-                    footer_inner,
-                );
             }
             SectionFrame::Hosted => {
                 frame.render_widget(content_para, content_area);
@@ -371,46 +369,52 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_row_is_painted_and_the_body_lost_two_rows() {
+    fn the_verbs_ride_the_content_boxes_bottom_edge() {
         let lines: Vec<String> = (1..=60).map(|n| format!("line {n:02}")).collect();
         let dialog = PluginDialog::new("id".into(), " Plugin ".into(), lines);
 
-        for (width, height, content_rows) in [(100u16, 30u16, 22usize), (60, 15, 7)] {
+        for (width, height, content_rows) in [(100u16, 30u16, 25usize), (60, 15, 10)] {
             let rows = rendered_rows(&dialog, width, height);
-            let footer = rows
-                .iter()
-                .find(|row| row.contains("Esc close"))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the footer is not painted at {width}x{height}:\n{}",
-                        rows.join("\n")
-                    )
-                });
+            let last = rows
+                .last()
+                .unwrap_or_else(|| panic!("the box paints no row at {width}x{height}"));
             assert!(
-                footer.contains("Esc close · j/k scroll"),
-                "the footer row must be whole at {width}x{height}, got {footer:?}"
+                last.contains("Esc close · j/k scroll"),
+                "the verbs must ride the bottom edge at {width}x{height}, got {last:?}"
+            );
+            assert!(
+                last.starts_with('└') && last.ends_with('┘'),
+                "the hint row must be the content box's bottom edge at {width}x{height}: {last:?}"
+            );
+            assert!(
+                rows[..rows.len() - 1]
+                    .iter()
+                    .all(|row| !row.contains("Esc close")),
+                "a body row still carries the verbs at {width}x{height}:\n{}",
+                rows.join("\n")
             );
             assert_eq!(
                 rows.iter().filter(|row| row.contains("line ")).count(),
                 content_rows,
-                "the content box must have lost exactly two rows at {width}x{height}"
+                "the content box owns every row between the title and its bottom edge at {width}x{height}"
             );
         }
     }
 
     #[test]
-    fn the_minimum_size_keeps_the_footer() {
+    fn the_minimum_size_keeps_the_verbs_on_the_edge() {
         let lines: Vec<String> = (1..=60).map(|n| format!("line {n:02}")).collect();
         let dialog = PluginDialog::new("id".into(), " Plugin ".into(), lines);
         let rows = rendered_rows(&dialog, 20, 6);
-        let painted = rows.join("\n");
+        let last = rows.last().expect("the box paints at least one row");
         assert!(
-            painted.contains("Esc close"),
-            "the footer must survive the minimum size:\n{painted}"
+            last.contains("Esc close"),
+            "the verbs must survive the minimum size: {last:?}"
         );
         assert!(
-            painted.contains("Plugin"),
-            "the title must survive the minimum size:\n{painted}"
+            rows.join("\n").contains("Plugin"),
+            "the title must survive the minimum size:\n{}",
+            rows.join("\n")
         );
     }
 }

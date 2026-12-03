@@ -1,11 +1,11 @@
-//! M006-D: bounded, project-scoped workspace file tree.
+//! Bounded, project-scoped workspace file tree.
 //!
 //! This module is a **navigator**, not a content path. It enumerates
 //! directory *entries* and produces workspace-relative paths; it never reads
 //! file bytes. Opening an entry is the caller's job, and it goes through
 //! [`crate::commands::editor::open_editor`], which is the only path that
 //! turns a path into a document attachment. That separation is what keeps the
-//! M005 invariant that the controller is the sole owner of document text
+//! Invariant that the controller is the sole owner of document text
 //! (`scripts/check_tui_editor_text_authority.py`).
 //!
 //! Two properties are load-bearing and are proven by tests rather than by
@@ -636,7 +636,7 @@ mod tests {
         assert!(listing.truncated_reason.is_none());
     }
 
-    // ── C002 examined-entry budget, cancellation, locality ──────────────
+    // ── Examined-entry budget, cancellation, locality ───────────────────
 
     use codegg::directory_listing::account_one_entry_for_test as account_one_entry;
     use codegg::directory_listing::DirectoryListing as SharedListing;
@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn retainable_entries_flush_when_a_later_bound_fires() {
-        // C005 regression: hitting a bound must not blank entries retained
+        // Regression: hitting a bound must not blank entries retained
         // earlier in the same walk. Three real files with a node budget of
         // two: the walk truncates, but exactly the two retained files must
         // still be listed (order-independent count, so readdir order cannot
@@ -857,9 +857,9 @@ mod tests {
         assert!(listing.nodes.is_empty());
     }
 
-    // ── C004 iterator-error accounting ──────────────────────────────────
+    // ── Iterator-error accounting ───────────────────────────────────────
 
-    /// C004: iterator `Err`s still consume examined work and observe
+    /// Iterator `Err`s still consume examined work and observe
     /// cancellation/budgets. `account_one_entry` is the exact function the
     /// shared walk calls per item (both `Ok` and `Err`), so driving it
     /// with a synthetic 200-error stream proves a long error flood cannot

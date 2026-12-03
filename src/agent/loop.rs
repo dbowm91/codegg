@@ -278,7 +278,7 @@ pub struct AgentLoop {
     /// rebuilding the prompt at the dispatch seam. `None` means the loop was
     /// built without a compiled-prompt identity.
     pub(super) prompt_section_digests: Option<std::collections::BTreeMap<String, String>>,
-    /// M005 corrective C009: the actor this loop's writes run on behalf of,
+    /// The actor this loop's writes run on behalf of,
     /// when the loop has no turn of its own.
     ///
     /// A delegated child has no daemon-owned turn: the actor that admitted
@@ -304,13 +304,16 @@ pub struct AgentLoop {
         Option<Arc<codegg_core::workspace_services::WorkspacePathPolicy>>,
     pub(super) checkpoint_batch_seq: u64,
     pub(super) recent_findings: Vec<crate::security::finding::SecurityFinding>,
-    /// M006: equivalent-denial backstop counts keyed by
+    /// Equivalent-denial backstop counts keyed by
     /// `reviewer::denial_key_for`. Bounds repeated reviewer denials of the
     /// same normalized action so Automatic cannot loop unboundedly.
     pub(super) reviewer_denial_counts: HashMap<String, usize>,
+    pub(super) advisor_turn_state: Arc<std::sync::Mutex<crate::advisor::AdvisorTurnState>>,
+    pub(super) advisor_resolution:
+        Option<Result<Option<crate::advisor::ResolvedAdvisor>, crate::advisor::AdvisorError>>,
     pub(super) original_user_prompt: Option<String>,
     pub(super) current_user_prompt: Option<String>,
-    /// C001 exact ingress identity and fail-closed provenance state.
+    /// Exact ingress identity and fail-closed provenance state.
     pub(super) incoming_prefix_identities:
         Vec<crate::context::rollover::ProviderVisiblePrefixIdentity>,
     pub(super) peer_observations_present_this_turn: bool,
@@ -368,13 +371,11 @@ impl AgentLoop {
         writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
         process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     ) -> Self {
+        let default_name = crate::agent::file_agents::find_default_agent(&agents)
+            .map(|agent| agent.name.clone())
+            .unwrap_or_default();
         let mut map = HashMap::new();
-        let mut default_name = "build".to_string();
-
         for agent in &agents {
-            if agent.name == "build" {
-                default_name = agent.name.clone();
-            }
             map.insert(agent.name.clone(), agent.clone());
         }
 
@@ -499,6 +500,7 @@ impl AgentLoop {
             .clamp(256, 64 * 1024);
 
         let mut tool_registry = tool_registry;
+        let todo_state = tool_registry.todo_state();
         if let Some(deferred) = config
             .catalog
             .as_ref()
@@ -552,7 +554,7 @@ impl AgentLoop {
                 context_tracker,
                 progress_recovery: RecoveryController::default(),
                 mcp_service: mcp_service.clone(),
-                // Explicit search/MCP runtime context (M005): owned
+                // Explicit search/MCP runtime context: owned
                 // immutable config snapshot plus the daemon-owned shared
                 // MCP handle. Derived from the same inputs, so loop-level
                 // capability gates agree with the tool registry's
@@ -573,9 +575,7 @@ impl AgentLoop {
                 message_store,
                 security_service,
                 command_preflight,
-                todo_state: std::sync::Arc::new(tokio::sync::Mutex::new(
-                    crate::task_state::TodoState::new(),
-                )),
+                todo_state,
                 task_state_policy: crate::model_profile::types::TaskStatePolicy::explicit_todo(),
                 todo_pool: todo_pool.clone(),
                 event_store: pool
@@ -598,10 +598,10 @@ impl AgentLoop {
                 tool_advisor_schema_budget,
                 runtime_asset_pin: None,
                 tool_broker,
-                // M005 C003: the loop's checkout writer fence, handed to
+                // The loop's checkout writer fence, handed to
                 // every tool execution context it builds.
                 writer_fence,
-                // M005 C005: the loop's process admission policy, handed to
+                // The loop's process admission policy, handed to
                 // every tool execution context it builds.
                 process_admission,
                 notification_service: None,
@@ -671,6 +671,10 @@ impl AgentLoop {
             max_tool_calls: None,
             checkpoint_batch_seq: 0,
             reviewer_denial_counts: HashMap::new(),
+            advisor_turn_state: Arc::new(std::sync::Mutex::new(
+                crate::advisor::AdvisorTurnState::default(),
+            )),
+            advisor_resolution: None,
             goal_wall_clock: std::sync::Mutex::new(crate::goal::runtime::GoalWallClock::default()),
             cancel_rx: None,
             tool_cancellation: tokio_util::sync::CancellationToken::new(),
@@ -785,7 +789,7 @@ impl AgentLoop {
         self.services.notification_service = Some(service);
     }
 
-    /// Set the generic job notification service (M001).
+    /// Set the generic job notification service.
     pub fn set_job_notification_service(
         &mut self,
         service: Arc<crate::scheduler::job_notifications::JobNotificationService>,
@@ -793,7 +797,7 @@ impl AgentLoop {
         self.services.job_notification_service = Some(service);
     }
 
-    /// Set the GitHub Actions watch service (M004).
+    /// Set the GitHub Actions watch service.
     pub fn set_ci_watch_service(
         &mut self,
         service: Arc<crate::scheduler::ci_watch::CiWatchService>,
@@ -1019,7 +1023,7 @@ impl AgentLoop {
 
     /// Install the dispatching turn's trusted execution-audit context.
     ///
-    /// M005 corrective C009. A delegated child runs under the authority of
+    /// A delegated child runs under the authority of
     /// the turn that dispatched it, so the child needs that turn's actor.
     /// The context is the daemon's own record of the actor, carried in by
     /// the dispatch site; it is never synthesized here.
@@ -1093,7 +1097,7 @@ impl AgentLoop {
 
     /// Bind this turn to a concrete durable provider connection so the
     /// terminal inference outcome can feed connection credential
-    /// qualification (M010). Set by the daemon from the session's selected
+    /// qualification. Set by the daemon from the session's selected
     /// connection *and revision*; `None` means the turn is not bound to a
     /// durable connection and no credential inference happens.
     pub fn set_credential_observer(
@@ -1103,7 +1107,7 @@ impl AgentLoop {
         self.services.credential_observer = Some(observer);
     }
 
-    /// Bind a pending compaction request to this turn (C002, ADR-0060).
+    /// Bind a pending compaction request to this turn.
     pub fn set_compaction_requested(
         &mut self,
         requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -1230,7 +1234,7 @@ impl AgentLoop {
         self.services.execution_policy = Some(policy);
     }
 
-    /// M003: explicit approval mode for escalation routing. Separate from
+    /// Explicit approval mode for escalation routing. Separate from
     /// sandbox profile and built-in permission modes. Daemon turns resolve
     /// the persisted principal preference before construction; frontends
     /// change it via the approval protocol (next turn boundary).
@@ -1242,8 +1246,8 @@ impl AgentLoop {
         self.services.approval_mode
     }
 
-    /// M003: explicit sandbox profile preference. Separate from approval
-    /// mode; production enforcement wiring lands in M005.
+    /// Explicit sandbox profile preference. Separate from approval
+    /// mode; production enforcement wiring is not yet connected.
     pub fn set_sandbox_profile(&mut self, profile: codegg_core::approval::SandboxProfile) {
         self.services.sandbox_profile = profile;
     }
@@ -1256,7 +1260,7 @@ impl AgentLoop {
         self.services.network_intent = intent;
     }
 
-    /// M003: capture the immutable effective execution-policy snapshot for
+    /// Capture the immutable effective execution-policy snapshot for
     /// the turn/accepted-tool-batch boundary. Mode changes after capture
     /// apply on the next boundary and cannot retroactively bless pending
     /// actions.
@@ -1320,6 +1324,10 @@ impl AgentLoop {
         // provider is ever reached.
         self.state.run_provider_responses = 0;
         self.state.run_input_tokens = 0;
+        self.advisor_turn_state = Arc::new(std::sync::Mutex::new(
+            crate::advisor::AdvisorTurnState::default(),
+        ));
+        self.advisor_resolution = None;
         self.state.run_output_tokens = 0;
         // The hard token cap reads `total_tokens`, which mirrors the run
         // accumulator. Reset it with the accumulator so a previous run's
@@ -1524,13 +1532,21 @@ impl AgentLoop {
         self.inject_pending_notifications(&mut request.messages)
             .await;
 
-        // M004 turn-start recovery: load the latest installed continuation
+        // Turn-start recovery: load the latest installed continuation
         // checkpoint and inject its bounded projection before the current
         // user turn. Prepared/Aborted rows are ignored; corrupt rows fall
         // back to durable goal/todo/session state with a diagnostic. A newer
-        // active goal revision is merged with M002 precedence, never hidden.
+        // active goal revision is merged with precedence, never hidden.
         self.inject_installed_continuation_for_turn(&mut request.messages, &model_profile)
             .await;
+
+        let plan_spine = {
+            let todo = self.services.todo_state.lock().await;
+            todo.plan_spine_projection(&self.services.task_state_policy)
+        };
+        if let Some(spine) = plan_spine.as_deref() {
+            push_control_instruction(&mut request.messages, &model_profile, spine);
+        }
 
         loop {
             if let Some(reason) = self.check_limits() {
@@ -1652,7 +1668,6 @@ impl AgentLoop {
                 });
             }
 
-            // Inject todo reminder if needed
             {
                 let mut todo = self.services.todo_state.lock().await;
                 let should_inject = (self.services.task_state_policy.inject_on_resume
@@ -1668,6 +1683,16 @@ impl AgentLoop {
                         &todo,
                         &self.services.task_state_policy,
                     ) {
+                        let reminder = if plan_spine.is_some() {
+                            format!(
+                                "{}{}{}",
+                                crate::context::TODO_REMINDER_OPEN,
+                                reminder,
+                                crate::context::TODO_REMINDER_CLOSE
+                            )
+                        } else {
+                            reminder
+                        };
                         push_control_instruction(&mut request.messages, &model_profile, &reminder);
                         todo.reminder_pending = false;
                         todo.tool_calls_since_injection = 0;
@@ -1904,7 +1929,7 @@ impl AgentLoop {
             self.apply_context_plan(&mut request)?;
             self.lifecycle.set_phase(TurnPhase::ProviderInvocation);
 
-            // M002: one retry chain per logical turn bounds provider + tool
+            // One retry chain per logical turn bounds provider + tool
             // retries below. The provider consumes from it; tool execution
             // derives narrower children from the same chain.
             let turn_retry = crate::provider::RetryContext::for_operation();
@@ -1956,7 +1981,7 @@ impl AgentLoop {
                         .resolve_adapter(Some(self.services.provider.id()), &request.model);
                 if let Some(profile) = adapter.text_tool_repair.as_deref() {
                     if !autonomy.adapter_repair_allowed() {
-                        // Repair budget exhausted: M002 permits at most one
+                        // Repair budget exhausted: the policy permits at most one
                         // bounded textual adapter repair.
                     } else {
                         match repair_text_as_tool_calls(
@@ -2042,7 +2067,7 @@ impl AgentLoop {
                     processor.reset();
                     return Err(AppError::Agent(crate::error::AgentError::Invalid(message)));
                 }
-                // M003 WorkPlan completion arbiter: before accepting a terminal
+                // WorkPlan completion arbiter: before accepting a terminal
                 // answer, check the active plan. Required actionable work
                 // injects one bounded control message and continues within the
                 // existing turn/tool/time/token limits; other assessments end
@@ -2163,7 +2188,8 @@ impl AgentLoop {
             let tool_results = if let Some(results) = fenced_results {
                 results
             } else {
-                crate::agent::tool_batch::ToolBatchExecutor::new(self)
+                let advisor_context = self.advisor_batch_context(&request.messages);
+                crate::agent::tool_batch::ToolBatchExecutor::new(self, advisor_context)
                     .execute(&tool_calls)
                     .await?
             };
@@ -2570,7 +2596,7 @@ impl AgentLoop {
         self.close_follow_up_intake().await;
         self.drain_follow_up(&mut request, &mut all_events, &mut processor)
             .await?;
-        // M003 ordinary turn-scoped WorkPlan close: only after the host
+        // Ordinary turn-scoped WorkPlan close: only after the host
         // arbiter passes, never on budget expiry. Goal-bound plans close
         // through Goal verification, not here. Remaining state is preserved
         // for resume when budgets expire first.
@@ -2591,7 +2617,7 @@ impl AgentLoop {
                 Ok(Some((plan, _items, backed))) if plan.goal_id.is_none() => {
                     let budget_expired = self.check_limits().is_some();
                     // A bound repository plan closes only through Eggplan
-                    // guarded finalization (M003 §16): the repository is the
+                    // guarded finalization: the repository is the
                     // closure authority and the CodeGG mirror follows.
                     let completed = if budget_expired {
                         Ok(false)
@@ -2664,6 +2690,30 @@ impl AgentLoop {
         // `maybe_start_goal_continuation_turn`.
         self.maybe_continue_goal(&mut request, &mut all_events, &mut processor)
             .await?;
+        if self.inherited_execution_audit.is_none() {
+            if let Some(turn_id) = self.turn_id.as_deref() {
+                match self
+                    .services
+                    .tool_registry
+                    .commit_plan_corpus_on_turn(&self.session_id, turn_id)
+                    .await
+                {
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Dirty { reason })) => {
+                        tracing::warn!(%reason, session_id = %self.session_id, turn_id, "planning corpus remains dirty; preserving working tree");
+                    }
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Committed { head_commit })) => {
+                        tracing::debug!(%head_commit, session_id = %self.session_id, turn_id, "planning corpus turn committed");
+                    }
+                    Ok(Some(crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus::Unavailable(reason))) => {
+                        tracing::warn!(%reason, session_id = %self.session_id, turn_id, "planning corpus repository unavailable; preserving working tree");
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, session_id = %self.session_id, turn_id, "planning corpus turn commit unavailable; preserving working tree");
+                    }
+                }
+            }
+        }
         self.publish_agent_finished(&all_events);
         // After continuation, so the stored reply is the whole turn rather
         // than its first provider pass.
@@ -2779,6 +2829,54 @@ impl AgentLoop {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn todowrite_updates_the_state_used_for_loop_reminders() {
+        let workspace = tempfile::tempdir().expect("temporary workspace");
+        let policy = crate::model_profile::types::TaskStatePolicy::explicit_todo();
+        let registry_state =
+            std::sync::Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new()));
+        let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
+            todo_state: Some(registry_state),
+            todo_policy: Some(policy.clone()),
+            ..crate::tool::ToolRegistryOptions::default()
+        });
+        let agent_loop = super::AgentLoop::new(
+            Vec::new(),
+            Box::new(crate::research::tests::StubProvider),
+            crate::permission::PermissionChecker::new(None, None),
+            registry,
+            crate::config::schema::Config::default(),
+            None,
+            None,
+            std::sync::Arc::new(crate::context::InMemoryArtifactStore::new()),
+            workspace.path().to_path_buf(),
+            "todo-reminder-test-session".to_string(),
+            None,
+            None,
+        );
+
+        agent_loop
+            .services
+            .tool_registry
+            .execute_capture(
+                "todowrite",
+                serde_json::json!({
+                    "todos": [{
+                        "content": "the registry-owned reminder item",
+                        "status": "in_progress"
+                    }]
+                }),
+                None,
+            )
+            .await
+            .expect("the real registry should execute todowrite");
+
+        let todo = agent_loop.services.todo_state.lock().await;
+        let reminder = crate::task_state::build_todo_reminder(&todo, &policy)
+            .expect("the loop should have a reminder after todowrite");
+        assert!(reminder.contains("the registry-owned reminder item"));
+    }
+
     #[tokio::test]
     async fn turn_cancel_receiver_cancels_tool_execution_token() {
         let (sender, receiver) = tokio::sync::watch::channel(false);

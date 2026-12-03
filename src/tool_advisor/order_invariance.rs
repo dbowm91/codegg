@@ -1,6 +1,6 @@
 //! Candidate-order diagnostics and deterministic permutation contract.
 //!
-//! M001 of the order-invariance experiment. This module makes the
+//! Of the order-invariance experiment. This module makes the
 //! historical candidate-position shortcut measurable and gives later
 //! training milestones one deterministic permutation contract.
 //!
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Version of the permutation contract consumed by M002-M005.
+/// Version of the permutation contract the advisor consumes.
 pub const PERMUTATION_CONTRACT_VERSION: u16 = 1;
 /// Default permutation budget where factorial/candidate count permits.
 pub const DEFAULT_PERMUTATIONS: usize = 20;
@@ -834,7 +834,7 @@ pub fn dev_permutation_suite(
     })
 }
 
-/// Machine-readable M001 order-bias report.
+/// Machine-readable order-bias report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderDiagnosticsReport {
     pub schema_version: u16,
@@ -864,7 +864,7 @@ pub struct OrderDiagnosticsReport {
     pub dev_suite_cases: usize,
 }
 
-/// Build the full M001 diagnostics report from repository assets.
+/// Build the full diagnostics report from repository assets.
 ///
 /// `source_dataset` labels the corpus (e.g. the asset path) for the
 /// report; fingerprints always derive from case contents.

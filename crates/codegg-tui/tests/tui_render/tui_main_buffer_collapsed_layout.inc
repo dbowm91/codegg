@@ -59,9 +59,32 @@ fn tool_part(id: &str, command: &str) -> MsgPart {
         output: TOOL_OUTPUT.to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(4),
         expanded: false,
+    }
+}
+
+/// An advisor tool call with the same row state the live event path produces.
+fn advisor_part(
+    input: &str,
+    status: ToolStatus,
+    duration_ms: Option<u64>,
+    output: &str,
+    expanded: bool,
+) -> MsgPart {
+    MsgPart::ToolCall {
+        id: "advisor-call".to_string(),
+        name: "advisor".to_string(),
+        input: input.to_string(),
+        output: output.to_string(),
+        status,
+        duration_ms,
+        started_at: None,
+        exit_code: None,
+        output_lines: Some(output.lines().count()),
+        expanded,
     }
 }
 
@@ -207,6 +230,7 @@ fn an_untrusted_tool_output_is_rendered_as_text_and_never_as_a_command() {
         output: payload.to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: true,
@@ -235,6 +259,7 @@ fn a_tool_output_with_an_escape_sequence_is_not_split() {
         output: "alpha \x1b[32mgreen\x1b[0m beta gamma delta epsilon".to_string(),
         status: ToolStatus::Completed,
         duration_ms: Some(12),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: true,
@@ -249,4 +274,41 @@ fn a_tool_output_with_an_escape_sequence_is_not_split() {
         rows.iter().any(|row| row.contains("[32mgreen[0m")),
         "the control sequence must be carried whole by one row: {rows:?}"
     );
+}
+
+/// The parameterless advisor row keeps its identity and elapsed time visible,
+/// shows the turn stop, and keeps advice behind the existing disclosure.
+#[test]
+fn advisor_row_renders_identity_elapsed_stop_and_collapsed_advice() {
+    let input = "{}";
+    let running = widget_with(vec![advisor_part(
+        input,
+        ToolStatus::Running,
+        Some(1_500),
+        "",
+        false,
+    )]);
+    let running_text = drawn_rows(&running, running.total_lines() as u16).join("\n");
+    assert!(
+        running_text.contains("advisor (1.5s)"),
+        "the identity and elapsed summary are adjacent with no target: {running_text}"
+    );
+    assert!(
+        running_text.contains("/stop stops this turn"),
+        "{running_text}"
+    );
+
+    let advice = "Advice: inspect the parser boundary.";
+    let mut completed = widget_with(vec![advisor_part(
+        input,
+        ToolStatus::Completed,
+        Some(1_500),
+        advice,
+        false,
+    )]);
+    let collapsed = drawn_rows(&completed, completed.total_lines() as u16).join("\n");
+    assert!(!collapsed.contains("inspect the parser"), "{collapsed}");
+    assert!(completed.toggle_tool_output(0));
+    let expanded = drawn_rows(&completed, completed.total_lines() as u16).join("\n");
+    assert!(expanded.contains("inspect the parser"), "{expanded}");
 }

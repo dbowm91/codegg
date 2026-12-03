@@ -1,4 +1,4 @@
-//! W001 — workspace-root execution authority for delegated subagents.
+//! Workspace-root execution authority for delegated subagents.
 //!
 //! The daemon is a user-scoped singleton: it inherits the directory it was
 //! launched from and keeps that directory for its whole lifetime (ADR-0033).
@@ -141,6 +141,7 @@ impl Provider for RelativeReadProvider {
 fn read_only_child() -> Agent {
     let mut agent = Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: CHILD_AGENT.to_string(),
         role: None,
         description: "W001 workspace-root probe".to_string(),
@@ -155,6 +156,9 @@ fn read_only_child() -> Agent {
         system_prompt: None,
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -268,7 +272,7 @@ async fn build_executor_with_pool(
     )
 }
 
-/// W001 W2 — a delegated subagent job whose payload carries no
+/// W2 — a delegated subagent job whose payload carries no
 /// `allowed_paths` must still resolve a workspace root, and it must be the
 /// job's own daemon-owned root.
 ///

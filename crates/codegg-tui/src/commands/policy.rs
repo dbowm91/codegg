@@ -1,4 +1,4 @@
-//! Runtime-policy (approval/sandbox) TUI commands (M007).
+//! Runtime-policy (approval/sandbox)Runtime-policy (approval/sandbox) TUI commands.
 //!
 //! The TUI is never the source of security truth: every read goes through
 //! the daemon-owned `ApprovalPreferenceGet` / `ExecutionPolicyGet`
@@ -26,8 +26,7 @@ use crate::commands::close_command_mode;
 use crate::components::dialogs::policy_selector::{PolicySelectorDialog, PolicySelectorKind};
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::policy_surface::{
-    format_policy_detail, format_policy_line, format_restore_summary, warning_for,
-    EffectivePolicyView,
+    format_policy_detail, format_restore_summary, warning_for, EffectivePolicyView,
 };
 use codegg::protocol::core::{
     CoreRequest, CoreResponse, ExecutionPolicySnapshotDto, RuntimePreferenceDto,
@@ -74,9 +73,45 @@ pub struct PolicyUiState {
 
 impl PolicyUiState {
     /// One-line status-bar rendering of the cached effective state.
+    ///
+    /// The compact spelling, not the diagnostics one: a footer column says the
+    /// two facts a user acts on, and `/policy`'s detail view still names every
+    /// field. Both the row and the `/policy` toast read this formatter, so there
+    /// is one producer and no second spelling to drift.
     pub fn status_line(&self) -> Option<String> {
-        self.cached.as_ref().map(format_policy_line)
+        self.cached.as_ref().map(compact_policy_line)
     }
+}
+
+/// The compact one-line policy: `<mode> · <profile>`, plus the markers that
+/// mean the effective state is not the requested one.
+///
+/// The profile's wire spelling is snake_case; the row reads hyphenated, so the
+/// enum's own name is the source and only its separator changes.
+pub fn compact_policy_line(view: &EffectivePolicyView) -> String {
+    let mut line = String::new();
+    line.push_str(view.effective_mode.as_str());
+    if view.requested_mode != view.effective_mode {
+        line.push_str(" (narrowed)");
+    }
+    line.push_str(" · ");
+    line.push_str(&view.effective_profile.as_str().replace('_', "-"));
+    if view.requested_profile != view.effective_profile {
+        line.push_str(" (narrowed)");
+    }
+    // The restrictive network intent is the one a reader must not have to ask
+    // for: the default is unrestricted, so its absence is the common case and
+    // its presence is the fact worth the columns.
+    if view.effective_network_intent == NetworkIntent::OfflineRequired {
+        line.push_str(" · offline");
+    }
+    if view.effective_profile == SandboxProfile::FullHost {
+        line.push_str(" (no containment)");
+    }
+    if view.effective_mode == ApprovalMode::Automatic && !view.reviewer_available {
+        line.push_str(" (reviewer unavailable)");
+    }
+    line
 }
 
 /// Build the frontend-neutral view from daemon DTOs. Unknown wire names
@@ -136,7 +171,7 @@ pub(crate) fn start_snapshot_refresh(app: &mut App, reason: PolicySnapshotReason
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The approval preference and the
+    // The daemon owns the effect. The approval preference and the
     // effective policy are two catalog commands, so they are executed as
     // two `command.execute` requests. The scope names the session the
     // reading is made in; neither row reads a session out of it.
@@ -333,9 +368,10 @@ pub(crate) fn apply_snapshot_loaded(
             }
         }
         PolicySnapshotReason::SelectorRefresh => {
-            for line in format_policy_detail(&view) {
-                app.messages_state.toasts.info(&line);
-            }
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Control,
+                format_policy_detail(&view),
+            );
         }
         PolicySnapshotReason::AfterUpdate => {}
     }
@@ -402,13 +438,7 @@ pub(crate) fn request_policy_change(
     sandbox_profile: Option<SandboxProfile>,
 ) {
     if approval_mode.is_none() && sandbox_profile.is_none() {
-        // Bare command: show the cached state, then refresh. Never opens
-        // a confirmation dialog for the already-active selection.
-        if let Some(line) = app.policy_ui.status_line() {
-            app.messages_state
-                .toasts
-                .info(&format!("Runtime policy: {}", line));
-        }
+        // The cached state is already visible in the status bar; refresh it.
         start_snapshot_refresh(app, PolicySnapshotReason::SelectorRefresh);
         return;
     }
@@ -478,7 +508,6 @@ pub(crate) fn apply_policy_confirm_result(app: &mut App, confirmed: bool) -> boo
     };
     if !confirmed {
         // Cancelling a mode-change dialog changes nothing.
-        app.messages_state.toasts.info("Runtime policy unchanged.");
         return true;
     }
     let done = pending.confirmations_done + 1;
@@ -524,7 +553,7 @@ pub(crate) fn start_policy_update(
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the refresh is the catalog's `policy` command.
+    // The refresh is the catalog's `policy` command.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -573,7 +602,7 @@ pub(crate) fn start_policy_update(
             // effective snapshot (enforcement + reviewer availability)
             // so the cache never shows a request as enforcement truth.
             //
-            // M007-D: the refresh is the catalog's `policy` command.
+            // The refresh is the catalog's `policy` command.
             match crate::command_route::send_command(&core_client, scope, "policy", "", "").await {
                 Ok(CoreResponse::ExecutionPolicy { snapshot }) => {
                     Some(TuiCommand::PolicyUpdateFinished {
@@ -605,7 +634,7 @@ pub(crate) fn request_network_intent_change(app: &mut App, intent: NetworkIntent
             .error("Network policy update unavailable: no core connection");
         return;
     };
-    // M007-D: the daemon owns the effect. The intent travels as the
+    // The daemon owns the effect. The intent travels as the
     // command's argument and the revision the caller holds as its second
     // token, so the compare-and-swap the policy read published survives
     // the migration.
@@ -743,20 +772,17 @@ pub(crate) fn apply_policy_updated(
         preference.last_model_id.clone(),
     ));
     app.policy_ui.cached = Some(view.clone());
-    let line = format_policy_line(&view);
+    let line = compact_policy_line(&view);
     if view.is_degraded() {
         app.messages_state.toasts.warning(&format!(
             "Runtime policy updated: {}. Effective state differs from the request — see /policy.",
             line
         ));
-    } else {
-        app.messages_state
-            .toasts
-            .info(&format!("Runtime policy updated: {}", line));
     }
-    for detail in format_policy_detail(&view) {
-        app.messages_state.toasts.info(&detail);
-    }
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::Control,
+        format_policy_detail(&view),
+    );
 }
 
 fn policy_update_error_hint(code: &str, message: &str) -> String {

@@ -1,4 +1,4 @@
-//! M002 — one panel chrome: I3b, and the control case that proves adoption
+//! One panel chrome: I3b, and the control case that proves adoption
 //! did not move the two panels whose chrome already matched the policy.
 //!
 //! ## What I3b asserts
@@ -8,7 +8,7 @@
 //! difference be a **border-style or title-style** change, uniformly, wherever
 //! chrome is drawn — the invariant a glyph-only marker cannot satisfy. The two
 //! halves are separate because they become true at different times: I3a held at
-//! the M001 baseline, I3b could not hold until every panel painted its edge
+//! the baseline, I3b could not hold until every panel painted its edge
 //! through `PanelChrome`.
 //!
 //! The sweep reads the production panel path (`SidePanelHost::render_at`) and
@@ -20,7 +20,7 @@
 //!
 //! `PanelChrome::has_chrome` declines below 12×4, where a border and a title
 //! would consume the content they frame. A borderless column has no edge to
-//! style, so the sweep measures the four sizes §10 names, all above it, and
+//! style, so the sweep measures the four sizes names, all above it, and
 //! [`every_panel_below_the_chrome_threshold_paints_no_chrome_border`] checks
 //! the decline separately.
 //!
@@ -44,7 +44,7 @@ use ratatui::widgets::{Block, Borders, Widget};
 
 use super::capture::{Cell, Frame};
 
-/// The sizes §10's integration list names. Every one is above the chrome
+/// The sizes integration list names. Every one is above the chrome
 /// threshold, so every panel is expected to carry an edge.
 const CHROME_GRID: &[(u16, u16)] = &[(20, 6), (40, 12), (80, 24), (120, 40)];
 

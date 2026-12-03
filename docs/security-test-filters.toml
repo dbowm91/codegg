@@ -118,63 +118,6 @@ security = "The constrained language server must be owned by the M004 scope, not
 
 [[filter]]
 workflow = ".github/workflows/linux-m004-native.yml"
-job = "process-ipc"
-step = "Protected mount and Git regressions"
-command = "cargo test --locked -p codegg --lib protected_mount_ -- --nocapture"
-filter = "protected_mount_"
-gates = ["CODEGG_RUN_C006_BWRAP_NATIVE", "CODEGG_RUN_C009_BWRAP_NATIVE"]
-tests = [
-  "protected_mount_concurrent_launches_keep_workspaces_separate",
-  "protected_mount_pty_first_hop_preserves_terminal_and_workspace_write",
-  "protected_mount_records_bounded_cold_and_warm_launch_latency",
-  "protected_mount_rejects_denied_descendant_of_writable_root",
-  "protected_mount_rejects_deny_alias_into_writable_grant",
-  "protected_mount_rejects_git_metadata_replacement_after_lease",
-  "protected_mount_rejects_workspace_ancestor_replacement_before_target_start",
-  "protected_mount_rejects_workspace_replacement_before_target_start",
-  "protected_mount_view_linked_worktree_common_dir_is_read_only",
-  "protected_mount_view_real_managed_process_handoff",
-]
-security = "The protected-mount view must refuse a replaced workspace, a denied descendant and a writable-grant alias; the filter selects tests that self-skip when the host cannot run them."
-
-[[filter]]
-workflow = ".github/workflows/linux-m004-native.yml"
-job = "process-ipc"
-step = "Protected mount and Git regressions"
-command = "cargo test --locked -p codegg-sandbox --lib protected_mount_refuses_bare_repository_as_workspace -- --nocapture"
-filter = "protected_mount_refuses_bare_repository_as_workspace"
-tests = ["protected_mount_refuses_bare_repository_as_workspace"]
-security = "A bare repository cannot be accepted as a protected-mount workspace after the contract moved to the sandbox library."
-
-[[filter]]
-workflow = ".github/workflows/linux-m004-native.yml"
-job = "process-ipc"
-step = "Protected mount and Git regressions"
-command = "cargo test -p egggit --locked trusted_git -- --test-threads=1"
-filter = "trusted_git"
-tests = [
-  "trusted_git_commit_does_not_run_repository_hooks",
-  "trusted_git_commit_uses_global_identity_without_loading_global_hooks",
-  "trusted_git_diff_does_not_run_repository_external_diff_or_textconv",
-  "trusted_git_executable_alias_requires_containment_before_helper_launch",
-  "trusted_git_filter_routes_require_contained_execution_before_helper_launch",
-  "trusted_git_object_read_routes_require_private_view",
-  "trusted_git_policy_denies_caller_config_and_repository_redirects",
-  "trusted_git_policy_overrides_execution_bearing_repository_config",
-  "trusted_git_read_view_ignores_alternates_created_after_admission",
-  "trusted_git_read_view_is_immutable_after_admission",
-  "trusted_git_refuses_common_dir_object_alternates",
-  "trusted_git_refuses_repository_object_alternates",
-  "trusted_git_status_cannot_be_redirected_by_local_core_worktree",
-  "trusted_git_status_does_not_run_repository_fsmonitor",
-  "trusted_git_status_ignores_new_nested_repository_configuration",
-  "trusted_git_status_neutralizes_included_repository_configuration",
-  "trusted_git_status_disables_repository_fsmonitor",
-]
-security = "The trusted-Git read view must refuse repository-owned hooks, diff drivers, alternates and configuration redirects."
-
-[[filter]]
-workflow = ".github/workflows/linux-m004-native.yml"
 job = "restricted-userns-fails-closed"
 step = "Required M004 launch refuses before target under host userns policy"
 command = "cargo test --locked --test linux_git_test_support --features linux-git-test-support required_process_tier_fails_closed_when_user_namespaces_are_restricted -- --nocapture"

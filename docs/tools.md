@@ -10,6 +10,8 @@ A skill's `allowed-tools` field is descriptive metadata. It does not grant tool 
 
 File tools resolve relative paths from the session workspace. The `session_working_directory` tool can set a default subdirectory for later work, but it does not change the workspace security boundary. If CodeGG has no workspace root, workspace tools refuse instead of using the process's current directory.
 
+Workspace-rooted execution is target-scoped: local targets resolve to local filesystem paths, while a remote root is validated text and cannot be converted to a local `Path` or `PathBuf`. R001 deliberately keeps remote registration unavailable, so existing tool requests remain local-only.
+
 ## Tool families
 
 | Family | Tools | Purpose |

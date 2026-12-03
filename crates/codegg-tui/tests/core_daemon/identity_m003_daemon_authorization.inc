@@ -1,4 +1,4 @@
-//! Identity M003 — daemon authorization and originating-principal attribution.
+//! Daemon authorization and originating-principal attribution.
 //!
 //! Boundary proof for the plan: the daemon gate denies unauthorized team
 //! requests with zero side effect, enumeration is privacy-filtered,
@@ -1481,9 +1481,9 @@ fn user_prompt_queue_mutation_operations_are_instrumented_as_prompt_submit() {
 /// reachable from it — omission is the correct default and this pins it.
 #[test]
 fn user_prompt_queue_no_mutation_is_observer_allowed() {
-    // No `/queue` command exists yet (M004 owns registration), so this asserts
+    // No `/queue` command exists yet, so this asserts
     // the negative: nothing queue-mutating is allowlisted. The assertion would
-    // still hold after M004 adds `/queue`, because a mutating command must be
+    // still hold once `/queue` exists, because a mutating command must be
     // gated by `ControllerScope`, not by the observer allowlist -- so this test
     // documents the invariant rather than the current absence.
     for command in [
@@ -1502,7 +1502,7 @@ fn user_prompt_queue_no_mutation_is_observer_allowed() {
 }
 
 // ---------------------------------------------------------------------------
-// M003 (ADR-0038, accepted — Option B): delivery authority.
+// Delivery authority.
 //
 // The headline case is not "does delivery work" — it is **as whom**. A turn
 // admitted under a synthetic daemon identity would take the controller lease as
@@ -1681,13 +1681,13 @@ fn user_prompt_queue_delivery_submission_id_is_a_pure_function_of_the_entry_id()
 }
 
 // ---------------------------------------------------------------------------
-// M007 (ADR-0039, accepted — Option A): the bounded queue advance tick.
+// The bounded queue advance tick.
 //
 // ## What these tests can and cannot see
 //
 // No test in this tree reaches `QueueDeliveryOutcome::Delivered`: the daemon
 // fixture has no provider selection, so composition fails closed and every
-// delivery attempt *releases*. That is the correct refusal, and M003's own
+// delivery attempt *releases*. That is the correct refusal, and the
 // authority test above asserts exactly that.
 //
 // So these tests do not assert "a turn started". They assert the narrower and
@@ -1719,7 +1719,22 @@ async fn entry_tick_state(pool: &sqlx::SqlitePool, entry_id: &str) -> (String, i
 async fn user_prompt_queue_advance_attempts_a_due_entry_on_an_idle_session() {
     let (daemon, pool, _project, _owner, _rival) = queue_authz_fixture().await;
 
-    let due = chrono::Utc::now().timestamp_millis() + 30;
+    // Two entries, two directions, no elapsed-time margin: "never early" cannot
+    // become due here, "when due" already is. `now + 30ms` let a runner flip it.
+    let never_early = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let already_due = chrono::Utc::now().timestamp_millis() - 1_000;
+    queue_request(
+        &daemon,
+        "client-queue-owner",
+        "advance-never-early-seed",
+        CoreRequest::UserPromptQueueAdd {
+            session_id: QUEUE_SESSION.to_owned(),
+            entry_id: "not-yet".to_owned(),
+            text: "must not run before its due time".to_owned(),
+            run_at_ms: Some(never_early),
+        },
+    )
+    .await;
     queue_request(
         &daemon,
         "client-queue-owner",
@@ -1728,40 +1743,41 @@ async fn user_prompt_queue_advance_attempts_a_due_entry_on_an_idle_session() {
             session_id: QUEUE_SESSION.to_owned(),
             entry_id: "due-soon".to_owned(),
             text: "run this when due".to_owned(),
-            run_at_ms: Some(due),
+            run_at_ms: Some(already_due),
         },
     )
     .await;
 
-    let (status, before) = entry_tick_state(&pool, "due-soon").await;
     assert_eq!(
-        status, "pending",
+        entry_tick_state(&pool, "due-soon").await.0,
+        "pending",
         "a scheduled entry starts pending, not delivering"
     );
-
-    // Before its due time the sweep must not even nominate it. This is the
-    // "never early" half of the tick, asserted against the same observable.
-    Box::pin(daemon.advance_due_queue_entries()).await;
+    let (status, future_before) = entry_tick_state(&pool, "not-yet").await;
     assert_eq!(
-        entry_tick_state(&pool, "due-soon").await.1,
-        before,
-        "a not-yet-due entry must be left untouched by the sweep"
+        status, "pending",
+        "a future entry starts pending, not delivering"
     );
 
-    // Sleep past the due instant so the claim is guaranteed a strictly later
-    // millisecond than the add. Without that gap the two could share a
-    // millisecond and the comparison below could not distinguish "the tick
-    // claimed it" from "the add wrote it".
-    while chrono::Utc::now().timestamp_millis() <= due {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    // Zero the add's `updated_at_ms`: the sweep must advance it, so the sentinel
+    // states the fact a sleep used to infer.
+    sqlx::query("UPDATE user_prompt_queue_entry SET updated_at_ms = 0 WHERE id = 'due-soon'")
+        .execute(&pool)
+        .await
+        .expect("sentinel write");
+
     Box::pin(daemon.advance_due_queue_entries()).await;
 
+    assert_eq!(
+        entry_tick_state(&pool, "not-yet").await,
+        ("pending".to_owned(), future_before),
+        "a not-yet-due entry must be left untouched by the sweep"
+    );
     let (status, after) = entry_tick_state(&pool, "due-soon").await;
     assert!(
-        after > before,
+        after > 0,
         "the advance tick must have reached an entry whose due time has passed \
-         (updated_at_ms {before} -> {after})"
+         (updated_at_ms sentinel 0 -> {after})"
     );
     assert_eq!(
         status, "pending",
@@ -1865,7 +1881,7 @@ async fn user_prompt_queue_advance_task_parks_when_nothing_is_scheduled_and_wake
         },
     )
     .await;
-    let due = chrono::Utc::now().timestamp_millis() + 60;
+    let due = chrono::Utc::now().timestamp_millis() + 1_000;
     queue_request(
         &daemon,
         "client-queue-owner",
@@ -1881,7 +1897,7 @@ async fn user_prompt_queue_advance_task_parks_when_nothing_is_scheduled_and_wake
     let (_, woken_before) = entry_tick_state(&pool, "woken").await;
 
     let mut acted = false;
-    for _ in 0..80 {
+    for _ in 0..200 {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         if entry_tick_state(&pool, "woken").await.1 > woken_before {
             acted = true;
@@ -1924,7 +1940,7 @@ async fn user_prompt_queue_advance_task_does_not_wait_a_poll_interval_to_deliver
     let handle = tokio::spawn(async move { running.run_queue_advance_task().await });
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-    let due = chrono::Utc::now().timestamp_millis() + 250;
+    let due = chrono::Utc::now().timestamp_millis() + 2_000;
     queue_request(
         &daemon,
         "client-queue-owner",

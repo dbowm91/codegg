@@ -1,4 +1,4 @@
-//! Team Collaboration Post-Closure M001 — registration authority boundary.
+//! Registration authority boundary.
 //!
 //! Adversarial regression proving raw daemon-local workspace/project
 //! bootstrap is LocalOwner/proven-local only. Ordinary team principals

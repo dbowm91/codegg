@@ -1,4 +1,4 @@
-//! M007-M011: the Workspace whole view's own state.
+//! The Workspace whole view's own state.
 //!
 //! The dashboard state next door is the bounded project projection the
 //! daemon already answers. This module is the *view* on top of it: the
@@ -174,9 +174,6 @@ pub struct WorkspaceViewState {
     pub member_form: bool,
     pub member_principal: String,
     pub member_role: String,
-    pub pending_selector: Option<String>,
-    pub selector_project_index: usize,
-    pub selector_worktree_probes: usize,
     /// A transient line the view owns (a refusal, a launch stage).
     pub notice: Option<String>,
 }
@@ -199,9 +196,6 @@ impl WorkspaceViewState {
         self.team_notice = None;
         self.member_form = false;
         self.member_principal.clear();
-        self.pending_selector = None;
-        self.selector_project_index = 0;
-        self.selector_worktree_probes = 0;
         self.notice = None;
     }
 

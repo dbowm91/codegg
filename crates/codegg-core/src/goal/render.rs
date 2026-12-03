@@ -46,8 +46,7 @@ pub fn render_goal_context(goal: &Goal, checkpoint_excerpt: Option<&str>) -> Str
     out
 }
 
-/// Render current goal state with a bounded **latest** journal tail (M002
-/// §6.8).
+/// Render current goal state with a bounded **latest** journal tail.
 ///
 /// Typed `Goal` fields provide the current objective/phase/progress/next
 /// action/open questions; the Markdown journal contributes only a bounded

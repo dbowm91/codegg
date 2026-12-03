@@ -701,7 +701,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
             .warning("Observer sessions cannot submit shell output to a model");
         return;
     }
-    // M007-I (work package E): the evidence is the **daemon's** own run
+    // The evidence is the **daemon's** own run
     // bytes. The frontend names the run and the question; it never reads
     // the run's bytes and never assembles the evidence. The daemon reads
     // its own bytes and redacts the assembled evidence.
@@ -771,7 +771,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
 
 /// Submit the ask, as one request.
 ///
-/// M007-I (work packages D and E): the frontend sends the run id and the
+/// The frontend sends the run id and the
 /// question. The daemon reads its own run bytes, redacts the assembled
 /// evidence, stages it and admits the turn **together**. There is no second
 /// request, and therefore no `pending` row that survives a failed one.
@@ -1269,9 +1269,6 @@ pub(crate) fn handle_shell_kill(app: &mut app::App, id: u64) {
             .map(|e| e.started_at.elapsed().unwrap_or(std::time::Duration::ZERO))
             .unwrap_or(std::time::Duration::ZERO);
         app.shell_store.mark_killed(cmd_id, elapsed);
-        app.messages_state
-            .toasts
-            .info(&format!("Killed shell command {}", id));
     } else if let Some(binding) = binding.filter(|_| still_running) {
         let Some(client) = app.core_client.clone() else {
             app.messages_state
@@ -1329,17 +1326,12 @@ pub(crate) fn handle_shell_list(app: &mut app::App) {
             .warning("The daemon's shell command list is unavailable");
         return;
     };
-    if lines.is_empty() {
-        app.messages_state
-            .toasts
-            .info("No shell commands in history");
-        return;
-    }
-    if lines.len() > 5 {
-        app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
+    let lines = if lines.is_empty() {
+        vec!["No shell commands in history".to_string()]
     } else {
-        app.messages_state.toasts.info(&lines.join("\n"));
-    }
+        lines
+    };
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
 }
 
 /// The daemon's run ids this frontend promoted: its own annotation,
@@ -1815,6 +1807,14 @@ mod shell_list_projection_tests {
             .join("\n")
     }
 
+    fn info_text(app: &App) -> String {
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("the list is shown in an InfoDialog")
+    }
+
     #[test]
     fn shell_list_renders_the_published_runs_in_the_daemons_order() {
         let mut app = app_with_published_runs(vec![
@@ -1824,7 +1824,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         let newer = text.find("echo newer").expect("the newer run is listed");
         let older = text.find("echo older").expect("the older run is listed");
         assert!(newer < older, "the daemon's order is kept: {text}");
@@ -1842,7 +1842,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         assert!(
             text.contains("No shell commands in history"),
             "an empty published list reads as empty: {text}"
@@ -1902,7 +1902,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         let promoted = text
             .lines()
             .find(|line| line.contains("echo promoted"))
@@ -1930,7 +1930,7 @@ mod shell_list_projection_tests {
 
         handle_shell_list(&mut app);
 
-        let text = toast_text(&app);
+        let text = info_text(&app);
         assert!(
             !text.contains("[promoted]"),
             "a run with no daemon binding is not claimed: {text}"
@@ -1948,9 +1948,10 @@ pub(crate) fn dispatch_shell_rerun(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell rerun <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell rerun <id|last>".to_string()],
+            );
         }
     }
 }
@@ -1965,9 +1966,10 @@ pub(crate) fn dispatch_shell_kill(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell kill <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell kill <id|last>".to_string()],
+            );
         }
     }
 }
@@ -1978,12 +1980,10 @@ pub(crate) fn dispatch_shell_list(app: &mut App) {
         let _ = send_tui(tx, TuiCommand::ShellList);
     } else {
         let recent = app.shell_store.list_recent(10);
-        if recent.is_empty() {
-            app.messages_state
-                .toasts
-                .info("No shell commands in history");
+        let lines = if recent.is_empty() {
+            vec!["No shell commands in history".to_string()]
         } else {
-            let lines: Vec<String> = recent
+            recent
                 .iter()
                 .map(|e| {
                     format!(
@@ -1999,9 +1999,9 @@ pub(crate) fn dispatch_shell_list(app: &mut App) {
                         }
                     )
                 })
-                .collect();
-            app.messages_state.toasts.info(&lines.join("\n"));
-        }
+                .collect()
+        };
+        app.open_info_dialog(crate::components::dialogs::info::InfoType::ShellShow, lines);
     }
 }
 
@@ -2015,9 +2015,10 @@ pub(crate) fn dispatch_shell_show(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell show <id|last>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell show <id|last>".to_string()],
+            );
         }
     }
 }
@@ -2043,9 +2044,10 @@ pub(crate) fn dispatch_shell_expand(app: &mut App, argument: &str) {
             }
         }
         None => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /shell expand <id|last> stdout|stderr [start..end]");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /shell expand <id|last> stdout|stderr [start..end]".to_string()],
+            );
         }
     }
 }

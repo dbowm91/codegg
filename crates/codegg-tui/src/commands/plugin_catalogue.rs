@@ -1,4 +1,4 @@
-//! M007-G (ADR-0057): the TUI's half of the daemon's plugin catalogue. With a
+//! The TUI's half of the daemon's plugin catalogue. With a
 //! daemon attached it is the **single authority**, so the three read-only
 //! forms render the catalogue the daemon published, and the four mutating
 //! forms travel to the daemon as `command.execute` requests.
@@ -7,6 +7,12 @@ use crate::app::App;
 use crate::app::TuiCommand;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::CoreResponse;
+
+fn plugin_catalogue_unavailable(app: &mut App) {
+    app.messages_state
+        .toasts
+        .warning("The daemon's plugin catalogue is unavailable");
+}
 
 pub(crate) fn daemon_owns_plugins(app: &App) -> bool {
     app.core_client.is_some()
@@ -23,9 +29,7 @@ fn published_catalogue(
 /// Render the published catalogue as the `/plugin` list.
 pub(crate) fn show_published_plugins(app: &mut App) {
     let Some(entries) = published_catalogue(app) else {
-        app.messages_state
-            .toasts
-            .warning("The daemon's plugin catalogue is unavailable");
+        plugin_catalogue_unavailable(app);
         return;
     };
     let mut lines = vec![
@@ -44,14 +48,12 @@ pub(crate) fn show_published_plugins(app: &mut App) {
             ));
         }
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 pub(crate) fn show_published_plugin_info(app: &mut App, query: &str) {
     let Some(entries) = published_catalogue(app) else {
-        app.messages_state
-            .toasts
-            .warning("The daemon's plugin catalogue is unavailable");
+        plugin_catalogue_unavailable(app);
         return;
     };
     let query = query.to_ascii_lowercase();
@@ -63,9 +65,10 @@ pub(crate) fn show_published_plugin_info(app: &mut App, query: &str) {
         })
         .collect();
     if matches.is_empty() {
-        app.messages_state
-            .toasts
-            .error(&format!("No plugin matches '{query}'"));
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Stats,
+            vec![format!("No plugin matches '{query}'")],
+        );
         return;
     }
     let mut lines = Vec::new();
@@ -83,14 +86,12 @@ pub(crate) fn show_published_plugin_info(app: &mut App, query: &str) {
             lines.push("  the plugin carries an error-level diagnostic".to_string());
         }
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 pub(crate) fn show_published_plugin_doctor(app: &mut App, query: Option<&str>) {
     let Some(entries) = published_catalogue(app) else {
-        app.messages_state
-            .toasts
-            .warning("The daemon's plugin catalogue is unavailable");
+        plugin_catalogue_unavailable(app);
         return;
     };
     let query = query.map(|value| value.to_ascii_lowercase());
@@ -123,7 +124,7 @@ pub(crate) fn show_published_plugin_doctor(app: &mut App, query: Option<&str>) {
             }
         ));
     }
-    app.show_short_or_info(crate::components::dialogs::info::InfoType::Stats, lines);
+    app.open_info_dialog(crate::components::dialogs::info::InfoType::Stats, lines);
 }
 
 /// Issue one of the four mutating plugin forms to the daemon. The request
@@ -131,9 +132,7 @@ pub(crate) fn show_published_plugin_doctor(app: &mut App, query: Option<&str>) {
 /// `Run` and authorizes the inner request with `plugin.manage`.
 pub(crate) fn request_plugin_manage(app: &mut App, form: &'static str, argument: &str) {
     let Some(core_client) = app.core_client.clone() else {
-        app.messages_state
-            .toasts
-            .error("Plugin manager not available");
+        crate::commands::plugin_management::plugin_manager_unavailable(app);
         return;
     };
     let scope = crate::command_route::scope_for(app);

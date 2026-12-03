@@ -127,6 +127,7 @@ fn app_with_collapsible_tool_output() -> App {
         output: "42 passed; 0 failed".into(),
         status: ToolStatus::Completed,
         duration_ms: Some(1200),
+        started_at: None,
         exit_code: Some(0),
         output_lines: Some(1),
         expanded: false,
@@ -941,6 +942,7 @@ fn app_with_long_wrapping_transcript() -> App {
             output: long_output,
             status: ToolStatus::Completed,
             duration_ms: Some(10),
+            started_at: None,
             exit_code: Some(0),
             output_lines: Some(6),
             expanded: false,
@@ -1379,7 +1381,7 @@ fn described_subagent(task_id: &str, name: &str, status: &str) -> SubagentRow {
     }
 }
 
-/// C005: the subagent tab is the one surface that carries Task **and** Agent.
+/// The subagent tab is the one surface that carries Task **and** Agent.
 ///
 /// That is what lets the one-line rows spend their single slot on the
 /// descriptor without losing the task, so the trade only holds while the tab
@@ -1958,7 +1960,7 @@ fn the_overlay_cursor_never_rests_on_a_row_that_was_truncated_away() {
     }
 }
 
-// ── C007: addressing the composer to a running subagent ─────────────
+// ── Addressing the composer to a running subagent ───────────────────
 
 /// Arm one row, the way `/subagent-send <task id>` does.
 fn armed_to(app: &mut App, task_id: &str) -> bool {

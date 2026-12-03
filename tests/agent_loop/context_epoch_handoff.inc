@@ -1,6 +1,6 @@
-//! Long-horizon M004 — context-epoch reset and structured handoff integration.
+//! Context-epoch reset and structured handoff integration.
 //!
-//! Deterministic coverage for the M004 acceptance matrix without a live
+//! Deterministic coverage for the acceptance matrix without a live
 //! provider: WorkPlan checkpoint provenance bounds, revision revalidation,
 //! epoch policy matrix, fresh-context reconstruction with the single-frame
 //! invariant, phase-boundary → fresh epoch → continue next WorkItem,
@@ -141,7 +141,7 @@ async fn checkpoint_carries_bounded_work_plan_provenance() {
     let bytes = serde_json::to_string(&provenance).unwrap().len();
     assert!(bytes <= 4096, "provenance must stay bounded, got {bytes}");
 
-    // Snapshot carries it; payload validates through the M001 store contract.
+    // Snapshot carries it; payload validates through the store contract.
     let ledger = ContextLedgerState::new();
     let messages = vec![user("migrate checkout flow")];
     let snapshot = assemble_continuation_snapshot(ContinuationAssemblyInput {
@@ -793,7 +793,7 @@ async fn old_checkpoint_without_work_plan_renders_safely() {
     let pool = common::pool::isolated_pool().await;
     let session_id = "sess-epoch-legacy";
     seed_session(&pool, session_id).await;
-    // Legacy body with no work_plan key (pre-M004).
+    // Legacy body with no work_plan key.
     let body = serde_json::json!({
         "snapshot_kind": "continuation_snapshot_v1",
         "session_id": session_id,

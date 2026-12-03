@@ -1,4 +1,4 @@
-//! M007-G (ADR-0057): the daemon's plugin catalogue and its four mutating
+//! The daemon's plugin catalogue and its four mutating
 //! plugin forms. The daemon's plugin registry is the single authority for the
 //! catalogue; these tests cover the daemon half: the four mutating forms are
 //! served and audited as canonical `Run`s, and the narrow `plugin.manage`
@@ -101,7 +101,7 @@ async fn execute(
     }
 }
 
-/// M007-G (ADR-0057): each of the four mutating plugin forms is served by
+/// Each of the four mutating plugin forms is served by
 /// the daemon and audited as a canonical `Run`. The plugin does not exist, so
 /// the effect fails; the run is still opened and closed, which is the property
 /// under test.
@@ -134,7 +134,7 @@ async fn the_four_mutating_plugin_forms_are_served_and_audited_as_runs() {
     }
 }
 
-/// M007-G (ADR-0057): the narrow `plugin.manage` capability authorises the
+/// The narrow `plugin.manage` capability authorises the
 /// mutating plugin forms, and a role without it is refused. A Contributor
 /// holds `command.execute` and is still refused: running a command is not
 /// authority to install code.

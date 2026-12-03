@@ -1,8 +1,12 @@
 [agent]
 name = "title"
 role = "title"
+capability = "read"
 description = "Generates session titles"
 mode = "Subagent"
+selectable = false
+subagent = false
+default = false
 hidden = true
 runtime_kind = "title"
 

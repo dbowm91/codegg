@@ -1,4 +1,4 @@
-//! Identity M002 — transport authentication and principal binding.
+//! Transport authentication and principal binding.
 //!
 //! Covers the plan-required behaviors that span the HTTP/WS transport seam
 //! and the daemon `ClientRegistry`: fail-closed network listeners, distinct

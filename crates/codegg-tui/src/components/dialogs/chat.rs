@@ -55,7 +55,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
     Frame,
 };
 
@@ -117,7 +117,7 @@ pub struct ChatDialog {
     theme: Arc<Theme>,
     project_id: String,
     snapshot: ChatSnapshot,
-    /// M003: bumped every time a snapshot is applied.
+    /// Bumped every time a snapshot is applied.
     ///
     /// The window is handed a bounded snapshot rather than reading the
     /// reducer, so this stands in for `ProjectChat::sequence`: it is the
@@ -435,19 +435,21 @@ impl ChatDialog {
         }
     }
 
-    /// Footer: mode-specific hints plus any error worth surfacing here.
-    fn footer(&self, theme: &Arc<Theme>) -> Line<'static> {
-        let dim = Style::default().fg(theme.muted);
-        let hints = match self.mode {
+    /// The verb row for the frame's bottom edge.
+    ///
+    /// It used to be a body row under the composer. The row is chrome, not
+    /// content — the frame paints it on the border now, and the composer keeps
+    /// the rows it used to share with it.
+    fn hint(&self, budget: usize) -> String {
+        match self.mode {
             ChatMode::Normal => {
                 let mut hint = HintLine::new();
                 let normal = chat_browser::normal_hints(self.browser.show_help());
                 hint.push_required("Esc", "close").push_line(&normal);
-                hint.render(0)
+                hint.render(budget)
             }
-            _ => chat_browser::input_hints(&self.seed()).render(0),
-        };
-        Line::from(Span::styled(hints, dim))
+            _ => chat_browser::input_hints(&self.seed()).render(budget),
+        }
     }
 
     /// Inverse-video mode badge.
@@ -583,8 +585,13 @@ impl Component for ChatDialog {
         // The project id makes this title data, so the primitive pads it and
         // leaves its spelling alone.
         let title = format!("Project Chat — {}", self.project_id);
+        // The budget is the edge's own: two border cells and the two spaces
+        // the frame pads a title with. A hint that does not fit loses whole
+        // items — never half a key — rather than being clipped by the border.
+        let hint = self.hint(usize::from(area.width.saturating_sub(4)));
         let inner = Section::verbatim(&title, theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, frame.buffer_mut());
 
         // Channel bar is present only when the project actually has more
@@ -600,7 +607,6 @@ impl Component for ChatDialog {
             Constraint::Min(1), // body
             Constraint::Length(composer_rows),
             Constraint::Length(1), // composing / errors
-            Constraint::Length(1), // footer
         ])
         .split(inner);
 
@@ -635,11 +641,11 @@ impl Component for ChatDialog {
         );
 
         if composer_rows > 0 {
-            let composer_block = Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.primary));
-            let composer_inner = composer_block.inner(rows[3]);
-            frame.render_widget(composer_block, rows[3]);
+            // An inner box, so it takes `Section::plain` — the crate has one
+            // frame producer, and a focused plain section paints the same
+            // primary edge this box has always had.
+            let composer_section = Section::plain(theme).focused(true);
+            let composer_inner = composer_section.draw(rows[3], frame.buffer_mut());
             frame.render_widget(
                 Paragraph::new(self.composer_line(theme)).alignment(Alignment::Left),
                 composer_inner,
@@ -648,7 +654,6 @@ impl Component for ChatDialog {
 
         let status = self.status_line(theme);
         frame.render_widget(Paragraph::new(status), rows[4]);
-        frame.render_widget(Paragraph::new(self.footer(theme)), rows[5]);
     }
 }
 
@@ -992,22 +997,20 @@ mod tests {
     }
 
     #[test]
-    fn footer_advertises_the_reply_and_edit_verbs() {
+    fn the_edge_advertises_the_reply_and_edit_verbs() {
         let d = dialog();
-        let footer = d.footer(&Arc::new(Theme::default()));
-        let text: String = footer.spans.iter().map(|s| s.content.to_string()).collect();
-        assert!(text.contains("r reply"), "footer missing reply: {text}");
-        assert!(text.contains("e edit"), "footer missing edit: {text}");
-        assert!(text.contains("Esc close"), "footer missing exit: {text}");
+        let text = d.hint(0);
+        assert!(text.contains("r reply"), "hint missing reply: {text}");
+        assert!(text.contains("e edit"), "hint missing edit: {text}");
+        assert!(text.contains("Esc close"), "hint missing exit: {text}");
     }
 
     #[test]
-    fn footer_while_armed_describes_the_editor_not_the_browser() {
+    fn the_edge_while_armed_describes_the_editor_not_the_browser() {
         let mut d = dialog();
         d.handle_key(key(KeyCode::Char('r')));
-        let footer = d.footer(&Arc::new(Theme::default()));
-        let text: String = footer.spans.iter().map(|s| s.content.to_string()).collect();
-        assert!(text.contains("reply"), "armed footer missing label: {text}");
+        let text = d.hint(0);
+        assert!(text.contains("reply"), "armed hint missing label: {text}");
     }
 
     #[test]
@@ -1076,6 +1079,40 @@ mod tests {
             text.contains("third"),
             "the newest message must be on screen on the first frame"
         );
-        assert!(text.contains("r reply"), "the footer must advertise `r`");
+        assert!(text.contains("r reply"), "the hint must advertise `r`");
+    }
+
+    /// The verbs belong to the frame, on its bottom edge.
+    ///
+    /// The row was an ordinary `Line` under the composer: a body row that the
+    /// transcript and the composer both had to pay for. It is chrome now, and
+    /// it cannot scroll away from the message the reader is on.
+    #[test]
+    fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut d = dialog();
+        let theme = Arc::new(Theme::dark());
+        let width = 80u16;
+        let height = 24u16;
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|frame| d.render(frame, frame.area(), &theme))
+            .expect("render must not panic");
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        };
+        let bottom = row(height - 1);
+        assert!(
+            bottom.contains("r reply"),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        let body: Vec<String> = (1..height - 1).map(row).collect();
+        assert!(
+            !body.iter().any(|line| line.contains("r reply")),
+            "the same verbs must not also be a body row: {body:?}"
+        );
     }
 }

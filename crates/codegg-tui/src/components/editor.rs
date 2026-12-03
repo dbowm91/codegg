@@ -1,8 +1,8 @@
-//! M006-A: document editor widget.
+//! Document editor widget.
 //!
 //! ## Hard wrap
 //!
-//! ## Bounded work (C002)
+//! ## Bounded work
 //!
 //! Only the visible slice is materialized, bounded by the viewport height,
 //! and each visible line examines at most
@@ -725,7 +725,7 @@ impl EditorWidget<'_> {
                     Style::default().fg(theme.warning),
                 ));
             }
-            // C002: a huge line under the cursor renders from its 32 KiB prefix
+            // A huge line under the cursor renders from its 32 KiB prefix
             // with a `…[too long]` marker on the row itself. The chrome repeats
             // the signal so the degradation is visible even when the row marker
             // scrolls out of view.
@@ -1043,7 +1043,7 @@ impl EditorWidget<'_> {
             viewport.visible_lines as usize + prompt_band_height as usize + visible_region_height,
         );
         let mut prompt_band_top_row = None;
-        // C002 frame budget: content reads across all visible rows cost at
+        // Frame budget: content reads across all visible rows cost at
         // most 256 KiB. Rows past the budget render as a marker without
         // reading a single content byte, so a viewport full of huge lines
         // stays bounded. Row byte sizes come from the cheap length check,
@@ -2032,7 +2032,7 @@ impl EditorWidget<'_> {
         frame.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), inner);
     }
 
-    /// Bounded completion popup for the M003 read.
+    /// Bounded completion popup for the read.
     ///
     /// Renders typed candidates and explicit non-ready states only; it never
     /// reads document text, so it cannot paint stale content. Untrusted
@@ -2192,7 +2192,7 @@ impl EditorWidget<'_> {
     /// The visible display-column slice of `line_index`, truncated to the
     /// viewport width.
     ///
-    /// C002: examines at most the 32 KiB prefix window
+    /// Examines at most the 32 KiB prefix window
     /// (`bounded_prefix_end`), never the whole logical line, so a
     /// pathologically long line costs a bounded window per frame. The
     /// truncation marker itself is added by [`Self::line_spans`]; this
@@ -2239,7 +2239,7 @@ impl EditorWidget<'_> {
     ///
     /// A window that is not settled within that — a run of zero-width marks,
     /// whose bytes cost columns they do not advance — grows until it is, up
-    /// to the line's end, which is exactly the read this replaces. The C002
+    /// to the line's end, which is exactly the read this replaces. The
     /// bounds are unchanged: `MAX_RENDER_LINE_BYTES` still caps one line and
     /// `MAX_FRAME_SOURCE_BYTES` still caps the frame. What changes is that an
     /// ordinary long line costs the columns a reader can see.
@@ -2348,7 +2348,7 @@ impl EditorWidget<'_> {
             return vec![];
         };
         let end = editor::line_content_end(self.snapshot, line_index).unwrap_or(start);
-        // C002 bounded fallback: a line past the 32 KiB budget renders its
+        // Bounded fallback: a line past the 32 KiB budget renders its
         // prefix as plain text with a visible marker. Per-token spans are
         // skipped on this path — mapping them would cost the whole line —
         // and ordinary short lines keep their exact highlighting below.
@@ -4719,7 +4719,7 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains("line0")));
     }
 
-    // ── C002 huge-line degradation ────────────────────────────────────
+    // ── Huge-line degradation ─────────────────────────────────────────
 
     fn mib_of_x(megabytes: usize) -> String {
         "x".repeat(megabytes * 1024 * 1024)
@@ -4818,7 +4818,7 @@ mod tests {
     #[test]
     fn tabs_and_wide_unicode_inside_the_budget_render_exactly() {
         // Inside the budget nothing changes: tabs, wide CJK, and combining
-        // marks render with the same widths as before C002.
+        // marks render with the same widths as before the change.
         let text = "a\tb汉e\u{301}f";
         let joined = paint(text, 40, 8, 0);
         assert!(joined.contains('a'), "{joined}");
@@ -4919,7 +4919,7 @@ mod tests {
     /// The distinctness is the point, not the presence: an indicator that rendered
     /// every prefix identically would let a user believe they had armed a grammar
     /// they had not. `space` is here because it was the one pending state with no
-    /// indicator at all before M002 — the baseline's `bool` had nowhere to render
+    /// indicator at all — the baseline's `bool` had nowhere to render
     /// to — and `space y` is the gesture that made that visible.
     #[test]
     fn every_pending_prefix_renders_distinctly_and_idle_has_no_prefix_indicator() {
@@ -5694,7 +5694,7 @@ mod tests {
         );
     }
 
-    // ── M005: the row's window ──────────────────────────────────────────
+    // ── The row's window ────────────────────────────────────────────────
 
     /// One row's spans, built by the real `line_spans` for one viewport.
     ///
@@ -6618,7 +6618,7 @@ mod tests {
 
     /// nothing is applied.
     ///
-    /// The rendering is M013's, but a rendering nobody exercises is a
+    /// The rendering exists, but a rendering nobody exercises is a
     /// rendering nobody knows works, and "the preview shows the files" is
     /// the whole point of the chord.
     #[test]

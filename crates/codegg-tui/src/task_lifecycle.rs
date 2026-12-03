@@ -66,11 +66,11 @@ pub enum TuiTaskKind {
     /// inline expansion). Cancelled when `Route::Workspace` closes;
     /// unrelated `Command` tasks must never be affected.
     Workspace,
-    /// M006-A editor document lifecycle round trips (open, save, reload,
+    /// Editor document lifecycle round trips (open, save, reload,
     /// resync, close). Cancelled when `Route::Editor` closes so a late
     /// completion cannot be applied to a later attachment.
     Editor,
-    /// M006-D project-scoped file-tree walks. Cancelled when `Route::Editor`
+    /// Project-scoped file-tree walks. Cancelled when `Route::Editor`
     /// closes and on project switch, so a walk for a workspace the user has
     /// left can never render against the new one.
     FileTree,

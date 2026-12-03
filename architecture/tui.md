@@ -768,6 +768,22 @@ Three properties are load-bearing:
 - The transient toast after `/reasoning` is **preserved** — it confirms the
   action — but it is no longer the only place the selection is visible.
 
+**The element became selectable, and that is not the same as becoming
+conditional (M007).** `/statusline` lets the owner choose which elements the
+footer row carries, and `reasoning` is one of them: it is on by default, and
+the owner can turn it off. The invariant survives because *who* hid it is the
+question that decides. A segment disappears when the **owner's saved
+selection** omits it — a persisted choice the owner made — and never because
+the daemon resolved a *different* value. So there is still no branch on the
+reasoning state anywhere: `build_status_summary` produces the fact
+unconditionally, `components/status_segments.rs` holds the reasoning id as one
+row of a data table, and the only thing that can hide the segment is the
+selection. `scripts/check_tui_reasoning_surface.py` was **extended** for that
+reason — the same conditional regex now runs over the segment registry as well
+as over the producer, so a branch on the reasoning *value* inside the registry
+fails the guard. Hiding a segment is a preference over the footer; it is not a
+condition on the state.
+
 **The indicator moved once.** The branch that introduced it put the chip in the
 working strip's reserved row 0. `main` later deleted the working strip as part
 of its buffer-chrome roadmap — the strip's height was subtracted from the
@@ -1981,6 +1997,23 @@ Two exceptions to the one-row header, and both are deliberate:
   the summary (duration, exit code) is dropped so the name, the counter and
   the affordance survive. The affordance is never clipped.
 
+### Advisor consultation row (M002)
+
+`/advisor` is a daemon-catalog-owned status read. The daemon resolves `[advisor]`
+through the shared `crate::advisor::resolve` path with the selected session's provider
+context, bounded to five seconds. The status distinguishes off, resolved, and configured
+but unresolvable, and includes the deadline and the forwarding disclosure.
+Model changes remain configuration edits because the session selection is for the turn's
+provider/model, not an independent advisor selection.
+
+The consultation itself uses the ordinary tool-call disclosure. The call takes **no
+arguments** — the conversation is its input — so the row shows the tool's identity alone and
+never a target, and completed advice stays collapsed until expanded. While running, the row shows elapsed
+time measured locally from the observed `ToolStarted`; the existing render cadence
+refreshes it, and the matching `ToolCompleted` freezes the value. Neither event publishes
+the advisor model or elapsed duration, so the row does not claim a model. Its guidance
+points to `/stop`, which stops the turn; there is no per-consultation cancel action.
+
 ### A row resolves to its part, not to its message
 
 `crates/codegg-tui/src/components/messages/layout.rs` records the **part boundaries**
@@ -2043,8 +2076,13 @@ keybind editor.
 - `Ctrl+O` still opens the workspace dashboard in **both** maps. The new chord
   is additive; it does not take the dashboard's key.
 - The palette command is **`/expand-all`** (aliases `expand-disclosures` and
-  `collapse-all`), dispatched to the same handler, so the toast is identical.
-- The toast reads **"all details expanded"** or **"all details collapsed"**.
+  `collapse-all`), dispatched to the same handler.
+- **Neither press announces itself.** The transcript shows which way the
+  disclosure went, so the gesture is not a toast: it reported what the
+  operator had just done and could see. This supersedes the acceptance
+  criterion in
+  `plans/implementation/tui-main-buffer-text-rendering/004-row-precise-disclosure-and-expand-all.md`
+  (notification-surface M002, 2026-11-29).
 
 Expansion covers every tool call and every reasoning block. Model prose is
 untouched — it is never collapsed, so there is nothing to expand.
@@ -2065,6 +2103,42 @@ added.**
 
 `App::show_short_or_info(info_type, lines)` routes output to short toast
 (≤3 lines) or scrollable `InfoDialog`. Dialog reused if already open.
+
+### The notification surface
+
+`ToastManager` (`crates/codegg-tui/src/components/toast.rs`) is the only toast surface: four
+`ToastLevel` values (`Info`, `Success`, `Warning`, `Error`), at most ten live, three painted, and a
+50-record retained history that `tick` never shrinks.
+
+What may become a toast is recorded, not remembered. `docs/toast-disposition.toml` carries one
+entry per `path` + `symbol` + constructor with its disposition — `alert`, `result`, `echo`,
+`duplicate`, `repeated`, `test`, `unclassified`, or a `removed` tombstone — and
+`scripts/check_toast_disposition.py` fails on an unrecorded site **and** on an entry whose calls are
+gone. The four rules the dispositions encode: a toast announces something the operator may have
+missed; it is never the only place a message is seen; it never repeats text the destination surface
+renders; and it is never generated by a direct action.
+
+The constructor set is the alert vocabulary, and each constructor states its class where it is
+declared (`crates/codegg-tui/src/components/toast.rs`): `error` and `warning` are the alert class
+(a failure the operator may have to report; a condition they may have to act on), `success` is an
+asynchronous completion they may have navigated away from, `info` is a missable outcome that is
+neither — the refusal that explains why a key did nothing, a neutral completion, a next step —
+and `add` is the single funnel, for a call site that builds the `Toast` itself. Every one of them
+carries the I2 obligation: the same information must also reach a surface that outlives the box.
+
+M006 set out to remove `info` on the audit's expectation that every `info` site was an echo, a
+duplicate, or a result. The measured surviving set did not support that: 56 sites remain on `info`,
+49 of them missable outcomes. Removing it would have relabelled those as `warning` — the wrong
+class, and a longer life for text that is not a fault. The set stays, and
+`docs/toast-disposition.toml` is what makes an echo impossible to ship quietly: every site is
+recorded with its class, so the constructor choice is written down and reviewed, not inferred.
+
+The retained history is one body with two views.
+ `/logs` shows the daemon log tail followed by the
+notifications; `/toast` shows the notifications alone. `App::open_logs_window` takes a
+`LogsView` (`All` or `Notifications`) and a one-shot `pending_logs_view` lets `/toast` open the
+docked Logs panel at the notification view without changing what the panel shows to anyone else.
+One builder formats the records, so the two views cannot disagree about a record's shape.
 
 ### Interactive Terminals (M003)
 
@@ -3276,7 +3350,7 @@ keeps its labelled empty state (`" no output — press i to type"`) and the box
 
 ### The Workspace whole view (M007-M011)
 
-`/workspace` is a **route-owned whole view**, not a viewport inside the session
+`/projects` is a **route-owned whole view**, not a viewport inside the session
 frame. While the route is active the ordinary transcript frame is not painted; the
 Workspace frame has a title row, a left main-panel region, the existing Chat panel on
 the right, a route footer, and the shared bottom composer. Entry docks Chat Right and
@@ -3294,7 +3368,8 @@ that owns the keyboard (ADR-0042).
 
 **Tree and reveal.** Project -> workspace -> managed worktree. A project's workspaces
 come from one bounded `ProjectGet`; a workspace's worktrees from one bounded
-`ManagedWorktreeList { workspace_id }`. Both are cached per identity. `Space`
+`ManagedWorktreeList { workspace_id }`, which the daemon answers with the checkouts of
+that workspace's project. Both are cached per identity. `Space`
 expands/collapses tree nodes; `Enter` on a project opens its tab, while `Enter` on
 a workspace or worktree reveals its worktrees and row-project membership in the main
 panel. Membership fetches and add-member requests carry that row's project ID; denied
@@ -3352,12 +3427,41 @@ and there is no project-scoped sandbox, approval or network policy row. A succes
 refreshes the inline member list; an owner-gated denial renders as a refusal, never as
 another project's rows.
 
-**Worktree navigation.** `/worktree [selector]` navigates directly to this route; it
-does not open a toast or dialog. The optional exact, case-insensitive selector matches a
-workspace ID/name or a worktree ID/branch. Resolution walks the bounded dashboard
-project page sequentially, loading `ProjectGet` and `ManagedWorktreeList` only as
-needed; the worktree-read search is capped at 512 workspace lists. A match expands the
-lineage and selects the target; a miss or read error stays as an in-panel notice.
+**The worktree manager.** `/worktree` is a worktree manager for the active project and
+**never** navigates to this route; `/projects` is how the route is reached. Bare
+`/worktree` opens its own box over one bounded `ManagedWorktreeList` — the same answer,
+and the same one-read rule, as the tree above. The request names a workspace, and the
+daemon answers with that workspace's **project's** checkouts: a managed worktree's record
+carries the workspace its launch started *from*, so a workspace filter would show the box
+only while the session stood on that one. `Enter` on a
+`ready` row launches onto it through `SessionLaunch { ExistingManagedWorktree }`, so the
+launch path's own admission stays the authority; `Esc` closes. `/worktree ` lists one
+row per worktree beside the form's own subcommands (ADR-0077's argument source), and
+`/worktree <name>` switches directly. A row the daemon does not call `ready` is listed
+and refused in words rather than launched onto; an unknown name is refused in the box
+when the box is open and as a toast when the refusal came from the prompt, so no
+refusal is recorded on a surface that is not on screen.
+
+**Removal takes two presses.** `d` arms the selected row and names it; `d` again sends
+`ManagedWorktreeCleanup` carrying the lease generation the row reported, and `Esc`
+cancels the arm without closing the box. A single keypress never destroys a checkout.
+The frontend refuses two cases before sending — the checkout this session is standing
+on (the row's path is the session's own checkout root, compared after canonicalizing
+both) and a row the daemon is not calling `ready` — and every other refusal is the
+daemon's own words, shown verbatim: stale generation, a live lease, unclean health, a path that is not a CodeGG checkout.
+A successful removal starts a fresh `ManagedWorktreeList` read instead of deleting the
+row locally, so the box shows the store's answer, and the confirmation is written
+*after* that read because `begin_load` clears the notice.
+
+**Creation is the same launch.** `/worktree new [<name>]` and the box's `n` reach one
+creation path: `SessionLaunch { NewManagedCheckout }`, with `target_branch: None`
+asking the daemon for its own `codegg/worktree/<id>` branch rather than standing up a
+second name generator in the frontend. There is no create-then-switch pair to leave
+half done — the launch is one request, and the daemon's own stage machine owns what
+happens if the checkout cannot be made. A second create while a launch is already in
+flight is refused on `session_mutation_request`'s evidence, not on a flag kept in the
+box: the box closes on a create, so a marker stored there would be destroyed at exactly
+the moment it had to hold.
 
 ### The session list: scoped, counted and grouped (M005, M012)
 
@@ -3473,7 +3577,7 @@ resolved to a registry entry: `Command::argument_from_typed_line`
 
 The extraction removes the spelling the **user typed** — the entry's
 canonical name *or one of its aliases*. An alias is a spelling of the same
-command, so `/agent` and `/agents` each lose their own token; stripping only
+command, so `/theme` and `/themes` each lose their own token; stripping only
 the canonical name would leave the alias in the argument, which is the same
 defect one step later.
 
@@ -3483,7 +3587,8 @@ arm of the built-in dispatcher (`App::dispatch_builtin_command`,
 `command_palette.query`: the palette's query is the *whole* typed line, and
 a handler that read it re-derived the argument by hand — which is how
 `/search` searched for the literal `"/search foo"` and `/task-del` deleted
-the task `"/task-del 5"`. The same rule holds for the arm's handler, which
+the task `"/task-del 5"` (a spelling M003 later retired; the contract it
+exemplifies is unchanged). The same rule holds for the arm's handler, which
 since M010 lives in one of the dispatcher's family modules under
 `crates/codegg-tui/src/commands/`: the dispatcher routes to it and passes the extracted
 argument, so a handler that read the query would be re-deriving what it was
@@ -3509,6 +3614,42 @@ Both entry points into the dispatcher resolve the line to a registry entry
 first — the command palette (`App::handle_command_key`) and direct typed
 input (`App::handle_slash_command`) — so both hand the dispatcher the same
 argument.
+
+### The command surface is consolidated, and the two parents are usage arms
+
+M003 retired sixteen spellings and replaced ten identities with two parents.
+`/agent` (which selected an agent), `/tests`, `/thinking`, `/task`,
+`/task-del`, `/edit-undo`, `/edit-reapply`, `/edit-checkpoints` (with the
+aliases `/checkpoints` and `/history`), `/tool-backends` (with the aliases
+`/tools` and `/backends`) and `/tool-contracts` are gone from the catalog.
+The daemon's catalog carries **82** identities at version **20**, and
+`architecture/command.md` is the canonical count.
+
+**The two parents are usage arms, not effects.** `/edit` and `/tool` carry
+their own forms (`/edit undo`, `/edit reapply`, `/edit checkpoints`;
+`/tool backends`, `/tool contracts`), and the **bare** form prints its verbs
+instead of doing anything. A parent that performed an effect would have to
+pick one, and the pick would be invisible to the owner — so the bare form is
+a menu, and what it does is stated. The catalog's own test asserts that the
+parents authorize nothing themselves (`/tool`'s capability is `None`; each
+`/edit` verb carries its own per-form authorization).
+
+**A retired spelling is recorded, not merely deleted.**
+`docs/command-retirements.toml` carries one entry per retired **spelling**
+with the milestone that retired it, and `docs/command-hyphen-allowlist.toml`
+lost the five rows whose reason was *no parent command*. A retired
+**identity** is the catalog's business, and its test asserts that the ten are
+unreachable **by any name** (`the_ten_consolidated_identities_are_retired`),
+so a spelling that returns under a new alias fails the build rather than
+quietly restoring a command.
+
+`/thinking` is the one retirement whose effect reaches a renderer. It toggled
+`ui_state.show_thinking`, which gates the rendering of **expanded** reasoning
+bodies (`components/messages.rs:2381`, `:2395`), and every reasoning block
+starts collapsed. The command is gone; the display option is not, and it is
+now written as `true` at every construction site, so the gate is open and the
+blocks still expand when the owner expands them. What was retired is the
+**gesture**, not the rendering.
 
 ### The render path's caches (C006)
 
@@ -4468,6 +4609,32 @@ folding it into the title loses the right alignment (the badge then clips
 before the tool name at narrow widths) and drops the only paint of
 `ToolRisk`'s colour, while moving it into the body would add a content row. The
 file keeps its hand-built frame until the primitive grows a title adjunct.
+
+**The verbs moved onto the bottom edge (M002).** Every modal used to append
+its verbs as a **body line** — a row of text inside the box, under the content.
+The frame already had a bottom edge, and a footer drawn as a rule plus a row of
+text kept a shape the frame did not own, so the verbs sat one row above the
+border and the box's height was a function of how many of them there were.
+`Section::hint` puts them **on** the bottom border instead: the hint is padded
+and never marked, it names verbs, and the marker names the focused surface.
+The migration moved every modal's verbs onto that edge, and
+`scripts/check_dialog_frame_conformance.py` is what keeps them there.
+
+The guard reads the tree rather than a list, so a new modal that forgets the
+hint is a finding rather than a review question. It reports **45 modules** with
+**one recorded exception**, and the exception is a manifest entry
+(`docs/dialog-frame-exceptions.toml`) rather than a suppression inside the
+guard: the manifest may only shrink, and a stale entry — a module that stopped
+hand-rolling a frame, a renamed symbol, a symbol that gained or lost a frame —
+fails the guard as loudly as an unmigrated dialog. Its `--self-test` injects
+each violation into a temporary copy of the tree and proves the guard rejects
+it, so a green run is not vacuous.
+
+Two things did **not** move. `permission.rs` keeps its hand-built frame,
+because its title row carries a second, right-aligned badge that `Section` has
+no room for. And no dialog **width** moved: D7 is still open, so the `/models`
+box keeps the 60% of the frame it has always had. The `/worktree` picker's
+verbs did move — down one row, onto the border its own frame already owned.
 
 `crates/codegg-tui/tests/tui_render/invariants/docked.rs` is the harness-wide assertion: every
 fixture with `docks_as_viewer` true is rendered through `render_hosted` and must
@@ -5767,7 +5934,7 @@ Composer routing resolves the selected project through an open tab and
 fails visibly without cwd/hidden-session fallback; chat focus owns
 draft editing/Enter send per project. Event hints mark rows dirty
 without focus theft; reconnect resyncs; revocation clears the row plus
-that project's chat cache. Opened by `/workspace` and the configurable
+that project's chat cache. Opened by `/projects` and the configurable
 `OpenWorkspaceDashboard` action (`Ctrl+O`). The obsolete
 `Dialog::WorkspaceDashboard` modal is retained only as a compatibility
 shim and is never pushed for normal navigation.
@@ -6057,10 +6224,32 @@ operator's hands rather than about the code:
 
 The levels themselves are the **model's own**: the daemon publishes each
 model's capability with the catalog, and the box shows exactly that ladder
-(`default · low · high · max · off` for a model whose gateway publishes
-`low, high, max`). A model with no published capability shows a muted dash:
-the known-label ladder is a *fallback vocabulary*, and presenting it as a
-model's option set is what hid `max` from a model that accepts it.
+(`low · high · max` for a model whose gateway publishes `low, high, max`).
+A model the daemon published **no** capability for is not shown as having
+none: the box renders the known-label ladder and **marks it as a fallback**,
+because a muted dash claimed the model accepts no level at all. The known-label
+ladder is a convenience vocabulary, not a statement about the model — and
+presenting it as the model's option set is what hid `max` from a model that
+accepts it. The fallback is therefore marked as one, and a published
+capability renders exactly the labels it published and nothing else.
+
+**The map is loaded when the box opens (M001).** The capability map was filled
+only by `SessionSelectionLoad`, which the connection dialog's own load
+happened to issue — `/models` never asked for it. A session that had never
+opened that dialog therefore painted **every** row on the fallback ladder,
+including rows whose model the daemon had published a real capability for.
+`App::ensure_model_capabilities` asks for the map when the model dialog opens
+and the map is incomplete, and the box paints from a snapshot taken at open,
+so the snapshot is never half a map. `ModelDialog::ladder` is the one
+derivation: `reasoning_options(capability)`, which always yields at least
+`Inherit`, so an empty option list is not a state this box may show.
+
+**The mode badge holds a column (M001).** The badge used to be appended
+directly behind the typed query, so it moved on every keystroke and a long
+query pushed it onto a second row. The body is a wrapped `Paragraph`, so the
+badge is now painted at a **fixed column** and the query is clipped to the
+room the badge leaves — the badge names the mode in the same place on every
+row. The query itself is untouched; only its display is clipped.
 
 A level picked for a model that is not running yet is held in the box and
 travels with the selection on Enter (`TuiMsg::SelectModel { reasoning }`),
@@ -6097,9 +6286,118 @@ completions `WorkOrderTriggerCreated`, `WorkOrderTriggersListed`, and
 `WorkOrderTriggerRevoked`. Every completion carries its captured
 `UiRouteToken` plus request/generation identity; stale ones (tab
 switch/close, rebind, reconnect, superseding refresh) drop at apply
-time. Slash surface: `/tasks` and `/task` open the WorkOrder Task view
-(capability-gated, legacy fallback with diagnostic), `/schedules`
-keeps low-level schedule diagnostics.
+time. Slash surface: `/tasks` opens the WorkOrder Task view (capability-gated,
+legacy fallback with diagnostic), `/schedules` keeps low-level schedule
+diagnostics. The former `/task` spelling retired in M003: the box has one
+identity, and a second spelling for the same box is the duplication M003
+exists to remove.
+
+### The `/themes` box is a list of names
+
+`/themes` used to be two rows per theme, and the second row was five
+`render_color_swatch` chips of `" {hex} "`. The row budget was
+`2 + (selected ? 1 : 0)` against `area.height - 6`, while the body rendered
+through `Wrap { trim: true }` — so a **wrapped** row was a visual row the
+budget could not see, and at an inner height of 6 the budget yielded zero
+themes: an empty body with no message. There was no filter, and
+`select_up`/`select_down` clamped at both ends.
+
+**A theme is a name.** The box is now one row per theme, carrying the marker
+and the display name and **none of the theme's own colours**. A candidate is
+shown by the **live preview** — moving the highlight repaints the whole
+interface in the candidate theme — and a swatch painted a chip of a colour the
+owner was about to see for real, at the cost of a row each. The swatch and
+its four helpers are gone, and `scripts/check_no_hardcoded_selection_colours.py`
+loses its `theme.rs` exemption with them; that guard **cannot detect a stale
+exemption**, so the removal is deliberate and re-running the guard is the
+proof.
+
+**The list is a ring, and a page is a window.** `ListCursor` is built with
+`ScrollPolicy::Wrap`, which had **no production caller** before this — the
+policy existed and nothing used it. Stepping the highlight one listed row
+wraps at both ends: from the last theme one `j` reaches the first, and from
+the first one `k` reaches the last. Paging uses the same cursor and
+**clamps**, because a page is a window rather than a step, and a page that
+wrapped would jump the owner past the end of the list.
+
+**The filter is the shared one.** `components/list_filter.rs` was extracted
+from `panel_list.rs` and is now the filter grammar every list box uses, so
+this box does not invent a third one: `i` enters it, the query narrows the
+list by name, and `Esc` clears it. The visible count is derived **once**,
+from the painted height, and the cursor's window arithmetic reads that number
+— so the row the owner sees and the row `Enter` commits cannot disagree.
+
+### The status line is a set of segments, and `/statusline` edits it
+
+The footer row used to be self-describing: it held thirteen fact fields and a
+label map, and it parsed its own chip strings back into typed fields
+(`"subagents:"`, `"goal:"`, `"lsp:"`). A display string was therefore an
+interface between the two halves of one widget, and "what does this chip mean"
+had no single answer.
+
+`components/status_segments.rs` answers it once. `SPECS` is the registry of
+everything the row can show — **18 ids** across three slots — `compose` turns
+the app's typed facts plus a persisted selection into rendered segments, and
+`parse_chip` is the only place that knows a chip is `tag:value`. The bar
+partitions the result into `LEFT` / `MIDDLE` / `RIGHT` and paints it, so the
+bar holds no vocabulary and cannot disagree with the box that lists the same
+ids.
+
+| Slot | Elements |
+|---|---|
+| `LEFT` | `status`, `undo` (both **pinned**), `project`, `cwd` |
+| `MIDDLE` | `agent`, `model`, `reasoning`, `policy`, `lsp`, `branch`, `goal`, `subagents`, `tasks`, `mem`, `activity` |
+| `RIGHT` | `tokens`, `context`, `cost` |
+
+`status` and `undo` are **pinned**: the first is the row's identity and the
+second is its only handle on a destructive action, so neither is offered as an
+option. Everything else is a preference, and the **defaults** reproduce the row
+that shipped before the table existed, so a first launch sees the same footer
+it always saw.
+
+**The compact forms are the point.** A footer is one row shared with the
+transcript, so an element says the shortest thing that is still unambiguous:
+`build` rather than `agent:build`, `minimal` rather than `reasoning:minimal`,
+`tasks 3` rather than `tasks:3`.
+
+**A segment owns its word, and nothing else says it twice.** The row's
+segments and the activity chain used to overlap: the footer rendered `build`
+(the agent segment) *and* `agent build` (the raw `agent:build` chip leaking
+through the activity segment). The rule is **derived**, never hand-listed: the
+`SPECS` table owns its ids, and the status segment owns the word it is
+currently speaking. A chip is rendered by the activity segment only when **no
+segment of the row already speaks that word** (`chip_is_owned(tag, facts)`),
+so a new segment cannot silently double a word that is already on the row, and
+removing one cannot orphan a chip that was only suppressed because a list
+named it. The list that drifted is gone; there is no list to keep.
+
+One consequence is load-bearing. The shell count used to live only in the
+activity chain (`shell:2`); the segment table has no `shell` element, so the
+count had exactly one home. When the status segment began to speak `shell` for
+a running shell, the chip and the segment would have said it twice, and
+suppressing the chip would have made the count **invisible** rather than
+duplicated. `StatusKind::ShellRunning` therefore carries the count and the
+segment renders `shell 2`, the same shape `bg 3` already used. The same
+derivation removes the `security` duplication.
+
+**The `/statusline` box.** `/statusline` opens a box over the footer with a
+**live preview** line at the top: every edit is applied to the preview before
+it is committed, so the owner sees the row they are about to get. The rows are
+grouped by slot, each with a checkbox; the pinned rows carry `·` and cannot be
+toggled. `space` toggles the highlighted row, `J`/`K` reorder it inside its
+slot, `Enter` commits, `Esc` cancels, and `i` enters the filter — which is
+M006's shared `components/list_filter.rs`, not a second filter.
+
+**The selection is global and it survives a restart.** It is stored under the
+`statusline.segments` key in the `user_preferences` store
+(`crates/codegg-core/src/storage/preferences.rs`), written like `theme.active`
+and read once at startup. Socket mode has no preference store of its own —
+`App::set_preferences` ignores the store in `AppMode::RemoteCore` — so the
+selection is **mirrored into the global config** exactly the way the theme is
+(`App::persist_theme_selection`, `Config::save_global()`), and the SQLite row
+wins when it is present. This is a global frontend display setting, not an
+execution preference: no daemon request, no protocol change, no
+authorization surface.
 
 ### Routes (`crates/codegg-tui/src/route.rs`)
 
@@ -7506,40 +7804,68 @@ truncation reason.
 ### Command mode and agent management (M006-F)
 
 M006-F adds the `:` command line to the editor buffer and turns `/agents`
-into a management panel.
+into a management panel. M004 **completes** that panel: it routes bare
+`/agents` to it, deletes the selector that used to stand between the user
+and the panel, and gives the panel the three scopes and the key map the
+owner asked for.
 
-#### `/agents` opens agents, and `Enter` opens the editor
+#### `/agents` opens the management panel, and the selector is deleted
 
-Bare `/agents` opens the **agent dialog** (`Dialog::Agent`) — the same surface
-`/agent` opens. It previously opened `PanelPickerDialog` ("which panel should
-this go in?") instead, which answered a question nobody asked: someone typing
-`/agents` wants to see agents. Panel *placement* is a different question and
-stays on `/panels`.
+Bare `/agents` opens the **Agents side panel** — the management surface
+where agents and subagents are added, edited, scoped, disabled, restored
+and deleted. It does not open a box, and it never *selects* an agent:
+opening it leaves `agent_state.current_agent` exactly as it was, and no
+key inside it changes it. Switching stays `Ctrl+A` (`SwitchAgent`),
+which is the one gesture for it.
 
-`PanelPickerDialog` was **retired** with that route. It had exactly one caller,
-and its selection half hard-coded `SidePanelId::Agents`, so it was a one-off
-shim for `/agents` rather than a general placement tool; leaving it in place
-would have been dead code that clippy's `-D warnings` rejects and that no
-surface could reach. Its list mechanics were never duplicated: the manager
-shares `PanelListState` (`components/dialogs/panel_list.rs`) directly, which is
-where the shared `move_cursor`/`scroll`/`matches`/`mode_badge` behavior now
-lives alone.
+This is a **routing change, not a second implementation**. The panel
+already existed and already owned the rows and the verbs, so `/agents`
+and `/panels` → Agents now open the same surface through the same one
+key map. Two key maps for one management surface is the defect this line
+exists to remove.
+
+The **selector modal is deleted, not hidden** (D5).
+`components/dialogs/agent.rs` is gone, and with it `TuiMsg::SelectAgent`,
+its handler, its dispatch arm, the selector variant of `Dialog::Agent`,
+and `FrontendAction::SelectAgent` (slug `select_agent`). That action
+lost its only producer, and the repo forbids `#[allow(dead_code)]`, so
+keeping it would assert a capability no surface can reach.
+`scripts/check_frontend_action_set.py` is the guard that says whether the
+declared set and the dispatchable set still agree — run it, do not
+reason about it.
+
+`Dialog::Agent` did double duty: `InfoType::Agents` — the text report
+behind `/agents show`, `--all`, `diff`, `validate` and `reload` — mapped
+onto the same variant. That half survives as `Dialog::AgentsInfo`,
+carrying the `InfoDialog` widget, so the text forms keep working while
+the selector half of the variant is gone.
+
+`PanelPickerDialog` was **retired** with the original route. It had
+exactly one caller, and its selection half hard-coded
+`SidePanelId::Agents`, so it was a one-off shim for `/agents` rather than
+a general placement tool; leaving it in place would have been dead code
+that clippy’s `-D warnings` rejects and that no surface could reach. Its
+list mechanics were never duplicated: the manager shares
+`PanelListState` (`components/dialogs/panel_list.rs`) directly, which is
+where the shared `move_cursor`/`scroll`/`matches`/`mode_badge` behavior
+now lives alone.
 
 The picker commits through the **same** `TuiMsg::SelectPanel` the manager
 emits; there is no second route into panel selection.
 `App::pending_panel_picker_subject` is what gives the selection its second
-half: the manager selects a panel and stops, while this box exists to have the
-chosen content *loaded* into the chosen panel afterwards. It is spent on
-commit, so a picker the user abandoned cannot load its content into the next
-panel they pick.
+half: the manager selects a panel and stops, while this box exists to have
+the chosen content *loaded* into the chosen panel afterwards. It is spent
+on commit, so a picker the user abandoned cannot load its content into
+the next panel they pick.
 
 `AgentsPanel::handle_key` had **no `Enter` arm** — it fell through to the
-catch-all and returned `Consumed` without emitting a message, so selecting a
-row consumed the key and did nothing. `Enter` now means the same as `e`:
-open that agent's config. The verbs stayed provenance-checked in the command
-layer, so adding a key does not widen what a built-in allows. It consumes the `document.v1` surface the earlier
-editor milestones established; the one *additive* protocol change is the
-create/delete pair described below.
+catch-all and returned `Consumed` without emitting a message, so selecting
+a row consumed the key and did nothing. `Enter` now means the same as `e`:
+open that agent’s config. The verbs stayed provenance-checked in the
+command layer, so adding a key does not widen what a built-in allows. It
+consumes the `document.v1` surface the earlier editor milestones
+established; the one *additive* protocol change is the create/delete pair
+described below.
 
 #### The `:` command line is modal, bounded, and one registry
 
@@ -7597,24 +7923,47 @@ uses for its five direction arms — so `Shift+L` means the same thing whether
 the keyboard is in the composer or in the buffer. Two dispatchers for one
 gesture family is exactly how a box and its panel drift.
 
-#### `/agents` actions differ by provenance, and the panel says so
+#### `/agents` is a management panel, and it has exactly one key map
 
-`crates/codegg-tui/src/panels/agents.rs` holds presentation only (cursor, viewport, armed
-action); every action becomes `TuiMsg::AgentPanelAction` and is resolved in
-`commands/agent_editor.rs`, which re-checks provenance so a verb the panel
-could not offer is still refused if it arrives another way.
+`crates/codegg-tui/src/panels/agents.rs` holds presentation only (cursor,
+viewport, armed action); every action becomes `TuiMsg::AgentPanelAction`
+and is resolved in `commands/agent_editor.rs`, which re-checks provenance
+so a verb the panel could not offer is still refused if it arrives another
+way.
 
-| Origin | Edit | Deactivate | Delete | Restore |
-|---|---|---|---|---|
-| Project (`<root>/.codegg/agents/<name>.toml`) | yes | yes | yes (`d` then `d` — armed, not immediate) | no |
-| Global (`~/.config/codegg/agents/<name>.toml`) | yes | yes | yes (armed, as above) | no |
-| Default (`build`, `explore`, …) | via override | yes | **no** | yes (drops the override) |
+| Key | Verb | Meaning |
+|---|---|---|
+| `a` | add | ask the scope first — global / project / worktree, default **project** — then open the editor on the full template |
+| `e`, `Enter` | edit | open that agent’s config in the editor |
+| `d` | delete or disable | two-press confirm; a custom agent’s file is deleted, a built-in is disabled by an override, a disabled built-in is re-enabled |
+| `r` | restore | drop the override, leaving the built-in |
+| `s` | scope | move the agent between global / project / worktree |
+| `j`, `k`, `g`, `G` | navigate | move the cursor |
 
-A built-in agent is compiled into `generated.rs` and has **no file of its
-own**. Deleting one would only remove its override and leave the agent
-present, which is worse than offering no delete at all. Restore is exact
-precisely because the default has no saved copy to go stale: removing the
-override falls back to the compiled definition.
+`t` (deactivate) **retired into** `d`. "Stop using this agent" and "remove
+this agent" are the same question to a user, and one key that means one
+of two things is worse than two keys that each mean one thing.
+`AgentSelection` therefore reads `Edit`, `Delete`, `Restore`, `New` and
+`Scope` — `ToggleDisabled` is gone.
+
+`d` is the only verb here that removes work, so it is **armed**, not
+immediate: `d` then `d` acts, and anything else cancels. What the second
+press does depends on what the row is:
+
+| Row | `d` (after the confirm) |
+|---|---|
+| custom agent — a file the user wrote | delete that file through the document controller |
+| built-in with no override | write an override carrying `disable = true` at the **global** scope — a built-in is global by construction (ADR-0078 R3) |
+| built-in that is disabled | remove the flag; **no confirmation** to re-enable |
+| built-in with an override | delete the override and leave the built-in; the toast says **which** one it removed |
+
+`r` is offered exactly when the stack holds more than the built-in, and it
+removes the override. A built-in has **no file of its own** — it is
+compiled into `generated.rs` — so deleting one would only remove its
+override and leave the agent present, which is worse than offering no
+delete at all. Restore is exact precisely because the default has no saved
+copy to go stale: removing the override falls back to the compiled
+definition.
 
 #### Create and delete are additive, contained, and never overwrite
 
@@ -7642,50 +7991,87 @@ escape. Four additions of their own:
 Both carry `Capability::FileModify` in `authorization/policy.rs`. Grading
 either as a read would let a read-only attachment create or destroy files.
 
-#### Scope: two authorities, and the UI always says which
+#### Scope: three authorities, and the UI always says which
 
-An agent config lives in one of two places, and they are not
+An agent config lives in one of three places, and they are not
 interchangeable:
 
-| Scope | Location | Who sees the edit |
-|---|---|---|
-| `DocumentScope::Workspace` | `<root>/.codegg/agents/<name>.toml` | this project |
-| `DocumentScope::GlobalAgent` | `~/.config/codegg/agents/<name>.toml` | **every project on this machine** |
+| Scope | `DocumentScope` | Location | Who sees the edit |
+|---|---|---|---|
+| worktree | `DocumentScope::Workspace` | `<checkout>/.codegg/agents/<name>.toml` | this checkout |
+| project | `DocumentScope::ProjectAgent` | `<project primary checkout>/.codegg/agents/<name>.toml` | every checkout of this project |
+| global | `DocumentScope::GlobalAgent` | `~/.config/codegg/agents/<name>.toml` | **every project on this machine** |
 
 `DocumentOpen` is workspace-contained by design, and a global agent is
 outside every workspace, so workspace containment can never reach it. The
-answer is **not** to relax that containment. `DocumentScope` establishes a
-second, separately named authority (`src/core/global_agent_authority.rs`) with
-its own root and its own write gate, and the global scope is **stricter** than
-the workspace scope, never wider:
+answer is **not** to relax that containment. `DocumentScope` establishes
+separately named authorities (`src/core/global_agent_authority.rs`,
+`src/core/project_agent_authority.rs`) with their own roots and their own
+write gates, and both are **stricter** than the workspace scope, never
+wider:
 
-| | Workspace | GlobalAgent |
-|---|---|---|
-| Allowed shape | any workspace-relative path under the root | exactly `<name>.toml`, one level, no separators |
-| Name rule | `validate_relative` (no `..`, no absolute) | `[A-Za-z0-9_-]{1,64}`, bounded |
-| Write gate | that workspace's repository lock | a process-wide mutex for the agent directory |
-| LSP managed document | yes | **no** — it is not a workspace document |
-| External-disk refresh | yes | no |
+| | Workspace | GlobalAgent | ProjectAgent |
+|---|---|---|---|
+| Allowed shape | any workspace-relative path under the root | exactly `<name>.toml`, one level, no separators | exactly `<name>.toml`, one level, no separators |
+| Name rule | `validate_relative` (no `..`, no absolute) | `[A-Za-z0-9_-]{1,64}`, bounded | `[A-Za-z0-9_-]{1,64}`, bounded |
+| Write gate | that workspace’s repository lock | a process-wide mutex for the agent directory | a per-project gate for the project agent root |
+| LSP managed document | yes | **no** — it is not a workspace document | **no** — it is not a workspace document |
+| External-disk refresh | yes | no | no |
+
+**A create attaches, so a writer that does not edit must release.** The
+daemon attaches whatever `DocumentCreate` makes — that is what gives the
+editor's new-file flow its buffer without a second round trip. A surface
+that writes a file it never opens (the agents panel writing a
+`disable = true` override, or a scope move creating the target before
+deleting the source) must release that attachment with
+`TuiDocumentSession::close`, because the delete path refuses a live
+attachment — under the global and project scopes with "this global agent
+is open in the editor". Without the release the panel could write an
+override it was then unable to remove, which is the cycle
+`d` → `d` → `d` walks straight into. The live receipt found it: the
+toast claimed the override was removed and the file was still there.
 
 The narrow rule runs in `DocumentScope::validate_global_agent_filename`
-*before* any filesystem work, and then the shared checks still run: every
-global create/write/delete goes through `src/lsp/mutation.rs` exactly as a
-workspace write does. The global path adds a root and a gate; it never
-replaces a containment check with a cheaper one.
+and `DocumentScope::validate_project_agent_filename` *before* any
+filesystem work, and then the shared checks still run: every
+create/write/delete goes through `src/lsp/mutation.rs` exactly as a
+workspace write does. An extra authority adds a root and a gate; it
+never replaces a containment check with a cheaper one.
 
 **These are separate match arms, not one arm with a conditional root.** The
-two authorities differ in containment, locking, *and* side effects; folding
-them together is how a "just this once" LSP sync or repository lock ends up
-applied to a path outside the workspace it was written for. The global
-handlers live in their own `impl CoreDaemon` block in
+authorities differ in containment, locking, *and* side effects; folding
+them together is how a "just this once" LSP sync or repository lock ends
+up applied to a path outside the workspace it was written for. The global
+and project handlers live in their own `impl CoreDaemon` blocks in
 `src/core/daemon_documents.rs`.
 
+The **project root** is the catalog project’s *primary checkout* — the
+project workspace that is not one of the project’s managed worktree
+workspaces — and the daemon resolves it itself
+(`crates/codegg-core/src/project_agent_root.rs`), so the frontend never
+needs the path in order to write there. When the active checkout **is**
+that primary checkout there is no separate project layer: the project
+scope and the worktree scope are the same directory, and the panel says
+so rather than offering two names for one place. When the project root
+cannot be resolved in the current session the project scope is
+**unavailable** — the scope question says so and offers the scopes that
+do exist. The TUI never guesses a path: it does not substitute the
+workspace root for the project root, does not read the process cwd, and
+does not read a catalog database the daemon owns.
+
+A **scope move** is create-then-delete, in that order, through the same
+checked document path: the file is created at the target first, and the
+source is deleted only once the target exists. A failure at create leaves
+the source in place and reports the target error, because the opposite
+order would destroy the agent on a failed write.
+
 `DocumentScope` is part of the attachment key
-(`DocumentKey::key_string`), because a global `build.toml` and a workspace
-`build.toml` are different documents under different roots — collapsing them
-would let one be served from the other's root. It travels on the wire rather
-than being inferred server-side, because it is also the discriminator the
-future admin authorization check needs (§ *One daemon, many agents* below).
+(`DocumentKey::key_string`), because a global `build.toml`, a project
+`build.toml` and a worktree `build.toml` are different documents under
+different roots — collapsing them would let one be served from the
+other’s root. It travels on the wire rather than being inferred
+server-side, because it is also the discriminator the future admin
+authorization check needs (§ *One daemon, many agents* below).
 
 #### The blast radius is always on screen
 
@@ -7695,8 +8081,10 @@ remembered:
 
 - the editor status row carries a `[project]` / `[global]` badge, warning-
   coloured when global (`crates/codegg-tui/src/components/editor.rs`);
-- the `/agents` row badge is `default` / `project` / `global`, with global in
-  the warning colour (`crates/codegg-tui/src/panels/agents.rs`);
+- the `/agents` row badge is `default` / `project` / `worktree` / `global`,
+  with global in the warning colour, and the authority axes are visible
+  beside it — `subagent` and `disabled` — so a disabled default is both
+  visible and actionable (`crates/codegg-tui/src/panels/agents.rs`);
 - the new-agent template states its scope in a header comment, so the
   distinction is still there after the buffer is closed.
 
@@ -7706,16 +8094,24 @@ path alone would treat a workspace file that happens to be called
 
 #### Choosing a scope when creating
 
-`:new <name>` creates a project agent (the historical behaviour).
-`:new global <name>` creates a global one. `split_scope_word` consumes a
-leading `global`/`project` only when a name follows it, so `:new global` is
-still an agent *named* `global` — no agent name is unreachable.
+`a` asks the **scope** first — global / project / worktree — and defaults
+to **project**. The question marks the scope the row already lives at, and
+it refuses to proceed when the chosen scope is unavailable in this session
+— the project scope is unavailable when the session cannot resolve the
+catalog project’s primary checkout — saying why rather than offering a
+scope that would fail later.
+
+The text forms keep working beside it: `:new <name>` creates a project
+agent (the historical behaviour) and `:new global <name>` creates a global
+one. `split_scope_word` consumes a leading `global`/`project` only when a
+name follows it, so `:new global` is still an agent *named* `global` — no
+agent name is unreachable.
 
 When the name already exists, `:new` opens the file that actually defines the
 agent rather than creating a second, shadowed definition: `:new global build`
 with a project `build` opens the project file, because that is the definition
-in effect. When a default carries overrides at **both** scopes the row
-presents the project one, for the same reason.
+in effect. When a default carries overrides at more than one scope the row
+presents the one in effect, for the same reason.
 
 #### One daemon, many agents (future)
 

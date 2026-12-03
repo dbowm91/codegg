@@ -18,6 +18,11 @@ pub mod tool_hash;
 pub mod usage_normalize;
 pub mod volatile_tail;
 
+pub(crate) const TODO_REMINDER_OPEN: &str = "[CodeGG todo reminder]
+";
+pub(crate) const TODO_REMINDER_CLOSE: &str = "
+[End CodeGG todo reminder]";
+
 pub use artifact::{
     compute_content_hash, estimate_tokens, is_evidence_handle, stable_hash_hex, ArtifactKind,
     ContextArtifact, ContextArtifactStore, FileArtifactStore, InMemoryArtifactStore,
@@ -53,6 +58,29 @@ pub use volatile_tail::{
     plan_volatile_tail_compaction, VolatileTailAnalysis, VolatileTailCandidate,
     VolatileTailCandidateKind, VolatileTailDecision, VolatileTailDecisionKind, VolatileTailPlan,
 };
+
+/// The canonical text form of a JSON value: object keys sorted, array order
+/// kept, leaves rendered by serde_json's Display. Callers hash it, so it is a
+/// determinism boundary. The permission module's doom-loop key keeps a
+/// deliberately different, injective form (quoted keys); see the test below.
+pub(crate) fn canonicalize_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted: Vec<_> = map.iter().collect();
+            sorted.sort_by_key(|(k, _)| (*k).clone());
+            let mut parts = Vec::new();
+            for (k, v) in sorted {
+                parts.push(format!("{}:{}", k, canonicalize_json(v)));
+            }
+            format!("{{{}}}", parts.join(","))
+        }
+        serde_json::Value::Array(arr) => {
+            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
+            format!("[{}]", inner.join(","))
+        }
+        other => other.to_string(),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -524,5 +552,92 @@ mod tests {
         assert!(result.contains("Tool: read"));
         assert!(result.contains("Kind: ReadResult"));
         assert!(result.contains("file content here"));
+    }
+    #[test]
+    fn canonicalize_json_matches_the_recorded_canonical_form() {
+        let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+            ("empty object", serde_json::json!({}), "{}"),
+            ("empty array", serde_json::json!([]), "[]"),
+            (
+                "key order",
+                serde_json::json!({"b": 2, "a": 1}),
+                "{a:1,b:2}",
+            ),
+            (
+                "nested",
+                serde_json::json!({"z": {"b": [1, 2], "a": {"y": true}}, "a": null}),
+                "{a:null,z:{a:{y:true},b:[1,2]}}",
+            ),
+            ("whole float", serde_json::json!(1.0), "1.0"),
+            ("integer", serde_json::json!(1), "1"),
+            ("negative zero", serde_json::json!(-0.0), "-0.0"),
+            ("very large", serde_json::json!(1e308), "1e+308"),
+            ("very small", serde_json::json!(1e-308), "1e-308"),
+            ("fraction", serde_json::json!(0.1), "0.1"),
+            (
+                "float in object",
+                serde_json::json!({"f": 1.0, "i": 1}),
+                "{f:1.0,i:1}",
+            ),
+            ("unicode", serde_json::json!({"k": "café"}), "{k:\"café\"}"),
+            ("emoji", serde_json::json!({"k": "😀"}), "{k:\"😀\"}"),
+            (
+                "control escape",
+                serde_json::json!({"k": "\u{1}"}),
+                r#"{k:"\u0001"}"#,
+            ),
+            (
+                "quote and backslash",
+                serde_json::json!({"k": "a\"b\\c"}),
+                r#"{k:"a\"b\\c"}"#,
+            ),
+            ("newline", serde_json::json!({"k": "a\nb"}), r#"{k:"a\nb"}"#),
+            ("root string", serde_json::json!("x"), "\"x\""),
+            ("root number", serde_json::json!(42), "42"),
+            ("root bool", serde_json::json!(true), "true"),
+            ("root null", serde_json::json!(null), "null"),
+            (
+                "deep array of objects",
+                serde_json::json!([{"b": 1, "a": 2}, {"c": []}]),
+                "[{a:2,b:1},{c:[]}]",
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for (name, value, expected) in cases {
+            let actual = canonicalize_json(&value);
+            if actual != expected {
+                mismatches.push(format!("{name}: expected {expected:?}, got {actual:?}"));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "canonical form drifted:\n{}",
+            mismatches.join("\n")
+        );
+    }
+
+    #[test]
+    fn canonicalize_json_is_independent_of_object_insertion_order() {
+        let a: serde_json::Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
+        let b: serde_json::Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+        assert_eq!(canonicalize_json(&a), canonicalize_json(&b));
+        assert_eq!(canonicalize_json(&a), "{a:1,b:2}");
+    }
+
+    /// The unquoted form is *not* injective: a key containing the entry
+    /// separators renders like two entries. So the permission module's doom-loop
+    /// key keeps its own quoted form, and unifying the two is a digest-versioning
+    /// decision rather than a normalisation.
+    #[test]
+    fn the_unquoted_form_collides_on_a_key_containing_the_separators() {
+        let two_entries = serde_json::json!({"x": 1, "y": 2});
+        let one_key = serde_json::json!({"x:1,y": 2});
+        assert_eq!(canonicalize_json(&two_entries), "{x:1,y:2}");
+        assert_eq!(canonicalize_json(&one_key), "{x:1,y:2}");
+        assert_eq!(
+            canonicalize_json(&two_entries),
+            canonicalize_json(&one_key),
+            "documented ambiguity of the unquoted form"
+        );
     }
 }

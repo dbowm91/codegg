@@ -19,8 +19,8 @@ The server module (`src/server/`) provides an Axum-based HTTP server with WebSoc
 |------|---------|
 | `mod.rs` | Module exports - `run_server`, `ServerState`, `discover_services`, `MdnsService` |
 | `http.rs` | Main server setup with Axum router, middleware, CORS, rate limiting, all API routes |
-| `ws.rs` | WebSocket handling for `/ws`, `/tui`, and `/core` endpoints, RPC request processing, TUI message handling |
-| `state.rs` | `ServerState` struct with shared state including `WsRateLimiter` (note: `event_bus` field was removed - SSE uses global `GlobalEventBus`) |
+| `src/server/ws.rs` | WebSocket handling for `/ws`, `/tui`, and `/core` endpoints, RPC request processing, TUI message handling |
+| `src/server/state.rs` | `ServerState` struct with shared state including `WsRateLimiter` (note: `event_bus` field was removed - SSE uses global `GlobalEventBus`) |
 | `rpc.rs` | RPC message structures: `RpcRequest`, `RpcResponse`, `RpcError` (for the deprecated `/ws` JSON-RPC compatibility endpoint) |
 | `perm_ids.rs` | Scoped pending-request ID parsing for permissions/questions |
 | `authz.rs` | Server-side authorization convergence; `route_disposition_table()` is the executable route/disposition matrix |
@@ -46,7 +46,7 @@ The server module (`src/server/`) provides an Axum-based HTTP server with WebSoc
 ## Entry Point
 
 ```rust
-// src/server/http.rs:182
+// src/server/http.rs (run_server)
 pub async fn run_server(
     host: &str,
     port: u16,
@@ -55,7 +55,7 @@ pub async fn run_server(
 ```
 
 **Phase 1 (singleton daemon)**: The server requires `--standalone-core` to
-construct its own daemon. Without it, `cmd_server` (`src/main.rs:4774`) prints
+construct its own daemon. Without it, `cmd_server` (`crates/codegg-cli/src/main.rs`) prints
 an actionable error and exits with code 2 rather than silently creating a
 second core that defeats the singleton invariant. The optional `daemon` handle
 carries the daemon-connected server mode.
@@ -179,7 +179,7 @@ Supported methods:
 
 ### `/tui` - TuiMessage Protocol
 
-Uses `TuiMessage` enum from the `codegg-protocol` crate (`crates/codegg-protocol/src/tui.rs`, re-exported as `codegg::protocol::tui::TuiMessage`; the root-level `src/protocol/` directory no longer exists):
+Uses `TuiMessage` enum from the `codegg-protocol` crate (`crates/codegg-protocol/src/tui.rs`, re-exported as `codegg::protocol::tui::TuiMessage`; the root-level `crates/codegg-protocol/` directory no longer exists):
 
 **Client → Server**:
 - `Input { text }` - User text input
@@ -219,9 +219,9 @@ but `src/server/ws.rs` never emits it. `PluginUiEffect` carries plugin UI
 over the same socket.
 
 Inbound caps: 4 MiB message and 4 MiB frame (`WS_MAX_MESSAGE_SIZE` /
-`WS_MAX_FRAME_SIZE`, `ws.rs:35-36`). Outbound queue 256
-(`WS_OUTBOUND_QUEUE_CAPACITY`, `ws.rs:28`); separate inbound request queue 32
-(`TUI_REQUEST_QUEUE_CAPACITY`, `ws.rs:29`).
+`WS_MAX_FRAME_SIZE`, `src/server/ws.rs` (`WS_MAX_MESSAGE_SIZE`)). Outbound queue 256
+(`WS_OUTBOUND_QUEUE_CAPACITY`, `src/server/ws.rs` (`WS_OUTBOUND_QUEUE_CAPACITY`)); separate inbound request queue 32
+(`TUI_REQUEST_QUEUE_CAPACITY`, `src/server/ws.rs` (`TUI_REQUEST_QUEUE_CAPACITY`)).
 
 ## Authentication
 
@@ -242,20 +242,20 @@ LocalOwner principal, so downstream code never sees an anonymous request.
 
 Auth middleware applies to all `/api/*` routes plus the `/ws`, `/tui`, and
 `/core` upgrades. WebSocket endpoints additionally run `validate_ws_auth()`
-(`ws.rs`), which all three handlers call. `/health` and the task-trigger fire
+(`src/server/ws.rs`), which all three handlers call. `/health` and the task-trigger fire
 route sit outside the middleware.
 
 ## Rate Limiting
 
 ### HTTP Rate Limiter
-- 100 requests per 60 seconds per IP (`RateLimiter::new(100, 60)`, `http.rs:248`)
+- 100 requests per 60 seconds per IP (`RateLimiter::new(100, 60)`, `http.rs`)
 - Returns 429 with a `Retry-After` header
 - In-memory `HashMap` with per-key sliding window, capped at
-  `MAX_RATE_LIMITER_KEYS = 10_000` (`http.rs:50`) with eviction
+  `MAX_RATE_LIMITER_KEYS = 10_000` (`http.rs`) with eviction
 
 ### WebSocket Rate Limiter
 - Shared `WsRateLimiter` in `ServerState`, capped at
-  `MAX_WS_RATE_LIMITER_KEYS = 10_000` (`state.rs:147`)
+  `MAX_WS_RATE_LIMITER_KEYS = 10_000` (`src/server/state.rs`)
 - 100 requests per 60 seconds per connection. `/ws` keys on the peer address;
   `/tui` keys on `TuiSessionState::rate_limit_key`, which starts as the peer
   address and becomes `session:<id>` once `SessionInfo` arrives.
@@ -268,7 +268,7 @@ route sit outside the middleware.
 `sanitize_path_from_root`, which ensures file operations stay inside it:
 1. Joins root and requested path
 2. Canonicalizes root, then checks the join for symlinks via
-   `check_path_for_symlinks()` (imported from `crate::tool::util`, `file.rs:13`)
+   `check_path_for_symlinks()` (imported from `crate::tool::util`, `src/server/routes/file.rs` (`sanitize_path`))
 3. Canonicalizes the join and verifies it starts with the canonicalized root
 4. For non-existent paths, manually resolves `..` components one segment at a
    time (re-checking symlinks per segment) before the containment test
@@ -295,9 +295,9 @@ The `WsRateLimiter` in `ServerState` is shared across all WebSocket connections.
 `routes/event.rs` SSE handler uses `GlobalEventBus::subscribe()` directly from `crate::bus::global`. There is no local EventBus struct.
 
 ### Health Route
-`/health` is mounted on the outer router (`http.rs:353`), outside
+`/health` is mounted on the outer router (`http.rs`), outside
 `api_router`, so it carries neither auth nor rate limiting. Its handler is
-`routes::health::health_check`, imported at `http.rs:24` — there is no second
+`routes::health::health_check`, imported at `http.rs` — there is no second
 inline copy.
 
 ### `/core` CoreFrame WebSocket
@@ -325,8 +325,8 @@ pub enum ServerRuntimeError {
 
 Root `src/error.rs` re-exports it via `pub use codegg_core::error::*` and adds
 the `AxumServerRuntimeError` newtype behind `#[cfg(feature = "server")]`
-(`src/error.rs:194`), whose `IntoResponse` impl maps `Auth` to 401 and the
-other variants to 500 (`src/error.rs:204-213`).
+(`src/error.rs`), whose `IntoResponse` impl maps `Auth` to 401 and the
+other variants to 500 (`src/error.rs`).
 
 ## Static Guards
 
@@ -339,7 +339,7 @@ you touch those surfaces.
 |---|---|---|
 | `python3 scripts/check_http_route_disposition.py` | Every `.route(...)` in `http.rs` and `task_trigger.rs` appears in `authz::route_disposition_table()` with a matching method (and vice versa); handlers under `routes/` reference the shared `authz` adapter rather than touching stores/bus directly (except the `TriggerCapability` trigger module); no handler introduces body/query `principal`, `role`, or `capability` fields. | yes |
 | `python3 scripts/check_execution_ownership.py` | Process/execution surfaces stay inside the documented ownership model (see `docs/execution-ownership.toml`). | yes |
-| `python3 scripts/check_websocket_bounds.py` | WebSocket queue-capacity and inbound size bounds stay in sync with the constants in `ws.rs`. | no — run on change |
+| `python3 scripts/check_websocket_bounds.py` | WebSocket queue-capacity and inbound size bounds stay in sync with the constants in `src/server/ws.rs`. | no — run on change |
 | `python3 scripts/check_projection_transport_isolation.py` | Projection transport stays connection-local; no daemon-wide broadcast carries projection events. | no — run on change |
 | `python3 scripts/check_projection_transport_lifecycle.py` | Projection connection lifecycle/fencing invariants hold. | no — run on change |
 
@@ -384,78 +384,4 @@ Key implementation details:
 
 ## Source verification
 
-Re-verified 2026-10-06 against `src/server/`, `src/main.rs`, and
-`crates/codegg-protocol/src/tui.rs`. Confirmed accurate: every route in the
-HTTP Routes list is mounted in `src/server/http.rs` (compared against the
-`.route(...)` table); `run_server` at `http.rs:182`; `ServerState`'s 9 fields
-at `state.rs:106`; `ServerRuntimeError`'s 5 variants at
-`crates/codegg-core/src/error.rs:411` and the `Auth`→401 / rest→500 mapping
-in `src/error.rs:204-213`; `--standalone-core` exiting 2 at `src/main.rs:4774`;
-both rate limiters at 100/60s with 10,000-key caps (`MAX_RATE_LIMITER_KEYS`
-at `http.rs:50`, `MAX_WS_RATE_LIMITER_KEYS` at `state.rs:147`); the SSE
-heartbeat and `resync_required` lag path; the `sanitize_path` ordering; the
-five `/ws` JSON-RPC methods; and the 13 `routes/` modules.
-
-Corrected this pass:
-- **Health route** claimed `routes/health.rs` was "standalone, not wired to
-  main router" with an "inline `async fn health_check()` at the top level".
-  There is no inline copy: `http.rs:24` imports `routes::health::health_check`
-  and `http.rs:353` mounts it on the outer router (outside `api_router`, hence
-  no auth and no rate limit).
-- **TLS** claimed "config supports TLS section". `ServerConfig`
-  (`crates/codegg-config/src/schema.rs:1376`) has no TLS field and `tls`
-  appears nowhere in `crates/codegg-config/src/` or `src/server/`.
-- **SSE** claimed `ResyncRequired` on "lag or send failures"; `event.rs` only
-  has the broadcast-lag path.
-- **Rate limiting** gained the real key sources (`/ws` peer address, `/tui`
-  `TuiSessionState::rate_limit_key`) and the two cap constants.
-- **Auth** gained the personal-token (`cggt_`) path, which the old precedence
-  list omitted entirely, the 503-vs-401 fail-closed split, and the fact that
-  `CODEGG_SERVER_AUTH_DISABLED` only accepts `1`/`true`.
-- **Files/routes** gained `authz.rs` and `routes/task_trigger.rs`, the
-  `POST /api/v1/task-triggers/{trigger_id}/fire` route, and `/core` on the
-  `ws.rs` row.
-- **`/tui` protocol** lists were missing ~19 real `TuiMessage` variants (the
-  projection family, `RequestSnapshot`, `RenderFrame`); added, plus the
-  inbound/outbound size and queue bounds. Noted that `StateSnapshot` is
-  declared but never emitted by `src/server/ws.rs`.
-- The trailing "Remote TUI Protocol (Phase 8)" section duplicated the `/tui`
-  message lists; replaced with a handling table carrying the verified replay
-  reasons (`resume_requested`, `snapshot_requested`, `no_daemon`), the
-  projection-primary early-return, and the session-scoped `EventFilter`.
-- **See Also** paths switched from `.skills/...` to the canonical
-  `.opencode/skills/...` (AGENTS.md names that the canonical location; the
-  others are symlinks).
-
-Second pass (2026-10-23): re-verified against `src/server/{http,state,ws,authz,perm_ids,rpc,scope,mdns}.rs`,
-`src/server/routes/*.rs`, `src/server/middleware/{mod,auth}.rs`,
-`src/main.rs`, `src/error.rs`, `crates/codegg-core/src/error.rs`,
-`crates/codegg-config/src/schema.rs`, `crates/codegg-protocol/src/tui.rs`,
-and `scripts/`.
-
-Confirmed unchanged: `run_server` (`src/server/http.rs:182`); the
-`health_check` import (`http.rs:24`); `MAX_RATE_LIMITER_KEYS = 10_000`
-(`http.rs:50`); `RateLimiter::new(100, 60)` (`http.rs:248`); `ServerState`'s
-9 fields (`src/server/state.rs:106`) and `MAX_WS_RATE_LIMITER_KEYS = 10_000`
-(`state.rs:147`); `WS_OUTBOUND_QUEUE_CAPACITY = 256` (`ws.rs:28`),
-`TUI_REQUEST_QUEUE_CAPACITY = 32` (`ws.rs:29`), and
-`WS_MAX_MESSAGE_SIZE = 4 MiB` (`ws.rs:35`); the
-`check_path_for_symlinks` import (`src/server/routes/file.rs:13`); the 13
-`routes/` modules plus `mod.rs`; `ServerRuntimeError`'s 5 variants — `Bind`,
-`Shutdown`, `WebSocket`, `Rpc`, `Auth`
-(`crates/codegg-core/src/error.rs:411-428`); and the absence of any `tls`
-token in `crates/codegg-config/src/schema.rs`.
-
-Corrected: `cmd_server` was cited at `src/main.rs:3552` (actually `:4774`);
-the `/health` mount at `http.rs:349` (actually `:353`); `ServerRuntimeError`
-at `crates/codegg-core/src/error.rs:375` (actually `:411`); the `Auth`→401 /
-rest→500 mapping at `src/error.rs:179-187` (the `AxumServerRuntimeError`
-newtype is at `src/error.rs:194` and its `IntoResponse` impl at
-`src/error.rs:204-213`); and `ServerConfig` at
-`crates/codegg-config/src/schema.rs:1020` (actually `:1376`).
-
-Not changed: `cargo test --test tui_render` is correct as written — the
-`tui_render` family is a real cargo target (`Cargo.toml`), not a member, so
-no `-- <member>` narrowing is needed. The server's own WebSocket/TUI
-integration coverage lives in that family rather than in a `server` target.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

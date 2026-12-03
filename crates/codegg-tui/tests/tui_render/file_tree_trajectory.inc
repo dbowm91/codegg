@@ -1,4 +1,4 @@
-//! M006-D trajectory: a file discovered by the bounded workspace tree
+//! Trajectory: a file discovered by the bounded workspace tree
 //! opens through the same controller-backed path as `/open`.
 //!
 //! This is the qualification that the tree is a *navigator* rather than a

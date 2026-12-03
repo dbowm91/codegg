@@ -54,7 +54,7 @@ fn hint() -> HintLine {
 /// `Esc` is modal-only — a docked box is popped off the stack by the host's
 /// gesture — so it is not in `hint()`. It leads because the box clips the row
 /// from the end.
-fn footer() -> String {
+fn footer(budget: usize) -> String {
     HintLine::from_items(&[
         ("Esc", "close"),
         ("j/k", "move"),
@@ -62,7 +62,7 @@ fn footer() -> String {
         ("f", "fork"),
         ("Enter", "select"),
     ])
-    .render(0)
+    .render(budget)
 }
 
 #[derive(Clone)]
@@ -263,18 +263,14 @@ impl TreeDialog {
             }
         }
 
-        if chrome == SectionFrame::Owned {
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                footer(),
-                Style::default().fg(theme.muted),
-            )));
-        }
-
         match chrome {
             SectionFrame::Owned => {
+                // The verb row is the frame's bottom edge, so it costs no body
+                // row and cannot scroll away from a long tree.
+                let hint = footer(usize::from(area.width.saturating_sub(4)));
                 let inner = Section::new("Tree", theme)
                     .focused(true)
+                    .hint(&hint)
                     .draw(area, frame.buffer_mut());
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: true })
@@ -293,107 +289,6 @@ impl TreeDialog {
 impl Default for TreeDialog {
     fn default() -> Self {
         Self::new(Arc::new(Theme::dark()))
-    }
-}
-
-impl Widget for &TreeDialog {
-    #[allow(clippy::incompatible_msrv)]
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
-        let mut lines: Vec<Line> = Vec::new();
-
-        lines.push(Line::from(Span::styled(
-            " Session Tree ",
-            Style::default()
-                .fg(self.theme.primary)
-                .add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(""));
-
-        if self.flat.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "no forks",
-                Style::default().fg(self.theme.muted),
-            )));
-        } else {
-            let scroll = self.cursor.offset();
-            let mut rendered = 0;
-            for (i, (node, indent)) in self.flat.iter().enumerate() {
-                if i < scroll {
-                    continue;
-                }
-                if rendered >= self.visible_height {
-                    break;
-                }
-                let is_selected = i == self.selected();
-                let prefix = "  ".repeat(*indent);
-                let connector = if *indent > 0 { "├─ " } else { "" };
-
-                let current_marker = if node.is_current { "● " } else { "  " };
-                let has_children = !node.children.is_empty();
-                let expand_indicator = if has_children {
-                    if self.expanded.contains(&node.session_id) {
-                        "▼ "
-                    } else {
-                        "▶ "
-                    }
-                } else {
-                    "  "
-                };
-                let fork_suffix = if node.depth > 0 { " (fork)" } else { "" };
-                let archived_suffix = if node.is_archived { " [archived]" } else { "" };
-
-                let bg = if i.is_multiple_of(2) {
-                    self.theme.background
-                } else {
-                    self.theme.alternate_bg
-                };
-                let style = if is_selected {
-                    self.theme.selection_style()
-                } else if node.is_archived {
-                    Style::default().fg(self.theme.muted).bg(bg)
-                } else if node.is_current {
-                    Style::default()
-                        .fg(self.theme.primary)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(self.theme.foreground).bg(bg)
-                };
-
-                let _msg_count = node
-                    .message_count
-                    .map(|c| format!(" [{} msgs]", c))
-                    .unwrap_or_default();
-
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        "{}{}{}{}{}{}{}",
-                        prefix,
-                        connector,
-                        current_marker,
-                        expand_indicator,
-                        node.label,
-                        fork_suffix,
-                        archived_suffix
-                    ),
-                    style,
-                )));
-                rendered += 1;
-            }
-        }
-
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            footer(),
-            Style::default().fg(self.theme.muted),
-        )));
-
-        let inner = Section::new("Tree", &self.theme)
-            .focused(true)
-            .draw(area, buf);
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .render(inner, buf);
     }
 }
 
@@ -450,7 +345,6 @@ impl Component for TreeDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(hint())
     }
@@ -543,9 +437,47 @@ mod tests {
             .collect()
     }
 
-    /// The host's border and the `●` that marks which panel has the keyboard.
-    /// A widget's own `Block` over this rect does not layer — it replaces all
-    /// three, so a focused column renders exactly like an unfocused one.
+    fn modal_rows(dialog: &mut TreeDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, frame.area(), &theme))
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    /// The verbs belong to the frame, on its bottom edge.
+    ///
+    /// The box painted them as two body rows (a spacer and the footer), from a
+    /// list that clips at `visible_height` — so the row that names the keys
+    /// competed with the nodes for rows and could be clipped by a long tree.
+    #[test]
+    fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut dialog = loaded(3);
+        let rows = modal_rows(&mut dialog, 70, 14);
+        let hint = footer(0);
+        let bottom = rows.last().expect("a bottom edge").clone();
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        assert!(
+            !rows[1..rows.len() - 1]
+                .iter()
+                .any(|row| row.contains(&hint)),
+            "the same verbs must not also be a body row: {rows:?}"
+        );
+    }
+
     #[test]
     fn the_hosted_path_draws_no_border_of_its_own() {
         let mut dialog = loaded(3);
@@ -615,11 +547,9 @@ mod tests {
 
         // Only the hosted side is asserted to *show* the tail. `visible_height`
         // is an externally-owned field that no production code sets, so it stays
-        // at 10 however tall the box is; a 12-row modal has six rows of chrome
-        // and therefore clips the tail it was offered. That mismatch predates
-        // this milestone and is deliberately not fixed here — what matters is
-        // that the two paths land on the same node at the same offset, which the
-        // assertions above already pin.
+        // at 10 however tall the box is; a 12-row modal clips the tail it was
+        // offered. That mismatch is deliberately not fixed here; both paths
+        // must land on the same node at the same offset.
         assert_eq!(modal.visible_height, hosted.visible_height);
         assert!(
             hosted_rows(&mut hosted, 40, 12)
@@ -652,11 +582,6 @@ mod tests {
         assert_eq!(dialog.cursor.policy(), ScrollPolicy::Clamp);
     }
 
-    /// `handle_key` answers `Esc`, `↑` and `↓`, and the hint names none of them:
-    /// the arrows never reach a focused panel, because `SidePanelHost::handle_key`
-    /// answers them as panel directions before consulting the widget, and `Esc`
-    /// is the mode switch — it means "close" in the modal box and something
-    /// else in a column, so a hosted hint cannot promise it.
     #[test]
     fn keymap_hint_names_no_key_the_host_answers_first() {
         let dialog = loaded(1);

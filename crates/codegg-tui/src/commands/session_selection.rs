@@ -343,7 +343,7 @@ pub(crate) fn start_model_select_persist(
         TuiTaskKind::Command,
         "model_select_persist",
         async move {
-            // M004: one request carries both dimensions. The response is the
+            // One request carries both dimensions. The response is the
             // row the daemon wrote, so the client adopts the new revision
             // instead of holding the one its own write just invalidated.
             let (preference, error) = match core_client

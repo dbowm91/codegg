@@ -1,4 +1,4 @@
-//! Unified retry budget and side-effect reconciliation (M002).
+//! Unified retry budget and side-effect reconciliation.
 //!
 //! One bounded retry chain propagated through provider, tool, scheduler,
 //! and compatible external-effect paths. Lower layers may consume but never
@@ -83,7 +83,7 @@ impl RetryContext {
     }
 
     /// Default chain for a provider turn when the caller supplies none.
-    /// Matches the M001 lower ceiling (3 attempts, 120s setup budget).
+    /// Matches the lower ceiling (3 attempts, 120s setup budget).
     pub fn for_provider_turn() -> Self {
         Self::new(3, Duration::from_secs(120))
     }
@@ -226,7 +226,7 @@ impl AckState {
 
 /// Unified retry disposition across provider/tool/scheduler layers.
 ///
-/// This composes the M001 provider taxonomy (`Permanent`/`Transient`/
+/// This composes the provider taxonomy (`Permanent`/`Transient`/
 /// `Conditional`) with tool/scheduler outcomes. `UncertainSideEffect`
 /// always wins over `Transient`: an ambiguous commit is reconciled or
 /// surfaced, never blindly replayed because the transport looked retryable.
@@ -240,7 +240,7 @@ pub enum UnifiedRetryDisposition {
 }
 
 impl UnifiedRetryDisposition {
-    /// Map the canonical M001 provider disposition into the chain.
+    /// Map the canonical provider disposition into the chain.
     pub fn from_provider(disposition: crate::error::RetryDisposition) -> Self {
         match disposition {
             crate::error::RetryDisposition::Transient => Self::Transient,

@@ -254,7 +254,7 @@ impl Placeholder {
     fn lines(&self) -> Vec<ratatui::text::Line<'static>> {
         let bold = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
         match &self.state {
-            // M002: a one-line state that describes the panel. The walk can
+            // A one-line state that describes the panel. The walk can
             // select every one of these, so the body may not be a call to
             // action about some *other* surface.
             PlaceholderState::Idle => vec![

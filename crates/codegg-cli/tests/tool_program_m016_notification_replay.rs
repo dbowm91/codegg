@@ -1,7 +1,7 @@
-//! M016 Work Package D: real two-process regression for Tool Program
+//! Real two-process regression for Tool Program
 //! notification recovery.
 //!
-//! Reproduces the post-M015 defect at the daemon boundary: process A
+//! Reproduces the later defect at the daemon boundary: process A
 //! records a terminal notification, drives `inject_recoverable_notifications`,
 //! and dies between the parent-session event append and `mark_injected`.
 //! Process B starts against the same workspace + durable database and

@@ -1,4 +1,4 @@
-//! C008 — contained managed-worktree creation.
+//! Contained managed-worktree creation.
 //!
 //! The milestone's claim is narrow and is asserted in four places:
 //!
@@ -38,7 +38,7 @@ use codegg_core::worktree_service::{
 };
 use codegg_core::worktree_service::{ManagedWorktreeState, WorktreeHealth};
 
-/// The established opt-in for the native Linux M004/M005 proofs.
+/// The established opt-in for the native Linux proofs.
 #[cfg(target_os = "linux")]
 const NATIVE_OPT_IN: &str = "CODEGG_RUN_M005_OFFLINE_NATIVE";
 
@@ -660,7 +660,7 @@ fn write_script(path: &Path, body: &str) {
 ///
 /// The launch runs the **production** grant composition and the **production**
 /// process dispatch. Only the two enforcement dimensions this host cannot
-/// obtain are left out — the M004 process/IPC boundary needs Landlock ABI 6
+/// obtain are left out — the process/IPC boundary needs Landlock ABI 6
 /// (Linux 6.12; this host is 6.8) — so the proof here is of the filesystem
 /// grant, which is the dimension this milestone is about. The production
 /// tiers are requested by the production creator and are proved on a host that
@@ -830,7 +830,7 @@ async fn the_contained_child_cannot_write_outside_its_grant() {
 
 // ── 4. The Git execution policy ───────────────────────────────────────────
 
-/// C008 adds a **contained route** for one operation. It does not relax the
+/// A **contained route** exists for one operation. It does not relax the
 /// Git execution policy for anything.
 ///
 /// Every other containment-requiring request keeps its classification, and
@@ -948,7 +948,7 @@ async fn a_managed_checkout_is_created_under_seatbelt() {
 /// whatever this host can or cannot enforce.
 ///
 /// The test does not care whether the launch then succeeds. A host that cannot
-/// obtain the M004 tiers must fail at the **containment**, not at the path.
+/// obtain the tiers must fail at the **containment**, not at the path.
 #[tokio::test]
 async fn the_creator_reaches_the_launch_instead_of_failing_on_its_own_paths() {
     let workspace = tempfile::tempdir().expect("workspace");

@@ -1,8 +1,8 @@
-//! Narrow external task-trigger fire endpoint (Project Work Orders M005).
+//! Narrow external task-trigger fire endpoint.
 //!
 //! `POST /api/v1/task-triggers/:trigger_id/fire` with
 //! `Authorization: Bearer cggtr_<trigger-id>.<secret>` latches the bound
-//! `ExternalTrigger` gate and wakes the M002 coordinator. It performs
+//! `ExternalTrigger` gate and wakes the coordinator. It performs
 //! exactly one semantic action and grants no other access.
 //!
 //! ## Boundary rules (enforced here, pinned by tests + static guard)

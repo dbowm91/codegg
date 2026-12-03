@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program child-job composition (M007).
+//! Integration tests for Tool Program child-job composition.
 //!
 //! Tests that programs can submit and await scheduler-owned build, test,
 //! lint, and format child jobs through the Tool Broker, with correct

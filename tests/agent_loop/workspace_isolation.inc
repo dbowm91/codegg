@@ -90,14 +90,18 @@ async fn execution_context_isolation_between_workspaces() {
     let resolved_a = ctx_a
         .resolve_relative_cwd(Some(std::path::Path::new("src")))
         .await
-        .unwrap();
+        .unwrap()
+        .into_local_path()
+        .expect("a local context resolves to a local path");
     assert!(resolved_a.starts_with(&rec_a.canonical_root));
     assert!(resolved_a.ends_with("src"));
 
     let resolved_b = ctx_b
         .resolve_relative_cwd(Some(std::path::Path::new("src")))
         .await
-        .unwrap();
+        .unwrap()
+        .into_local_path()
+        .expect("a local context resolves to a local path");
     assert!(resolved_b.starts_with(&rec_b.canonical_root));
     assert!(resolved_b.ends_with("src"));
     assert_ne!(
@@ -212,6 +216,7 @@ async fn core_daemon_workspace_binding_rejects_unbound_turn_submit() {
 
     let agent = codegg::protocol_conversions::agent_to_dto(codegg::agent::Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: "test".into(),
         description: "test".into(),
         ..Default::default()

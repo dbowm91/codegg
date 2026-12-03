@@ -64,7 +64,7 @@ pub enum SandboxMode {
     ReadOnly,
     WorkspaceWrite,
     /// Deprecated compat alias: historic writable-roots mode whose name
-    /// suggests host authority it never provided (M005).
+    /// suggests host authority it never provided.
     ///
     /// New code must use [`codegg_core::approval::SandboxProfile`] instead:
     /// `ReadOnly`/`WorkspaceWrite` map to an enabled [`SandboxConfig`],
@@ -101,7 +101,7 @@ impl SandboxMode {
     }
 }
 
-/// Map a legacy [`SandboxMode`] to its M005 [`codegg_core::approval::SandboxProfile`].
+/// Map a legacy [`SandboxMode`] to its [`codegg_core::approval::SandboxProfile`].
 ///
 /// `DangerFullAccess` maps to `FullHost` at the *vocabulary* level only;
 /// the execution mapping differs: legacy mode behaved as writable roots,
@@ -116,7 +116,7 @@ pub fn sandbox_profile_for_mode(mode: &SandboxMode) -> codegg_core::approval::Sa
     }
 }
 
-/// Map an M005 [`codegg_core::approval::SandboxProfile`] to its legacy
+/// Map an [`codegg_core::approval::SandboxProfile`] to its legacy
 /// [`SandboxMode`] for readers of old config. `FullHost` maps to the
 /// deprecated `DangerFullAccess` name; see [`sandbox_config_for_profile`]
 /// for why the execution mapping is not 1:1.
@@ -133,7 +133,7 @@ pub fn sandbox_mode_for_profile(
     }
 }
 
-/// Build the authoritative [`SandboxConfig`] for a requested M005 profile.
+/// Build the authoritative [`SandboxConfig`] for a requested profile.
 ///
 /// - `ReadOnly`/`WorkspaceWrite`: `Some` enabled config whose allowed
 ///   roots are exactly the canonical workspace/effective approved roots
@@ -155,7 +155,7 @@ pub fn sandbox_config_for_profile(
 /// configuration needs, so every durable route requests the same tier for the
 /// same accepted policy.
 ///
-/// The M004 process/filesystem tier has to be requested **while the config is
+/// The process/filesystem tier has to be requested **while the config is
 /// still being built**. The protected mount view is what captures the path
 /// identities the helper re-verifies at launch, and `launch_spec` captures
 /// them only when the protected mount view is already requested at
@@ -389,7 +389,7 @@ pub fn sandbox_execution_path(config: Option<&SandboxConfig>) -> SandboxExecutio
     }
 }
 
-/// Resolve the truthful host enforcement for a requested profile (M005).
+/// Resolve the truthful host enforcement for a requested profile.
 ///
 /// - `FullHost` → [`codegg_core::approval::SandboxEnforcement::for_full_host`].
 /// - Constrained + an available backend → enforced, naming that backend.
@@ -464,12 +464,12 @@ pub struct SandboxConfig {
     /// Internal opt-in for native qualification. No persisted config or
     /// default profile enables it yet.
     pub linux_protected_mount_view: bool,
-    /// Internal opt-in for the M004 process/IPC tier. This composes with the
+    /// Internal opt-in for the process/IPC tier. This composes with the
     /// protected mount helper and remains disabled by every persisted profile.
     pub linux_process_isolation: bool,
-    /// Internal M005 candidate: require Bubblewrap's private network namespace.
+    /// Internal candidate: require Bubblewrap's private network namespace.
     /// It is never enabled by persisted profiles and is rejected unless the
-    /// M004 process/IPC tier is also requested.
+    /// Process/IPC tier is also requested.
     pub linux_offline_network: bool,
 }
 
@@ -534,7 +534,7 @@ impl SandboxConfig {
         self
     }
 
-    /// Enable the opt-in M004 process/IPC tier. The tier depends on the
+    /// Enable the opt-in process/IPC tier. The tier depends on the
     /// protected Bubblewrap mount helper for PID/IPC namespaces and private
     /// procfs; no public or persisted profile enables it.
     pub fn with_linux_process_isolation(mut self, enabled: bool) -> Self {
@@ -543,7 +543,7 @@ impl SandboxConfig {
         self
     }
 
-    /// Request the M005 offline-network candidate together with M004's
+    /// Request the offline-network candidate together with the
     /// process/IPC boundary. There is no fallback when Bubblewrap cannot
     /// create the network namespace.
     pub fn with_linux_offline_network(mut self, enabled: bool) -> Self {
@@ -804,7 +804,7 @@ pub struct SandboxLaunchSpec {
     #[serde(default)]
     pub linux_process_isolation: bool,
     /// Require a private network namespace; valid only with process
-    /// isolation so M005 composes with M004's descriptor and IPC controls.
+    /// isolation so composes with the descriptor and IPC controls.
     #[serde(default)]
     pub linux_offline_network: bool,
     /// Git metadata paths resolved while the launch lease was constructed.

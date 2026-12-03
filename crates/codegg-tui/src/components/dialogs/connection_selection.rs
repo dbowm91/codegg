@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use crate::components::component::{Component, DialogType};
+use crate::components::hint_line::HintLine;
 use crate::components::section::Section;
 use crate::theme::Theme;
 use codegg::protocol::provider::{
@@ -16,9 +17,8 @@ use codegg::protocol::provider::{
 };
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
 /// State for the connection selection dialog.
@@ -194,6 +194,40 @@ fn column_title(
         ))
     } else {
         Line::from(Span::raw(format!("  {label}  ")))
+    }
+}
+
+/// Rows a column's label costs the list under it.
+///
+/// The label used to ride the box's border title, which cost the list no row at
+/// all. `Section::plain` has no title, so the label is the column's first body
+/// row and the list loses exactly this many rows of the box's interior.
+const COLUMN_LABEL_ROWS: u16 = 1;
+
+/// Paint one column's edge, then its label row, and answer the rect its list may
+/// use.
+///
+/// The edge comes from `Section::plain` — the crate's one frame producer — so
+/// the column takes the same focus policy as every other box. The label cannot
+/// ride that edge: a `Section` title is a `&str`, and the styled `Line` that
+/// carries the active-column badge is not. It stays on screen as a body row
+/// because the badge is the only thing that says which column `j` will move.
+fn framed_column(frame: &mut Frame, area: Rect, label: Line<'static>, theme: &Arc<Theme>) -> Rect {
+    let inner = Section::plain(theme).draw(area, frame.buffer_mut());
+    if inner.height < COLUMN_LABEL_ROWS {
+        return Rect { height: 0, ..inner };
+    }
+    frame.render_widget(
+        Paragraph::new(label),
+        Rect {
+            height: COLUMN_LABEL_ROWS,
+            ..inner
+        },
+    );
+    Rect {
+        y: inner.y + COLUMN_LABEL_ROWS,
+        height: inner.height - COLUMN_LABEL_ROWS,
+        ..inner
     }
 }
 
@@ -381,8 +415,34 @@ impl Component for ConnectionSelectionDialog {
         // The session id makes this title data, not a label, so it keeps its
         // own spelling; the section still owns the padding and the edge.
         let title = format!("Select Connection & Model — {}", self.session_id);
+        // The lifecycle verbs are the whole reason to open this dialog on a
+        // connection you cannot use, and an unlabelled dialog cannot tell the
+        // user they exist. They are chrome, so they ride the bottom edge with
+        // the box's own width as the budget: `fit_parts` drops whole verbs from
+        // the end rather than clipping one mid-key.
+        //
+        // The order is the priority, because the cut comes from the end: the
+        // verbs only this dialog has lead, and the strokes a user reaches for
+        // anyway trail. At 120 columns that costs `j/k move` and `r refresh` —
+        // a recorded loss of two guessable verbs, not a truncated key.
+        let hint = HintLine::from_items(&[
+            // "p" completes a delete that could not finish, so the verb
+            // says what it is for: a bare "purge" does not tell a stuck
+            // user that this is the way out.
+            ("p", "purge (blocked delete)"),
+            ("d", "delete"),
+            ("e", "enable/disable"),
+            ("R", "rotate key"),
+            ("u", "restore"),
+            ("Enter", "use"),
+            ("h/l", "column"),
+            ("j/k", "move"),
+            ("r", "refresh"),
+        ]);
+        let budget = usize::from(area.width.saturating_sub(4));
         let inner = Section::verbatim(&title, theme)
             .focused(true)
+            .hint(&hint.render(budget))
             .draw(area, frame.buffer_mut());
 
         if self.loading {
@@ -401,16 +461,21 @@ impl Component for ConnectionSelectionDialog {
         }
         let mut list_state = ListState::default();
         list_state.select(Some(self.connection_idx));
-        let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(column_title(
+        let connections_body = framed_column(
+            frame,
+            chunks[0],
+            column_title(
                 "Connections",
                 self.column,
                 ConnectionColumn::Connections,
                 theme,
-            )))
+            ),
+            theme,
+        );
+        let list = List::new(items)
             .highlight_style(ratatui::style::Style::default().fg(theme.primary))
             .highlight_symbol("▶ ");
-        frame.render_stateful_widget(list, chunks[0], &mut list_state);
+        frame.render_stateful_widget(list, connections_body, &mut list_state);
 
         let mut model_items = Vec::with_capacity(self.models.len());
         for model in &self.models {
@@ -422,16 +487,16 @@ impl Component for ConnectionSelectionDialog {
         }
         let mut model_state = ListState::default();
         model_state.select(Some(self.model_idx));
+        let models_body = framed_column(
+            frame,
+            chunks[1],
+            column_title("Models", self.column, ConnectionColumn::Models, theme),
+            theme,
+        );
         let models_list = List::new(model_items)
-            .block(Block::default().borders(Borders::ALL).title(column_title(
-                "Models",
-                self.column,
-                ConnectionColumn::Models,
-                theme,
-            )))
             .highlight_style(ratatui::style::Style::default().fg(theme.primary))
             .highlight_symbol("▶ ");
-        frame.render_stateful_widget(models_list, chunks[1], &mut model_state);
+        frame.render_stateful_widget(models_list, models_body, &mut model_state);
 
         if let Some(selection) = &self.selection {
             let footer = match selection {
@@ -456,38 +521,36 @@ impl Component for ConnectionSelectionDialog {
                     "No active connection selected for this session.".to_string()
                 }
             };
-            let footer_para = Paragraph::new(footer).block(Block::default().borders(Borders::TOP));
+            // Three rows, exactly as before: the separator, the legend, and the
+            // row `last_error` paints just below. The separator was a `Block`
+            // with a top border, which is a second frame producer in a module
+            // that already has one; it is a rule, so it is drawn the way the
+            // tree's other rules are — one `─` row in the edge colour.
             let footer_area = Rect {
                 x: inner.x,
                 y: inner.y + inner.height.saturating_sub(4),
                 width: inner.width,
                 height: 3,
             };
-            frame.render_widget(footer_para, footer_area);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    "─".repeat(usize::from(footer_area.width)),
+                    ratatui::style::Style::default().fg(theme.border),
+                ))),
+                Rect {
+                    height: 1,
+                    ..footer_area
+                },
+            );
+            frame.render_widget(
+                Paragraph::new(footer),
+                Rect {
+                    y: footer_area.y + 1,
+                    height: 1,
+                    ..footer_area
+                },
+            );
         }
-
-        // The lifecycle verbs are the whole reason to open this dialog on a
-        // connection you cannot use, and an unlabelled dialog cannot tell the
-        // user they exist — pressing Enter on a row refreshes models, which
-        // reads as "this dialog only picks models". Printed here so `e`, `d`,
-        // `R`, `u` and `p` are discoverable without reading the source.
-        let legend = Paragraph::new(Line::from(vec![
-            Span::styled(
-                "h/l column · j/k move · Enter use · ",
-                Style::default().fg(theme.muted),
-            ),
-            Span::styled(
-                "e enable/disable · d delete · R rotate key · r refresh · u restore · p purge (blocked delete)",
-                Style::default().fg(theme.muted),
-            ),
-        ]));
-        let legend_area = Rect {
-            x: inner.x,
-            y: inner.y + inner.height.saturating_sub(1),
-            width: inner.width,
-            height: 1,
-        };
-        frame.render_widget(legend, legend_area);
 
         if let Some(err) = &self.last_error {
             let error_para = Paragraph::new(err.as_str())
@@ -741,5 +804,142 @@ mod tests {
         assert_eq!(short_connection_id("0f3c9a11-7b2e"), "0f3c9a11");
         assert_eq!(short_connection_id("abc"), "abc");
         assert_eq!(short_connection_id(""), "");
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut ConnectionSelectionDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_connection_legend_rides_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog =
+            ConnectionSelectionDialog::new("session-1".to_string(), Arc::clone(&theme));
+        dialog.finish_loading();
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("p purge (blocked delete)"),
+            "the lifecycle legend must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('\u{2514}') && last.ends_with('\u{2518}'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("p purge (blocked delete)")),
+            "a body row still carries the legend: {rows:#?}"
+        );
+    }
+
+    fn a_connection() -> ProviderConnectionSummaryDto {
+        ProviderConnectionSummaryDto {
+            id: "0f3c9a11-7b2e-4c55".to_string(),
+            provider_kind: "other:opencode_go".to_string(),
+            display_name: "eggstackmain".to_string(),
+            endpoint: "https://opencode.ai/zen/go/v1".to_string(),
+            tls_policy: "required".to_string(),
+            scope: "personal:local-user".to_string(),
+            state: "active".to_string(),
+            revision: 3,
+            model_count: 4,
+            catalog_revision: None,
+            health: None,
+            credential_hint: None,
+        }
+    }
+
+    /// The active column's badge is the only thing that says which list `j`
+    /// moves. `Section::plain` has no title, so the badge is the column's first
+    /// body row: it must still be on screen, still name the active column, and
+    /// it must cost the list the one row the border title did not.
+    #[test]
+    fn the_active_column_badge_is_the_first_body_row_of_its_column() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let theme = Arc::new(Theme::dark());
+        let mut dialog =
+            ConnectionSelectionDialog::new("session-1".to_string(), Arc::clone(&theme));
+        dialog.finish_loading();
+        dialog.set_connections(vec![a_connection()]);
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let painted = rows(&mut dialog, rect, &theme);
+
+        // The column's edge is where the label used to ride; it must not carry
+        // the label any more, because that title is data now.
+        let top = painted
+            .iter()
+            .position(|row| row.chars().nth(1) == Some('\u{250c}'))
+            .expect("each column paints its own top edge");
+        assert!(
+            !painted[top].contains("Connections") && !painted[top].contains("Models"),
+            "the label must not ride the column's border: {:?}",
+            painted[top]
+        );
+        let label = &painted[top + 1];
+        assert!(
+            label.starts_with('\u{2502}'),
+            "the label must be a body row inside the column's edge: {label:?}"
+        );
+        assert!(
+            painted[top + 2].contains("eggstackmain"),
+            "the label costs the list one row, so the first row is the one below it: {painted:#?}"
+        );
+
+        let badge = label
+            .chars()
+            .position(|c| c == '\u{25b8}')
+            .expect("the active column carries a badge");
+        assert!(
+            badge < usize::from(rect.width / 2),
+            "the badge must mark the left column while Connections owns `j`: {label:?}"
+        );
+        assert!(
+            label.contains("Connections") && label.contains("Models"),
+            "both columns are still named: {label:?}"
+        );
+
+        // `l` hands `j` to the model column, so the badge has to follow it.
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        let moved = rows(&mut dialog, rect, &theme);
+        let label = &moved[top + 1];
+        let badge = label
+            .chars()
+            .position(|c| c == '\u{25b8}')
+            .expect("the model column carries the badge once it owns `j`");
+        assert!(
+            badge > usize::from(rect.width / 2),
+            "the badge must mark the right column now: {label:?}"
+        );
     }
 }

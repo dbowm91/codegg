@@ -41,6 +41,8 @@ pub mod mcp_resource;
 pub mod memory;
 pub mod patch_util;
 pub mod plan;
+#[path = "../plan_corpus_repository_binding.rs"]
+pub mod plan_corpus_repository_binding;
 pub mod plugin;
 pub mod present;
 pub mod process_admission;
@@ -193,7 +195,7 @@ pub trait Tool: Send + Sync {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: the restricted shared-checkout profile refuses every
+        // The restricted shared-checkout profile refuses every
         // unqualified process surface at the tool boundary, before the
         // tool runs and before any process exists.
         //
@@ -338,6 +340,7 @@ pub struct ToolResult {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn Tool>>,
+    todo_state: Arc<tokio::sync::Mutex<crate::task_state::TodoState>>,
     catalog: catalog::ToolCatalog,
     tool_backends: ToolBackendConfig,
     integrated_config: integrated_config::IntegratedToolRuntimeConfig,
@@ -348,14 +351,17 @@ pub struct ToolRegistry {
     decision_engine: Arc<dyn codegg_core::decision::DecisionEngine>,
     decision_backend: crate::tool_advisor::DecisionBackendResolution,
     advisor_mode: crate::tool_advisor::AdvisorMode,
-    /// M005 C005: the process admission policy for this registry's
+    /// The process admission policy for this registry's
     /// execution scope.
     ///
     /// `None` means the execution is not under the restricted shared
     /// profile — an ordinary session, a CLI run, a test harness. Such an
-    /// execution starts processes exactly as it did before C005.
+    /// execution starts processes exactly as an ordinary one does.
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     default_working_directory: Option<std::path::PathBuf>,
+    plan_corpus_binding:
+        Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
+    plan_corpus_pool: Option<sqlx::SqlitePool>,
 }
 
 impl Default for ToolRegistry {
@@ -433,7 +439,7 @@ pub struct ToolRegistryOptions {
     /// When `Some`, Python and Bash tools persist structured run manifests
     /// with artifact handles to the filesystem index.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
-    /// C007: the private index publication backend.
+    /// The private index publication backend.
     ///
     /// When `Some`, the `Add` mutation publishes the repository index
     /// through the private staging, compare-and-swap, and crash-recovery
@@ -472,15 +478,15 @@ pub struct ToolRegistryOptions {
     pub notification_service:
         Option<Arc<crate::scheduler::tool_program_notifications::ToolProgramNotificationService>>,
     /// Optional daemon-owned generic job notification service
-    /// (async-background-jobs M001). When `Some`, `test` background mode
+    /// When `Some`, `test` background mode
     /// and the `job` control tool are enabled.
     pub job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// Optional daemon-owned GitHub Actions watch service (M004). When
+    /// Optional daemon-owned GitHub Actions watch service. When
     /// `Some`, the `ci_watch` tool is enabled.
     pub ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
     /// Explicit runtime-owned search/MCP services for search/evidence
-    /// wrapper tools (M005). When `None`, wrappers receive an isolated
+    /// wrapper tools. When `None`, wrappers receive an isolated
     /// default context (default config, no shared service). Production
     /// turn/session construction must pass the bootstrapped context so
     /// tools never consult the deprecated process-global slots at
@@ -502,8 +508,8 @@ pub struct ToolRegistryOptions {
     /// fallback (this mirrors the coordinator's own
     /// `if let (Some(provider), Some(model))` guard).
     pub research_model: Option<String>,
-    /// M005 execution-reliability: resolved sandbox profile for shell
-    /// execution. `None` means the `WorkspaceWrite` default (M003); pass
+    /// Execution-reliability: resolved sandbox profile for shell
+    /// execution. `None` means the `WorkspaceWrite` default; pass
     /// `Some(FullHost)` only for an explicit user-selected FullHost turn.
     /// Production turn/session construction must thread the daemon-resolved
     /// profile here so `BashTool` receives the configured Landlock policy
@@ -515,9 +521,18 @@ pub struct ToolRegistryOptions {
     /// session construction supplies this from the durable project id and
     /// execution workspace root; unscoped constructors remain user-only.
     pub memory_read_scope: Option<codegg_core::memory::MemoryReadScope>,
+    /// Stable host-derived project identity used to resolve the planning
+    /// corpus read root.
+    ///
+    /// This is deliberately not the memory scope: `memory_read_scope` carries a
+    /// hashed namespace set, while the corpus binding is keyed by the identity
+    /// itself (the durable `ProjectId` string, or the workspace root when a
+    /// session has none). The two are different values for different owners,
+    /// which is why this option outlived the memory-scope rewrite.
+    pub project_identity: Option<String>,
     /// Host-owned resolved extension catalog used by read-only discovery.
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
-    /// M005 C005: the process admission policy for this execution scope.
+    /// The process admission policy for this execution scope.
     ///
     /// Set by the daemon when the execution's checkout is (or may become)
     /// reserved by a live agent-run group. `None` leaves the execution on
@@ -539,7 +554,7 @@ pub(crate) fn build_research_tool(
     model: Option<String>,
     search_runtime: crate::search_backend::SearchRuntimeContext,
 ) -> crate::tool::research::ResearchTool {
-    // W001: the research service is always rooted explicitly. Its
+    // The research service is always rooted explicitly. Its
     // process-cwd-rooted sibling is now test-only (see
     // `ResearchTool::with_default_service` in the test module), because a
     // registry without a root refuses the tool outright instead.
@@ -560,6 +575,7 @@ impl ToolRegistry {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            todo_state: Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new())),
             catalog: catalog::ToolCatalog::new(),
             tool_backends: ToolBackendConfig::default(),
             integrated_config: integrated_config::IntegratedToolRuntimeConfig::default(),
@@ -578,6 +594,8 @@ impl ToolRegistry {
             advisor_mode: crate::tool_advisor::AdvisorMode::Off,
             process_admission: None,
             default_working_directory: None,
+            plan_corpus_binding: None,
+            plan_corpus_pool: None,
         }
     }
 
@@ -587,7 +605,30 @@ impl ToolRegistry {
     /// wrappers that construct a `ToolRegistryOptions` and call this.
     pub fn with_options(options: ToolRegistryOptions) -> Self {
         let mut registry = Self::new();
+        let todo_state = options
+            .todo_state
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&registry.todo_state));
+        let todo_policy = options
+            .todo_policy
+            .clone()
+            .unwrap_or_else(crate::model_profile::types::TaskStatePolicy::explicit_todo);
+        registry.todo_state = Arc::clone(&todo_state);
         let workspace_root = options.workspace_root.clone();
+        let plan_corpus_binding = options.project_identity.as_deref().and_then(|identity| {
+            match crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding::resolve(
+                identity,
+                workspace_root.as_deref(),
+            ) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    tracing::warn!(%error, "planning corpus read root is unavailable");
+                    None
+                }
+            }
+        });
+        registry.plan_corpus_binding = plan_corpus_binding.clone();
+        registry.plan_corpus_pool = options.pool.clone();
         registry.default_working_directory = options.working_directory.clone();
         let (decision_engine, decision_backend) = crate::tool_advisor::decision_engine_from_config(
             options.tool_advisor.as_ref(),
@@ -617,7 +658,7 @@ impl ToolRegistry {
         } else {
             configured_mode
         };
-        // Explicit runtime-owned search/MCP services (M005). Every
+        // Explicit runtime-owned search/MCP services. Every
         // search/evidence wrapper below receives a clone of this
         // context; none consults the deprecated process-global slots.
         let search_runtime = options.search_runtime.clone().unwrap_or_default();
@@ -628,7 +669,7 @@ impl ToolRegistry {
         } else {
             crate::tool::bash::BashTool::default()
         };
-        // C007: a bash-routed `git add` is an authorized `Add`, so the bash
+        // A bash-routed `git add` is an authorized `Add`, so the bash
         // route reaches the same private-index publisher as the native `git`
         // and `commit` tools. Without it the typed executor refuses the
         // `Add` instead of falling back to the in-place route.
@@ -688,7 +729,7 @@ impl ToolRegistry {
         } else {
             bash_tool
         };
-        // M005 production sandbox policy wiring: thread the resolved
+        // Production sandbox policy wiring: thread the resolved
         // profile into BashTool Landlock configuration using the
         // authoritative workspace root. Workspace cwd validation alone is
         // not OS containment; constrained profiles must receive an enabled
@@ -721,14 +762,21 @@ impl ToolRegistry {
         let verify_bash = bash_tool.clone();
         registry.register(bash_tool);
         registry.register(crate::tool::verify::VerifyTool::new(verify_bash));
-        // W001: the `None` arms below refuse rather than defaulting. Every
+        // The `None` arms below refuse rather than defaulting. Every
         // `X::default()` here seeds `allowed_root` from `std::env::current_dir()`.
-        registry.register_boxed(match workspace_root.as_ref() {
-            Some(root) => {
-                Box::new(crate::tool::read::ReadTool::default().with_allowed_root(root.clone()))
-                    as Box<dyn Tool>
+        let read_tool = match workspace_root.as_ref() {
+            Some(root) => crate::tool::read::ReadTool::default().with_allowed_root(root.clone()),
+            None => crate::tool::read::ReadTool::default(),
+        };
+        let read_tool = match plan_corpus_binding.as_ref() {
+            Some(binding) if workspace_root.is_some() => {
+                read_tool.with_additional_read_root(binding.root.clone())
             }
-            None => unrooted(Box::new(crate::tool::read::ReadTool::default())),
+            _ => read_tool,
+        };
+        registry.register_boxed(match workspace_root.as_ref() {
+            Some(_) => Box::new(read_tool) as Box<dyn Tool>,
+            None => unrooted(Box::new(read_tool)),
         });
         registry.register_boxed(match workspace_root.as_ref() {
             Some(root) => {
@@ -773,7 +821,7 @@ impl ToolRegistry {
         registry.register(crate::tool::websearch::WebSearchTool::with_search_runtime(
             search_runtime.clone(),
         ));
-        // W001: `ResearchTool::with_default_service` is documented as "test/legacy
+        // `ResearchTool::with_default_service` is documented as "test/legacy
         // … rooted at the process cwd" and must not leak into turn setup. With
         // no resolved root there is nothing to root the research service at,
         // so the tool is refused instead.
@@ -867,42 +915,40 @@ impl ToolRegistry {
             ));
         }
 
-        // --- Todo tools (policy + persistence gated) ---
-        match (options.todo_state.as_ref(), options.todo_policy.as_ref()) {
-            (Some(state), Some(policy)) => {
-                use crate::model_profile::types::TodoMode;
-                if policy.mode != TodoMode::Disabled && policy.allow_model_todo_write {
-                    let tool = match (options.pool.clone(), options.session_id.clone()) {
-                        (Some(p), Some(sid)) => crate::tool::todo::TodoWriteTool::with_persistence(
-                            state.clone(),
-                            policy.clone(),
-                            p,
-                            sid,
-                        ),
-                        _ => crate::tool::todo::TodoWriteTool::new(state.clone(), policy.clone()),
-                    };
-                    registry.register(tool);
+        // --- Todo tools share the registry-owned state and are registered as a pair. ---
+        if todo_policy.mode != crate::model_profile::types::TodoMode::Disabled
+            && (todo_policy.allow_model_todo_read || todo_policy.allow_model_todo_write)
+        {
+            let write_tool = match (options.pool.clone(), options.session_id.clone()) {
+                (Some(pool), Some(session_id)) => {
+                    crate::tool::todo::TodoWriteTool::with_persistence(
+                        Arc::clone(&todo_state),
+                        todo_policy.clone(),
+                        pool,
+                        session_id,
+                    )
                 }
-                if policy.allow_model_todo_read {
-                    registry.register(crate::tool::todo::TodoReadTool::new(
-                        state.clone(),
-                        policy.clone(),
-                    ));
-                }
-            }
-            _ => {
-                // No session context: register the canonical write tool with
-                // default in-memory state (no session persistence).
-                registry.register(crate::tool::todo::TodoWriteTool::new(
-                    std::sync::Arc::new(tokio::sync::Mutex::new(
-                        crate::task_state::TodoState::new(),
-                    )),
-                    crate::model_profile::types::TaskStatePolicy::explicit_todo(),
-                ));
-            }
+                _ => crate::tool::todo::TodoWriteTool::new(
+                    Arc::clone(&todo_state),
+                    todo_policy.clone(),
+                ),
+            };
+            let write_tool = match plan_corpus_binding.as_ref() {
+                Some(binding) => write_tool.with_corpus_binding(binding.clone()),
+                None => write_tool,
+            };
+            registry.register(write_tool);
+            let read_tool =
+                crate::tool::todo::TodoReadTool::new(Arc::clone(&todo_state), todo_policy.clone());
+            let read_tool = match (options.pool.clone(), plan_corpus_binding.as_ref()) {
+                (Some(pool), Some(binding)) => read_tool.with_corpus(pool, binding.clone()),
+                (None, Some(binding)) => read_tool.with_binding(binding.clone()),
+                _ => read_tool,
+            };
+            registry.register(read_tool);
         }
 
-        // --- WorkPlan tools (M003, session persistence gated) ---
+        // --- WorkPlan tools ---
         // Bounded model-facing plan reads/updates. Registered whenever a
         // session pool is present so durable plans remain usable without a
         // full plan-editor UI. Frontends stay read/projection consumers.
@@ -995,7 +1041,7 @@ impl ToolRegistry {
             None => test_tool,
         };
         registry.register(test_tool);
-        // M001: bounded job status/wait/cancel/output adapter. Same auth as
+        // Bounded job status/wait/cancel/output adapter. Same auth as
         // CoreRequest::JobGet/JobWait/JobCancel plus exact-owner session
         // scope; knowledge of a JobId alone confers no rights.
         {
@@ -1008,8 +1054,8 @@ impl ToolRegistry {
             }
             registry.register(job_tool);
         }
-        // M004: one small discoverable GitHub Actions watcher. The model
-        // never polls GitHub itself; terminal delivery reuses M001/M003.
+        // One small discoverable GitHub Actions watcher. The model
+        // never polls GitHub itself; terminal delivery reuses the notification path.
         {
             let mut watch_tool = crate::tool::ci_watch::CiWatchTool::new();
             if let Some(ref svc) = options.ci_watch_service {
@@ -1048,7 +1094,7 @@ impl ToolRegistry {
             crate::tool::tool_program::ToolProgramTool::new()
         };
         registry.register(tool_program_tool);
-        // W001: without a resolved root there is no worktree the tool could
+        // Without a resolved root there is no worktree the tool could
         // be bounded to, so it is refused rather than defaulting to the
         // daemon's process cwd. The `None` case short-circuits before
         // `GitTool::default()`, which would read that cwd.
@@ -1070,7 +1116,7 @@ impl ToolRegistry {
                 } else {
                     tool
                 };
-                // C007: the `Add` mutation publishes the repository index
+                // The `Add` mutation publishes the repository index
                 // through the private index publication backend. Without it,
                 // `Add` is refused rather than downgraded to the legacy
                 // in-place route.
@@ -1085,7 +1131,7 @@ impl ToolRegistry {
         };
         registry.register_boxed(git_tool);
 
-        // --- M003: hidden program-only git read adapter. ---
+        // --- Hidden program-only git read adapter. ---
         // Operation-scoped `ProgrammaticOnly` reads delegating the
         // canonical git execution service. Hidden from model
         // definitions and `tool_search`; broker-callable by programs.
@@ -1100,7 +1146,7 @@ impl ToolRegistry {
             ) as Box<dyn Tool>,
             None => unrooted(Box::new(crate::tool::git_read::GitReadTool::default())),
         });
-        // M003: additive model-facing read facade. It delegates to the
+        // Additive model-facing read facade. It delegates to the
         // hidden program adapter's bounded implementation, while retaining
         // a direct-only read contract and a deferred disclosure state.
         registry.register_boxed(match workspace_root.as_ref() {
@@ -1155,7 +1201,7 @@ impl ToolRegistry {
                 .as_ref()
                 .map(|c| c.fallback_to_native())
                 .unwrap_or(true);
-            // M003: one shared service for the model-facing `lsp` tool and
+            // One shared service for the model-facing `lsp` tool and
             // the hidden program-only `lsp_read` adapter so both observe
             // identical server state.
             let lsp_service_shared = if sandbox_profile.requires_filesystem_containment() {
@@ -1220,10 +1266,10 @@ impl ToolRegistry {
                     }
                 }
             }
-            // --- M003: hidden program-only LSP read adapter. ---
+            // --- Hidden program-only LSP read adapter. ---
             // Always registered (even when the model-facing `lsp` tool is
             // a disabled stub): without a live server its reads fail
-            // closed as typed execution errors, exactly like the M002
+            // closed as typed execution errors, exactly like the
             // `repo_search` unavailable-backend behavior. Hidden from
             // model definitions and `tool_search`.
             {
@@ -1245,14 +1291,14 @@ impl ToolRegistry {
         } else {
             commit_tool
         };
-        // C007: the commit tool stages through the same private index
+        // The commit tool stages through the same private index
         // publication backend as the `git` tool.
         let commit_tool = if let Some(ref publication) = options.publication {
             commit_tool.with_publication(publication.clone())
         } else {
             commit_tool
         };
-        // M005 corrective C009: `commit` is a mutating workspace tool, so it
+        // `Commit` is a mutating workspace tool, so it
         // takes the same fail-closed `None` arm as the fourteen workspace tools
         // above it. Registered directly, it kept the sentinel workdir
         // `\0codegg:no-workspace-root`, which `canonicalize_existing_prefix`
@@ -1377,7 +1423,7 @@ impl ToolRegistry {
         };
         registry.search_runtime = search_runtime;
         registry.sandbox_profile = sandbox_profile;
-        // M005 C005: carry the process admission policy into the registry so
+        // Carry the process admission policy into the registry so
         // the broker's final dispatch and every tool's pre-spawn check see
         // the same authority.
         registry.process_admission = options.process_admission.clone();
@@ -1436,7 +1482,7 @@ impl ToolRegistry {
     }
 
     /// Build a registry from a loaded `Config` plus an already
-    /// bootstrapped search/MCP runtime context (M005).
+    /// bootstrapped search/MCP runtime context.
     ///
     /// This is the constructor production startup paths (exec, run,
     /// doctor-adjacent flows) must use after
@@ -1551,6 +1597,27 @@ impl ToolRegistry {
         }
     }
 
+    /// Return the one checklist state shared by registered todo tools and the agent loop.
+    pub fn todo_state(&self) -> Arc<tokio::sync::Mutex<crate::task_state::TodoState>> {
+        Arc::clone(&self.todo_state)
+    }
+
+    pub async fn commit_plan_corpus_on_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<crate::tool::plan_corpus_repository_binding::CorpusLifecycleStatus>, String>
+    {
+        let (Some(binding), Some(pool)) = (&self.plan_corpus_binding, &self.plan_corpus_pool)
+        else {
+            return Ok(None);
+        };
+        binding
+            .commit_if_dirty(pool, session_id, turn_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub fn get(&self, name: &str) -> Option<&dyn Tool> {
         self.tools.get(name).map(|t| t.as_ref())
     }
@@ -1650,6 +1717,7 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
@@ -1710,6 +1778,7 @@ impl ToolRegistry {
             todo_policy: Some(policy),
             pool,
             session_id,
+            project_identity: None,
             lsp_service: None,
             document_service: None,
             lsp_preview_registry: None,
@@ -1779,14 +1848,14 @@ impl ToolRegistry {
     }
 
     /// Explicit runtime-owned search/MCP context captured at
-    /// construction (M005). Agent-loop code that needs the resolved
+    /// construction. Agent-loop code that needs the resolved
     /// search backend (capability gates, MCP exposure policy) reads
     /// this instead of the deprecated process-global slots.
     pub fn search_runtime(&self) -> &crate::search_backend::SearchRuntimeContext {
         &self.search_runtime
     }
 
-    /// M005 execution-reliability: resolved sandbox profile captured at
+    /// Execution-reliability: resolved sandbox profile captured at
     /// construction. Production registries carry the daemon-resolved
     /// profile; `WorkspaceWrite` default applies when the builder passed
     /// `None`.
@@ -1794,7 +1863,7 @@ impl ToolRegistry {
         self.sandbox_profile
     }
 
-    /// M005 C005: the process admission policy for this registry's scope.
+    /// The process admission policy for this registry's scope.
     ///
     /// `None` means the execution is not under the restricted shared
     /// profile.
@@ -3065,18 +3134,74 @@ mod compatibility_surface_tests {
 
     #[test]
     fn default_registry_serves_canonical_todo_write_without_legacy_duplicate() {
-        // M001: the `TodoTool` duplicate is gone. The no-session-context
+        // The `TodoTool` duplicate is gone. The no-session-context
         // fallback registers the canonical `TodoWriteTool`.
         let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
         let tool = registry
             .get("todowrite")
             .expect("todowrite should be registered without session context");
         assert_eq!(tool.name(), "todowrite");
+        let read = registry
+            .get("todoread")
+            .expect("todoread should be paired with todowrite");
+        assert_eq!(read.name(), "todoread");
+        assert_eq!(read.category(), crate::tool::ToolCategory::ReadOnly);
+        assert_eq!(
+            read.category(),
+            crate::permission::tool_category_for_name("todoread")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_returns_empty_page_without_custom_state() {
+        let registry = ToolRegistry::with_options(ToolRegistryOptions::default());
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("empty checklist is a valid read");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["items"], serde_json::json!([]));
+        assert_eq!(page["total"], 0);
+        assert_eq!(page["has_more"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn registry_todoread_uses_custom_shared_state() {
+        let mut state = crate::task_state::TodoState::new();
+        state.items.push(crate::task_state::TodoItem {
+            id: "registry-todo".to_string(),
+            content: "shared item".to_string(),
+            status: crate::task_state::TodoStatus::Pending,
+            priority: crate::task_state::TodoPriority::Medium,
+            blocker: None,
+            plan_ref: None,
+            plan_digest: None,
+        });
+        let shared = Arc::new(tokio::sync::Mutex::new(state));
+        let registry = ToolRegistry::with_options(ToolRegistryOptions {
+            todo_state: Some(Arc::clone(&shared)),
+            ..ToolRegistryOptions::default()
+        });
+        let output = registry
+            .get("todoread")
+            .expect("todoread should be registered")
+            .execute(serde_json::json!({}))
+            .await
+            .expect("read shared checklist");
+        let page: serde_json::Value = serde_json::from_str(&output).expect("JSON page");
+
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], "registry-todo");
+        assert_eq!(page["items"][0]["content"], "shared item");
+        assert!(Arc::ptr_eq(&shared, &registry.todo_state));
     }
 
     #[test]
     fn removed_multiedit_has_no_registry_path() {
-        // M001: `multiedit` was deleted. Neither the default registry nor a
+        // `Multiedit` was deleted. Neither the default registry nor a
         // session registry may resolve it, so no alternate registration path
         // can bypass the canonical edit/apply_patch permission contracts.
         let registry = ToolRegistry::with_defaults();
@@ -3087,7 +3212,7 @@ mod compatibility_surface_tests {
 
     #[test]
     fn retained_codesearch_alias_delegates_to_canonical_repo_search() {
-        // M001: `codesearch` is retained as a thin coding-profile alias.
+        // `Codesearch` is retained as a thin coding-profile alias.
         // Both names must resolve through the default registry with the
         // same read-only category.
         let registry = ToolRegistry::with_defaults();

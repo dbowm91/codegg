@@ -27,8 +27,12 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,7 +114,216 @@ def check_required(path: Path) -> list[str]:
     return failures
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree instead of re-reading the repository.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "COORDINATOR_PATHS": [
+        "src/core/work_order_coordinator.rs",
+        "src/core/daemon_work_orders.rs",
+    ],
+    "CORE_WORK_ORDER_ROOT": "crates/codegg-core/src/work_order",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/core/work_order_coordinator.rs",
+    "src/core/daemon_work_orders.rs",
+    "crates/codegg-core/src/work_order/coordinator.rs",
+    "crates/codegg-core/src/work_order/mod.rs",
+    "crates/codegg-core/src/work_order/model.rs",
+    "crates/codegg-core/src/work_order/store.rs",
+    "crates/codegg-core/src/work_order/trigger.rs",
+)
+
+_CLEAN_RESULT = "work-order coordinator ownership guard ok"
+
+
+def _resolve(root: Path, spec):
+    if spec == "":
+        return root
+    if isinstance(spec, (list, tuple)):
+        return type(spec)(root / rel for rel in spec)
+    return root / spec
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, spec in _SELF_TEST_PATHS.items():
+            globals()[name] = _resolve(root, spec)
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def append(tree: Path, rel: str, extra: str) -> None:
+        path = tree / rel
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n" + extra + "\n", encoding="utf-8"
+        )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def coordinator_builds_a_loop(tree: Path) -> None:
+        append(
+            tree,
+            "src/core/work_order_coordinator.rs",
+            "fn injected() { let _ = AgentLoop::new(config); }",
+        )
+
+    def coordinator_owns_a_scheduler(tree: Path) -> None:
+        append(
+            tree,
+            "src/core/work_order_coordinator.rs",
+            "fn injected(loop_handle: BackgroundScheduler) {}",
+        )
+
+    def coordinator_bypasses_admission(tree: Path) -> None:
+        append(
+            tree,
+            "src/core/work_order_coordinator.rs",
+            "fn injected(scheduler: &JobScheduler) { scheduler.submit(job); }",
+        )
+
+    def comment_naming_a_forbidden_call(tree: Path) -> None:
+        # Prose may name what the code must not do, or the guard's own reason
+        # for a rule would read as a violation.
+        append(
+            tree,
+            "src/core/work_order_coordinator.rs",
+            "// AgentLoop::new( must never appear on this path",
+        )
+
+    def coordinator_loses_the_submission_service(tree: Path) -> None:
+        edit(
+            tree,
+            "src/core/work_order_coordinator.rs",
+            lambda text: text.replace("JobSubmissionService", "JobService"),
+        )
+
+    def core_module_executes(tree: Path) -> None:
+        append(
+            tree,
+            "crates/codegg-core/src/work_order/store.rs",
+            "fn injected() { let _ = SessionStore::open(path); }",
+        )
+
+    def coordinator_file_moved(tree: Path) -> None:
+        (tree / "src/core/daemon_work_orders.rs").unlink()
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "the coordinator builds an AgentLoop",
+        coordinator_builds_a_loop,
+        1,
+        "direct AgentLoop construction from WorkOrderCoordinator",
+    )
+    case(
+        "the coordinator owns a second scheduler",
+        coordinator_owns_a_scheduler,
+        1,
+        "second scheduler loop in WorkOrderCoordinator",
+    )
+    case(
+        "the coordinator bypasses admission",
+        coordinator_bypasses_admission,
+        1,
+        "JobScheduler::submit bypasses JobSubmissionService admission",
+    )
+    case(
+        "a comment names a forbidden call",
+        comment_naming_a_forbidden_call,
+        0,
+        _CLEAN_RESULT,
+    )
+    case(
+        "the coordinator stops submitting through the service",
+        coordinator_loses_the_submission_service,
+        1,
+        "coordinator must submit initial turns through JobSubmissionService",
+    )
+    case(
+        "the core work-order module creates a session",
+        core_module_executes,
+        1,
+        "core work-order module must not create sessions",
+    )
+    case("a coordinator file moved away", coordinator_file_moved, 1, "coordinator file is missing")
+
+    # Anti-vacuity: the core half of this guard is a directory glob. A renamed
+    # module directory would make it check no file at all.
+    core_dir = real_root / "crates" / "codegg-core" / "src" / "work_order"
+    if not core_dir.is_dir():
+        failures.append(
+            "anti-vacuity: the core work-order module directory does not exist, so "
+            "the execution rules would check nothing"
+        )
+    elif not list(core_dir.glob("*.rs")):
+        failures.append(
+            "anti-vacuity: the core work-order module directory holds no Rust file, "
+            "so the execution rules would check nothing"
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"work-order-coordinator self-test failed: {failure}")
+        return 1
+    print("work-order-coordinator self-test ok (8 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     failures: list[str] = []
     for path in COORDINATOR_PATHS:
         if not path.exists():

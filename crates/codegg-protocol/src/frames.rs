@@ -104,7 +104,7 @@ pub struct ClientCapabilities {
     /// `WorkspaceList`/`WorkspaceSnapshot` response variants.
     #[serde(default)]
     pub workspace_registration: bool,
-    /// Project Catalog M004: client understands bounded project catalog
+    /// Client understands bounded project catalog
     /// operations and project-scoped lifecycle/health events.
     #[serde(default)]
     pub project_catalog: bool,
@@ -169,7 +169,7 @@ pub struct ServerCapabilities {
     /// session bindings in addition to legacy string projections.
     #[serde(default)]
     pub identity_aware_context: bool,
-    /// Project Catalog M004: daemon supports the bounded project catalog
+    /// Daemon supports the bounded project catalog
     /// request/response/event family.
     #[serde(default)]
     pub project_catalog: bool,

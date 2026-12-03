@@ -1,4 +1,4 @@
-//! C001: the parent turn's boundary injects the delegated run's notice.
+//! The parent turn's boundary injects the delegated run's notice.
 //!
 //! A delegated run that terminates while the parent's turn is over still
 //! leaves a durable notice. The next parent turn's boundary drains that

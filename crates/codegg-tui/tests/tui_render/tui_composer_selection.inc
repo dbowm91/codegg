@@ -22,6 +22,7 @@ use codegg::error::AppError;
 use codegg::protocol::core::{
     CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope,
 };
+use codegg::util::clipboard::{set_readable, take_written};
 use codegg_tui::app::{App, Dialog};
 use codegg_tui::components::dialogs::help::HelpRoute;
 use codegg_tui::document_session::TuiDocumentSession;
@@ -55,15 +56,6 @@ fn prompt_text(app: &App) -> String {
 
 fn caret(app: &App) -> usize {
     app.prompt_state.prompt.cursor_pos()
-}
-
-/// The toast messages the app has reported, newest first.
-fn toasts(app: &App) -> Vec<String> {
-    app.messages_state
-        .toasts
-        .history()
-        .map(|record| record.message.clone())
-        .collect()
 }
 
 /// Draw the app and hand back the frame's buffer.
@@ -619,26 +611,26 @@ fn p_is_consumed_by_the_composer() {
 
 /// `p` inserts what the clipboard holds, at the caret.
 ///
-/// The clipboard is the **system** clipboard, and this test does not assert
-/// on its contents: the clipboard is global state, so a test that read it
-/// would race every other test in the process — including this file's own
-/// copy test, which writes to it — and would be a flaky test rather than a
-/// test. The *insertion* is pinned where it is deterministic, in the widget
-/// (`a_paste_inserts_the_text_at_the_caret`); what is asserted here is that
-/// the verb is the composer's and that it says what it did.
+/// The clipboard is read through the `tui-test-support` recorder, so the
+/// value is this test's own and the system clipboard is never touched. What
+/// is pinned here is that the verb is the composer's: the text lands at the
+/// caret and the paste writes nothing back.
 #[test]
 fn p_is_the_composers_own_verb() {
     let mut app = test_app();
     compose(&mut app, "hello", 5);
 
+    set_readable("!!");
     press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
 
-    let reported = toasts(&app);
+    assert_eq!(
+        prompt_text(&app),
+        "hello!!",
+        "`p` did not insert the clipboard at the caret"
+    );
     assert!(
-        reported
-            .iter()
-            .any(|message| message.contains("Pasted") || message.contains("Nothing to paste")),
-        "the paste did not report: {reported:?}"
+        take_written().is_empty(),
+        "a paste must not write to the clipboard"
     );
 }
 
@@ -658,22 +650,19 @@ fn space_then_y_copies_the_composers_selection() {
 
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    let reported = toasts(&app);
-    assert!(
-        reported
-            .iter()
-            .any(|message| message.contains("Copied") || message.contains("Could not copy")),
-        "the copy did not report its outcome: {reported:?}"
+    assert_eq!(
+        take_written(),
+        vec!["he".to_string()],
+        "the chord's `y` did not copy the selected range"
     );
 }
 
 /// The copy takes exactly the selection's range and nothing else.
 ///
-/// The report names the **size** of what was copied, and the size is the
-/// range's: a copy of the whole buffer would say "11 characters" and a copy
-/// of one character would say "1". So the count pins the range without the
-/// test writing to the system clipboard — which is global state that
-/// parallel tests would race on, and which holds whatever the user copied.
+/// The recorded text is the range itself, so a copy of the whole buffer
+/// would read "hello world" and a copy of one character would read "h".
+/// The selection survives the copy: it is a read, and a user who copies and
+/// then deletes wants the same range both times.
 #[test]
 fn the_copy_takes_exactly_the_selection() {
     let mut app = test_app();
@@ -684,32 +673,38 @@ fn the_copy_takes_exactly_the_selection() {
     press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    let reported = toasts(&app);
-    assert!(
-        reported
-            .iter()
-            .any(|message| message.contains("Copied 2 characters")
-                || message.contains("Could not copy")),
-        "the copy did not report the selection's size: {reported:?}"
+    assert_eq!(
+        take_written(),
+        vec!["he".to_string()],
+        "the copy took something other than the selected range"
+    );
+    assert_eq!(
+        app.prompt_state.prompt.selected_text().as_deref(),
+        Some("he"),
+        "the copy must leave the range it read selected"
     );
 }
 
-/// With nothing selected, the copy reports that there is nothing to copy and
-/// changes nothing.
+/// With nothing selected, the copy is silent and changes nothing.
+///
+/// Silent is the documented behaviour for an empty selection: there is no
+/// outcome to report, and the empty selection is already visible.
 #[test]
-fn the_copy_reports_when_there_is_nothing_to_copy() {
+fn the_copy_with_nothing_selected_copies_nothing() {
     let mut app = test_app();
     compose(&mut app, "hello world", 0);
 
     press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    let reported = toasts(&app);
     assert!(
-        reported
-            .iter()
-            .any(|message| message.contains("Nothing to copy")),
-        "the copy did not report that there was nothing to copy: {reported:?}"
+        take_written().is_empty(),
+        "an empty selection must not reach the clipboard"
+    );
+    assert_eq!(
+        prompt_text(&app),
+        "hello world",
+        "a copy with nothing selected must not change the buffer"
     );
 }
 
@@ -733,13 +728,8 @@ fn the_help_commands_box_does_not_copy_even_after_esc() {
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    assert!(
-        !toasts(&app)
-            .iter()
-            .any(|message| message.contains("Copied") || message.contains("Nothing to copy")),
-        "the `/help` box copied: {:?}",
-        toasts(&app)
-    );
+    let written = take_written();
+    assert!(written.is_empty(), "the `/help` box copied: {written:?}");
 }
 
 /// The chord's box copies after the same `Esc`.
@@ -760,13 +750,10 @@ fn the_chords_box_copies_after_the_same_esc() {
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    let reported = toasts(&app);
-    assert!(
-        reported
-            .iter()
-            .any(|message| message.contains("Copied 2 characters")
-                || message.contains("Could not copy")),
-        "the chord's box did not copy: {reported:?}"
+    assert_eq!(
+        take_written(),
+        vec!["he".to_string()],
+        "the chord's box did not copy the selected range"
     );
 }
 
@@ -781,12 +768,10 @@ fn y_is_a_filter_character_in_insert_mode_in_both_routes() {
 
         press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
+        let written = take_written();
         assert!(
-            !toasts(&app)
-                .iter()
-                .any(|message| message.contains("Copied") || message.contains("Nothing to copy")),
-            "the box copied in Insert mode: {:?}",
-            toasts(&app)
+            written.is_empty(),
+            "the box copied in Insert mode: {written:?}"
         );
     }
 }

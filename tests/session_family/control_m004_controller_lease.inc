@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M004 — shared-session controller lease.
+//! Shared-session controller lease.
 //!
 //! Boundary proof for ADR-0007: the principal that successfully submits
 //! a turn controls steer/cancel and permission/question responses for
@@ -1010,7 +1010,7 @@ async fn reaper_releases_on_turn_completed_event() {
     assert!(cleared, "reaper must release the lease on TurnCompleted");
 }
 
-// C002 WP2: immediate terminal publication after `spawn_turn_reaper`
+// WP2: immediate terminal publication after `spawn_turn_reaper`
 // returns must not be lost. The subscription is synchronous, so no
 // readiness sleep/yield appears between spawn and publish; the bounded
 // poll below is only a deadlock/failure bound for the async release.
@@ -1132,7 +1132,7 @@ async fn reaper_ignores_unrelated_terminal_events() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn reaper_immediate_publish_is_stable_across_repetitions() {
-    // Under the pre-C002 ordering each iteration raced subscribe against
+    // Under the older ordering each iteration raced subscribe against
     // publish; repeating the immediate-publish sequence makes a lost
     // event near-certain. Post-fix every iteration passes deterministically.
     for i in 0..25 {

@@ -35,11 +35,11 @@ pub struct InjectNotificationsReport {
     pub already_injected: usize,
     pub leased: usize,
     pub skipped: usize,
-    /// M017: notification that was confirmed and then injected.
+    /// Notification that was confirmed and then injected.
     pub inject_confirmed: usize,
-    /// M017: durable event exists but semantic confirmation failed.
+    /// Durable event exists but semantic confirmation failed.
     pub semantic_collisions: usize,
-    /// M017: event-store query or deserialization errors.
+    /// Event-store query or deserialization errors.
     pub store_errors: usize,
     pub errors: Vec<String>,
 }
@@ -148,7 +148,7 @@ pub enum NotificationRecoveryError {
 /// text. Existing-tenant messages (mark-already-set) do not call
 /// `on_message`; the persisted event remains the source of truth.
 ///
-/// M017: recovery now follows a strict state machine per notification:
+/// Recovery now follows a strict state machine per notification:
 ///
 /// - **Already injected**: verify the stored `injected_event_id`
 ///   matches the stable expected ID, then confirm the durable event
@@ -198,7 +198,7 @@ where
         let expected_event_id = format!("tp-event:{injection_key}");
 
         // ── Already-injected branch ──────────────────────────────
-        // M017-C16: verify the stored injected_event_id matches the
+        // Verify the stored injected_event_id matches the
         // stable expected ID, then confirm the durable event before
         // acknowledging.
         if notification_service
@@ -315,9 +315,9 @@ where
         };
 
         // ── Claimed branch (not injected) ────────────────────────
-        // M017-C19: Claimed notification with no event remains
+        // Claimed notification with no event remains
         // claimed for lease expiry; do not insert.
-        // M017-C20/C21: semantic collisions and query errors are
+        // Semantic collisions and query errors are
         // reported without state transitions.
         if matches!(notification.state, NotificationState::Claimed) {
             let expected = match expected_notification_event(notification, session_id) {
@@ -333,7 +333,7 @@ where
             };
             match event_store.confirm_existing(&expected).await {
                 Ok(codegg_core::session::ConfirmExistingEvent::SemanticMatch) => {
-                    // M017-C18: matching event → mark injected,
+                    // Matching event → mark injected,
                     // then acknowledge.
                     if let Err(error) = notification_service
                         .mark_injected(&notification.notification_id, &expected_event_id)
@@ -368,7 +368,7 @@ where
                     }
                 }
                 Ok(codegg_core::session::ConfirmExistingEvent::Absent) => {
-                    // M017-C19: no event in parent session and
+                    // No event in parent session and
                     // within lease window → leave for expiry.
                     report.leased += 1;
                 }
@@ -393,8 +393,8 @@ where
         }
 
         // ── Pending branch ───────────────────────────────────────
-        // M017-C22: claim before event insertion.
-        // M017-C23: mark only after append succeeds.
+        // Claim before event insertion.
+        // Mark only after append succeeds.
         match notification_service
             .claim(&notification.notification_id)
             .await
@@ -755,7 +755,7 @@ mod tests {
             .await
             .unwrap();
 
-        // M017: insert the durable event so confirm_existing passes.
+        // Insert the durable event so confirm_existing passes.
         let event = expected_notification_event(
             &service.get("tp-d").await.unwrap().unwrap(),
             "session-test",
@@ -782,9 +782,9 @@ mod tests {
         assert_eq!(stored.state, NotificationState::Delivered);
     }
 
-    // ── M017 Work Package A: semantic-confirmation tests ──────────
+    // ── Semantic-confirmation tests ───────────────────────────────
 
-    /// M017-A2: Claimed notification with same ID but different
+    /// Claimed notification with same ID but different
     /// content must not advance to Delivered.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_with_same_id_different_content_is_not_marked() {
@@ -840,7 +840,7 @@ mod tests {
         );
     }
 
-    /// M017-A3: Claimed notification with same ID but different
+    /// Claimed notification with same ID but different
     /// notification_id must fail closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_with_different_notification_id_fails_closed() {
@@ -884,7 +884,7 @@ mod tests {
         assert!(stored.injected_event_id.is_none());
     }
 
-    /// M017-A4: Claimed notification with same ID but wrong event
+    /// Claimed notification with same ID but wrong event
     /// variant must fail closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_with_wrong_event_variant_fails_closed() {
@@ -926,7 +926,7 @@ mod tests {
         assert_eq!(stored.state, NotificationState::Claimed);
     }
 
-    /// M017-A5: Claimed notification with malformed stored payload
+    /// Claimed notification with malformed stored payload
     /// must fail closed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claimed_with_malformed_stored_payload_fails_closed() {
@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(stored.state, NotificationState::Claimed);
     }
 
-    /// M017-A7: Already-injected notification with a missing durable
+    /// Already-injected notification with a missing durable
     /// event must not acknowledge.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn already_injected_with_missing_event_does_not_acknowledge() {
@@ -1006,7 +1006,7 @@ mod tests {
         );
     }
 
-    /// M017-A8: Already-injected notification with mismatched
+    /// Already-injected notification with mismatched
     /// injected_event_id must not acknowledge.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn already_injected_with_mismatched_event_id_does_not_acknowledge() {
@@ -1047,7 +1047,7 @@ mod tests {
         assert_eq!(stored.state, NotificationState::Claimed);
     }
 
-    /// M017-A9: Pending notification append collision must not mark
+    /// Pending notification append collision must not mark
     /// or acknowledge.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pending_append_collision_does_not_mark_or_acknowledge() {
@@ -1100,7 +1100,7 @@ mod tests {
         );
     }
 
-    /// M017: Expected event reconstruction helper produces consistent
+    /// Expected event reconstruction helper produces consistent
     /// content for all classification variants.
     #[test]
     fn expected_notification_event_has_consistent_content() {

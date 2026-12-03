@@ -1,4 +1,4 @@
-//! Scheduler executor for Tool Programs (M005).
+//! Scheduler executor for Tool Programs.
 //!
 //! Loads verified IR, creates a [`MeteredInterpreter`], and runs it
 //! through the scheduler's admission-controlled execution path with
@@ -316,22 +316,22 @@ pub struct BrokerAdapter {
     grant: Option<codegg_core::jobs::ToolAuthorityGrant>,
     deadline: Option<tokio::time::Instant>,
     artifact_store: Option<Arc<dyn crate::context::ContextArtifactStore>>,
-    /// M005/C002: the accepted filesystem profile ceiling that bounds every
+    /// The accepted filesystem profile ceiling that bounds every
     /// job this program delegates.
     ///
     /// A delegated child job inherits it as a ceiling. The child may narrow
     /// it; it can never widen it back to an uncontained launch.
     execution_ceiling_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005/C002: the accepted network intent that bounds every job this
+    /// The accepted network intent that bounds every job this
     /// program delegates.
     ///
     /// Network intent is an independent axis and is never implied by the
     /// filesystem profile. A delegated child job inherits it and may narrow
     /// it; it can never widen it back to `LegacyUnrestricted`.
     execution_ceiling_intent: codegg_core::approval::NetworkIntent,
-    /// M013-C-34: Track submitted child job results for artifact handles.
+    /// Track submitted child job results for artifact handles.
     child_results: std::sync::Mutex<Vec<ChildJobTracking>>,
-    /// M005 corrective C005: the process admission policy the Tool Program
+    /// The process admission policy the Tool Program
     /// inherits from the job's execution.
     ///
     /// A Tool Program is a **child execution**: it must never be handed a
@@ -340,7 +340,7 @@ pub struct BrokerAdapter {
     process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
-/// M013-C-34: Tracking record for child jobs submitted during Tool Program
+/// Tracking record for child jobs submitted during Tool Program
 /// execution. Used to build `ChildArtifactHandle` records after execution.
 #[derive(Debug, Clone)]
 struct ChildJobTracking {
@@ -352,7 +352,7 @@ struct ChildJobTracking {
     status: String,
     #[allow(dead_code)]
     success: bool,
-    /// M014-G1: SHA-256 digest of the child's terminal result for artifact
+    /// SHA-256 digest of the child's terminal result for artifact
     /// integrity verification. Computed from the child's completion summary
     /// and status.
     artifact_id: Option<String>,
@@ -392,7 +392,7 @@ impl BrokerAdapter {
         }
     }
 
-    /// M013-C-34: Return the tracked child job results for artifact handle
+    /// Return the tracked child job results for artifact handle
     /// construction. Consumes the tracking vector.
     #[allow(private_interfaces)]
     pub fn take_child_results(&self) -> Vec<ChildJobTracking> {
@@ -487,7 +487,7 @@ impl BrokerAdapter {
         self
     }
 
-    /// M005/C002: bind the accepted execution ceiling that bounds every job
+    /// Bind the accepted execution ceiling that bounds every job
     /// this program delegates.
     ///
     /// The ceiling comes from the accepted invocation context, so it is
@@ -503,7 +503,7 @@ impl BrokerAdapter {
         self
     }
 
-    /// M005 corrective C005: install the inherited process admission
+    /// Install the inherited process admission
     /// policy.
     pub fn with_process_admission(
         mut self,
@@ -514,13 +514,13 @@ impl BrokerAdapter {
     }
 }
 
-/// M005/C002: build the delegated child job's payload.
+/// Build the delegated child job's payload.
 ///
 /// The child job inherits the parent's accepted execution ceiling. The child
 /// requests no policy of its own, so the effective policy is the parent's,
 /// narrowed (never widened) against whatever the child does request.
 ///
-/// Before C002 this payload hard-coded `network_intent: LegacyUnrestricted`
+/// This payload used to hard-code `network_intent: LegacyUnrestricted`
 /// and `sandbox_profile: None`, so a principal that had accepted offline
 /// execution still got a delegated child job with host network.
 pub fn child_job_payload(
@@ -620,7 +620,7 @@ pub fn child_job_payload(
     }
 }
 
-/// M005/C002: narrow a delegated child job's requested execution policy
+/// Narrow a delegated child job's requested execution policy
 /// against the parent's accepted ceiling.
 ///
 /// The child never widens the parent. A child that asks for the wider
@@ -679,7 +679,7 @@ impl BrokerCallback for BrokerAdapter {
         let ctx = BrokerInvocationContext {
             plan_mode: false,
             writer_fence: None,
-            // M005 corrective C005: the Tool Program inherits the narrow
+            // The Tool Program inherits the narrow
             // profile. A nested call cannot reach a process the parent
             // could not.
             // c005-denial: tool-program-executor
@@ -723,11 +723,11 @@ impl BrokerCallback for BrokerAdapter {
                 .as_ref()
                 .map(|s| s.iter().cloned().collect()),
             current_policy_revision: self.grant.as_ref().map(|g| g.policy_revision.clone()),
-            // M001: scheduler/program path has no daemon-threaded trusted
-            // audit context yet; M003 will inject the job-attributed
-            // context here. Never synthesize from grant strings.
+            // Scheduler/program path has no daemon-threaded trusted
+            // audit context yet; the job-attributed
+            // context is injected here. Never synthesize from grant strings.
             execution_audit: None,
-            // M002: shared bounded emitter travels with the trusted
+            // Shared bounded emitter travels with the trusted
             // context; tools emit only when both are present.
             audit_emitter: None,
             execution_authorization: None,
@@ -752,7 +752,7 @@ impl BrokerCallback for BrokerAdapter {
             .await
         {
             Ok(result) => {
-                // M012-F02: Classify the terminal status for programmatic consumers.
+                // Classify the terminal status for programmatic consumers.
                 // Only Success becomes a completed call; all other statuses are errors.
                 match result.into_programmatic_outcome() {
                     Ok(value) => {
@@ -803,7 +803,7 @@ impl BrokerCallback for BrokerAdapter {
             .resolve_cwd(&self.cwd)
             .map_err(InterpreterError::BrokerError)?;
 
-        // M005/C002: the delegated child job inherits the parent's accepted
+        // The delegated child job inherits the parent's accepted
         // execution ceiling. The child requests no policy of its own, so the
         // effective policy is the parent's, narrowed (never widened) against
         // whatever the child does request.
@@ -1157,7 +1157,7 @@ impl BrokerCallback for BrokerAdapter {
             }),
         };
 
-        // M013-C-34: Track the child job result for artifact handle construction.
+        // Track the child job result for artifact handle construction.
         let status_str = if success {
             "completed"
         } else if is_cancelled {
@@ -1413,7 +1413,7 @@ impl JobExecutor for ToolProgramExecutor {
             .progress(ctx.job_id(), "tool_program: starting")
             .await;
 
-        // M012: Early cancellation check before validation.
+        // Early cancellation check before validation.
         if ctx.cancellation.is_cancelled() {
             return ExecutorCompletion {
                 status: ExecutorStatus::Cancelled,
@@ -1641,7 +1641,7 @@ impl JobExecutor for ToolProgramExecutor {
 
         // Create runtime limits from IR bounds
         let mut limits = RuntimeLimits::from(&compilation.ir.bounds);
-        // Set sensible defaults for M005
+        // Set sensible runtime defaults
         limits.max_stall_time_ms = 60_000; // 60s stall timeout
         limits.max_per_call_time_ms = 30_000; // 30s per-call timeout
         limits.max_retries = 2; // Up to 2 retries for transient errors
@@ -1697,7 +1697,7 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M014-C11/C-12: Load the latest valid checkpoint and restore
+        // Load the latest valid checkpoint and restore
         // interpreter state before resumed execution. This includes
         // locals, stack, budgets, next call sequence, and pending child
         // wait identity.
@@ -1750,7 +1750,7 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M013 C-01/C-03: The authority grant is pre-computed at submission
+        // C-01/C-03: The authority grant is pre-computed at submission
         // time and carried in the job payload. Deserialize and verify it.
         // The executor must NOT fabricate a replacement grant.
         let grant: codegg_core::jobs::ToolAuthorityGrant = match authority_grant_json
@@ -1925,7 +1925,7 @@ impl JobExecutor for ToolProgramExecutor {
         }
         broker_adapter = broker_adapter.with_workspace_id(ctx.workspace_id.clone());
         broker_adapter = broker_adapter.with_cwd(ctx.workspace_root.clone());
-        // M005 corrective C005: the Tool Program inherits the narrow
+        // The Tool Program inherits the narrow
         // profile of the execution that scheduled it. The policy is built
         // over the job's own daemon-resolved workspace root and answered
         // by the same authority the final executor consulted. A nested
@@ -1955,7 +1955,7 @@ impl JobExecutor for ToolProgramExecutor {
             )
             .with_grant(grant)
             .with_deadline(wall_deadline)
-            // M005/C002: bind the accepted execution ceiling so every job
+            // Bind the accepted execution ceiling so every job
             // this program delegates inherits it. The ceiling travels in the
             // accepted invocation context, so it survives a restart and a
             // replay: a delegated child job cannot be widened after the
@@ -2039,7 +2039,7 @@ impl JobExecutor for ToolProgramExecutor {
         let run_config = RunConfig {
             wall_deadline,
             per_call_timeout_ms: Some(per_call_timeout_ms),
-            result_schema: None, // No schema for M005 fixture programs
+            result_schema: None, // No schema for fixture programs
         };
 
         // Run the interpreter with cancellation support and config
@@ -2063,7 +2063,7 @@ impl JobExecutor for ToolProgramExecutor {
                 },
             };
         }
-        // M013-C-38: Only native backend is supported. The admission
+        // Only native backend is supported. The admission
         // gate in tool_program.rs rejects hosted policies, but we
         // enforce the invariant defensively here too.
         let selected_backend = if execution_context.backend_policy == "native_only" {
@@ -2083,7 +2083,7 @@ impl JobExecutor for ToolProgramExecutor {
             };
         };
 
-        // M012-G / M013-C-33: Collect call artifacts from completed calls,
+        // Collect call artifacts from completed calls,
         // including output digests from the ledger for integrity verification.
         let mut call_artifacts = Vec::new();
         for call in interpreter.completed_calls().values() {
@@ -2152,7 +2152,7 @@ impl JobExecutor for ToolProgramExecutor {
             });
         }
 
-        // M013-C-35: Output artifact spill. When the serialized output exceeds
+        // Output artifact spill. When the serialized output exceeds
         // a threshold, write it to a file and replace the inline output with
         // a bounded preview. The output_artifact handle points to the file.
         let mut output_artifact: Option<String> = None;
@@ -2204,7 +2204,7 @@ impl JobExecutor for ToolProgramExecutor {
             }
         }
 
-        // M013-C-34: Collect child artifacts from tracked child job results.
+        // Collect child artifacts from tracked child job results.
         let child_artifacts: Vec<crate::tool::tool_program_result::ChildArtifactHandle> =
             broker_adapter
                 .take_child_results()
@@ -2359,7 +2359,7 @@ mod tests {
 
     fn sample_tool_program_job(program_id: &str, source_digest: &str) -> JobRecord {
         let now = chrono::Utc::now();
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so contract snapshots need a real root.
         let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
@@ -2547,7 +2547,7 @@ mod tests {
             }
         }
 
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so contract snapshots need a real root.
         let mut registry =
             crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {

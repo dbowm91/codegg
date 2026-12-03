@@ -1,4 +1,4 @@
-//! M002: `projects` request family for `CoreDaemon`.
+//! `Projects` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -160,11 +160,45 @@ impl CoreDaemon {
                     },
                     None => None,
                 };
+                // The list is the project's, not the caller's workspace. A
+                // worktree records the workspace its launch started *from*, so
+                // filtering rows by the workspace a caller stands in hides every
+                // checkout they are standing in
+                // (live-receipts-2026-12-01.md, finding F1). A workspace the
+                // catalog does not know belongs to no project, which is an empty
+                // list rather than every project's worktrees.
+                let project_id = match workspace_id.as_ref() {
+                    Some(workspace) => {
+                        let Some(pool) = self.pool.clone() else {
+                            return Ok(CoreResponse::Error {
+                                code: "managed_worktree_list_failed".into(),
+                                message: "daemon has no database pool".into(),
+                            });
+                        };
+                        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+                        match storage.project_for_workspace(workspace).await {
+                            Ok(Some(project_id)) => Some(project_id),
+                            Ok(None) => {
+                                return Ok(CoreResponse::ManagedWorktrees {
+                                    worktrees: Vec::new(),
+                                })
+                            }
+                            Err(error) => {
+                                return Ok(CoreResponse::Error {
+                                    code: "managed_worktree_list_failed".into(),
+                                    message: error.to_string(),
+                                })
+                            }
+                        }
+                    }
+                    None => None,
+                };
                 match self
                     .worktree_service
                     .list(codegg_core::worktree_service::WorktreeQuery {
-                        workspace_id,
+                        workspace_id: None,
                         repository_id,
+                        project_id,
                         owner_run_id,
                         include_removed,
                     })
@@ -244,7 +278,7 @@ impl CoreDaemon {
                 limit,
                 include_archived,
             } => {
-                // M004: bounded global aggregate over the catalog plus
+                // Bounded global aggregate over the catalog plus
                 // cheap durable/in-memory counts. No project activation,
                 // no service probing (see `daemon_workspace_dashboard`).
                 self.handle_workspace_dashboard_request(
@@ -273,7 +307,7 @@ impl CoreDaemon {
                 let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool);
                 match catalog.list_projects(include_archived).await {
                     Ok(records) => {
-                        // M003: enumeration is privacy-filtered to the
+                        // Enumeration is privacy-filtered to the
                         // caller's `project.read` grants.
                         let records = self
                             .filter_projects_for_principal(trusted_client_id, records)
@@ -627,7 +661,7 @@ impl CoreDaemon {
                         let input_tokens = snap.input_tokens;
                         let output_tokens = snap.output_tokens;
                         let active_subagents = snap.active_subagents;
-                        // M004: safe controller projection from the
+                        // Safe controller projection from the
                         // in-memory handle (principal id plus coarse
                         // revision only). Durable daemons mirror the
                         // store into the handle on every mutation, so

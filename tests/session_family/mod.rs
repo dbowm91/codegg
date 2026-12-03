@@ -1,6 +1,6 @@
-//! Consolidated session integration test family (M004).
+//! Consolidated session integration test family.
 //!
-//! The same Cargo trick that powers the M003 pilot (`tests/<family>/mod.rs`
+//! The same Cargo trick that powers the pilot (`tests/<family>/mod.rs`
 //! parent + explicit `[[test]]` entry + `<name>.inc` siblings to suppress
 //! per-file auto-discovery) is in use here without modification. The shared
 //! helper module `tests/common/mod.rs` is bound via `#[path]` because the
@@ -8,7 +8,7 @@
 //! consolidated binary rather than a sibling of the original file-level
 //! integration test.
 //!
-//! Per M004, this entry is the only file at `tests/session_family/`
+//! This entry is the only file at `tests/session_family/`
 //! top level. Tests/assertions/heavy-binary semantics are
 //! preserved verbatim: selection and controller-lease tests retain
 //! their bounded `tokio::time::sleep` polling; everything else is

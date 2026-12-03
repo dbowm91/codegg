@@ -1,4 +1,4 @@
-//! C001 daemon-owned idle CI-watch advancement and recovery.
+//! Daemon-owned idle CI-watch advancement and recovery.
 //!
 //! Strict idle qualification: the daemon-owned trigger (spawned
 //! `CiWatchIdleDriver`) reaches terminal without the harness calling
@@ -20,7 +20,7 @@ use codegg::scheduler::job_notifications::{JobCompletionDisposition, JobNotifica
 use super::common;
 
 // ---------------------------------------------------------------------------
-// Loopback mock GitHub API (mirrors M004 fixture, C001-safe)
+// Loopback mock GitHub API
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]

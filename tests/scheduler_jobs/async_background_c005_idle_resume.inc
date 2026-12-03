@@ -1,4 +1,4 @@
-//! C005 production idle-resume qualification (authenticated grant +
+//! Production idle-resume qualification (authenticated grant +
 //! delegated executor slice, ADR-0031 accepted).
 //!
 //! Proves, against a real `CoreDaemon` with a stub `TurnRuntime` at the
@@ -886,7 +886,7 @@ async fn prod_resume_admits_exactly_one_owner_turn_through_fanout() {
         }
     }
 
-    // M003 origin capture on the admitted turn.
+    // Origin capture on the admitted turn.
     let turn_attribution = codegg_core::authorization::OriginAttributionStore::new(pool)
         .get("turn", &turn_id)
         .await

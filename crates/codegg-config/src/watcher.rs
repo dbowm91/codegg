@@ -231,7 +231,7 @@ mod tests {
         assert!(watcher.watched_paths.is_empty());
     }
 
-    /// C007: the configuration watcher must reload a file that still carries
+    /// The configuration watcher must reload a file that still carries
     /// the retired `chunk_timeout` key without error, and the key's presence
     /// must not change the effective configuration. The key is inert, not
     /// merely ignored on the first load.

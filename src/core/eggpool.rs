@@ -3643,7 +3643,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn clean_profile_provision_bootstraps_managed_key_without_env() {
-        // M001 regression fixture: the M002 suite always used a synthetic
+        // Regression fixture: the suite always used a synthetic
         // master-key guard, so it never exercised a clean environment. A
         // fresh local profile with all three legacy master-key variables
         // absent must provision through the fake server by bootstrapping
@@ -4382,7 +4382,7 @@ mod tests {
         assert!(credential_store.list().is_empty());
     }
 
-    // ── M002 generic provisioning ────────────────────────────────────
+    // ── Generic provisioning ─────────────────────────────────────────
 
     #[tokio::test(flavor = "current_thread")]
     async fn generic_direct_provider_provision_succeeds_without_network() {
@@ -4848,7 +4848,7 @@ mod tests {
         assert_eq!(records[0].provider_id, "custom");
     }
 
-    // ── M010 provider connection qualification semantics ────────────────────
+    // ── Provider connection qualification semantics ─────────────────────────
     //
     // Catalog reachability and credential verification are separate facts.
     // These tests pin the separation against the real migration, the real
@@ -4969,7 +4969,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn static_catalog_connection_is_never_reported_as_verified() {
         // `openai` catalog discovery proves only that the catalog is usable.
-        // The M010 defect was that this also claimed the credential was valid.
+        // The defect was that this also claimed the credential was valid.
         // Discovery requires a live `/models` endpoint, so serve it from a
         // local fake: no outside network, same `ProviderCatalog` probe path.
         let _master = MasterKeyGuard::new("m010-static-catalog-master");

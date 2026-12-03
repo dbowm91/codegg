@@ -1,8 +1,8 @@
-//! Daemon authorization and originating-principal attribution (M003).
+//! Daemon authorization and originating-principal attribution.
 //!
-//! M001 owns the durable principal/membership/capability domain in
-//! [`crate::team`]. M002 owns transport authentication in
-//! [`crate::transport_auth`]. This module owns the M003 decision layer:
+//! The durable principal/membership/capability domain lives in
+//! [`crate::team`]; transport authentication lives in
+//! [`crate::transport_auth`]. This module owns the decision layer:
 //! mapping every native [`CoreRequest`] to a scope plus semantic
 //! [`Capability`](crate::team::Capability), evaluating that capability
 //! server-side against [`TeamStore`](crate::team::TeamStore) state, and
@@ -37,15 +37,15 @@
 //! - Effective agent/tool authority can only narrow. [`narrow_authority`]
 //!   intersects parent and child capability sets; any child capability
 //!   outside the parent is an escalation and fails closed.
-//! - Pre-M003 durable records carry no canonical principal. They are
+//! - Older durable records carry no canonical principal. They are
 //!   attributed explicitly through [`OriginAttribution::legacy_local`],
 //!   never by silently fabricating a team identity.
 //!
-//! ## Transport contract (M004/M005 own persistence of these decisions)
+//! ## Transport contract (the daemon owns persistence of these decisions)
 //!
 //! Decisions are returned to the daemon boundary for enforcement and
-//! attribution capture. The append-only audit store (M004) and its
-//! instrumentation (M005) consume [`AuthorizationDecision`] and
+//! attribution capture. The append-only audit store and its
+//! instrumentation consume [`AuthorizationDecision`] and
 //! [`OriginAttribution`]; this module never writes audit events itself.
 
 use serde::{Deserialize, Serialize};
@@ -250,7 +250,7 @@ pub fn is_local_owner_broad(principal: &AuthenticatedPrincipal) -> bool {
     principal.principal_id().as_str() == LOCAL_OWNER_PRINCIPAL_ID
 }
 
-/// Centralized daemon authorization service over M001 team state.
+/// Centralized daemon authorization service over team state.
 ///
 /// The service is the single authority that expands roles to
 /// capabilities at request time. Handler code asks for semantic
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(decision.policy, PolicyKind::LocalOwnerBroad);
     }
 
-    /// M007: the operator reclaim removes one of the daemon's own scratch
+    /// The operator reclaim removes one of the daemon's own scratch
     /// trees. A tree has no project linkage — it is named by a one-way
     /// digest that cannot be inverted to a session — so the operation is
     /// `Opaque` and claims `FileModify`. A team principal therefore has no

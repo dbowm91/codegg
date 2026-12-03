@@ -1,6 +1,6 @@
-//! M008 — the comparative trajectory suite for the agent-workstream blackboard.
+//! The comparative trajectory suite for the agent-workstream blackboard.
 //!
-//! M008 compares five agent configurations (S0–S4) against each other. The
+//! Compares five agent configurations (S0–S4) against each other. The
 //! comparison is only meaningful if every arm runs the same contract, which
 //! `architecture/blackboard_contract_matrix.md` freezes and
 //! `scripts/check_blackboard_contract_matrix.py` keeps frozen.
@@ -34,8 +34,8 @@
 //!   opt-in for that reason.
 //! * It does not claim a live two-agent race inside one daemon process. The
 //!   S4 arm here is two real writers contending for one real checkout's
-//!   permit, driven sequentially, which is the carrier-level claim M005 C006
-//!   closed.
+//!   permit, driven sequentially, which is the carrier-level claim this arm
+//!   establishes.
 //! * It does not claim the shared profile on Windows. Where the profile is
 //!   unavailable the arm reports itself unrun rather than substituting an
 //!   unsafe emulation.

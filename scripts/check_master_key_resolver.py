@@ -28,9 +28,12 @@ file, line, and a one-line rationale.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -283,7 +286,188 @@ def check_expose_boundary() -> List[Finding]:
     return findings
 
 
+# --- Self-test --------------------------------------------------------------
+
+# This guard's detector is ripgrep over ROOT, so the root is the only path that
+# has to move: every rule is a pattern against whatever lives under it.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+}
+
+_CLEAN_RESULT = "master-key resolver guard passed"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _fixture_tree(base: Path) -> Path:
+    """An empty tree with only the two directories the rules name."""
+    tree = base / "tree"
+    (tree / "crates" / "codegg-config" / "src").mkdir(parents=True, exist_ok=True)
+    (tree / "crates" / "codegg-providers" / "src").mkdir(parents=True, exist_ok=True)
+    (tree / "src").mkdir(parents=True, exist_ok=True)
+    return tree
+
+
+def _write(tree: Path, rel: str, text: str) -> None:
+    path = tree / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _self_test() -> int:
+    failures: list[str] = []
+
+    def case(name: str, build, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _fixture_tree(Path(tmp))
+            build(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def clean(tree: Path) -> None:
+        _write(
+            tree,
+            "crates/codegg-config/src/encryption.rs",
+            'fn resolve() { let _ = env::var("CODEGG_MASTER_KEY"); }\n',
+        )
+        _write(tree, "src/consumer.rs", "fn read(key: &ManagedMasterKey) {}\n")
+
+    def env_read_outside_the_owner(tree: Path) -> None:
+        clean(tree)
+        _write(
+            tree,
+            "src/leak.rs",
+            'fn leak() { let _ = env::var("CODEGG_MASTER_KEY"); }\n',
+        )
+
+    def env_read_inside_the_owner(tree: Path) -> None:
+        _write(
+            tree,
+            "crates/codegg-config/src/encryption.rs",
+            'fn resolve() { let _ = env::var("CODEGG_ENCRYPTION_KEY"); }\n',
+        )
+
+    def env_read_inside_a_test_module(tree: Path) -> None:
+        _write(
+            tree,
+            "src/leak.rs",
+            '#[cfg(test)]\nmod tests {\n'
+            '    fn pin() { let _ = env::var("CODEGG_MASTER_KEY"); }\n}\n',
+        )
+
+    def write_path_bypasses_the_resolver(tree: Path) -> None:
+        # The enclosing-function rule reads the header line above the call, so
+        # the fixture spells the bodies the way production code does.
+        _write(
+            tree,
+            "crates/codegg-providers/src/auth_types.rs",
+            "fn resolve() -> Key {\n    get_master_key()\n}\n\n"
+            "fn brand_new_write() -> Key {\n    get_master_key()\n}\n",
+        )
+
+    def read_path_uses_the_resolver_allowlist(tree: Path) -> None:
+        _write(
+            tree,
+            "crates/codegg-providers/src/auth_types.rs",
+            "fn resolve() -> Key {\n    get_master_key()\n}\n",
+        )
+
+    def key_exposed_outside_the_crypto_sites(tree: Path) -> None:
+        clean(tree)
+        _write(
+            tree,
+            "src/display.rs",
+            "fn show() { let _ = master_key.expose(); }\n",
+        )
+
+    def key_exposed_at_an_approved_site(tree: Path) -> None:
+        _write(
+            tree,
+            "crates/codegg-providers/src/auth_types.rs",
+            "fn encrypt() { let _ = master_key.expose(); }\n",
+        )
+
+    case("clean tree", clean, 0, _CLEAN_RESULT)
+    case(
+        "master-key env read outside the owner",
+        env_read_outside_the_owner,
+        1,
+        "[direct-master-key-env]",
+    )
+    case("env read inside the owner", env_read_inside_the_owner, 0, _CLEAN_RESULT)
+    case(
+        "env read inside a test module",
+        env_read_inside_a_test_module,
+        0,
+        _CLEAN_RESULT,
+    )
+    case(
+        "credential write bypasses the resolver",
+        write_path_bypasses_the_resolver,
+        1,
+        "get_master_key() in non-read fn 'brand_new_write'",
+    )
+    case(
+        "allowlisted read path",
+        read_path_uses_the_resolver_allowlist,
+        0,
+        _CLEAN_RESULT,
+    )
+    case(
+        "key exposed outside an approved crypto site",
+        key_exposed_outside_the_crypto_sites,
+        1,
+        "[managed-key-expose-boundary]",
+    )
+    case("key exposed at an approved site", key_exposed_at_an_approved_site, 0, _CLEAN_RESULT)
+
+    # Anti-vacuity: every rule is "rg found nothing". That answer is also what a
+    # root the scanner never reaches returns, so the fixture is proved reachable
+    # through the guard's own rg() before the findings are trusted.
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = _fixture_tree(Path(tmp))
+        _write(tree, "src/reachable.rs", "const REACHABLE_BY_RG: &str = \"yes\";\n")
+        hits = rg("REACHABLE_BY_RG", tree, "*.rs")
+        if len(hits) != 1:
+            failures.append(
+                "anti-vacuity: the guard's rg() scan did not reach the fixture "
+                f"(expected 1 hit, got {len(hits)}); every rule would pass by "
+                "finding nothing"
+            )
+
+    if failures:
+        for failure in failures:
+            print(f"master-key-resolver self-test failed: {failure}")
+        return 1
+    print("master-key-resolver self-test ok (8 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     findings: List[Finding] = []
     findings.extend(check_direct_env())
     findings.extend(check_write_resolver())

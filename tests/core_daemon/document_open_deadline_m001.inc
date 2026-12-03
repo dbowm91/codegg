@@ -1,4 +1,4 @@
-//! M001 (ADR-0065): a workspace `DocumentOpen` returns document authority.
+//! A workspace `DocumentOpen` returns document authority.
 //!
 //! These pin the *response deadline*, not a wall clock. The daemon in this
 //! fixture has no language-server service, so a publication that the open

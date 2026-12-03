@@ -143,17 +143,17 @@ pub struct BrokerInvocationContext {
     pub cancellation: Option<tokio_util::sync::CancellationToken>,
     /// Absolute deadline inherited from the owning scheduler attempt.
     pub deadline: Option<chrono::DateTime<chrono::Utc>>,
-    /// M013-C-06: Principal reference for scope verification.
+    /// Principal reference for scope verification.
     pub principal_ref: Option<String>,
-    /// M013-C-06: Workspace path policy ID for scope verification.
+    /// Workspace path policy ID for scope verification.
     pub workspace_path_policy_id: Option<String>,
     /// Immutable workspace path-policy revision captured at admission.
     pub workspace_path_policy_revision: Option<String>,
-    /// M013-C-06: Allowed tools manifest for scope verification.
+    /// Allowed tools manifest for scope verification.
     pub allowed_tools: Option<Vec<String>>,
-    /// M013-C-05: Current system policy revision for stale-revision detection.
+    /// Current system policy revision for stale-revision detection.
     pub current_policy_revision: Option<String>,
-    /// Identity / audit live-execution M001: trusted execution-audit
+    /// Trusted execution-audit
     /// context threaded from the daemon admission boundary. Cloned
     /// transport-bound principal plus gate-copied decision provenance
     /// and chain locators for structural audit builders. Constructed
@@ -161,7 +161,7 @@ pub struct BrokerInvocationContext {
     /// `principal_ref`, tool input, model output, or a grant string.
     /// `None` for legacy/local callers without team attribution.
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
-    /// Identity / audit live-execution M002: shared bounded audit
+    /// Shared bounded audit
     /// emitter paired with [`Self::execution_audit`]. The broker clones
     /// it into every per-attempt [`ToolExecutionContext`](super::backend::ToolExecutionContext)
     /// so canonical tool owners can emit structural events; tools never
@@ -169,7 +169,7 @@ pub struct BrokerInvocationContext {
     pub audit_emitter: Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter>,
     /// Accepted authorization context, preserved unchanged across retries.
     pub execution_authorization: Option<super::authorization::ExecutionAuthorizationContext>,
-    /// M005 C003: the checkout writer fence for this invocation.
+    /// The checkout writer fence for this invocation.
     ///
     /// The broker carries the fence but never acquires from it: the fence is
     /// consulted at the *final native effect*, so a tool that never reaches
@@ -177,7 +177,7 @@ pub struct BrokerInvocationContext {
     /// and writes nothing. That is what keeps a nested dispatch from
     /// acquiring the same checkout twice.
     pub writer_fence: Option<super::writer_fence::SharedWriterFence>,
-    /// M005 C005: the process admission policy for this invocation.
+    /// The process admission policy for this invocation.
     ///
     /// The broker consults it at the **final dispatch**, after the
     /// permission and authority decisions and before the tool runs. That
@@ -210,7 +210,7 @@ impl BrokerInvocationContext {
         self.execution_audit.as_ref()
     }
 
-    /// Attach the M002 shared bounded audit emitter.
+    /// Attach the shared bounded audit emitter.
     pub fn with_audit_emitter(
         mut self,
         emitter: codegg_core::audit_instrumentation::ExecutionAuditEmitter,
@@ -291,7 +291,7 @@ impl BrokerAuthority {
         BrokerAuthority::Unverified
     }
 
-    /// M012-F01/C-03/C-04/C-06: Verify the grant scope against the current
+    /// Verify the grant scope against the current
     /// call context. Checks all 8 security dimensions: validity, integrity,
     /// workspace, caller class, effect class, session, permission mode,
     /// principal, path policy, manifest (tool-in-list), and contract version.
@@ -319,7 +319,7 @@ impl BrokerAuthority {
             ));
         }
 
-        // M013-C-04: integrity — recompute the digest over every
+        // Integrity — recompute the digest over every
         // security-relevant field and reject tampered grants before
         // any caller-class or effect-class check.
         if !grant.verify_integrity() {
@@ -329,7 +329,7 @@ impl BrokerAuthority {
             ));
         }
 
-        // M013-C-06: Workspace match
+        // Workspace match
         if let Some(ref ctx_ws) = ctx.workspace_id {
             if !ctx_ws.is_empty() && ctx_ws != &grant.workspace_id {
                 return Err(format!(
@@ -339,7 +339,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Caller class match
+        // Caller class match
         let caller_class = match &ctx.caller {
             ToolCaller::Agent => "agent",
             ToolCaller::Program { .. } => "program",
@@ -354,7 +354,7 @@ impl BrokerAuthority {
             ));
         }
 
-        // M013-C-06: Effect class ceiling against the tool contract.
+        // Effect class ceiling against the tool contract.
         //
         // `allowed_effect_class` names the *most* side-effecting class
         // the grant admits — it is a ceiling, not an exact-match label.
@@ -388,7 +388,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Session binding — the grant must be bound to the
+        // Session binding — the grant must be bound to the
         // session that was authorized. A grant from a different session
         // must not authorize calls in this session.
         if let (Some(ref grant_sid), Some(ref ctx_sid)) = (&grant.session_id, &ctx.session_id) {
@@ -400,7 +400,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Permission mode binding — the grant's permission
+        // Permission mode binding — the grant's permission
         // mode must match the context. A grant issued under "allow" must
         // not authorize calls in a "deny" context.
         if let (Some(ref grant_pm), Some(ref ctx_pm)) =
@@ -414,7 +414,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Principal binding — the grant's principal must match
+        // Principal binding — the grant's principal must match
         // the calling context's principal. Prevents cross-principal reuse.
         if let Some(ref ctx_principal) = ctx.principal_ref {
             if !ctx_principal.is_empty() && *ctx_principal != grant.principal_ref {
@@ -425,7 +425,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Path policy binding — the grant's workspace path
+        // Path policy binding — the grant's workspace path
         // policy must match the current context's path policy. Prevents
         // path-policy drift between admission and execution.
         if let Some(ref ctx_pp) = ctx.workspace_path_policy_id {
@@ -437,7 +437,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-06: Manifest verification — the requested tool must be
+        // Manifest verification — the requested tool must be
         // in the grant's allowed tools manifest. The manifest_digest is
         // a cryptographic hash of the allowed_tools list + source digest
         // (bound in the grant), so integrity covers the set. The explicit
@@ -488,7 +488,7 @@ impl BrokerAuthority {
             }
         }
 
-        // M013-C-05: Stale-revision check — if the context provides the
+        // Stale-revision check — if the context provides the
         // current system policy revision, verify it matches the grant's
         // revision. Detects policy drift between admission and execution.
         if let Some(ref current_rev) = ctx.current_policy_revision {
@@ -510,13 +510,13 @@ impl BrokerAuthority {
 
 /// Outcome classification for programmatic (Tool Program) consumers.
 ///
-/// M012-F02: Direct AgentLoop callers may still receive a displayable
+/// Direct AgentLoop callers may still receive a displayable
 /// error result, but programmatic callers must map denied, cancelled,
 /// timed-out, infrastructure-error, schema-error, and tool-error statuses
 /// to typed failures. Only Success may become a CompletedCall.
 ///
-/// M002 adds `UncertainSideEffect`: an ambiguous commit that must not
-/// become a CompletedCall and must not be silently retried.
+/// `UncertainSideEffect` marks an ambiguous commit that must not become a
+/// CompletedCall and must not be silently retried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgrammaticOutcome {
     Success,
@@ -542,7 +542,7 @@ pub struct BrokerResult {
 }
 
 impl BrokerResult {
-    /// M012-F02: Classify the terminal status into a programmatic outcome.
+    /// Classify the terminal status into a programmatic outcome.
     pub fn programmatic_outcome(&self) -> Result<&ToolValue, ProgrammaticOutcome> {
         match self.value.terminal_status {
             ToolTerminalStatus::Success => Ok(&self.value),
@@ -559,7 +559,7 @@ impl BrokerResult {
         }
     }
 
-    /// M012-F02: Consume the result and classify the terminal status.
+    /// Consume the result and classify the terminal status.
     pub fn into_programmatic_outcome(self) -> Result<ToolValue, ProgrammaticOutcome> {
         match self.value.terminal_status {
             ToolTerminalStatus::Success => Ok(self.value),
@@ -742,7 +742,7 @@ impl ToolBroker {
             });
         }
 
-        // M012-F01/C-03/C-04: Verify grant scope against the current
+        // Verify grant scope against the current
         // call context. This checks validity, workspace match, caller
         // class, and effect class — not just Verified vs Unverified.
         if let Err(reason) = ctx
@@ -795,7 +795,7 @@ impl ToolBroker {
     /// This performs the full 10-step pipeline and returns a
     /// `BrokerResult` with typed output. Single-attempt semantics are
     /// preserved for legacy callers; use [`Self::execute_with_retry`]
-    /// to opt into the shared M002 retry chain.
+    /// to opt into the shared retry chain.
     pub async fn execute(
         &self,
         registry: &ToolRegistry,
@@ -807,7 +807,7 @@ impl ToolBroker {
             .await
     }
 
-    /// Execute a tool under the shared M002 retry chain.
+    /// Execute a tool under the shared retry chain.
     ///
     /// When `retry` is `None`, behaves exactly like [`Self::execute`]
     /// (single attempt). When `Some`, the tool's contract retry budget
@@ -861,7 +861,7 @@ impl ToolBroker {
             BrokerError::Execution(format!("input schema validation failed: {reason}"))
         })?;
 
-        // M005 C005: the restricted shared-checkout profile refuses every
+        // The restricted shared-checkout profile refuses every
         // unqualified process surface at the **final dispatch**.
         //
         // The order is deliberate. The permission and authority decisions have
@@ -900,7 +900,7 @@ impl ToolBroker {
                     if let crate::tool::process_admission::ProcessAdmissionOutcome::Denied(denial) =
                         outcome
                     {
-                        // M005 C005: the refusal is durable, not silent. The
+                        // The refusal is durable, not silent. The
                         // event is attributed to the transport-bound
                         // principal and names the capability, the reason and
                         // the group — never a path, a command or an argv.
@@ -952,7 +952,7 @@ impl ToolBroker {
             None
         };
 
-        // M004 observe-only: compare the actual call against the session's
+        // Observe-only: compare the actual call against the session's
         // latest causal frontier. Evaluation only — an inadmissible
         // observation is reported through diagnostics and never blocks
         // execution. No-op when observe recorded nothing for the session.
@@ -960,7 +960,7 @@ impl ToolBroker {
             crate::tool_advisor::causal_observe::observe_tool_call(session_id, tool_name);
         }
 
-        // M002: when no chain is supplied, preserve legacy single-attempt
+        // When no chain is supplied, preserve legacy single-attempt
         // semantics exactly.
         let mut chain = retry;
         let max_tool_attempts: usize = match chain.as_ref() {
@@ -1062,13 +1062,13 @@ impl ToolBroker {
                         // workspace root to act in. Retryable only by
                         // resolving a root, never by re-running.
                         ToolError::MissingWorkspaceRoot { .. } => "missing_workspace_root",
-                        // M005 C005: a refused call, not a failed one. The
+                        // A refused call, not a failed one. The
                         // checkout is shared, so no argument change makes
                         // the launch admissible; retrying is pointless.
                         ToolError::ProcessDenied { .. } => "process_denied",
                     };
                     // Legacy single-attempt path: map directly, no chain
-                    // accounting, identical to the pre-M002 behavior.
+                    // accounting, identical to the older behavior.
                     let Some(chain_ref) = chain.as_mut() else {
                         let value = self.terminal_error_value(&e);
                         return Ok(BrokerResult {
@@ -1604,7 +1604,7 @@ pub enum BrokerError {
         tool: String,
         reason: String,
     },
-    /// M005 C005: a process-capable tool was refused by the restricted
+    /// A process-capable tool was refused by the restricted
     /// shared-checkout profile, before the tool ran and before any
     /// process existed.
     ///
@@ -2015,7 +2015,7 @@ mod tests {
 
     #[test]
     fn broker_context_threads_emitter_alongside_trusted_audit() {
-        // M002: the shared bounded emitter travels with the trusted
+        // The shared bounded emitter travels with the trusted
         // context into per-attempt execution contexts; tools emit only
         // when both are present.
         let emitter = codegg_core::audit_instrumentation::ExecutionAuditEmitter::new(None);
@@ -2035,7 +2035,7 @@ mod tests {
         assert!(threaded.live_audit_hook().is_none());
     }
 
-    // ── Effect-class ceiling (M013-C-06) ──────────────────────────
+    // ── Effect-class ceiling ──────────────────────────────────────
     //
     // Regression cover for the live failure where the agent loop's
     // default `non_idempotent` ceiling denied every read-only tool

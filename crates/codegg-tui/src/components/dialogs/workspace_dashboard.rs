@@ -1,4 +1,4 @@
-//! Project Work Orders M004: global Workspace dashboard dialog.
+//! Global Workspace dashboard dialog.
 //!
 //! FocusManager-owned modal rendering the bounded global dashboard
 //! projection: one coarse row per authorized project with running,
@@ -213,7 +213,22 @@ fn render_dashboard(
         return;
     }
     let width = area.width as usize;
-    let section = Section::new("Workspace", theme).focused(true);
+    // The verbs are the box's bottom edge, not the last body row: a row of
+    // them inside the scrollable body could be scrolled away and was counted
+    // as content it is not.
+    let hint = HintLine::from_items(&[
+        ("Esc", "back"),
+        ("j/k", "move"),
+        ("g/G", "top/bottom"),
+        ("type", "to filter"),
+        ("Enter", "open"),
+        ("Tab", "tasks"),
+        ("Ctrl+R", "refresh"),
+    ]);
+    let hint_text = hint.render(usize::from(area.width.saturating_sub(4)).max(1));
+    let section = Section::new("Workspace", theme)
+        .focused(true)
+        .hint(&hint_text);
     let inner = section.draw(area, frame.buffer_mut());
     if inner.height == 0 || inner.width < 10 {
         return;
@@ -312,20 +327,6 @@ fn render_dashboard(
             Style::default().fg(theme.warning),
         )));
     }
-    // The row already used the one separator; only the exit position was out.
-    lines.push(Line::from(Span::styled(
-        HintLine::from_items(&[
-            ("Esc", "back"),
-            ("j/k", "move"),
-            ("g/G", "top/bottom"),
-            ("type", "to filter"),
-            ("Enter", "open"),
-            ("Tab", "tasks"),
-            ("Ctrl+R", "refresh"),
-        ])
-        .render(0),
-        Style::default().fg(theme.muted),
-    )));
     let paragraph = Paragraph::new(lines).style(Style::default().fg(theme.foreground));
     frame.render_widget(paragraph, inner);
 }
@@ -468,5 +469,51 @@ mod tests {
         let narrow = render_to_text(&mut dialog, 40, 20);
         assert!(narrow.contains("Payments"));
         let _tiny = render_to_text(&mut dialog, 20, 5);
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut WorkspaceDashboardDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_dashboard_verbs_ride_the_bottom_edge() {
+        let mut dialog = WorkspaceDashboardDialog::new();
+        let rows = painted(&mut dialog, 100, 24);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains(
+                "Esc back · j/k move · g/G top/bottom · type to filter · Enter open · Tab tasks · Ctrl+R refresh"
+            ),
+            "the dashboard's whole hint must fit the bottom edge at 100 columns: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("j/k move")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

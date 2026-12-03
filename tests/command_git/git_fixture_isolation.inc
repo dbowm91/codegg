@@ -1,6 +1,6 @@
-//! Reproduction: concurrent Git fixtures must not interfere (C004 WP1).
+//! Reproduction: concurrent Git fixtures must not interfere.
 //!
-//! The C001 plan requires the named Git-routing and security-review tests to
+//! The plan requires the named Git-routing and security-review tests to
 //! "create/own a temp Git worktree or explicitly bind a scoped repository cwd
 //! per test; do not rely on mutable shared process cwd or host repo state",
 //! and to "reproduce with true concurrent tests and temporary repositories".

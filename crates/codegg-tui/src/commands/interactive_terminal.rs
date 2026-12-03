@@ -1,6 +1,6 @@
-//! TUI slash-command handlers for interactive terminals (M003).
+//! TUI slash-command handlers for interactive terminals.
 //!
-//! These handlers drive the daemon M002 attach/resume protocol through
+//! These handlers drive the daemon attach/resume protocol through
 //! the TUI's `CoreClient` and project every answer into
 //! [`crate::interactive_terminal::InteractiveTerminalController`].
 //! The controller owns no PTY/process state: all mutations are daemon
@@ -180,9 +180,6 @@ pub(crate) fn terminal_core_client(
 /// could never recover.
 pub(crate) fn start_terminal_create(app: &mut App, argv: Vec<String>) -> bool {
     if argv.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Cannot start an interactive terminal without a command");
         return false;
     }
     let workspace_id = match resolve_terminal_workspace(app) {
@@ -400,7 +397,7 @@ pub(crate) fn start_terminal_list(app: &mut App) {
     };
     let request_id = app.dialog_state.terminal_request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The listing is the catalog's
+    // The daemon owns the effect. The listing is the catalog's
     // `terminal_list` command, and the workspace it reads is the one the
     // caller resolved.
     let scope = crate::command_route::scope_for(app);
@@ -488,18 +485,15 @@ pub(crate) fn apply_terminal_list_finished(
     }
     app.interactive_terminals.apply_list(&processes);
     let lines = app.interactive_terminals.list_lines();
-    if lines.is_empty() {
-        app.messages_state
-            .toasts
-            .info("No interactive terminals in this workspace");
-    } else if lines.len() > 5 {
-        app.open_info_dialog(
-            crate::components::dialogs::info::InfoType::TerminalShow,
-            lines,
-        );
+    let lines = if lines.is_empty() {
+        vec!["No interactive terminals in this workspace".to_string()]
     } else {
-        app.messages_state.toasts.info(&lines.join("\n"));
-    }
+        lines
+    };
+    app.open_info_dialog(
+        crate::components::dialogs::info::InfoType::TerminalShow,
+        lines,
+    );
 }
 
 // ── Attach / resume ─────────────────────────────────────────────────
@@ -515,7 +509,7 @@ pub(crate) fn start_terminal_attach(app: &mut App, handle: String) {
     let from_seq = app.interactive_terminals.resume_cursor(&handle);
     let request_id = app.dialog_state.terminal_request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -523,7 +517,7 @@ pub(crate) fn start_terminal_attach(app: &mut App, handle: String) {
         TuiTaskKind::Command,
         "terminal_attach",
         async move {
-            // M007-D: the argument carries the handle and, when the
+            // The argument carries the handle and, when the
             // frontend resumes from a retained cursor, that cursor.
             let argument = match from_seq {
                 Some(seq) => format!("{handle} {seq}"),
@@ -710,7 +704,7 @@ pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
     let request_id = app.dialog_state.terminal_request.begin();
     let owner = TerminalResumeRequest::User(request_id);
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -720,7 +714,7 @@ pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
         async move {
             // Byte-for-byte the same request the cadence pull issues: the
             // daemon's own chunk bound, one explicit cursor, no second cap.
-            // M007-D: the argument carries the attachment and the cursor.
+            // The argument carries the attachment and the cursor.
             let argument = format!("{attachment_id} {from_seq}");
             let result = match crate::command_route::send_command(
                 &core_client,
@@ -1038,7 +1032,7 @@ pub(crate) fn service_terminal_output_pull(app: &mut App) -> bool {
 
 // ── Input / resize (bounded, coalesced) ─────────────────────────────
 
-/// Queue explicit input bytes and flush them through one bounded M002
+/// Queue explicit input bytes and flush them through one bounded
 /// input operation. Used by `/terminal send`, which is an explicit command
 /// with a completion the caller is waiting on.
 pub(crate) fn send_terminal_input(app: &mut App, handle: String, bytes: Vec<u8>) {
@@ -1161,7 +1155,7 @@ pub(crate) fn flush_terminal_input(app: &mut App, handle: String) {
     );
 }
 
-/// Flush a resize already queued on the controller through one M002 resize
+/// Flush a resize already queued on the controller through one resize
 /// operation.
 ///
 /// Split from [`start_terminal_resize`] because the docked panel queues its
@@ -1179,7 +1173,7 @@ pub(crate) fn flush_terminal_resize(app: &mut App, handle: &str) {
 }
 
 /// Queue a resize request and flush the
-/// coalesced (last-wins) size through one M002 resize operation.
+/// coalesced (last-wins) size through one resize operation.
 pub(crate) fn start_terminal_resize(app: &mut App, handle: String, cols: u16, rows: u16) {
     if let Err(error) = app.interactive_terminals.queue_resize(&handle, cols, rows) {
         app.messages_state.toasts.warning(&error.to_string());
@@ -1188,7 +1182,7 @@ pub(crate) fn start_terminal_resize(app: &mut App, handle: String, cols: u16, ro
     flush_terminal_resize(app, &handle);
 }
 
-/// Issue one M002 resize for an already-resolved attachment and size.
+/// Issue one resize for an already-resolved attachment and size.
 fn send_terminal_resize(
     app: &mut App,
     handle: String,
@@ -1478,22 +1472,10 @@ pub(crate) fn apply_terminal_op_finished(
     match op.as_str() {
         "detach" => {
             app.interactive_terminals.apply_detached(&handle);
-            app.messages_state.toasts.info(&format!(
-                "Detached from {handle}; the process keeps running"
-            ));
         }
         "terminate" => {
             app.interactive_terminals
                 .apply_terminated(&handle, exit_code, exit_signal);
-            app.messages_state.toasts.info(&format!(
-                "Terminal {handle} terminated (code={} signal={})",
-                exit_code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                exit_signal
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "-".to_string())
-            ));
         }
         "remove" => {
             app.interactive_terminals.apply_removed(&handle);
@@ -1503,9 +1485,6 @@ pub(crate) fn apply_terminal_op_finished(
                     app.close_dialog();
                 }
             }
-            app.messages_state
-                .toasts
-                .info(&format!("Terminal {handle} removed"));
             return;
         }
         "resize" => {
@@ -1514,13 +1493,6 @@ pub(crate) fn apply_terminal_op_finished(
             if let (Some(cols), Some(rows)) = (cols, rows) {
                 app.interactive_terminals
                     .applied_resize(&handle, cols, rows);
-                app.messages_state
-                    .toasts
-                    .info(&format!("Terminal {handle} resized to {cols}x{rows}"));
-            } else {
-                app.messages_state
-                    .toasts
-                    .info(&format!("Terminal {handle} resized"));
             }
         }
         _ => {}
@@ -1556,14 +1528,9 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     // what made the box feel broken: keys typed in that gap went nowhere at
     // all, neither draft nor process. Focus is best-effort — a terminal that
     // cannot take keystrokes yet (still attaching) still opens for reading.
-    let focusing = app.interactive_terminals.focus(&shown);
+    let _ = app.interactive_terminals.focus(&shown);
     refresh_terminal_dialog(app, &shown);
     app.ui_state.dialog = crate::Dialog::Terminal;
-    if !focusing {
-        app.messages_state
-            .toasts
-            .info("Terminal is not attached yet — keys go to the view. `i` types when it is live.");
-    }
 }
 
 /// Re-render the open terminal dialog for `handle` when it is the
@@ -1609,7 +1576,7 @@ pub(crate) fn refresh_terminal_dialog(app: &mut App, handle: &str) {
             200,
             // The box is a *pushed* dialog: its content is styled here and
             // re-read when this runs, not every frame. That is enough because
-            // the armed cadence (C003) re-runs this on every output pull, so
+            // the armed cadence re-runs this on every output pull, so
             // while the box is up it is repainted at the same 100ms tick the
             // blink is measured in — five ticks per phase. A box whose link
             // stopped reading does not repaint, and its caret holds its last
@@ -1694,9 +1661,6 @@ pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
         return;
     };
     if app.interactive_terminals.focus(&handle) {
-        app.messages_state.toasts.info(&format!(
-            "Terminal {handle}: INS — typing goes to the process. Esc reads, Ctrl+] sends a literal esc"
-        ));
         refresh_terminal_dialog(app, &handle);
     } else {
         app.messages_state.toasts.warning(&format!(
@@ -1723,9 +1687,6 @@ pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
         return;
     }
     if app.interactive_terminals.focus(handle) {
-        app.messages_state.toasts.info(&format!(
-            "Terminal {handle}: INS — typing goes to the process. Esc reads, Ctrl+] sends a literal esc"
-        ));
         return;
     }
     // Focus was refused, so this view cannot take keystrokes — and that
@@ -1748,9 +1709,11 @@ pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
 
 /// Make the terminal panel ready for the next key.
 ///
-/// Selecting the panel is a load, and a terminal that has loaded is for
-/// typing. A live attachment takes the PTY keyboard; a live but detached
-/// process is re-attached first; an empty panel starts the default shell.
+/// Selecting the panel is a load, never a typing session: a PTY left focused by
+/// an earlier `i` is parked back at NOR here, so walking away and back cannot
+/// leave the keyboard inside the process, and `i` is the one way in. A live but
+/// detached process is re-attached first; an empty panel starts the default
+/// shell.
 ///
 /// An exited or gone handle is left on screen for reading. Its output is the
 /// post-mortem the user came for, and replacing it on sight would throw that
@@ -1787,9 +1750,6 @@ pub(crate) fn ready_terminal_panel(app: &mut App) {
 /// Return the keyboard to the host, leaving the PTY running.
 pub(crate) fn blur_terminal_panel(app: &mut App, handle: &str) {
     app.interactive_terminals.escape(handle);
-    app.messages_state
-        .toasts
-        .info("Terminal NOR: keys move the cursor here. i types; Shift+← leaves the panel");
 }
 
 /// The bytes a clear sends to the process so it repaints its own prompt.
@@ -2198,7 +2158,7 @@ pub(crate) fn map_key(key: crossterm::event::KeyEvent) -> TerminalKey {
 
 /// Translate daemon wire-error codes into actionable terminal UX hints.
 ///
-/// Unknown/foreign attachments share one code (M002 probing resistance),
+/// Unknown/foreign attachments share one code,
 /// so both read as "attach again"; gone handles read as restart/remove.
 fn terminal_error_hint(code: &str, message: &str) -> String {
     match code {
@@ -2221,9 +2181,10 @@ fn terminal_error_hint(code: &str, message: &str) -> String {
 pub(crate) fn dispatch_terminal_attach(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal attach <handle>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /terminal attach <handle>".to_string()],
+        );
     } else {
         crate::commands::interactive_terminal::start_terminal_attach(app, args.to_string());
     }
@@ -2232,9 +2193,10 @@ pub(crate) fn dispatch_terminal_attach(app: &mut App, argument: &str) {
 pub(crate) fn dispatch_terminal_show(app: &mut App, argument: &str) {
     let args = argument;
     if args.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /terminal show <handle>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /terminal show <handle>".to_string()],
+        );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(
             tx,
@@ -2301,9 +2263,10 @@ pub(crate) fn dispatch_terminal_send(app: &mut App, argument: &str) {
             );
         }
         _ => {
-            app.messages_state
-                .toasts
-                .warning("Usage: /terminal send <handle> <text>");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /terminal send <handle> <text>".to_string()],
+            );
         }
     }
 }
@@ -2939,10 +2902,10 @@ mod tests {
         assert!(terminal_error_hint("interactive_not_running", "x").contains("already exited"));
     }
 
-    // ── Live output pull acceptance (C001) ──────────────────────────
+    // ── Live output pull acceptance ─────────────────────────────────
     //
     // Everything below drives the *production* composition end to end: a real
-    // PTY behind the real M002 protocol, reached through the TUI's own
+    // PTY behind the real protocol, reached through the TUI's own
     // `CoreClient` seam, with keystrokes injected by `App::on_key` and the
     // output read by the production cadence service. Nothing here calls the
     // protocol directly to move bytes into the view — the assertions are about
@@ -2969,7 +2932,7 @@ mod tests {
     const PULL_TIMEOUT: Duration = Duration::from_secs(15);
     const CLIENT_ID: &str = "client-c001";
 
-    /// A `CoreClient` backed by the **real** M002 interactive-process protocol, so
+    /// A `CoreClient` backed by the **real** interactive-process protocol, so
     /// the acceptance tests below travel the same requests the daemon answers.
     struct PtyCoreClient {
         protocol: InteractiveProcessProtocol,
@@ -3032,7 +2995,7 @@ mod tests {
                 CoreRequest::InteractiveProcessDetach { attachment_id } => {
                     self.protocol.detach(CLIENT_ID, &attachment_id).await
                 }
-                // M007-D: the terminal surface's effects are daemon-owned
+                // The terminal surface's effects are daemon-owned
                 // now, so they arrive as the command execution rather than
                 // as the protocol request. The daemon builds the inner
                 // request from the scope and the argument, and the double
@@ -3306,7 +3269,7 @@ mod tests {
     ///
     /// This is the same defect, one step earlier than [`await_live_attachment`]:
     /// that one waits for the attach, this one waits for the create that spawns
-    /// it. Both are latent in the C003 fixtures and both surface as "the premise
+    /// it. Both are latent in the fixtures and both surface as "the premise
     /// failed" rather than as a race, which is why they are worth naming.
     async fn await_terminal_create(app: &mut App) -> String {
         let started = Instant::now();
@@ -3480,7 +3443,7 @@ mod tests {
         );
     }
 
-    // --- C003: the loop has to actually reach the pull -------------------
+    // --- The loop has to actually reach the pull -------------------------
     //
     // Everything above drives `service_terminal_output_pull` itself. That
     // proves the pull issues a bounded read, that the completion is applied,
@@ -3751,7 +3714,7 @@ mod tests {
         );
     }
 
-    // --- C003: one derived answer for the mode the user is in ------------
+    // --- One derived answer for the mode the user is in ------------------
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_badge_names_insert_while_the_terminal_box_takes_keystrokes() {
@@ -3934,7 +3897,7 @@ mod tests {
         );
     }
 
-    // --- C002: the refusal must name the transport, not the daemon ---------
+    // --- The refusal must name the transport, not the daemon ---------------
     //
     // The daemon on the `/tui` attach frontend is present and healthy; it just
     // does not carry interactive-process traffic to this frontend. Every
@@ -3961,7 +3924,7 @@ mod tests {
 
     /// A newly created terminal must reach its own prompt with no keystroke.
     ///
-    /// This is the "new" half of the reported defect and it is C003's armed
+    /// This is the "new" half of the reported defect and it is the armed
     /// cadence doing the work: the prompt was already arriving on attach, but
     /// nothing read it until the user pressed a key. Asserted through the
     /// armed helper, which also fails if the loop stops being armed — so this
@@ -4216,7 +4179,7 @@ mod tests {
             .collect()
     }
 
-    /// The premise of C002, falsified in the product rather than in a comment:
+    /// The premise, falsified in the product rather than in a comment:
     /// on the attach frontend the refusal names a daemon that is working.
     #[test]
     fn ws_attach_refusal_names_the_transport_not_the_daemon() {
@@ -4335,7 +4298,7 @@ mod tests {
         );
     }
 
-    /// J4: the C001 cadence must be inert where it cannot work. This mounts a
+    /// J4: the cadence must be inert where it cannot work. This mounts a
     /// terminal surface on the attach frontend — the one shape that would let
     /// the pull reach its client lookup — and asserts it issues nothing.
     ///

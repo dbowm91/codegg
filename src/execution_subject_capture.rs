@@ -1,10 +1,10 @@
-//! Application-layer execution-subject capture (Eggplan M003 C001 §5).
+//! Application-layer execution-subject capture.
 //!
 //! This module owns the single authoritative attempt capture helper used by
 //! the scheduler-owned attempt-start path and every attempt-seal path. Each
 //! capture returns an [`ExecutionSubjectRevision`] v2 carrying:
 //!
-//! - the governed CodeGG-native subject (`egggit` capture, unchanged M001
+//! - the governed CodeGG-native subject (`egggit` capture, unchanged
 //!   semantics, plain form without administrative exclusion);
 //! - optionally, the exact Eggplan-compatible dirty digest captured at the
 //!   same boundary from the repository-local Eggplan state root.
@@ -17,7 +17,7 @@
 //! (`legacy_dirty_subject_missing_eggplan_digest`); it is never backfilled
 //! from the current worktree after the attempt.
 //!
-//! The Eggplan digest is consumed only here and in the M003 binding identity
+//! The Eggplan digest is consumed only here and in the binding identity
 //! proof/translation (`crate::work_plan_repository_binding`). No other
 //! module may capture Eggplan subjects (enforced by
 //! `scripts/check_execution_subject_ownership.py`).
@@ -93,12 +93,12 @@ pub async fn capture_attempt_revision(
 /// Returns `Some` only when all of these hold:
 ///
 /// - `<workspace_root>/.eggplan` is a directory (otherwise `None` without
-///   any store I/O, keeping non-Eggplan workspaces on the exact M001 path);
+///   any store I/O, keeping non-Eggplan workspaces on the exact path);
 /// - the repository-local store opens read-only, proving the workspace really
 ///   carries a valid Eggplan store without creating or mutating any state;
 /// - `eggplan_repo::capture_git_subject_fingerprint` captures successfully for
 ///   the same worktree with that administrative root excluded. The
-///   fingerprint is the qualified Eggplan C001 compatibility contract: it
+///   fingerprint is the qualified Eggplan compatibility contract: it
 ///   returns exactly the revision, clean/dirty state, and dirty digest Eggplan
 ///   repository assessment will later require, and it fails closed if the
 ///   administrative root does not resolve inside the discovered worktree;

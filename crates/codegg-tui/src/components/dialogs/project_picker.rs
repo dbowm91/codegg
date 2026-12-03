@@ -20,7 +20,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Clear, Paragraph, Wrap},
 };
 use std::sync::Arc;
 
@@ -188,19 +188,17 @@ pub fn render_picker_body(
         Constraint::Length(3),
         Constraint::Length(3),
         Constraint::Min(1),
-        Constraint::Length(3),
     ])
     .split(inner);
+    // Every box here is an inner box, so each one takes `Section::plain`:
+    // the crate has one frame producer, and an unfocused plain section paints
+    // the same `theme.border` edge these boxes chose by hand.
     let title = Paragraph::new(Line::from(Span::styled(
         phase_label,
         Style::default().fg(theme.primary),
-    )))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.border)),
-    );
-    frame.render_widget(title, chunks[0]);
+    )));
+    let title_inner = Section::plain(theme).draw(chunks[0], frame.buffer_mut());
+    frame.render_widget(title, title_inner);
 
     let count = filtered_indices.len();
     let total = entries
@@ -236,16 +234,13 @@ pub fn render_picker_body(
             .bg(mode_color)
             .add_modifier(ratatui::style::Modifier::BOLD),
     ));
-    let filter = Paragraph::new(Line::from(filter_spans)).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(if picker.query.is_empty() {
-                theme.border
-            } else {
-                theme.primary
-            })),
-    );
-    frame.render_widget(filter, chunks[1]);
+    let filter = Paragraph::new(Line::from(filter_spans));
+    // A non-empty query *is* this field's focused state, so the plain section's
+    // focus policy paints the same primary edge the box used to choose itself.
+    let filter_inner = Section::plain(theme)
+        .focused(!picker.query.is_empty())
+        .draw(chunks[1], frame.buffer_mut());
+    frame.render_widget(filter, filter_inner);
 
     let mut lines: Vec<Line> = Vec::new();
 
@@ -410,55 +405,51 @@ pub fn render_picker_body(
     let paragraph = Paragraph::new(lines)
         .style(Style::default().fg(theme.foreground))
         .wrap(Wrap { trim: true });
-    frame.render_widget(
-        paragraph.block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.border)),
-        ),
-        chunks[2],
-    );
+    let body_inner = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
+    frame.render_widget(paragraph, body_inner);
+}
 
-    let footer_text = match picker.phase {
+/// The verbs this picker advertises, for the frame's bottom edge.
+///
+/// The box that used to carry them was a bordered footer whose only content
+/// was the keymap, so it was chrome standing in for chrome. The App paints the
+/// frame (`Section` owns the edge, the title and the hint); this function is
+/// the one copy of the row it puts there, so no mode can lose a verb on the
+/// way to the edge.
+pub fn footer_hint(picker: &ProjectPickerState, budget: usize) -> String {
+    let items: Vec<(&str, &str)> = match picker.phase {
         PickerPhase::DestroyConfirm => {
-            HintLine::from_items(&[("Esc/n", "cancel"), ("Enter/y", "permanently destroy")])
-                .render(0)
+            vec![("Esc/n", "cancel"), ("Enter/y", "permanently destroy")]
         }
-        PickerPhase::DestroyLoading => "Esc cancel".to_string(),
-        PickerPhase::LifecycleChanging | PickerPhase::Destroying => "Working…".to_string(),
-        PickerPhase::ProjectEditLoading | PickerPhase::ProjectUpdating => "Working…".to_string(),
-        PickerPhase::ProjectEdit => HintLine::from_items(&[
+        PickerPhase::DestroyLoading => return "Esc cancel".to_string(),
+        PickerPhase::LifecycleChanging | PickerPhase::Destroying => return "Working…".to_string(),
+        PickerPhase::ProjectEditLoading | PickerPhase::ProjectUpdating => {
+            return "Working…".to_string()
+        }
+        PickerPhase::ProjectEdit => vec![
             ("Esc", "cancel"),
             ("Tab", "switch field"),
             ("Enter", "save"),
-        ])
-        .render(0),
-        _ if picker.input_mode == crate::input::InputMode::Normal => HintLine::from_items(&[
+        ],
+        _ if picker.input_mode == crate::input::InputMode::Normal => vec![
             ("Esc", ""),
             ("j/k", "move"),
             ("type", "to filter"),
             ("i", "insert"),
             ("Enter", "select"),
             ("Tab", "archived"),
-        ])
-        .render(0),
-        _ => HintLine::from_items(&[
+        ],
+        _ => vec![
             ("Esc", "normal"),
             ("type", "to filter"),
             ("Backspace", "erase"),
             ("Enter", "select"),
             ("Ctrl+R", "register"),
-        ])
-        .render(0),
+        ],
     };
-    let footer = Paragraph::new(footer_text)
-        .style(Style::default().fg(theme.muted))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.border)),
-        );
-    frame.render_widget(footer, chunks[3]);
+    // `Esc` leads every row, so a narrow picker drops the trailing verbs rather
+    // than the key that leaves. Whole items only: a half-key is never painted.
+    HintLine::from_items(&items).render(budget)
 }
 
 /// Map a key event to a picker-driven `TuiMsg`. The actual commit
@@ -554,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_render_shows_filter_count_mode_badge_and_footer() {
+    fn picker_render_shows_filter_count_mode_badge_and_the_frame_verbs() {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
 
@@ -588,8 +579,20 @@ mod tests {
         assert!(text.contains("search beta_"));
         assert!(text.contains("1/2"));
         assert!(text.contains("NOR"));
-        assert!(text.contains("j/k move"));
         assert!(text.contains("Beta"));
+        // The verbs belong to the frame's bottom edge, so the body this
+        // function paints must not carry them: a second copy is a second
+        // advertisement, and it can drift from the edge's.
+        assert!(
+            !text.contains("j/k move"),
+            "the body must not repeat the frame's verbs: {text}"
+        );
+        // The edge's own copy is the one that names the movement verb.
+        let normal_hint = footer_hint(&picker, 96);
+        assert!(
+            normal_hint.contains("j/k move"),
+            "the frame's edge must advertise the movement verb: {normal_hint:?}"
+        );
 
         picker.input_mode = crate::input::InputMode::Insert;
         terminal
@@ -616,7 +619,11 @@ mod tests {
         // The verb is lowercase now: `Esc Normal` was the only Title Case verb
         // in the footer, and the vocabulary lowercases every verb while leaving
         // the key alone.
-        assert!(text.contains("Esc normal"));
+        let insert_hint = footer_hint(&picker, 96);
+        assert!(
+            insert_hint.contains("Esc normal"),
+            "the frame's edge must advertise the insert-mode exit: {insert_hint:?}"
+        );
     }
 
     #[test]
@@ -650,8 +657,21 @@ mod tests {
         assert!(text.contains("Permanently destroy Archived Project?"));
         assert!(text.contains("2 sessions will be permanently deleted."));
         assert!(text.contains("This cannot be undone."));
-        assert!(text.contains("Enter/y permanently destroy"));
-        assert!(text.contains("Esc/n cancel"));
+        // The two verbs are the frame's, on its bottom edge: the body names
+        // what the destroy does, the edge says how to answer it.
+        let hint = footer_hint(&picker, 96);
+        assert!(
+            hint.contains("Enter/y permanently destroy"),
+            "the edge must name the irreversible verb: {hint:?}"
+        );
+        assert!(
+            hint.contains("Esc/n cancel"),
+            "the edge must name the way out: {hint:?}"
+        );
+        assert!(
+            !text.contains("Enter/y permanently destroy"),
+            "the body must not repeat the frame's verbs: {text}"
+        );
     }
 
     #[test]
@@ -683,6 +703,16 @@ mod tests {
         assert!(text.contains("Name: Example"));
         assert!(text.contains("Directory: /work/example"));
         assert!(text.contains("never moves files"));
-        assert!(text.contains("Enter save"));
+        // The save verb rides the frame's bottom edge; the body names the
+        // fields, not the gestures.
+        let hint = footer_hint(&picker, 96);
+        assert!(
+            hint.contains("Enter save"),
+            "the edge must name the save verb: {hint:?}"
+        );
+        assert!(
+            !text.contains("Enter save"),
+            "the body must not repeat the frame's verbs: {text}"
+        );
     }
 }

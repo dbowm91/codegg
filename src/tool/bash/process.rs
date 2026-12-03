@@ -366,7 +366,7 @@ impl BashTool {
     /// The Git mutation executor this tool builds for a bash-routed Git
     /// operation.
     ///
-    /// C007: a bash-routed `git add` is an authorized `Add`, so it is
+    /// A bash-routed `git add` is an authorized `Add`, so it is
     /// published through the same private-index path the native `git` and
     /// `commit` tools use. Without the backend the typed executor **refuses**
     /// the `Add` rather than falling back to the in-place `git add` route, so
@@ -424,7 +424,7 @@ impl BashTool {
         ),
         ToolError,
     > {
-        // W001: a managed shell with no canonical workdir has no directory
+        // A managed shell with no canonical workdir has no directory
         // it is allowed to run in. Falling back to the daemon's process
         // directory would run the command in whatever tree the user
         // launched it from.
@@ -889,7 +889,7 @@ impl BashTool {
             RetryPolicy,
         };
 
-        // W001: the request's own cwd is a legitimate explicit input; the
+        // The request's own cwd is a legitimate explicit input; the
         // process directory is not, and never sat in this chain.
         let workspace_root = request
             .workspace_root
@@ -1082,7 +1082,7 @@ impl BashTool {
     /// share the same executor and projection; only the run-store
     /// `backend_detail` differs ("git_native" vs. "git_bash_translation").
     ///
-    /// When `audit_ctx` carries the M001 trusted context plus the M002
+    /// When `audit_ctx` carries the trusted context plus the
     /// shared emitter, the executor emits the single `git_operation`
     /// event for this transition (the shell layer stays silent for the
     /// Git route so both origins converge on one audit event).
@@ -1149,7 +1149,7 @@ impl BashTool {
             Some(authorization) => exec.with_execution_authorization(authorization),
             None => exec,
         };
-        // M002: thread the daemon-built audit pair so this routed
+        // Thread the daemon-built audit pair so this routed
         // mutation emits the single executor-owned `git_operation`
         // event. Absent in legacy/harness callers (silent).
         let exec = match audit_ctx.and_then(|ctx| ctx.live_audit_hook()) {
@@ -1616,7 +1616,7 @@ impl BashTool {
         }
     }
 
-    /// M002 background context: host-resolved owner lineage for an explicit
+    /// Background context: host-resolved owner lineage for an explicit
     /// background request. Never synthesized from model input; missing
     /// session fails without spawning.
     pub(crate) fn background_ctx(
@@ -1757,7 +1757,7 @@ impl BashTool {
         }))
     }
 
-    /// M002 background shell translation: the same scheduler-backed
+    /// Background shell translation: the same scheduler-backed
     /// `JobKind::Shell` route the foreground `dispatch_to_shell` uses, with
     /// identical argv construction and platform launcher semantics. Used for
     /// both `RouteToShell` and raw-shell background (adopted translation).
@@ -1799,7 +1799,7 @@ impl BashTool {
         .await
     }
 
-    /// M002 background dispatch for active-routing targets. Scheduler-backed
+    /// Background dispatch for active-routing targets. Scheduler-backed
     /// routes submit with trusted owner lineage; direct-only routes fail
     /// closed without spawning (no fallback, no reparse, no downgrade).
     pub(crate) async fn dispatch_command_target_background(

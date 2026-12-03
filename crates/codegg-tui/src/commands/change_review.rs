@@ -1,4 +1,4 @@
-//! M006-E: agent change-review commands.
+//! Agent change-review commands.
 //!
 //! The review surface is a second *step* in front of an apply that already
 //! exists — not a new apply. Both this module and the editor preview-apply
@@ -7,7 +7,7 @@
 //! structural fact about the code rather than a convention someone has to
 //! remember.
 //!
-//! Since M016 the editor's own previews reach the same path. A preview read
+//! Since the editor's own previews reach the same path. A preview read
 //! can return a **candidate** — the patches, their base hashes, and the
 //! digest that binds a request to them — and the editor carries it to the
 //! review. The candidate is *resolved* in two ways (the frontend's registry,
@@ -17,9 +17,9 @@
 //!
 //! It does not decide whether an apply is legal. The daemon does, and its
 //! answer is recorded verbatim in the review so the user can read it. The
-//! dirty-buffer half of M006-E — whether an apply may merge into a *dirty*
-//! buffer — is a deferred ADR; the rejection in `src/lsp/mutation.rs` is
-//! correct as written and this milestone does not touch it.
+//! dirty-buffer half — whether an apply may merge into a *dirty* buffer — is
+//! a deferred ADR; the rejection in `src/lsp/mutation.rs` is correct as
+//! written and is not touched here.
 
 use crate::app::App;
 use crate::unified_diff::parse_review;
@@ -145,26 +145,25 @@ pub fn open_carried(app: &mut App, candidate: LspPreviewCandidateDto) {
         .map(|patch| (patch.path.clone(), patch.patch.clone()))
         .collect();
     let parsed = parse_review(&patches);
-    let title = candidate.title.clone();
-    let file_count = patches.len();
     app.change_review_state.open_carried(candidate, parsed);
-    app.messages_state.toasts.info(&format!(
-        "Reviewing \"{title}\" — {file_count} file(s). [a]pply or Esc to reject."
-    ));
 }
 
 /// Read a pending candidate from the daemon and open its review.
 ///
-/// M007-H (D4): the daemon owns the preview store, so the TUI reads the
+/// The daemon owns the preview store, so the TUI reads the
 /// candidate from it instead of from a local `LspTool` that is never
 /// installed. The daemon's answer is rendered in place: a refusal is the
 /// daemon's typed refusal, never a local approximation.
 pub fn open_via_daemon(app: &mut App, preview_id: &str) {
     let id = preview_id.trim().to_string();
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /review-change <preview-id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /review-change <preview-id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        );
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -317,9 +316,6 @@ pub fn reject(app: &mut App) {
         return;
     }
     app.change_review_state.reject();
-    app.messages_state
-        .toasts
-        .info("Change rejected — nothing was applied");
 }
 
 /// Apply an accept completion, if it belongs to this review.
@@ -348,11 +344,7 @@ pub fn apply_completion(
         app.change_review_state.request.cancel();
         return;
     }
-    if refused {
-        app.messages_state
-            .toasts
-            .warning("The daemon refused this change — see the review for details");
-    } else {
+    if !refused {
         reload_editor_after_apply(app);
     }
 }
@@ -432,12 +424,15 @@ pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
             codegg_core::frontend_action::FrontendAction::OpenReviewDialog,
             "",
         ),
-        _ if rest.is_empty() => app
-            .messages_state
-            .toasts
-            .info("Usage: /review-change <form> [args]\nforms: patch [path], files, <preview-id>"),
+        _ if rest.is_empty() => app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            "Usage: /review-change <form> [args]\nforms: patch [path], files, <preview-id>"
+                .split('\n')
+                .map(str::to_string)
+                .collect(),
+        ),
         _ => {
-            // M007-H (D4): the daemon owns the preview store, so the
+            // The daemon owns the preview store, so the
             // candidate is read from it. The TUI's own `LspTool` copy is
             // never installed, so the old arm could not work.
             open_via_daemon(app, rest);
@@ -521,7 +516,7 @@ mod tests {
 
     /// The daemon path's shape, over the local fixture.
     ///
-    /// M007-H (D4): the daemon mints the candidate and the review opens from
+    /// The daemon mints the candidate and the review opens from
     /// the carried material. The fixture mints it locally, so the test drives
     /// the same open the daemon's answer reaches.
     fn open_carried_from_registry(app: &mut App, preview_id: &str) -> bool {

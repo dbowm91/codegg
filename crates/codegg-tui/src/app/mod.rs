@@ -16,6 +16,7 @@ mod commands;
 mod compact_command_tests;
 mod input;
 mod modal;
+pub(crate) use modal::LogsView;
 #[path = "plugin_ui.rs"]
 mod plugin_effects;
 pub mod present_card;
@@ -71,7 +72,6 @@ pub use state::session::GitSidebarInfo;
 pub use state::*;
 
 use super::components::component::DialogType;
-use super::components::dialogs::agent::AgentDialog;
 use super::components::dialogs::command::CommandPalette;
 use super::components::dialogs::confirm::ConfirmDialog;
 use super::components::dialogs::help::HelpRoute;
@@ -84,7 +84,7 @@ use super::components::dialogs::tree::TreeDialog;
 use super::components::messages::{MessageRole, MessagesWidget, MsgPart, RowPart};
 use super::components::prompt::PromptWidget;
 use super::components::sidebar::{clean_inline_text, SidebarWidget};
-use super::components::status_bar::{StatusBarWidget, TuiStatusSummary};
+use super::components::status_bar::{StatusBarWidget, StatusLineSelection, TuiStatusSummary};
 use super::components::toast::ToastManager;
 use super::input::{
     build_help_lines, handle_event, handle_event_with_bindings_moded, HelpMode, InputAction,
@@ -357,11 +357,15 @@ pub struct App {
     /// never leak input to the composer. `sidebar` remains the Session
     /// panel's projection, not the region's owner.
     pub panel_host: crate::panels::SidePanelHost,
-    /// M002: the panel the walk is filling asynchronously. A box that arrives
+    /// The panel the walk is filling asynchronously. A box that arrives
     /// for it is docked into the column instead of mounting over it.
     pub(crate) dock_on_open: Option<crate::panels::SidePanelId>,
+    /// A one-shot body view for the next Logs open, set by `/toast` and taken
+    /// (and cleared) by `open_logs_window`, so a filtered view never leaks
+    /// into a later panel selection.
+    pub(crate) pending_logs_view: Option<LogsView>,
     pub status_bar: StatusBarWidget,
-    /// M007 frontend-local cache of the daemon-resolved runtime policy
+    /// Frontend-local cache of the daemon-resolved runtime policy
     /// (approval mode / sandbox profile / enforcement / reviewer
     /// availability). Display only; authority stays daemon-side.
     pub policy_ui: crate::commands::policy::PolicyUiState,
@@ -583,7 +587,7 @@ pub struct App {
     /// Daemon-owned finite shell runs keyed by the local display id.
     pub remote_shell_runs:
         std::collections::HashMap<u64, codegg::shell::daemon::RemoteShellRunBinding>,
-    /// Interactive terminal views (M003): projection of daemon M002
+    /// Interactive terminal views: projection of daemon
     /// handles/output. Owns no PTY/process state; every mutation goes
     /// through `CoreRequest::InteractiveProcess*` operations.
     pub interactive_terminals: crate::interactive_terminal::InteractiveTerminalController,
@@ -603,7 +607,7 @@ pub struct App {
     /// Registry of TUI-owned background tasks.  Tracked tasks can be
     /// counted, cancelled, and reaped on shutdown or dialog close.
     pub task_registry: crate::task_lifecycle::TuiTaskRegistry,
-    /// C004: single-flight admission for file-tree blocking scans. At most
+    /// Single-flight admission for file-tree blocking scans. At most
     /// one blocking scan executes; newer rebuilds coalesce as one pending
     /// latest intent. Abort of the async waiter never frees capacity early.
     pub file_tree_coordinator: crate::file_tree_coordinator::FileTreeScanCoordinator,
@@ -674,17 +678,17 @@ pub struct App {
     /// `ServerCapabilities::session_projection` flag and reverts to
     /// the raw-core compatibility path when projection is unavailable.
     pub projection_client: crate::app::state::ProjectionClientState,
-    /// Collaborator presence projection (Presence M002). Daemon-owned
+    /// Collaborator presence projection. Daemon-owned
     /// ephemeral presence rendered per project. The TUI owns no presence
     /// truth; every entry is derived from an authorized snapshot.
     pub presence: crate::app::state::PresenceState,
-    /// Authorized read-only observation (Presence M003). Bounded
+    /// Authorized read-only observation. Bounded
     /// frontend projection of one observed session plus the central
     /// read-only input policy. The TUI owns no observation truth; every
     /// field is derived from an authorized projection subscribe/resume
     /// round-trip. `None` handling is via `ObserverState::is_observing`.
     pub observer: crate::app::state::ObserverState,
-    /// Project-scoped chat projection (Project Collaboration M002).
+    /// Project-scoped chat projection.
     /// Daemon-owned durable channels/messages rendered per project. The
     /// TUI owns no chat truth; every entry is derived from an authorized
     /// `chat.v1` round-trip through `CoreClient`.
@@ -717,7 +721,7 @@ pub struct App {
     /// would silently divert some later, unrelated terminal into the panel.
     /// Every terminal failure path clears it for exactly that reason.
     pub terminal_panel_spawn: bool,
-    /// M005: explicit input focus while `Route::Workspace` is active.
+    /// Explicit input focus while `Route::Workspace` is active.
     /// `Composer` (default) keeps the ordinary Session/Task prompt
     /// editable; `Chat` routes printable keys + Enter to the side-panel
     /// chat draft for the Workspace-selected project. List navigation
@@ -734,19 +738,19 @@ pub struct App {
     /// the composer as a literal `H` instead. Parking the mode here is
     /// what makes the round trip lossless.
     pub composer_mode_before_panel_focus: Option<crate::input::InputMode>,
-    /// M006-A: document editor state. Owns the document session
+    /// Document editor state. Owns the document session
     /// handle for the `Route::Editor` primary view and the presentation
     /// of controller states and errors. Holds no document text.
     pub editor_state: crate::app::state::EditorState,
 
-    /// M006-D: project-scoped file-tree pane rendered beside the editor.
+    /// Project-scoped file-tree pane rendered beside the editor.
     ///
     /// Navigation state only — the listing is directory *entries*, never
-    /// document text, which stays owned by the M005 controller. Hidden by
-    /// default so the M006-A surface is unchanged until the user asks for it.
+    /// document text, which stays owned by the controller. Hidden by
+    /// default so the surface is unchanged until the user asks for it.
     pub file_tree_state: crate::app::state::file_tree::FileTreeState,
 
-    /// M006-E: a pending agent change awaiting accept or reject.
+    /// A pending agent change awaiting accept or reject.
     ///
     /// Closed by `Default`, so the whole TUI surface is unchanged until a user
     /// opens a review. This records what the user is being asked to approve
@@ -769,6 +773,46 @@ fn slash_segment_order(left: &str, right: &str) -> std::cmp::Ordering {
     left.to_ascii_lowercase()
         .cmp(&right.to_ascii_lowercase())
         .then_with(|| left.cmp(right))
+}
+
+/// The candidate a filtered level names exactly, if any.
+///
+/// An exact canonical name wins; failing that, a candidate whose identity
+/// carries the typed spelling as an alias wins. Anything else is a prefix
+/// match and stays with the completion list, so `/tas` still only narrows
+/// while `/connect` runs even though `/connections` shares its prefix.
+fn exact_slash_candidate(
+    filter: &str,
+    candidates: &[&'static codegg_core::command_tree::Node],
+) -> Option<&'static codegg_core::command_tree::Node> {
+    let needle = filter.trim().trim_start_matches('/');
+    if needle.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|node| {
+            node.segment
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(needle)
+        })
+        .or_else(|| {
+            candidates.iter().copied().find(|node| {
+                codegg_core::command_catalog::the_catalog()
+                    .commands
+                    .iter()
+                    .find(|command| command.command_id == node.command_id)
+                    .is_some_and(|command| {
+                        command.aliases.iter().any(|alias| {
+                            alias
+                                .trim()
+                                .trim_start_matches('/')
+                                .eq_ignore_ascii_case(needle)
+                        })
+                    })
+            })
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -859,7 +903,9 @@ impl App {
     pub fn with_config(project_dir: String, cfg: Option<&codegg::config::schema::Config>) -> Self {
         let focus_manager = crate::components::component::FocusManager::new();
         let agents = builtin_agents();
-        let current_agent = agents.iter().position(|a| a.name == "build").unwrap_or(0);
+        let current_agent = codegg::agent::file_agents::find_default_agent(&agents)
+            .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            .unwrap_or(0);
         // No shipped model defaults. The model list starts empty and is
         // populated only by real discovery (or by models the operator
         // declares in config). Seeding it with a compiled-in catalog
@@ -990,6 +1036,14 @@ impl App {
         let resolution =
             codegg::theme::ThemeResolutionConfig::from_config(cfg.and_then(|c| c.theme.as_ref()));
         let theme = theme_registry.resolve_tui_arc(&resolution);
+        // Socket mode has no SQLite preference reader: seed from config before the first frame.
+        let mut status_bar = StatusBarWidget::new(Arc::clone(&theme));
+        if let Some(ids) = cfg
+            .and_then(|config| config.statusline.as_ref())
+            .and_then(|statusline| statusline.segments.as_ref())
+        {
+            status_bar.set_selection(StatusLineSelection::from_ids(ids));
+        }
 
         let compat_agent_name = agents
             .get(current_agent)
@@ -1116,10 +1170,10 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
-                agent_dialog: AgentDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
+                worktree_picker: None,
                 question_dialog: None,
                 command_palette: CommandPalette::new_with_registry(&command_registry),
                 question_session_id: None,
@@ -1210,7 +1264,8 @@ impl App {
                 &saved_panel_layout,
             ),
             dock_on_open: None,
-            status_bar: StatusBarWidget::new(Arc::clone(&theme)),
+            pending_logs_view: None,
+            status_bar,
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
             message_store: None,
@@ -1556,7 +1611,9 @@ impl App {
     pub fn new_for_testing(project_dir: String) -> Self {
         let focus_manager = crate::components::component::FocusManager::new();
         let agents = builtin_agents();
-        let current_agent = agents.iter().position(|a| a.name == "build").unwrap_or(0);
+        let current_agent = codegg::agent::file_agents::find_default_agent(&agents)
+            .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            .unwrap_or(0);
         // Tests start with no models; they opt in explicitly via
         // `set_models`. See `with_config` for why nothing is seeded.
         let models: Vec<String> = Vec::new();
@@ -1694,10 +1751,10 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
-                agent_dialog: AgentDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
                 tree_dialog: TreeDialog::new(Arc::clone(&theme)),
                 theme_picker: None,
+                worktree_picker: None,
                 question_dialog: None,
                 command_palette: CommandPalette::new(),
                 question_session_id: None,
@@ -1785,6 +1842,7 @@ impl App {
             sidebar: SidebarWidget::new(Arc::clone(&theme)),
             panel_host: crate::panels::SidePanelHost::new(),
             dock_on_open: None,
+            pending_logs_view: None,
             status_bar: StatusBarWidget::new(Arc::clone(&theme)),
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
@@ -1890,7 +1948,7 @@ impl App {
 
     /// Initialize the plugin manager with builtins registered.
     ///
-    /// M007-G (ADR-0057): a daemon is the single authority for the plugin
+    /// A daemon is the single authority for the plugin
     /// catalogue, so the TUI builds no manager of its own while a daemon is
     /// attached. Should be called once at startup after the App is
     /// constructed. Safe to call multiple times — later calls are no-ops.
@@ -1943,23 +2001,15 @@ impl App {
 
     /// Latch a turn failure so the main buffer can keep saying what went wrong.
     ///
-    /// Every turn-failure site used to call `toasts.error` alone. That made the
-    /// whole record of a dead turn a message that expires in seconds, which is
-    /// the wrong lifetime for the one thing a user needs while deciding whether
-    /// to retry: the reason it stopped.
-    ///
-    /// The toast stays — it is the notification, and `/logs` retains it — but the
-    /// latch is what outlives it. Deliberately *not* cleared on a timer: the
-    /// user reading the reason must not have it vanish, and the user who has
-    /// resumed has already cleared it via the next `TurnStarted`.
+    /// Every turn-failure site used to call `toasts.error` alone. The persistent
+    /// `last_error` row now retains the reason until the next `TurnStarted`, so a
+    /// transient toast would only repeat the text already on screen.
     ///
     /// Only genuine turn failures route here. Shell staging, clipboard, and
-    /// `/theme` errors are transient command feedback and stay toast-only, or
-    /// the strip would report a turn failure that never happened.
+    /// `/theme` errors are transient command feedback; they do not belong in the
+    /// turn-failure row.
     pub fn report_turn_error(&mut self, message: impl Into<String>) {
-        let message = message.into();
-        self.session_state.last_error = Some(message.clone());
-        self.messages_state.toasts.error(&message);
+        self.session_state.last_error = Some(message.into());
     }
 
     /// Release a turn that never started, with a reason the user can act on.
@@ -2225,7 +2275,7 @@ impl App {
                         &subscription_id,
                         outcome,
                     );
-                    // M003: a delegated run's recorded transcript advanced.
+                    // A delegated run's recorded transcript advanced.
                     // The watermark is body-free and advisory: it says the
                     // run reached an ordinal, never what it recorded. The
                     // rows come from the authorized page read that this
@@ -2241,7 +2291,7 @@ impl App {
                 // just announced. It was discarded here, which is why nothing
                 // in the TUI could interrupt a running agent.
                 self.session_state.active_turn_id = Some(turn_id.clone());
-                // C007: a subagent addressee belongs to the turn it was armed
+                // A subagent addressee belongs to the turn it was armed
                 // under. A subagent dispatched by the *previous* turn is not
                 // one this turn's agent is running, so keeping the address
                 // would let a reply written about it ride along into a turn
@@ -2490,7 +2540,7 @@ impl App {
                 self.set_todos(entries);
                 true
             }
-            // M007-H (D3): the daemon publishes the supervised test run, so
+            // The daemon publishes the supervised test run, so
             // the derived state carries the run the daemon actually
             // performed. Nothing filled this before, so `/tests` reported
             // "unknown (no tests run yet)" about a run the daemon had
@@ -2634,7 +2684,7 @@ impl App {
                 self.refresh_project_catalog();
                 true
             }
-            // M003 (ADR-0038): the daemon pushes a fresh queue projection after
+            // The daemon pushes a fresh queue projection after
             // it delivers — or fails to deliver — an entry. Before this arm the
             // queue was read only on the session-change edge, which a delivery
             // never produces, so an entry the user had queued would sit displayed
@@ -2947,9 +2997,9 @@ impl App {
             return;
         }
         self.session_state.user_prompt_queue = entries;
-        // M004: the mounted `/queue` box is a view over exactly this vector,
+        // The mounted `/queue` box is a view over exactly this vector,
         // so it is updated here rather than at each call site. Routing the
-        // read, the M003 push, and the delete response through one applier is
+        // read, the push, and the delete response through one applier is
         // what makes it impossible for the row-0 count and the open box to
         // disagree about how many prompts are waiting.
         let projection = self.session_state.user_prompt_queue.clone();
@@ -2991,14 +3041,12 @@ impl App {
     pub fn cancel_security_review(&mut self) -> bool {
         if let Some(state) = self.security_review_running.take() {
             self.task_registry.cancel(state.task_id);
-            self.messages_state
-                .toasts
-                .info("Security review cancelled.");
             true
         } else {
-            self.messages_state
-                .toasts
-                .warning("No security review is running.");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No security review is running.".to_string()],
+            );
             false
         }
     }
@@ -3019,13 +3067,13 @@ impl App {
     /// to win: if the user passed `--model`, the persisted value is
     /// only used when no CLI override is recorded.
     pub fn apply_persisted_preferences(&mut self) {
-        // Theme
         if let Some(saved) = self.read_persisted_theme_id() {
             if self.theme_registry.get(&saved).is_some() {
                 self.apply_theme(&saved);
             }
         }
-        // Model
+        // Status line: the same synchronous read as the theme's, before the first frame.
+        crate::commands::appearance::restore_status_line(self);
         if let Some(saved) = self.read_persisted_model_id() {
             if self.agent_state.models.iter().any(|m| m == &saved) {
                 self.agent_state.current_model = saved.clone();
@@ -3798,7 +3846,7 @@ impl App {
                         .toasts
                         .error("Projection subscription failed");
                 }
-                // M007-H (D3, D4): the snapshot the daemon published is the
+                // The snapshot the daemon published is the
                 // session's plan and test state, so the derived state takes
                 // them from here rather than from a local default.
                 crate::commands::primary_projection::sync_derived_from_projection(self);
@@ -3957,7 +4005,7 @@ impl App {
     pub fn prepare_shutdown(&mut self) {
         self.invalidate_pending_session_submit(false);
         self.change_review_state.reject();
-        // C004 bounded shutdown policy: signal the in-flight blocking scan
+        // Bounded shutdown policy: signal the in-flight blocking scan
         // cooperatively (it exits at its next entry, within the examined
         // budget), drop any queued latest intent, and abort waiters. A worker
         // stuck inside a kernel `read_dir` syscall cannot be joined on a
@@ -4195,7 +4243,7 @@ impl App {
             crate::commands::panels::recall_panel_hotkey(self, digit);
             return;
         }
-        // M006-E: an open change review claims a strict subset of keys, and
+        // An open change review claims a strict subset of keys, and
         // only while it is focused. Anything unclaimed falls through, so a
         // review never silently swallows editor or composer input.
         if crate::commands::change_review::is_active(self)
@@ -4203,7 +4251,7 @@ impl App {
         {
             return;
         }
-        // M007: the Workspace whole view owns every key on its route, ahead of
+        // The Workspace whole view owns every key on its route, ahead of
         // the focused panel. The view paints no panel column and its chat pane
         // is a viewer (D11), so a panel left focused must not swallow the
         // tree's `i`, `n`, `d` or `Space`. `Shift+L`/ `Shift+H` are the
@@ -4246,7 +4294,7 @@ impl App {
         {
             return;
         }
-        // M006-A: the editor primary view claims keys only when it owns
+        // The editor primary view claims keys only when it owns
         // them. With the buffer unfocused every unclaimed key falls
         // through to the ordinary composer, so opening the editor does
         // not disturb session composition.
@@ -4279,7 +4327,7 @@ impl App {
                 return;
             }
         }
-        // M002: the composer's Normal-mode claim table. Consulted **before**
+        // The composer's Normal-mode claim table. Consulted **before**
         // the global binding map, because a claimed letter belongs to the
         // composer and must never reach an app-level action — not even when
         // the composer's own verb is not implemented yet. That is the
@@ -4335,7 +4383,7 @@ impl App {
             Some(InputAction::Send) => self.process_msg(TuiMsg::SubmitPrompt),
             Some(InputAction::Newline) => self.prompt_state.prompt.insert_newline(),
             Some(InputAction::Cancel) => {
-                // M005: Esc/Ctrl+C never exits from the Workspace view.
+                // Esc/Ctrl+C never exits from the Workspace view.
                 // Chat focus blurs first; composer focus leaves the view.
                 if workspace_active {
                     if self.workspace_focus == crate::app::state::WorkspaceFocus::Chat {
@@ -4496,7 +4544,7 @@ impl App {
             Some(InputAction::ForceQuit) => self.force_quit(),
             Some(InputAction::ExternalEditor) => self.process_msg(TuiMsg::ExternalEditor),
             Some(InputAction::Char(c)) => {
-                // M006-F: with the editor open it has taken the place of the
+                // With the editor open it has taken the place of the
                 // main buffer, so the composer only accepts text armed with
                 // `:`. Gated at the one arm where a character enters the
                 // prompt, so every path that would type a character is
@@ -4684,6 +4732,10 @@ impl App {
                 self.handle_project_picker_key(key);
                 return;
             }
+            DialogType::WorktreePicker => {
+                crate::commands::worktree_picker::handle_key(self, key);
+                return;
+            }
             DialogType::WorkspaceDashboard => {
                 crate::commands::workspace_dashboard::handle_workspace_dashboard_key(self, key);
                 return;
@@ -4839,7 +4891,6 @@ impl App {
                 );
                 match &mut self.ui_state.dialog {
                     Dialog::Model => self.dialog_state.model_dialog.select_up(),
-                    Dialog::Agent => self.dialog_state.agent_dialog.select_up(),
                     Dialog::Session => self.dialog_state.session_dialog.select_up(),
                     Dialog::Tree => self.dialog_state.tree_dialog.select_up(),
                     Dialog::Theme => {
@@ -4897,7 +4948,6 @@ impl App {
                 );
                 match &mut self.ui_state.dialog {
                     Dialog::Model => self.dialog_state.model_dialog.select_down(),
-                    Dialog::Agent => self.dialog_state.agent_dialog.select_down(),
                     Dialog::Session => self.dialog_state.session_dialog.select_down(),
                     Dialog::Tree => self.dialog_state.tree_dialog.select_down(),
                     Dialog::Theme => {
@@ -4966,16 +5016,6 @@ impl App {
                         self.close_dialog();
                     }
                 }
-                Dialog::Agent => {
-                    if let Some(agent) = self.dialog_state.agent_dialog.selected() {
-                        if let Some(idx) =
-                            self.agent_state.agents.iter().position(|a| a.name == agent)
-                        {
-                            self.agent_state.current_agent = idx;
-                        }
-                    }
-                    self.close_dialog();
-                }
                 Dialog::Session => {
                     if self.dialog_state.session_dialog.bulk_mode {
                         self.dialog_state.session_dialog.toggle_bulk_mode();
@@ -5003,9 +5043,6 @@ impl App {
                     if let Some(picker) = &self.dialog_state.theme_picker {
                         if let Some(theme) = picker.selected_theme() {
                             self.ui_state.theme = Arc::new(theme.clone());
-                            self.messages_state
-                                .toasts
-                                .info(&format!("Theme: {}", theme.name));
                         }
                     }
                     self.dialog_state.theme_picker = None;
@@ -5022,59 +5059,17 @@ impl App {
                         if mcp.action_mode {
                             if let Some(action) = mcp.selected_action_name() {
                                 match action {
-                                    "Configure OAuth" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state.toasts.info(&format!(
-                                                "OAuth for {} - configure in .codegg/mcp.json",
-                                                server.name
-                                            ));
-                                        }
-                                    }
                                     "Browse Resources" => {
                                         mcp.browse_mode = BrowseMode::Resources { selected: 0 };
                                         mcp.action_mode = false;
                                     }
-                                    "Disconnect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Disconnecting {}...", server.name));
-                                        }
-                                    }
-                                    "Reconnect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Reconnecting {}...", server.name));
-                                        }
-                                    }
-                                    "Connect" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Connecting {}...", server.name));
-                                        }
-                                    }
-                                    "Remove" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state
-                                                .toasts
-                                                .info(&format!("Removing {}...", server.name));
-                                        }
-                                    }
-                                    "Wait" => {
-                                        self.messages_state
-                                            .toasts
-                                            .info("Server is connecting, please wait...");
-                                    }
-                                    "Configure" => {
-                                        if let Some(server) = mcp.selected_server() {
-                                            self.messages_state.toasts.info(&format!(
-                                                "Configure {} - edit .codegg/mcp.json",
-                                                server.name
-                                            ));
-                                        }
-                                    }
+                                    // The rest describe where a server's lifecycle is
+                                    // configured (".codegg/mcp.json"); not one of them was
+                                    // ever wired to an effect. Each used to acknowledge
+                                    // itself with a toast — several claiming work that never
+                                    // happened ("Disconnecting foo...") — so the
+                                    // acknowledgements are gone. That the dialog still offers
+                                    // them is a known defect in this surface.
                                     _ => {}
                                 }
                             }
@@ -5085,11 +5080,7 @@ impl App {
                 }
                 Dialog::Share => {
                     if let Some(ref mut share) = self.dialog_state.share_dialog {
-                        if share.copy_url() {
-                            self.messages_state.toasts.info("URL copied to clipboard!");
-                        } else {
-                            self.messages_state.toasts.error("Failed to copy URL");
-                        }
+                        let _ = share.copy_url();
                     }
                 }
                 Dialog::Import => {
@@ -5139,11 +5130,6 @@ impl App {
                         if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
                             self.dialog_state.model_dialog.set_filter(c);
                         }
-                    }
-                }
-                Dialog::Agent => {
-                    if c.is_alphanumeric() || c == '-' || c == '_' || c == '/' {
-                        self.dialog_state.agent_dialog.set_filter(c);
                     }
                 }
                 Dialog::Session => {
@@ -5275,7 +5261,6 @@ impl App {
                         self.dialog_state.model_dialog.backspace_filter();
                     }
                 }
-                Dialog::Agent => self.dialog_state.agent_dialog.backspace_filter(),
                 Dialog::Session => self.dialog_state.session_dialog.backspace_filter(),
                 Dialog::Question => {
                     if let Some(qd) = &mut self.dialog_state.question_dialog {
@@ -5589,7 +5574,7 @@ impl App {
     }
 
     fn execute_command(&mut self, cmd: &crate::command::Command, raw_input: Option<&str>) {
-        // Presence M003: central read-only enforcement. While observing,
+        // Central read-only enforcement. While observing,
         // every slash command except the observer lifecycle + narrow
         // read-only allowlist is rejected here (covers dialog, process,
         // template, plugin, and built-in actions below). The guard shows
@@ -5622,9 +5607,6 @@ impl App {
             }
             crate::command::CommandAction::Process => {
                 if self.prompt_state.pending_send {
-                    self.messages_state
-                        .toasts
-                        .warning("Still waiting for previous prompt to finish");
                     return;
                 }
                 let args = raw_input
@@ -5662,9 +5644,6 @@ impl App {
             }
             crate::command::CommandAction::Template => {
                 if self.prompt_state.pending_send {
-                    self.messages_state
-                        .toasts
-                        .warning("Still waiting for previous prompt to finish");
                     return;
                 }
                 let template = cmd
@@ -5685,10 +5664,13 @@ impl App {
             }
             crate::command::CommandAction::Plugin => {
                 crate::commands::close_command_mode(self);
-                self.messages_state.toasts.info(&format!(
-                    "{} is a plugin command; use the plugin panel to run it",
-                    cmd.name
-                ));
+                self.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![format!(
+                        "{} is a plugin command; use the plugin panel to run it",
+                        cmd.name
+                    )],
+                );
             }
             crate::command::CommandAction::Builtin(builtin) => {
                 // The single extraction point: the typed line is resolved to
@@ -5727,7 +5709,7 @@ impl App {
                 .toasts
                 .warning("That subagent finished, so your next prompt starts a normal turn again.");
         }
-        // M003: the snapshot is also where a delegated run's transcript
+        // The snapshot is also where a delegated run's transcript
         // watermark and its lifecycle status arrive. Both feed the live
         // follow, so the funnel that every "the projection spoke" path goes
         // through is also where the follow is told to look.
@@ -5757,7 +5739,7 @@ impl App {
     ///
     /// ADR-0052 gives a frontend-effect form exactly one declared action, and
     /// this is where that action names its handler: the arms below delegate
-    /// here for the forms M002 reclassified, so the declaration and the
+    /// here for the forms reclassified, so the declaration and the
     /// execution cannot drift. The wildcard covers actions whose form still
     /// dispatches from its own arm and so never reaches this match.
     pub(crate) fn dispatch_frontend_action(
@@ -5767,15 +5749,15 @@ impl App {
     ) {
         use codegg_core::frontend_action::FrontendAction as A;
         match action {
-            A::SelectAgent => crate::commands::agents::dispatch_agent_select(self, argument),
             A::OpenAgentsDialog => crate::commands::agents::dispatch_agents(self, argument),
             A::OpenImportDialog => crate::commands::import::dispatch_import(self),
             A::ShowDoctor => crate::commands::diagnostics::dispatch_doctor(self),
             A::ShowPluginInfo => {
                 if argument.is_empty() {
-                    self.messages_state
-                        .toasts
-                        .warning("Usage: /plugin info <plugin-id-or-name>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /plugin info <plugin-id-or-name>".to_string()],
+                    );
                 } else {
                     crate::commands::plugin_management::show_plugin_info(self, argument);
                 }
@@ -5787,7 +5769,6 @@ impl App {
 
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
-            A::ShowTestState => crate::commands::test::dispatch_tests(self, argument),
             A::ShowResearchRuns => crate::commands::research::dispatch_research_runs(self),
             A::OpenResearchRun => crate::commands::research::dispatch_research_open(self, argument),
             A::ShowResearchSection => {
@@ -5798,10 +5779,19 @@ impl App {
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
+            // `/advisor`'s bare form is a frontend effect the wildcard used to
+            // swallow. Same box as `/models`, in advisor-target mode.
+            A::OpenAdvisorPicker => {
+                self.dialog_state
+                    .model_dialog
+                    .set_target(crate::components::dialogs::model::ModelTarget::Advisor);
+                self.open_dialog(Dialog::Model);
+            }
             A::OpenModelsDialog => self.open_dialog(Dialog::Model),
             A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
             A::OpenFilesPanel => self.open_dialog(Dialog::Files),
             A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
+            A::ShowStatusLine => crate::commands::appearance::dispatch_statusline(self),
             A::InsertCommandTemplate => {
                 self.ui_state.command_mode = false;
                 self.prompt_state.prompt.set_text(argument.to_string());
@@ -5841,19 +5831,13 @@ impl App {
                     ("proposals", true) => promotion::dispatch_skill_proposals(self),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning(
-                            "Usage: /skill [name]|promote <habit id>|proposal <id|publish|reject>|proposals",
-                        );
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /skill [name]|promote <habit id>|proposal <id|publish|reject>|proposals".to_string()]);
                     }
                 }
             }
             B::Exit => exit_control::dispatch_exit(self),
             B::Help => help::dispatch_help(self),
             B::Tree => file_tree::dispatch_tree(self),
-            B::AgentSelect => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::SelectAgent,
-                argument,
-            ),
             B::Agents => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::OpenAgentsDialog,
                 argument,
@@ -5866,6 +5850,7 @@ impl App {
             B::Connect => provider_connections::dispatch_connect(self),
             B::Connections => provider_connections::dispatch_connections(self),
             B::Status => session_report::dispatch_status(self),
+            B::Advisor => diagnostics::dispatch_advisor_status(self, argument),
             B::Policy => policy::dispatch_policy(self),
             B::Approval => policy::dispatch_approval(self, argument),
             B::Sandbox => policy::dispatch_sandbox(self, argument),
@@ -5874,6 +5859,7 @@ impl App {
             B::Cost => session_report::dispatch_cost(self),
             B::Usage => session_report::dispatch_usage(self),
             B::Themes => appearance::dispatch_themes(self, argument),
+            B::StatusLine => appearance::dispatch_statusline(self),
             B::Tui => appearance::dispatch_tui(self),
             B::TuiStats => appearance::dispatch_tui_stats(self),
             B::Tts => appearance::dispatch_tts(self),
@@ -5894,8 +5880,12 @@ impl App {
                     "send" => chat::dispatch_chat_send(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning(
-                            "Usage: /chat [actions [message-id]|history|read|send <text>|sync]",
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![
+                                "Usage: /chat [actions [message-id]|history|read|send <text>|sync]"
+                                    .to_string(),
+                            ],
                         );
                     }
                 }
@@ -5915,19 +5905,35 @@ impl App {
                 argument,
             ),
             B::Timestamps => transcript::dispatch_timestamps(self),
-            B::Thinking => transcript::dispatch_thinking(self),
             B::ExpandAllDisclosures => transcript::dispatch_expand_all_disclosures(self),
             B::Reasoning => reasoning::dispatch_reasoning(self),
-            B::ModelsRefresh => session_selection::dispatch_models_refresh(self),
-            B::Worktree => workspace_dashboard::dispatch_worktree(self, argument),
+            B::Models => {
+                // One identity, two kinds: the bare form is the frontend picker
+                // and the refresh form is the daemon effect, so the row has to
+                // read the form rather than assume one.
+                let (form, rest) = crate::command_route::split_form("models", argument);
+                match (form, rest.is_empty()) {
+                    ("", true) => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::OpenModelsDialog,
+                        "",
+                    ),
+                    ("refresh", true) => session_selection::dispatch_models_refresh(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /models [refresh]".to_string()],
+                        );
+                    }
+                }
+            }
+            B::Worktree => crate::commands::worktree_picker::dispatch(self, argument),
             B::Editor => editor::dispatch_editor(self),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
             B::Loop => tasks::dispatch_loop(self, argument),
             B::Tasks => work_orders::dispatch_tasks(self),
-            B::Task => work_orders::open_task_view(self, "task"),
-            B::Workspace => workspace_dashboard::dispatch_workspace(self),
+            B::Projects => workspace_dashboard::dispatch_projects(self),
             B::Schedules => tasks::dispatch_schedules(self),
-            B::TaskDel => tasks::dispatch_task_del(self, argument),
             B::Memory => {
                 let (form, rest) = crate::command_route::split_form("memory", argument);
                 match (form, rest.is_empty()) {
@@ -5939,9 +5945,7 @@ impl App {
                     ("search", _) => memory::dispatch_memory_search(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state
-                            .toasts
-                            .warning("Usage: /memory [list [namespace]|forget <id>|consolidate|remember <text>|search <query>]");
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /memory [list [namespace]|forget <id>|consolidate|remember <text>|search <query>]".to_string()]);
                     }
                 }
             }
@@ -5952,9 +5956,10 @@ impl App {
                     ("dismiss", _) => memory::dispatch_habit_dismiss(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state
-                            .toasts
-                            .warning("Usage: /habit [ready]|dismiss <id>");
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /habit [ready]|dismiss <id>".to_string()],
+                        );
                     }
                 }
             }
@@ -5973,20 +5978,47 @@ impl App {
                 argument,
             ),
             B::Logs => diagnostics::dispatch_logs(self),
-            B::ToolContracts => diagnostics::dispatch_tool_contracts(self),
+            B::Toast => {
+                self.pending_logs_view = Some(LogsView::Notifications);
+                crate::commands::panels::select_panel(self, crate::panels::SidePanelId::Logs);
+            }
+            B::Tool => {
+                let (form, _) = crate::command_route::split_form("tool", argument);
+                match form {
+                    "backends" => diagnostics::dispatch_tool_backends(self),
+                    "contracts" => diagnostics::dispatch_tool_contracts(self),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /tool backends|contracts".to_string()],
+                        );
+                    }
+                }
+            }
             B::Lsp => lsp::dispatch_lsp(self, argument),
             B::Nodes => diagnostics::dispatch_nodes(self),
             B::Review => change_review::dispatch_review(self, argument),
-            B::ToolBackends => diagnostics::dispatch_tool_backends(self),
-            B::Tests => self.dispatch_frontend_action(
-                codegg_core::frontend_action::FrontendAction::ShowTestState,
-                argument,
-            ),
             B::Test => test::dispatch_test(self, argument),
             B::Revert => revert::dispatch_revert(self, argument),
-            B::EditUndo => edit_history::dispatch_edit_undo(self, argument),
-            B::EditReapply => edit_history::dispatch_edit_reapply(self, argument),
-            B::EditCheckpoints => edit_history::dispatch_edit_checkpoints(self, argument),
+            B::Edit => {
+                let (form, rest) = crate::command_route::split_form("edit", argument);
+                match form {
+                    "undo" => edit_history::dispatch_edit_undo(self, rest),
+                    "reapply" => edit_history::dispatch_edit_reapply(self, rest),
+                    "checkpoints" => edit_history::dispatch_edit_checkpoints(self, rest),
+                    _ => {
+                        self.ui_state.command_mode = false;
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![
+                                "Usage: /edit undo [checkpoint-id]|reapply [checkpoint-id]|checkpoints"
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                }
+            }
             B::Research => {
                 let (form, rest) = crate::command_route::split_form("research", argument);
                 match form {
@@ -6005,9 +6037,7 @@ impl App {
                     ),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning(
-                            "Usage: /research <question>|runs|open <run_id>|show <section> <run_id>",
-                        );
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /research <question>|runs|open <run_id>|show <section> <run_id>".to_string()]);
                     }
                 }
             }
@@ -6022,7 +6052,7 @@ impl App {
                     "rerun" => shell::dispatch_shell_rerun(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning("Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>|rerun <id|last>");
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /shell list|show <id|last>|expand <id|last> stdout|stderr [start..end]|kill <id|last>|rerun <id|last>".to_string()]);
                     }
                 }
             }
@@ -6041,7 +6071,7 @@ impl App {
                     "send" => interactive_terminal::dispatch_terminal_send(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning("Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]|list|send <handle> <text>");
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /terminal [handle]|attach <handle>|resume [handle]|show <handle>|focus [handle]|list|send <handle> <text>".to_string()]);
                     }
                 }
             }
@@ -6063,9 +6093,7 @@ impl App {
                     "install" => plugin_management::dispatch_plugin_install(self, rest),
                     _ => {
                         self.ui_state.command_mode = false;
-                        self.messages_state.toasts.warning(
-                            "Usage: /plugin|info [name]|doctor [name]|enable <name>|disable <name>|remove <name>|install <path>",
-                        );
+                        self.show_short_or_info(crate::components::dialogs::info::InfoType::Usage, vec!["Usage: /plugin|info [name]|doctor [name]|enable <name>|disable <name>|remove <name>|install <path>".to_string()]);
                     }
                 }
             }
@@ -6266,19 +6294,9 @@ impl App {
             self.clear_selection();
             return;
         }
-        match codegg::util::clipboard::copy_to_clipboard(&trimmed) {
-            Ok(()) => {
-                let lines = trimmed.lines().count();
-                let message = format!(
-                    "Copied selection to clipboard ({lines} line{})",
-                    if lines == 1 { "" } else { "s" }
-                );
-                self.messages_state.toasts.info(&message);
-            }
-            Err(err) => {
-                let message = format!("Clipboard unavailable: {err}");
-                self.messages_state.toasts.error(&message);
-            }
+        if let Err(err) = codegg::util::clipboard::copy_to_clipboard(&trimmed) {
+            let message = format!("Clipboard unavailable: {err}");
+            self.messages_state.toasts.error(&message);
         }
         self.clear_selection();
     }
@@ -6649,19 +6667,6 @@ impl App {
                 Dialog::Model => {
                     self.dialog_state.model_dialog.selected = idx;
                 }
-                Dialog::Agent => {
-                    let visible: Vec<usize> = self
-                        .agent_state
-                        .agents
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, a)| !a.hidden)
-                        .map(|(i, _)| i)
-                        .collect();
-                    if let Some(&real_idx) = visible.get(idx) {
-                        self.agent_state.current_agent = real_idx;
-                    }
-                }
                 Dialog::Session => {
                     // `select_index` snaps off a section heading rather than
                     // parking the cursor on a line `Enter` does nothing with.
@@ -6719,21 +6724,6 @@ impl App {
                     self.dialog_state.model_dialog.selected = idx;
                 }
             }
-            Dialog::Agent => {
-                let visible: Vec<usize> = self
-                    .agent_state
-                    .agents
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, a)| !a.hidden)
-                    .map(|(i, _)| i)
-                    .collect();
-                if idx < visible.len() {
-                    if let Some(&real_idx) = visible.get(idx) {
-                        self.agent_state.current_agent = real_idx;
-                    }
-                }
-            }
             Dialog::Session => {
                 let total = self.dialog_state.session_dialog.rows().len();
                 if idx < total {
@@ -6784,10 +6774,10 @@ impl App {
     fn dialog_confirm_action(&self) -> Option<InputAction> {
         match &self.ui_state.dialog {
             Dialog::Model
-            | Dialog::Agent
             | Dialog::Session
             | Dialog::Connect
             | Dialog::Theme
+            | Dialog::StatusLine
             | Dialog::Question
             | Dialog::Permission => Some(InputAction::Send),
             _ => None,
@@ -6797,7 +6787,6 @@ impl App {
     fn dialog_navigate_up(&mut self) {
         match &mut self.ui_state.dialog {
             Dialog::Model => self.dialog_state.model_dialog.select_up(),
-            Dialog::Agent => self.dialog_state.agent_dialog.select_up(),
             Dialog::Session => self.dialog_state.session_dialog.select_up(),
             Dialog::Tree => self.dialog_state.tree_dialog.select_up(),
             Dialog::Theme => {
@@ -6822,7 +6811,6 @@ impl App {
     fn dialog_navigate_down(&mut self) {
         match &mut self.ui_state.dialog {
             Dialog::Model => self.dialog_state.model_dialog.select_down(),
-            Dialog::Agent => self.dialog_state.agent_dialog.select_down(),
             Dialog::Session => self.dialog_state.session_dialog.select_down(),
             Dialog::Tree => self.dialog_state.tree_dialog.select_down(),
             Dialog::Theme => {
@@ -7071,17 +7059,17 @@ impl App {
             .agents
             .iter()
             .enumerate()
-            .filter(|(_, a)| !a.hidden)
+            .filter(|(_, agent)| agent.resolved_axes().0)
             .map(|(i, _)| i)
             .collect();
         if visible.is_empty() {
             return;
         }
-        let cur_pos = visible
+        let next_pos = visible
             .iter()
             .position(|&i| i == self.agent_state.current_agent)
+            .map(|current| (current + 1) % visible.len())
             .unwrap_or(0);
-        let next_pos = (cur_pos + 1) % visible.len();
         self.agent_state.current_agent = visible[next_pos];
     }
 
@@ -7267,7 +7255,7 @@ impl App {
                 self.dialog_state.team_request.cancel();
             }
             Dialog::WorkspaceDashboard => {
-                // M005 obsolete modal path: normal Workspace navigation no
+                // Obsolete modal path: normal Workspace navigation no
                 // longer pushes `Dialog::WorkspaceDashboard` (the primary
                 // `Route::Workspace` view owns state). This arm only runs
                 // for legacy modal teardowns. View close never cancels
@@ -7295,7 +7283,7 @@ impl App {
                 // late completion fails `finish`/`fail` and is dropped whole —
                 // no projection write, no toast, no selection change.
                 self.dialog_state.queue_delete_request.cancel();
-                // M005: same for the three authoring mutations. Cancelling them
+                // Same for the three authoring mutations. Cancelling them
                 // is also what discharges acceptance criterion "closing the box
                 // with unsaved text adds nothing and edits nothing" — the box
                 // itself is dropped, so the compose buffer goes with it, and
@@ -7904,7 +7892,7 @@ impl App {
         self.load_sessions_dialog();
     }
 
-    /// M005: toggle the scope on the painted dialog and mirror it back; the
+    /// Toggle the scope on the painted dialog and mirror it back; the
     /// App-owned field alone repaints nothing.
     fn toggle_session_scope(&mut self) {
         let scope = match self
@@ -7980,9 +7968,10 @@ impl App {
         self.ui_state.routes.navigate_to(Route::Home);
         // A fresh session is a draft now: say what the next key does, since
         // no row and no system message appear until the first prompt.
-        self.messages_state
-            .toasts
-            .info("New session — the first prompt creates it");
+        self.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["New session — the first prompt creates it".to_string()],
+        );
     }
 
     /// Enter the pre-session draft state: the tab has a project and a
@@ -8053,7 +8042,10 @@ impl App {
             "list" => {
                 let names = self.theme_registry.names();
                 if names.is_empty() {
-                    self.messages_state.toasts.warning("No themes available");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["No themes available".to_string()],
+                    );
                 } else {
                     let preview = names
                         .iter()
@@ -8066,23 +8058,27 @@ impl App {
                     } else {
                         String::new()
                     };
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Themes: {}{}", preview, extra));
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!("Themes: {}{}", preview, extra)],
+                    );
                 }
             }
             "use" => {
                 if let Some(name) = parts.next() {
                     if self.apply_theme(name) {
                         self.persist_theme_selection(name);
-                        self.messages_state.toasts.info(&format!("Theme: {}", name));
                     } else {
-                        self.messages_state
-                            .toasts
-                            .error(&format!("Unknown theme: {}", name));
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec![format!("Unknown theme: {}", name)],
+                        );
                     }
                 } else {
-                    self.messages_state.toasts.error("Usage: /theme use <name>");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /theme use <name>".to_string()],
+                    );
                 }
             }
             "reload" => {
@@ -8100,12 +8096,15 @@ impl App {
                     // default theme id (Cyber Red).
                     self.apply_theme(codegg::theme::registry::DEFAULT_THEME_ID);
                 }
-                self.messages_state.toasts.info("Theme registry reloaded");
             }
             "diagnostics" => {
                 let diags = self.theme_registry.diagnostics();
+                let mut diagnostics = Vec::new();
                 if diags.is_empty() {
-                    self.messages_state.toasts.info("No theme diagnostics");
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["No theme diagnostics".to_string()],
+                    );
                 } else {
                     for d in diags {
                         let level = match d.level {
@@ -8113,25 +8112,29 @@ impl App {
                             codegg::theme::validate::ThemeDiagnosticLevel::Error => "error",
                         };
                         let field = d.field.as_deref().unwrap_or("-");
-                        self.messages_state.toasts.info(&format!(
+                        diagnostics.push(format!(
                             "[{}] {} / {}: {}",
                             level, d.theme_id, field, d.message
                         ));
                     }
+                    self.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        diagnostics,
+                    );
                 }
             }
             other => {
                 // If the argument looks like a theme name, apply it directly.
                 if self.apply_theme(other) {
                     self.persist_theme_selection(other);
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Theme: {}", other));
                 } else {
-                    self.messages_state.toasts.error(&format!(
-                        "Unknown theme subcommand or name: {} (try /theme list, use, reload, diagnostics)",
-                        other
-                    ));
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec![format!(
+                            "Unknown theme subcommand or name: {} (try /theme list, use, reload, diagnostics)",
+                            other
+                        )],
+                    );
                 }
             }
         }
@@ -8158,20 +8161,15 @@ impl App {
     /// open the whole transcript at once. Model prose is not a disclosure and
     /// is not touched: it is never collapsed, so there is nothing to expand.
     ///
-    /// The outcome is reported in the same toast surface the `/thinking`
-    /// command uses, because the gesture changes what the buffer shows and
-    /// the user needs to know which way it went.
+    /// The buffer is the feedback: every part's disclosure state is visible in
+    /// the column, so the gesture does not announce itself. It used to report
+    /// "all details expanded"/"collapsed", which repeated what the operator had
+    /// just done and could see.
     pub(crate) fn expand_all_disclosures(&mut self) {
         let expand = self.messages_state.messages.any_disclosure_collapsed();
         self.messages_state
             .messages
             .set_all_disclosures_expanded(expand);
-        let msg = if expand {
-            "all details expanded"
-        } else {
-            "all details collapsed"
-        };
-        self.messages_state.toasts.info(msg);
     }
 
     pub(crate) fn toggle_tts(&mut self) {
@@ -8183,19 +8181,12 @@ impl App {
                         let text = msg.text_content();
                         if !text.is_empty() {
                             self.send_notification_speak_to_daemon(text);
-                            self.messages_state.toasts.info("TTS speak sent to daemon");
                             return;
                         }
                     }
                 }
-                self.messages_state
-                    .toasts
-                    .info("TTS enabled (daemon: nothing selected to speak)");
             } else {
                 self.send_notification_stop_to_daemon();
-                self.messages_state
-                    .toasts
-                    .info("TTS disabled (daemon: stop sent)");
             }
             return;
         }
@@ -8218,7 +8209,6 @@ impl App {
                     }
                 }
             }
-            self.messages_state.toasts.info("TTS enabled");
         } else {
             let tts = self.ui_state.tts.clone();
             self.task_registry
@@ -8227,7 +8217,6 @@ impl App {
                         tracing::debug!("TTS stop error: {}", e);
                     }
                 });
-            self.messages_state.toasts.info("TTS disabled");
         }
     }
 
@@ -8243,7 +8232,6 @@ impl App {
                     tracing::debug!("TTS stop error: {}", e);
                 }
             });
-        self.messages_state.toasts.info("TTS stopped");
     }
 
     /// Send a TTS speak request to the daemon's `NotificationRouter` via
@@ -8254,7 +8242,7 @@ impl App {
         let Some(client) = self.core_client.clone() else {
             self.messages_state
                 .toasts
-                .info("TTS: no core client; cannot route to daemon");
+                .error("TTS: no core client; cannot route to daemon");
             return;
         };
         let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
@@ -8279,7 +8267,7 @@ impl App {
         let Some(client) = self.core_client.clone() else {
             self.messages_state
                 .toasts
-                .info("TTS: no core client; cannot stop daemon TTS");
+                .error("TTS: no core client; cannot stop daemon TTS");
             return;
         };
         let request = codegg::core::new_request(
@@ -8291,7 +8279,6 @@ impl App {
                 tracing::debug!("core facade notification_stop failed: {}", e);
             }
         });
-        self.messages_state.toasts.info("TTS stop sent to daemon");
     }
 
     pub(crate) fn toggle_fullscreen(&mut self) {
@@ -8299,10 +8286,8 @@ impl App {
         use std::io::Write;
         if self.ui_state.fullscreen {
             let _ = std::io::stdout().write_all(b"\x1b[?1049h");
-            self.messages_state.toasts.info("Fullscreen mode enabled");
         } else {
             let _ = std::io::stdout().write_all(b"\x1b[?1049l");
-            self.messages_state.toasts.info("Fullscreen mode disabled");
         }
     }
 
@@ -8312,90 +8297,13 @@ impl App {
             if let Err(e) = std::process::Command::new(&editor).arg(file).spawn() {
                 self.messages_state
                     .toasts
-                    .info(&format!("Failed to open editor: {}", e));
-            } else {
-                self.messages_state
-                    .toasts
-                    .info(&format!("Opening {} in {}", file, editor));
+                    .error(&format!("Failed to open editor: {}", e));
             }
         } else {
-            self.messages_state
-                .toasts
-                .info("No recently edited file to open");
-        }
-    }
-
-    pub(crate) fn handle_tests_command(&mut self, subcmd: &str) {
-        match subcmd {
-            "" | "last" => {
-                let state = &self.session_state_derived;
-                match &state.test_state {
-                    codegg::session::state::TestState::Unknown => {
-                        self.messages_state
-                            .toasts
-                            .info("Test state: unknown (no tests run yet)");
-                    }
-                    codegg::session::state::TestState::Stale => {
-                        self.messages_state
-                            .toasts
-                            .info("Test state: stale (files changed since last run)");
-                    }
-                    codegg::session::state::TestState::Running { command } => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Test state: running ({})", command));
-                    }
-                    codegg::session::state::TestState::Passed {
-                        command,
-                        duration_ms,
-                    } => {
-                        let duration_str = duration_ms
-                            .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
-                            .unwrap_or_default();
-                        self.messages_state.toasts.info(&format!(
-                            "Test state: passed{} | command: {}",
-                            duration_str, command
-                        ));
-                    }
-                    codegg::session::state::TestState::Failed {
-                        command,
-                        duration_ms,
-                        summary,
-                    } => {
-                        let duration_str = duration_ms
-                            .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
-                            .unwrap_or_default();
-                        self.messages_state.toasts.info(&format!(
-                            "Test state: failed{} | command: {} | {}",
-                            duration_str, command, summary
-                        ));
-                    }
-                }
-                let file_count = state.changed_files.len();
-                if file_count > 0 {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Changed files since last run: {}", file_count));
-                }
-            }
-            "failed" => {
-                let state = &self.session_state_derived;
-                match &state.test_state {
-                    codegg::session::state::TestState::Failed { summary, .. } => {
-                        self.messages_state
-                            .toasts
-                            .info(&format!("Failed tests: {}", summary));
-                    }
-                    _ => {
-                        self.messages_state.toasts.info("No failed tests");
-                    }
-                }
-            }
-            _ => {
-                self.messages_state
-                    .toasts
-                    .warning("Usage: /tests [last|failed]");
-            }
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No recently edited file to open".to_string()],
+            );
         }
     }
 
@@ -8407,9 +8315,6 @@ impl App {
 
     pub(crate) fn handle_research_command(&mut self, args: &str) {
         if self.prompt_state.pending_send {
-            self.messages_state
-                .toasts
-                .warning("Still waiting for previous prompt to finish");
             return;
         }
 
@@ -8437,9 +8342,10 @@ impl App {
 
         let question = question_parts.join(" ");
         if question.is_empty() {
-            self.messages_state
-                .toasts
-                .warning("Usage: /research <question> [--mode <mode>] [--depth <depth>]");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /research <question> [--mode <mode>] [--depth <depth>]".to_string()],
+            );
             return;
         }
 
@@ -8464,9 +8370,6 @@ impl App {
         // `ResearchService` alone would pass even if this handler stopped
         // passing the runtime along.
         let service = self.research_service(project_dir);
-        self.messages_state
-            .toasts
-            .info(&format!("Starting research: {}", question));
 
         self.task_registry
             .spawn(TuiTaskKind::Research, "research-answer", async move {
@@ -8562,34 +8465,20 @@ impl App {
     /// the copy, because the focused component is a clone of the dialog and a
     /// clone cannot reach the composer.
     ///
-    /// The outcome is always reported. A silent no-op would teach the user
-    /// that the key is dead, which is the failure the claim table exists to
-    /// prevent.
-    ///
-    /// The report names the **size** of the selection rather than its text.
-    /// Toasts are retained for `/logs`, and a preview of the composer's
-    /// contents in a retained log is a copy of the user's text in a place
-    /// they did not ask for it to be.
+    /// Successful copy and an empty selection are silent: the selection is
+    /// already visible, and a toast would echo a direct user action. Clipboard
+    /// failures remain explicit without copying the selected text into logs.
     ///
     /// The selection survives the copy: it is a read, and a user who copies
     /// and then deletes wants the same range both times.
     fn copy_composer_selection(&mut self) {
         let Some(text) = self.prompt_state.prompt.selected_text() else {
-            self.messages_state
-                .toasts
-                .info("Nothing to copy — the composer has no selection");
             return;
         };
-        let characters = text.chars().count();
-        match codegg::util::clipboard::copy_to_clipboard(&text) {
-            Ok(()) => self
-                .messages_state
+        if let Err(error) = codegg::util::clipboard::copy_to_clipboard(&text) {
+            self.messages_state
                 .toasts
-                .success(&format!("Copied {characters} characters")),
-            Err(error) => self
-                .messages_state
-                .toasts
-                .error(&format!("Could not copy: {error}")),
+                .error(&format!("Could not copy: {error}"));
         }
     }
 
@@ -8689,38 +8578,6 @@ impl App {
                 }
             },
         );
-    }
-
-    /// Provider name for a connection being rotated, derived the same way
-    /// [`Self::open_connection_rotation_dialog`] derives it: the target's
-    /// `provider_kind` with the `other:` storage prefix stripped, falling back
-    /// to the connection's `display_name`, then to a generic word when the
-    /// connection list has not loaded.
-    ///
-    /// The rotation toast used to say "Eggpool" unconditionally, so rotating
-    /// an `other:opencode_go` credential announced the wrong provider in the
-    /// one message the user sees while the probe runs.
-    fn rotation_provider_label(&self, connection_id: &str) -> String {
-        self.dialog_state
-            .connection_selection_dialog
-            .as_ref()
-            .and_then(|dialog| {
-                dialog
-                    .connections
-                    .iter()
-                    .find(|connection| connection.id == connection_id)
-            })
-            .map(|connection| {
-                let kind = connection.provider_kind.as_str();
-                let stripped = kind.strip_prefix("other:").unwrap_or(kind).trim();
-                if stripped.is_empty() {
-                    connection.display_name.clone()
-                } else {
-                    stripped.to_string()
-                }
-            })
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| "provider".to_string())
     }
 
     fn open_connection_rotation_dialog(&mut self, connection_id: String, expected_revision: u64) {
@@ -8859,7 +8716,6 @@ impl App {
                     self.dialog_state.import_dialog = None;
                     self.close_dialog();
                     crate::commands::sessions::start_activate_session(self, session.id);
-                    self.messages_state.toasts.info("Session imported");
                 }
             }
             super::components::dialogs::import::ImportState::Error => {
@@ -8937,7 +8793,6 @@ impl App {
         }
         // Rotation keeps the existing masked-credential editor path.
         if let Some((connection_id, expected_revision)) = rotation_target.clone() {
-            let rotation_label = self.rotation_provider_label(&connection_id);
             let Ok(api_key) = SecretInput::new(api_key_text.clone()) else {
                 let message = "Credential is invalid".to_string();
                 if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
@@ -9028,9 +8883,6 @@ impl App {
                     })
                 },
             );
-            self.messages_state.toasts.info(&format!(
-                "Rotating {rotation_label} credential (probe in progress)…"
-            ));
             return;
         }
 
@@ -9211,12 +9063,6 @@ impl App {
                 })
             },
         );
-        // `provider_display` moved into the task above; toast from the entry
-        // name cloned earlier.
-        self.messages_state.toasts.info(&format!(
-            "Connecting to {} (probe in progress)…",
-            entry.name
-        ));
     }
 
     fn on_char(&mut self, c: char) {
@@ -9264,6 +9110,10 @@ impl App {
                 // implementation in every mode, so command mode uses it too.
                 self.prompt_state.show_completions = true;
                 debug_log!("update_completions: slash completion - show_completions=true");
+                // A declared argument source is a list the frontend has to
+                // read before it can show rows, and `/worktree ` is where
+                // it is first wanted — before any box is open.
+                crate::commands::worktree_picker::ensure_source_rows(self);
                 self.prompt_state.completion_sel = 0;
                 return;
             }
@@ -9532,7 +9382,11 @@ impl App {
             }
         }
 
-        if !filter.is_empty() && !current.children.is_empty() {
+        // A form that declares an argument source takes values the catalog
+        // cannot list, so a filter that matches no child is a *name*, not a
+        // miss. Without this, adding a `new` child to `/worktree` would make
+        // every worktree name read as unresolved and Enter would do nothing.
+        if !filter.is_empty() && !current.children.is_empty() && current.argument_source.is_none() {
             let needle = filter.to_ascii_lowercase();
             unresolved = !current.children.iter().any(|node| {
                 let name = node.segment.to_ascii_lowercase();
@@ -9563,6 +9417,47 @@ impl App {
             unresolved,
             replace_start,
         }
+    }
+
+    /// Whether the slash level the composer sits on declares an argument
+    /// source (ADR-0077). The level's node carries the declaration; the
+    /// values behind it are the frontend's to read.
+    pub(crate) fn slash_level_declares_argument_source(&self) -> bool {
+        self.slash_level()
+            .current
+            .is_some_and(|node| node.argument_source.is_some())
+    }
+
+    /// The values a declared source offers at this level, one row each.
+    ///
+    /// These are the daemon's own rows, read once for the box and reused
+    /// here rather than fetched a second time: one read, two renderings.
+    fn argument_source_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
+        use crate::components::completion_overlay::CompletionItem;
+        if !self.slash_level_declares_argument_source() {
+            return Vec::new();
+        }
+        let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
+            return Vec::new();
+        };
+        // The level's own filter applies to a value row exactly as it applies
+        // to a subcommand row: a list that ignored what the user typed would
+        // offer every worktree while they were naming one.
+        let needle = self.slash_level().filter.to_ascii_lowercase();
+        picker
+            .rows
+            .iter()
+            .filter(|row| needle.is_empty() || row.label.to_ascii_lowercase().contains(&needle))
+            .map(|row| CompletionItem {
+                label: row.label.clone(),
+                description: Some(if row.is_ready() {
+                    format!("ready · {}", row.path)
+                } else {
+                    format!("{} · {}", row.state, row.path)
+                }),
+                kind: Default::default(),
+            })
+            .collect()
     }
 
     fn slash_candidate_nodes(&self) -> Vec<&'static codegg_core::command_tree::Node> {
@@ -9602,15 +9497,23 @@ impl App {
     fn completion_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
         use crate::components::completion_overlay::CompletionItem;
         match self.prompt_state.completion_type {
-            CompletionType::Slash => self
-                .slash_candidate_nodes()
-                .into_iter()
-                .map(|node| CompletionItem {
-                    label: node.segment.to_string(),
-                    description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
-                    kind: Default::default(),
-                })
-                .collect(),
+            CompletionType::Slash => {
+                // The form's own subcommands first, then one row per value a
+                // declared argument source offers. Both are rows of the same
+                // list, so `j`/`k`, the selection index and the hit test
+                // cannot disagree about which row is where.
+                let mut rows: Vec<CompletionItem> = self
+                    .slash_candidate_nodes()
+                    .into_iter()
+                    .map(|node| CompletionItem {
+                        label: node.segment.to_string(),
+                        description: (!node.summary.is_empty()).then(|| node.summary.to_string()),
+                        kind: Default::default(),
+                    })
+                    .collect();
+                rows.extend(self.argument_source_rows());
+                rows
+            }
             CompletionType::File => self.prompt_state.file_completions.clone(),
             CompletionType::Agent => self.prompt_state.agent_completions.clone(),
         }
@@ -9679,11 +9582,30 @@ impl App {
             return;
         }
         let candidates = self.slash_candidate_nodes();
-        if !level.filter.is_empty() && candidates.len() > 1 {
+        // A row from a declared argument source is a *value*, not a path
+        // level: it sits after the form's own subcommands, and selecting it
+        // runs the form with the row's name as the argument.
+        if self.slash_level_declares_argument_source()
+            && self.prompt_state.completion_sel >= candidates.len()
+        {
+            let index = self.prompt_state.completion_sel - candidates.len();
+            if let Some(row) = self.argument_source_rows().get(index) {
+                let name = row.label.clone();
+                self.run_sourced_argument(&name);
+                return;
+            }
+        }
+        // An exact spelling is that command, even when a second identity
+        // shares its prefix. Selecting the node is all this arm does: the
+        // group-versus-form decision below still decides narrow or run.
+        let exact = exact_slash_candidate(&level.filter, &candidates);
+        if exact.is_none() && !level.filter.is_empty() && candidates.len() > 1 {
             return;
         }
 
-        let Some(node) = candidates.get(self.prompt_state.completion_sel).copied() else {
+        let Some(node) =
+            exact.or_else(|| candidates.get(self.prompt_state.completion_sel).copied())
+        else {
             let query = self.prompt_state.prompt.get_text();
             self.finish_slash_resolution(&query);
             return;
@@ -9707,6 +9629,20 @@ impl App {
         self.finish_slash_resolution(&query);
     }
 
+    /// Run a form with a value its declared source supplied.
+    ///
+    /// The value is fed through the same resolver every typed spelling goes
+    /// through, so a row and the typed name reach the daemon identically and
+    /// there is no second dispatch path to keep in step.
+    fn run_sourced_argument(&mut self, name: &str) {
+        let Some(level) = self.slash_level().current else {
+            return;
+        };
+        let command = level.segment.to_string();
+        let query = format!("{command} {name}");
+        self.finish_slash_resolution(&query);
+    }
+
     fn finish_slash_resolution(&mut self, query: &str) {
         use codegg_core::command_tree::Resolution;
 
@@ -9723,6 +9659,9 @@ impl App {
 
         if argument_required && argument.trim().is_empty() {
             self.add_assistant_text(format!("accepted args: {argument_hint}"));
+            // The hint asks for an argument, so nothing may sit over the
+            // composer while the user types it.
+            self.prompt_state.show_completions = false;
             return;
         }
         if !self.ui_state.command_mode {
@@ -9972,7 +9911,7 @@ impl App {
         // never blocks on git probing.
         crate::commands::git_sidebar::start_refresh_git_sidebar(self);
 
-        // Presence M002: refresh collaborator presence for the newly
+        // Refresh collaborator presence for the newly
         // bound project. Keyed by project_id so rapid switches cannot
         // leak the previous project's collaborators.
         if let Some(pid) = project_id.clone() {
@@ -10317,26 +10256,29 @@ impl App {
                         debug_log!("composer claim: open line below");
                     }
                     ComposerVerb::Undo => {
-                        // The verb reports in **both** branches. A silent
-                        // no-op would teach the user that the key is dead,
-                        // and "nothing to undo" is a different fact from
-                        // "nothing happened".
-                        if self.prompt_state.prompt.undo() {
-                            self.messages_state.toasts.info("Undid the last edit");
-                            debug_log!("composer claim: undo");
+                        // The verb reports in both branches. A silent no-op
+                        // would teach the operator that `u` is dead, and
+                        // "there was nothing to undo" is a different fact from
+                        // "nothing happened" — so the two branches say
+                        // different things and neither can be mistaken for the
+                        // other. The wording names the composer because the
+                        // transcript has its own undo with its own message.
+                        let undone = self.prompt_state.prompt.undo();
+                        self.messages_state.toasts.info(if undone {
+                            "Undid the composer's last edit"
                         } else {
-                            self.messages_state.toasts.warning("Nothing to undo");
-                            debug_log!("composer claim: undo with nothing to undo");
-                        }
+                            "Nothing to undo in the composer"
+                        });
+                        debug_log!("composer claim: undo");
                     }
                     ComposerVerb::Redo => {
-                        if self.prompt_state.prompt.redo() {
-                            self.messages_state.toasts.info("Redid the last edit");
-                            debug_log!("composer claim: redo");
+                        let redone = self.prompt_state.prompt.redo();
+                        self.messages_state.toasts.info(if redone {
+                            "Redid the composer's last edit"
                         } else {
-                            self.messages_state.toasts.warning("Nothing to redo");
-                            debug_log!("composer claim: redo with nothing to redo");
-                        }
+                            "Nothing to redo in the composer"
+                        });
+                        debug_log!("composer claim: redo");
                     }
                     ComposerVerb::WordForward => {
                         self.prompt_state.prompt.cursor_word_forward();
@@ -10382,30 +10324,15 @@ impl App {
                         debug_log!("composer claim: delete selection");
                     }
                     ComposerVerb::Paste => {
-                        // The clipboard is best-effort, and the verb always
-                        // reports what it did. A silent no-op would teach the
-                        // user that the key is dead, and the report is also
-                        // the only evidence of *what* was pasted — the
-                        // pasted text is not echoed back, because the
-                        // composer can hold a secret.
-                        match codegg::util::clipboard::read_from_clipboard() {
-                            Some(text) if !text.is_empty() => {
-                                let characters = text.chars().count();
+                        // The composer itself shows pasted text; do not toast a direct-action result.
+                        if let Some(text) = codegg::util::clipboard::read_from_clipboard() {
+                            if !text.is_empty() {
                                 self.prompt_state.prompt.paste(text);
-                                self.messages_state
-                                    .toasts
-                                    .info(&format!("Pasted {characters} characters"));
-                                debug_log!("composer claim: paste");
-                            }
-                            _ => {
-                                self.messages_state
-                                    .toasts
-                                    .warning("Nothing to paste — the clipboard is empty");
-                                debug_log!("composer claim: paste with nothing to paste");
                             }
                         }
-                    } // There is deliberately **no catch-all arm**. M006 closed
-                      // the claim table, so every verb has a behaviour, and an
+                        debug_log!("composer claim: paste");
+                    } // There is deliberately **no catch-all arm**. The claim
+                      // table is closed, so every verb has a behaviour, and an
                       // exhaustive match turns "the table and the runner
                       // disagree" from a runtime warning into a **compile
                       // error**: a verb added to `ComposerVerb` without an arm
@@ -10452,7 +10379,7 @@ impl App {
     /// is nothing to move, and silently selecting a panel would turn a stray
     /// `L` in the transcript into an invisible navigation the user cannot
     /// predict.
-    /// M002: dock a box that arrived for the panel the walk selected.
+    /// Dock a box that arrived for the panel the walk selected.
     ///
     /// The walk starts an asynchronous fill and keeps the column selected with
     /// an inline loading state, so the box must land *in* that panel rather
@@ -10481,6 +10408,9 @@ impl App {
             DialogType::Help => Some(P::Help),
             DialogType::Tree => Some(P::Tree),
             DialogType::Files => Some(P::Files),
+            // The agents box **is** the agents panel: docking moves the same
+            // widget, so the cursor and any pending question travel with it.
+            DialogType::Agents => Some(P::Agents),
             DialogType::Session => Some(P::Sessions),
             DialogType::TaskList => Some(P::Tasks),
             DialogType::Plan => Some(P::Plan),
@@ -10787,7 +10717,7 @@ impl App {
         self.persist_durable_model_selection_with(model, None);
     }
 
-    /// M004: persist a model together with the thinking level chosen in the
+    /// Persist a model together with the thinking level chosen in the
     /// same gesture, under the revision the client last saw.
     ///
     /// One request, one compare-and-set, one revision bump. The revision is
@@ -10914,7 +10844,7 @@ impl App {
         );
     }
 
-    /// Presence M002: kick off a collaborator refresh for `project_id`.
+    /// Kick off a collaborator refresh for `project_id`.
     /// Public so tests and the `/collaborators` dispatcher can route
     /// through this method without exposing the private command module.
     pub fn refresh_presence(&mut self, project_id: String) {
@@ -10925,7 +10855,7 @@ impl App {
         );
     }
 
-    /// Presence M002: apply a snapshot completion. Public for the same
+    /// Apply a snapshot completion. Public for the same
     /// dispatcher/test reasons as the catalog apply path.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_presence_snapshot(
@@ -10950,31 +10880,31 @@ impl App {
         );
     }
 
-    /// Presence M002: whether the daemon advertised presence support.
+    /// Whether the daemon advertised presence support.
     pub fn presence_supported(&self) -> bool {
         self.presence.is_supported()
     }
 
-    /// Presence M002: open the bounded collaborator panel for the active
+    /// Open the bounded collaborator panel for the active
     /// project. Public so tests and the `/collaborators` dispatcher share
     /// one entry point.
     pub fn show_collaborators(&mut self) {
         crate::commands::presence::show_collaborators(self);
     }
 
-    /// Presence M002: explicit refresh + panel open for the active project.
+    /// Explicit refresh + panel open for the active project.
     pub fn refresh_collaborators(&mut self) {
         crate::commands::presence::refresh_collaborators(self);
     }
 
-    /// Presence M003: start an authorized read-only observation of
+    /// Start an authorized read-only observation of
     /// `session_id` in `project_id`. Public so tests and the `/observe`
     /// dispatcher share one entry point.
     pub fn start_observe(&mut self, project_id: String, session_id: String) {
         crate::commands::observe::start_observe(self, project_id, session_id);
     }
 
-    /// Presence M003: apply a subscribe completion. Public for the same
+    /// Apply a subscribe completion. Public for the same
     /// dispatcher/test reasons as the presence apply path.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_observe_subscribed(
@@ -11008,36 +10938,36 @@ impl App {
         );
     }
 
-    /// Presence M003: resume the active observation after reconnect/lag.
+    /// Resume the active observation after reconnect/lag.
     pub fn resume_observe(&mut self) {
         crate::commands::observe::resume_observe(self);
     }
 
-    /// Presence M003: stop the active observation (observer-owned
+    /// Stop the active observation (observer-owned
     /// unsubscribe only; target session keeps running).
     pub fn stop_observing(&mut self) {
         crate::commands::observe::stop_observing(self);
     }
 
-    /// Presence M003: whether an observation is currently active.
+    /// Whether an observation is currently active.
     pub fn is_observing(&self) -> bool {
         self.observer.is_observing()
     }
 
-    /// Project Collaboration M002: whether the daemon advertised chat
+    /// Whether the daemon advertised chat
     /// support.
     pub fn chat_supported(&self) -> bool {
         self.chat.is_supported()
     }
 
-    /// Project Collaboration M002: open the bounded chat panel for the
+    /// Open the bounded chat panel for the
     /// active project. Public so tests and the `/chat` dispatcher share
     /// one entry point.
     pub fn show_chat(&mut self) {
         crate::commands::chat::show_chat(self);
     }
 
-    /// Project Collaboration M002: kick off a history fetch for
+    /// Kick off a history fetch for
     /// `project_id`. Public so tests and the `/chat history`
     /// dispatcher can route through this method without exposing the
     /// private command module.
@@ -11045,13 +10975,13 @@ impl App {
         crate::commands::chat::start_chat_history(self, project_id);
     }
 
-    /// Project Collaboration M002: incremental sync from the cached M001
+    /// Incremental sync from the cached
     /// cursor for `project_id`.
     pub fn sync_chat(&mut self, project_id: String) {
         crate::commands::chat::start_chat_sync(self, project_id);
     }
 
-    /// Project Collaboration M002: apply a history-page completion.
+    /// Apply a history-page completion.
     /// Public for the same dispatcher/test reasons as the presence
     /// apply path.
     #[allow(clippy::too_many_arguments)]
@@ -11085,7 +11015,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply an incremental-sync completion.
+    /// Apply an incremental-sync completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_sync(
         &mut self,
@@ -11123,7 +11053,7 @@ impl App {
         crate::commands::editor::service_editor_completion_debounce(self, now)
     }
 
-    /// M004: apply a finished completion read. Stale, superseded, and
+    /// Apply a finished completion read. Stale, superseded, and
     /// wrong-scope answers are dropped by the state guard; nothing is
     /// fabricated. Used by the runtime dispatch arm and by trajectory
     /// tests driving completions without the runtime loop.
@@ -11145,7 +11075,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a send completion (failures
+    /// Apply a send completion (failures
     /// retain the draft; nothing is fabricated).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_sent(
@@ -11174,7 +11104,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply an edit completion.
+    /// Apply an edit completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_edit(
         &mut self,
@@ -11198,7 +11128,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a redact completion.
+    /// Apply a redact completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_redact(
         &mut self,
@@ -11224,7 +11154,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a read-marker completion.
+    /// Apply a read-marker completion.
     pub fn apply_chat_read(
         &mut self,
         project_id: String,
@@ -11241,7 +11171,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a composing-snapshot completion.
+    /// Apply a composing-snapshot completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_composing(
         &mut self,
@@ -11265,7 +11195,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: send one message to the project's
+    /// Send one message to the project's
     /// active channel.
     pub fn send_chat_message(
         &mut self,
@@ -11276,19 +11206,19 @@ impl App {
         crate::commands::chat::start_chat_send(self, project_id, body, reply_to);
     }
 
-    /// Project Collaboration M002: advance the caller's read marker to
+    /// Advance the caller's read marker to
     /// the newest retained message (forward-only daemon-side).
     pub fn mark_chat_read(&mut self, project_id: String) {
         crate::commands::chat::start_chat_read(self, project_id);
     }
 
-    /// Project Collaboration M002: set or clear the caller's ephemeral
+    /// Set or clear the caller's ephemeral
     /// composing lease (content-free).
     pub fn set_chat_composing(&mut self, project_id: String, composing: bool) {
         crate::commands::chat::start_chat_composing(self, project_id, composing);
     }
 
-    /// Project Collaboration M002: route a daemon chat liveness hint
+    /// Route a daemon chat liveness hint
     /// into the bounded chat reducer. Carries no message detail; the
     /// active project re-fetches through the authorized history path.
     /// Inactive projects flag resync and refresh on foreground (no
@@ -11304,15 +11234,15 @@ impl App {
         }
     }
 
-    /// Project Collaboration M002: route observer-mode insert text to
-    /// project chat (the M002 collaboration seam). Public so tests can
+    /// Route observer-mode insert text to
+    /// project chat. Public so tests can
     /// prove the zero-control property without reaching into private
     /// command modules. Returns `true` when routed.
     pub fn route_observer_text_to_chat(&mut self, text: &str) -> bool {
         crate::commands::chat::route_observer_insert_to_chat(self, text)
     }
 
-    /// Project Collaboration M002: apply a daemon
+    /// Apply a daemon
     /// `ChatMessageCommitted` payload to the bounded chat window.
     /// Public so the transport/event bridge can route live chat events
     /// without exposing the private command module.
@@ -11320,13 +11250,13 @@ impl App {
         crate::commands::chat::on_chat_message_committed(self, message);
     }
 
-    /// Project Collaboration M002: apply a daemon `ChatMessageEdited`
+    /// Apply a daemon `ChatMessageEdited`
     /// payload to the bounded chat window.
     pub fn apply_chat_event_edited(&mut self, message: codegg::protocol::core::ChatMessageDto) {
         crate::commands::chat::on_chat_message_edited(self, message);
     }
 
-    /// Project Collaboration M002: apply a daemon `ChatMessageRedacted`
+    /// Apply a daemon `ChatMessageRedacted`
     /// hint (identity + revision) to the bounded chat window.
     pub fn apply_chat_event_redacted(
         &mut self,
@@ -11340,7 +11270,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: route a daemon
+    /// Route a daemon
     /// `ChatComposingUpdated` liveness hint into the reducer. Carries no
     /// content; the panel re-fetches the composing snapshot only while
     /// it is showing.
@@ -11348,7 +11278,7 @@ impl App {
         crate::commands::chat::on_chat_composing_hint(self, project_id, channel_id);
     }
 
-    /// Project Collaboration M003: apply a bounded action-list completion.
+    /// Apply a bounded action-list completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_action_list(
         &mut self,
@@ -11374,7 +11304,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M003: route a daemon `ChatActionUpdated`
+    /// Route a daemon `ChatActionUpdated`
     /// liveness hint into the bounded action projection.
     pub fn on_chat_action_hint(&mut self, action: codegg::protocol::core::ChatActionDto) {
         crate::commands::chat::on_chat_action_updated(self, action);
@@ -11847,7 +11777,10 @@ impl App {
         let current_agent = current_name
             .as_deref()
             .and_then(|name| agents.iter().position(|agent| agent.name == name))
-            .or_else(|| agents.iter().position(|agent| agent.name == "build"))
+            .or_else(|| {
+                codegg::agent::file_agents::find_default_agent(&agents)
+                    .and_then(|default| agents.iter().position(|agent| agent.name == default.name))
+            })
             .unwrap_or(0);
 
         self.agent_state.agents = agents;
@@ -11971,13 +11904,10 @@ impl App {
     }
 
     pub fn refresh_models(&mut self) {
-        self.messages_state
-            .toasts
-            .info("Refreshing model cache in background...");
         let core_client = self.core_client.clone();
         let cmd_tx = self.tui_cmd_tx.clone();
-        // M007-D: the daemon owns the effect. The refresh is the
-        // catalog's `models_refresh` command.
+        // The daemon owns the effect. The refresh is the `refresh`
+        // form of the catalog's `models` command.
         let scope = crate::command_route::scope_for(self);
         if let (Some(core_client), Some(tx)) = (core_client, cmd_tx) {
             self.task_registry
@@ -11985,8 +11915,8 @@ impl App {
                     match crate::command_route::send_command(
                         &core_client,
                         scope,
-                        "models_refresh",
-                        "",
+                        "models",
+                        "refresh",
                         "",
                     )
                     .await
@@ -12783,11 +12713,7 @@ impl App {
         match &current {
             CenterTabRef::Main => return,
             CenterTabRef::Subagent(id) => {
-                if let Some(tab) = self.ui_state.subagents.tabs.remove_tab(id) {
-                    self.messages_state
-                        .toasts
-                        .info(&format!("Closed {}", tab.label()));
-                }
+                let _ = self.ui_state.subagents.tabs.remove_tab(id);
             }
             CenterTabRef::File(id) => {
                 crate::commands::editor::close_file_tab(self, id);
@@ -13152,7 +13078,7 @@ impl App {
     }
 
     pub fn submit_question_answers(&mut self) {
-        // Presence M003: observers view pending counts via the projection
+        // Observers view pending counts via the projection
         // summary but can never answer for the target session.
         if self.observer.blocks_permission_response() {
             self.messages_state.toasts.warning(
@@ -13377,16 +13303,20 @@ impl App {
             .map(|pending| pending.perm_id.clone())
     }
 
+    fn refuse_permission_response_while_observing(&mut self) {
+        self.messages_state.toasts.warning(
+            "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
+        );
+        self.dialog_state.permission_dialog = None;
+        self.dialog_state.permission_perm_id = None;
+        self.close_dialog();
+    }
+
     pub fn submit_permission_response(&mut self, allowed: bool) {
-        // Presence M003: observers can never answer permission requests
+        // Observers can never answer permission requests
         // for the observed session.
         if self.observer.blocks_permission_response() {
-            self.messages_state.toasts.warning(
-                "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
-            );
-            self.dialog_state.permission_dialog = None;
-            self.dialog_state.permission_perm_id = None;
-            self.close_dialog();
+            self.refuse_permission_response_while_observing();
             return;
         }
         if let Some(ref perm_id) = self.dialog_state.permission_perm_id {
@@ -13404,14 +13334,9 @@ impl App {
     }
 
     pub fn on_permission_confirm(&mut self) -> Option<(bool, usize)> {
-        // Presence M003: same negative as `submit_permission_response`.
+        // Same negative as `submit_permission_response`.
         if self.observer.blocks_permission_response() {
-            self.messages_state.toasts.warning(
-                "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
-            );
-            self.dialog_state.permission_dialog = None;
-            self.dialog_state.permission_perm_id = None;
-            self.close_dialog();
+            self.refuse_permission_response_while_observing();
             return None;
         }
         let pd = self.dialog_state.permission_dialog.as_ref()?;
@@ -13544,7 +13469,10 @@ impl App {
             self.ui_state.timeline_selected = count - 1;
             self.ui_state.timeline_visible = true;
         } else {
-            self.messages_state.toasts.info("No messages in timeline");
+            self.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["No messages in timeline".to_string()],
+            );
         }
     }
 
@@ -13567,10 +13495,6 @@ impl App {
                     .messages
                     .select_index(self.ui_state.timeline_selected);
                 self.ui_state.timeline_visible = false;
-                self.messages_state.toasts.info(&format!(
-                    "Jumped to message {}",
-                    self.ui_state.timeline_selected
-                ));
             }
             Some(InputAction::Cancel) => {
                 self.ui_state.timeline_visible = false;
@@ -13979,9 +13903,6 @@ impl App {
         md.push_str("- Run targeted tests first.\n");
 
         let _ = codegg::util::clipboard::copy_to_clipboard(&md);
-        self.messages_state
-            .toasts
-            .info("Handoff exported to clipboard");
     }
 }
 
@@ -14246,50 +14167,7 @@ fn format_token_short(tokens: u64) -> String {
     }
 }
 
-fn format_token_line(
-    token_in: u64,
-    token_out: u64,
-    live_output_tokens: u64,
-    context_tokens: u64,
-    context_limit: u64,
-) -> String {
-    let displayed_output = token_out + live_output_tokens;
-    let displayed_context = context_tokens + live_output_tokens;
-    let total = token_in + displayed_output;
-    // A zero limit means the agent has not resolved a context window yet, so
-    // say so rather than printing a confident `0%` against a denominator we
-    // do not have. Matches the "unknown" wording used by the other context
-    // readouts.
-    let pct = if context_limit > 0 {
-        format!(
-            "{:.0}%",
-            ((displayed_context as f64 / context_limit as f64) * 100.0).clamp(0.0, 100.0)
-        )
-    } else {
-        "unknown".to_string()
-    };
-    let output_prefix = if live_output_tokens > 0 {
-        "↑~"
-    } else {
-        "↑"
-    };
-    format!(
-        "↓{} {}{} ({}) / {} {}",
-        format_token_short(token_in),
-        output_prefix,
-        format_token_short(displayed_output),
-        format_token_short(total),
-        format_token_short(displayed_context),
-        pct
-    )
-}
-
-/// Format a `GoalSnapshot` as a compact one-liner for the status bar.
-///
-/// Layout: `[status] <title>  <budget summary>` where the budget
-/// summary is whichever axes are configured (tokens, tool-calls,
-/// turns, wall-clock). Designed to fit alongside the existing status,
-/// token, and subagent spans without truncating other UI.
+/// Format a `GoalSnapshot` as a compact `[status] <title> <budget>` status line.
 pub(crate) fn format_goal_status_line(g: &crate::bus::events::GoalSnapshot) -> String {
     let title = if g.title.is_empty() {
         "(untitled)".to_string()
@@ -14333,63 +14211,6 @@ pub(crate) fn format_goal_status_line(g: &crate::bus::events::GoalSnapshot) -> S
         format!("  {}", budget_parts.join(" "))
     };
     format!("[{}] {}{}", g.status, title, budget)
-}
-
-#[cfg(test)]
-mod token_line_tests {
-    use super::format_token_line;
-
-    #[test]
-    fn final_token_line_has_no_estimate_marker() {
-        let line = format_token_line(100, 25, 0, 1_000, 10_000);
-
-        assert!(line.contains("↑25"));
-        assert!(!line.contains("↑~"));
-    }
-
-    #[test]
-    fn live_token_line_marks_estimated_output() {
-        let line = format_token_line(100, 25, 10, 1_000, 10_000);
-
-        assert!(line.contains("↑~35"));
-        assert!(line.contains("(135)"));
-    }
-
-    #[test]
-    fn token_line_says_unknown_when_no_window_is_resolved() {
-        // Regression guard for the fabricated-limit bug: with an unresolved
-        // window the footer used to divide by a hardcoded 128_000, and after
-        // that was removed it printed a confident `0%`. It must now state
-        // that the percentage is unknown while still showing real counts.
-        let line = format_token_line(1_000, 200, 0, 1_000, 0);
-
-        assert!(line.contains("↓1k"), "counts stay real: {line}");
-        assert!(line.contains("↑200"), "counts stay real: {line}");
-        assert!(
-            line.contains("unknown"),
-            "expected an unknown window: {line}"
-        );
-        assert!(
-            !line.contains("0%"),
-            "must not print a bogus percentage: {line}"
-        );
-    }
-
-    #[test]
-    fn token_line_reports_a_real_percentage_once_the_window_is_known() {
-        // 20_000 of a 200_000 window is exactly 10%, so this does not depend
-        // on how a fractional percentage rounds.
-        let line = format_token_line(1_000, 200, 0, 20_000, 200_000);
-
-        assert!(
-            line.contains("20k 10%"),
-            "expected a real percentage: {line}"
-        );
-        assert!(
-            !line.contains("unknown"),
-            "a known limit is not unknown: {line}"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -14881,6 +14702,7 @@ mod remote_core_loader_tests {
         let now = chrono::Utc::now();
         let workspace = codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: tokio::fs::canonicalize("/tmp").await.unwrap(),
             display_name: "TUI test workspace".to_string(),
             created_at: now,
@@ -15145,6 +14967,34 @@ mod lsp_command_dispatch_tests {
         Arc::new(LspTool::new(svc))
     }
 
+    fn assert_lsp_report(app: &App, command: &str, expected: Option<&str>) {
+        assert_eq!(
+            app.ui_state.dialog,
+            Dialog::Context,
+            "{command} output should open the persistent context dialog"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "{command} output belongs in the report dialog, not a toast"
+        );
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("the LSP report should be mounted in an InfoDialog");
+        assert!(
+            !report.trim().is_empty(),
+            "{command} report dialog should contain its output"
+        );
+        if let Some(expected) = expected {
+            assert!(
+                report.contains(expected),
+                "{command} report should contain {expected:?}, got: {report:?}"
+            );
+        }
+    }
+
     fn dispatch(app: &mut App, query: &str) {
         let name = query
             .split_whitespace()
@@ -15238,11 +15088,11 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_root_with_path_produces_toast() {
+    fn lsp_root_with_path_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp root /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp root /tmp/test.rs", None);
     }
 
     // ── /lsp restart ──
@@ -15294,30 +15144,30 @@ mod lsp_command_dispatch_tests {
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp cache-status ──
+    // ── /lsp cache status ──
 
     #[test]
-    fn lsp_cache_status_with_tool_produces_toast() {
+    fn lsp_cache_status_with_tool_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp cache-status");
-        assert!(!app.messages_state.toasts.is_empty());
+        dispatch(&mut app, "/lsp cache status");
+        assert_lsp_report(&app, "/lsp cache status", None);
     }
 
     #[test]
     fn lsp_cache_status_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp cache-status");
+        dispatch(&mut app, "/lsp cache status");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp cache-clear ──
+    // ── /lsp cache clear ──
 
     #[test]
     fn lsp_cache_clear_no_args_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp cache-clear");
+        dispatch(&mut app, "/lsp cache clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15325,14 +15175,14 @@ mod lsp_command_dispatch_tests {
     fn lsp_cache_clear_with_root_produces_toast() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp cache-clear /tmp/proj");
+        dispatch(&mut app, "/lsp cache clear /tmp/proj");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
     fn lsp_cache_clear_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp cache-clear");
+        dispatch(&mut app, "/lsp cache clear");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15397,56 +15247,56 @@ mod lsp_command_dispatch_tests {
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp repair-local ──
+    // ── /lsp repair local ──
 
     #[test]
     fn lsp_repair_local_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp repair-local");
+        dispatch(&mut app, "/lsp repair local");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
-    fn lsp_repair_local_with_path_produces_toast() {
+    fn lsp_repair_local_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp repair-local /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        dispatch(&mut app, "/lsp repair local /tmp/test.rs:10:5");
+        assert_lsp_report(&app, "/lsp repair local /tmp/test.rs:10:5", None);
     }
 
     #[test]
     fn lsp_repair_local_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp repair-local /tmp/test.rs");
+        dispatch(&mut app, "/lsp repair local /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp review-file ──
+    // ── /lsp review file ──
     #[test]
     fn lsp_review_file_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp review-file");
+        dispatch(&mut app, "/lsp review file");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
-    fn lsp_review_file_with_path_produces_toast() {
+    fn lsp_review_file_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp review-file /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        dispatch(&mut app, "/lsp review file /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp review file /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_review_file_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp review-file /tmp/test.rs");
+        dispatch(&mut app, "/lsp review file /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15460,13 +15310,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_impact_with_target_produces_toast() {
+    fn lsp_impact_with_target_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp impact /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp impact /tmp/test.rs:10:5", None);
     }
 
     #[test]
@@ -15476,30 +15326,30 @@ mod lsp_command_dispatch_tests {
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp test-repair ──
+    // ── /lsp repair test ──
 
     #[test]
     fn lsp_test_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp test-repair");
+        dispatch(&mut app, "/lsp repair test");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
-    fn lsp_test_repair_with_file_produces_toast() {
+    fn lsp_test_repair_with_file_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp test-repair /tmp/test_test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        dispatch(&mut app, "/lsp repair test /tmp/test_test.rs");
+        assert_lsp_report(&app, "/lsp repair test /tmp/test_test.rs", None);
     }
 
     #[test]
     fn lsp_test_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp test-repair /tmp/test_test.rs");
+        dispatch(&mut app, "/lsp repair test /tmp/test_test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15514,13 +15364,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_interface_with_path_produces_toast() {
+    fn lsp_interface_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp interface /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp interface /tmp/test.rs", None);
     }
 
     #[test]
@@ -15530,30 +15380,30 @@ mod lsp_command_dispatch_tests {
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp cross-repair ──
+    // ── /lsp repair cross ──
 
     #[test]
     fn lsp_cross_repair_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp cross-repair");
+        dispatch(&mut app, "/lsp repair cross");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
     #[test]
-    fn lsp_cross_repair_with_path_produces_toast() {
+    fn lsp_cross_repair_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp cross-repair /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        dispatch(&mut app, "/lsp repair cross /tmp/test.rs");
+        assert_lsp_report(&app, "/lsp repair cross /tmp/test.rs", None);
     }
 
     #[test]
     fn lsp_cross_repair_without_tool_shows_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
-        dispatch(&mut app, "/lsp cross-repair /tmp/test.rs");
+        dispatch(&mut app, "/lsp repair cross /tmp/test.rs");
         assert!(!app.messages_state.toasts.is_empty());
     }
 
@@ -15568,13 +15418,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_call_neighbors_with_target_produces_toast() {
+    fn lsp_call_neighbors_with_target_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp call-neighbors /tmp/test.rs:10:5");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp call-neighbors /tmp/test.rs:10:5", None);
     }
 
     #[test]
@@ -15584,12 +15434,12 @@ mod lsp_command_dispatch_tests {
         assert!(!app.messages_state.toasts.is_empty());
     }
 
-    // ── /lsp context-diagnostics ──
+    // ── /lsp context diagnostics ──
     #[test]
     fn lsp_context_diagnostics_missing_arg_shows_usage() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
-        dispatch(&mut app, "/lsp context-diagnostics");
+        dispatch(&mut app, "/lsp context diagnostics");
         assert!(!app.messages_state.toasts.is_empty());
         let texts: Vec<String> = app
             .messages_state
@@ -15604,13 +15454,13 @@ mod lsp_command_dispatch_tests {
     }
 
     #[test]
-    fn lsp_context_diagnostics_with_path_produces_toast() {
+    fn lsp_context_diagnostics_with_path_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp context diagnostics /tmp/test.rs");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp context diagnostics /tmp/test.rs", None);
     }
 
     #[test]
@@ -16765,14 +16615,14 @@ mod workspace_entry_convergence_tests {
     use crate::command::{BuiltinSlashAction, CommandAction, CommandRegistry};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    /// M005 P1: `/workspace` and the Workspace hotkeys must reach **one**
+    /// P1: `/projects` and the Workspace hotkeys must reach **one**
     /// handler (`commands::workspace_dashboard::open_workspace_dashboard`).
     ///
     /// Each entry point is driven through its own production seam — the
     /// command registry for the slash command, `App::on_key` for the hotkeys —
     /// rather than by calling the handler directly. A test that calls the
     /// handler three times asserts only that the handler works; it would keep
-    /// passing after `/workspace` was re-pointed at a different builtin, or
+    /// passing after `/projects` was re-pointed at a different builtin, or
     /// after the hotkey was rebound, which is precisely the drift P1 exists to
     /// rule out.
     #[test]
@@ -16781,27 +16631,27 @@ mod workspace_entry_convergence_tests {
         //    alias or rebinding would be caught here.
         let registry = CommandRegistry::new();
         let command = registry
-            .find_by_name_or_alias("/workspace")
-            .expect("/workspace must stay registered");
-        let CommandAction::Builtin(BuiltinSlashAction::Workspace) = command.action else {
+            .find_by_name_or_alias("/projects")
+            .expect("/projects must stay registered");
+        let CommandAction::Builtin(BuiltinSlashAction::Projects) = command.action else {
             panic!(
-                "/workspace must stay Builtin(Workspace), got {:?}",
+                "/projects must stay Builtin(Projects), got {:?}",
                 command.action
             );
         };
 
         let mut via_command = App::new_for_testing("/tmp".into());
-        via_command.dispatch_builtin_command(BuiltinSlashAction::Workspace, None);
+        via_command.dispatch_builtin_command(BuiltinSlashAction::Projects, None);
         assert!(
             matches!(
                 via_command.ui_state.routes.current(),
                 crate::route::Route::Workspace
             ),
-            "/workspace must open the Workspace view"
+            "/projects must open the Workspace view"
         );
         assert!(
             via_command.dialog_state.workspace_dashboard.is_some(),
-            "/workspace must mount the dashboard"
+            "/projects must mount the dashboard"
         );
 
         // 2. Every bound hotkey for the same action, through the real key
@@ -16820,11 +16670,11 @@ mod workspace_entry_convergence_tests {
                     via_key.ui_state.routes.current(),
                     crate::route::Route::Workspace
                 ),
-                "Ctrl+O must open the same Workspace view as /workspace in {mode:?}"
+                "Ctrl+O must open the same Workspace view as /projects in {mode:?}"
             );
             assert!(
                 via_key.dialog_state.workspace_dashboard.is_some(),
-                "Ctrl+O must mount the same dashboard as /workspace in {mode:?}"
+                "Ctrl+O must mount the same dashboard as /projects in {mode:?}"
             );
         }
 
@@ -16838,11 +16688,11 @@ mod workspace_entry_convergence_tests {
                 vim_app.ui_state.routes.current(),
                 crate::route::Route::Workspace
             ),
-            "Shift+W (vim Normal) must open the same Workspace view as /workspace"
+            "Shift+W (vim Normal) must open the same Workspace view as /projects"
         );
         assert!(
             vim_app.dialog_state.workspace_dashboard.is_some(),
-            "Shift+W (vim Normal) must mount the same dashboard as /workspace"
+            "Shift+W (vim Normal) must mount the same dashboard as /projects"
         );
 
         // 3. The normal-only gate is the contract, not an accident of the key
@@ -17221,18 +17071,18 @@ mod reasoning_strip_warning_tests {
     }
 
     #[test]
-    fn a_passthrough_provider_gets_the_plain_confirmation() {
+    fn a_passthrough_provider_selection_is_visible_without_a_toast() {
         let mut app = app_with_model("openai/gpt-5");
         app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
 
+        assert!(
+            app.ui_state.reasoning_mode.requests_reasoning(),
+            "the selected reasoning mode is visible in the buffer"
+        );
         let toasts = toast_messages(&app);
         assert!(
-            toasts.iter().any(|t| t.contains("Extended thinking")),
-            "expected the normal confirmation, got {toasts:?}"
-        );
-        assert!(
-            !toasts.iter().any(|t| t.contains("drops this setting")),
-            "a pass-through provider must not be warned about, got {toasts:?}"
+            toasts.is_empty(),
+            "a pass-through provider needs no warning, and a direct selection must not toast: {toasts:?}"
         );
     }
 
@@ -17246,9 +17096,17 @@ mod reasoning_strip_warning_tests {
         // fixed ladder, so "all the way to Off" is a walk to the end of the
         // option set, not a fixed number of steps.
         let mut app = app_with_model("openrouter/anthropic/claude");
+        let mut toast_count_before_off = None;
         for _ in 0..16 {
             if app.ui_state.reasoning_mode == codegg::protocol::core::ReasoningMode::Off {
                 break;
+            }
+            let next = crate::commands::reasoning::next_mode(
+                &app.ui_state.reasoning_mode,
+                &crate::commands::reasoning::option_set(&app),
+            );
+            if next == codegg::protocol::core::ReasoningMode::Off {
+                toast_count_before_off = Some(app.messages_state.toasts.iter().count());
             }
             app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
         }
@@ -17257,13 +17115,10 @@ mod reasoning_strip_warning_tests {
             codegg::protocol::core::ReasoningMode::Off,
             "expected the cycle to land on Off"
         );
-        // Toasts accumulate, so the two earlier effort steps are still
-        // queued; only the most recent one describes the Off step.
-        let toasts = toast_messages(&app);
-        let last = toasts.last().expect("the cycle always toasts");
-        assert!(
-            !last.contains("drops this setting"),
-            "Off must not warn on a stripping provider, got {last:?}"
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            toast_count_before_off.expect("the model's option cycle must pass through Off"),
+            "Off is visible in the selected mode and must not add a direct-action toast"
         );
     }
 }
@@ -17561,11 +17416,14 @@ mod connection_rotation_tests {
         assert_eq!(connect.providers.len(), 1);
     }
 
-    /// The rotation toast named Eggpool for every provider. It is the only
-    /// feedback between pressing Enter and the probe returning, so it has to
-    /// name the connection actually being rotated.
+    /// The rotation dialog named Eggpool for every provider. It used to
+    /// construct a fixed row, so rotating an `other:opencode_go` credential
+    /// asked for an Eggpool one — right action, wrong subject, and nothing on
+    /// screen to contradict it. The toast that carried a second copy of this
+    /// derivation is gone; the dialog's own row is now the only place it is
+    /// read, so this asserts that row.
     #[test]
-    fn rotation_provider_label_follows_the_rotation_target() {
+    fn rotation_dialog_names_the_connection_it_rotates() {
         let mut app = App::new_for_testing("rotation-label".to_string());
         let mut dialog =
             crate::components::dialogs::connection_selection::ConnectionSelectionDialog::new(
@@ -17578,11 +17436,23 @@ mod connection_rotation_tests {
         ];
         app.dialog_state.connection_selection_dialog = Some(dialog);
 
-        assert_eq!(app.rotation_provider_label("conn-go"), "opencode_go");
-        assert_eq!(app.rotation_provider_label("conn-eggpool"), "eggpool");
+        app.open_connection_rotation_dialog("conn-go".to_string(), 1);
+        let connect = app
+            .dialog_state
+            .connect_dialog
+            .as_ref()
+            .expect("rotation opens the masked credential editor");
+        assert_eq!(connect.providers[0].id, "opencode_go");
+        assert_eq!(connect.providers[0].name, "eggstackmain");
+
+        app.open_connection_rotation_dialog("conn-missing".to_string(), 1);
+        let connect = app
+            .dialog_state
+            .connect_dialog
+            .as_ref()
+            .expect("rotation opens a dialog even with no matching summary");
         assert_eq!(
-            app.rotation_provider_label("conn-missing"),
-            "provider",
+            connect.providers[0].name, "provider",
             "an unknown target must not be labelled Eggpool"
         );
     }
@@ -17835,6 +17705,7 @@ mod row_precise_disclosure_tests {
                     output: "running 3 tests\ntest result: ok".to_string(),
                     status: ToolStatus::Completed,
                     duration_ms: Some(7),
+                    started_at: None,
                     exit_code: Some(0),
                     output_lines: Some(2),
                     expanded: false,
@@ -17900,16 +17771,6 @@ mod row_precise_disclosure_tests {
         )
     }
 
-    /// The toast the last gesture left behind.
-    fn last_toast(app: &App) -> String {
-        app.messages_state
-            .toasts
-            .iter()
-            .last()
-            .map(|toast| toast.message.clone())
-            .unwrap_or_default()
-    }
-
     /// Clicking a tool call's header expands **that tool call**, in a message
     /// that also carries a reasoning block.
     ///
@@ -17972,19 +17833,21 @@ mod row_precise_disclosure_tests {
     }
 
     /// The expand-all gesture opens every tool call and every reasoning
-    /// block, and the next press closes every one of them again.
+    /// block, and the next press closes every one of them again. Neither press
+    /// announces itself: the transcript is the feedback.
     #[test]
     fn the_expand_all_gesture_opens_everything_and_the_next_press_closes_it() {
         let mut app = app_with_mixed_message();
+        let before = app.messages_state.toasts.iter().count();
 
         app.expand_all_disclosures();
         let (tool_expanded, reasoning_collapsed) = disclosure_state(&app);
         assert!(tool_expanded, "the tool call must be open");
         assert!(!reasoning_collapsed, "the reasoning block must be open");
-        assert!(
-            last_toast(&app).contains("expanded"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            before,
+            "expanding must emit no toast; the buffer shows the state"
         );
 
         app.expand_all_disclosures();
@@ -17994,10 +17857,10 @@ mod row_precise_disclosure_tests {
             reasoning_collapsed,
             "the reasoning block must be closed again"
         );
-        assert!(
-            last_toast(&app).contains("collapsed"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            before,
+            "collapsing must emit no toast; the buffer shows the state"
         );
     }
 
@@ -18005,6 +17868,7 @@ mod row_precise_disclosure_tests {
     #[test]
     fn the_palette_command_expands_everything_too() {
         let mut app = app_with_mixed_message();
+        let toast_count_before = app.messages_state.toasts.iter().count();
 
         app.dispatch_builtin_command(
             crate::command::BuiltinSlashAction::ExpandAllDisclosures,
@@ -18014,10 +17878,10 @@ mod row_precise_disclosure_tests {
         let (tool_expanded, reasoning_collapsed) = disclosure_state(&app);
         assert!(tool_expanded, "the tool call must be open");
         assert!(!reasoning_collapsed, "the reasoning block must be open");
-        assert!(
-            last_toast(&app).contains("expanded"),
-            "the toast must name the outcome: {:?}",
-            last_toast(&app)
+        assert_eq!(
+            app.messages_state.toasts.iter().count(),
+            toast_count_before,
+            "the transcript shows the disclosure state; the palette gesture must not toast"
         );
     }
 

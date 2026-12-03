@@ -46,9 +46,6 @@ pub(crate) const STOP_KEY_LABEL: &str = "Ctrl+Alt+X";
 /// idle session should say so, not claim success for a request it never made.
 pub(crate) fn stop(app: &mut App) {
     if !matches!(app.session_state.session_status, SessionStatus::Working) {
-        app.messages_state
-            .toasts
-            .info("Nothing to stop - the agent is not working");
         return;
     }
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
@@ -74,7 +71,7 @@ pub(crate) fn stop(app: &mut App) {
         return;
     };
 
-    // M007-D: the daemon owns the effect. The turn id travels as the
+    // The daemon owns the effect. The turn id travels as the
     // command's argument; the session travels in the scope.
     let scope = crate::command_route::scope_for(app);
 
@@ -130,7 +127,6 @@ pub(crate) fn apply_cancel_result(
         return;
     }
     let Some(error) = error else {
-        app.messages_state.toasts.info("Stopping the agent...");
         return;
     };
     if error.starts_with("no_active_turn") || error.starts_with("turn_id_mismatch") {
@@ -157,15 +153,9 @@ pub(crate) fn apply_cancel_result(
 /// context the user means by "carry on" is carried by the daemon.
 pub(crate) fn start(app: &mut App) {
     if !app.session_state.stopped_turn {
-        app.messages_state
-            .toasts
-            .info("The agent is not stopped - nothing to carry on from");
         return;
     }
     if matches!(app.session_state.session_status, SessionStatus::Working) {
-        app.messages_state
-            .toasts
-            .info("The agent is already working");
         return;
     }
     // The stopped turn can no longer be cancelled, and the next turn must not
@@ -177,9 +167,6 @@ pub(crate) fn start(app: &mut App) {
     // one here is better than submitting into nothing.
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
         crate::commands::sessions::start_new_session(app);
-        app.messages_state
-            .toasts
-            .info("Carrying on in a new session - send a prompt to continue");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {

@@ -1,5 +1,5 @@
 //! Consolidated the interactive attach and resume protocol integration test
-//! family (M004), and absorbed two further interactive families on
+//! family, and absorbed two further interactive families on
 //! 2026-10-23.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
@@ -38,7 +38,7 @@
 //! `interactive_process_attach_resume::<member>::<test>`.
 //!
 //! The merged target keeps the name `interactive_process_attach_resume`, so
-//! the nextest `binary(...)` filter and the `Linux M004` lane's cargo target
+//! the nextest `binary(...)` filter and the `linux-m004-native` lane's cargo target
 //! both still resolve to the same executable.
 
 #[path = "interactive_process_attach_resume.inc"]

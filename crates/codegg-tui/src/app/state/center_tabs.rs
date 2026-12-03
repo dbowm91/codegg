@@ -209,7 +209,7 @@ impl Clone for SubagentTabState {
     /// Copy the tab, and count the copy.
     ///
     /// `Clone` is written out rather than derived because a clone of this
-    /// struct is exactly the operation M001 removed from the frame: it can
+    /// struct is exactly the operation removed from the frame: it can
     /// copy two 512-entry transcript windows for a view that then draws
     /// forty rows. The counter lives here so the operation cannot come back
     /// without `render_cost::subagent_tab_clones` moving — a counter with

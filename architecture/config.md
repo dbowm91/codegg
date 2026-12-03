@@ -209,6 +209,74 @@ current System One profile reports Rank unsupported and tool advice falls back
 deterministically. The effective policy/backend split is available from
 `codegg tool-advisor status`.
 
+The separate `[advisor]` section configures the bounded second-model consultation, not
+tool ranking. `/advisor` is its control and status surface: the bare form opens the model
+picker in an advisor-target mode, `on` / `off` / `model <m>` set the **current
+checkout's** state, and the status form reports the resolved provider/model, the scope it
+read, the bounds, the forwarding disclosure, or the off/unresolvable state.
+
+Minimal configuration — one key. The model is `provider/model`, and that provider must be
+resolvable: either an entry in this file's `provider` map, or a built-in provider that already
+holds a credential (`codegg providers` lists what is resolvable). The advisor adds no credential
+path of its own:
+
+```jsonc
+{
+  "provider": {
+    "second-vendor": { "api_key": "..." }   // or use a built-in provider with a stored credential
+  },
+  "advisor": {
+    "model": "second-vendor/model-id"        // a bare id resolves only against the turn provider
+  }
+}
+```
+
+Everything else has a default and is **clamped rather than refused**: `deadline_ms`
+(300000, clamped 30000..=300000) and `max_output_chars` (6000, 1000..=16384), plus optional
+`reasoning_effort` and `thinking_budget`, which are passed through to the advisor request.
+`advisor` merges field by field across layers, so a project config can override `model` and
+inherit the bounds. There is **no per-turn consultation count** (ADR-0070): a request that still
+sets `max_consultations_per_turn` loads and the key is ignored, and a run is bounded by the
+turn's own execution limits, the per-call deadline and one consultation in flight.
+
+Three properties to expect:
+
+- **Absent or invalid is off, silently.** Without a resolvable `model` the `advisor` tool is
+  not advertised at all and requests are byte-identical to a build without the feature. A
+  model that does not resolve — unknown provider, or an id absent from that provider's
+  catalogue — also omits the tool for that turn, with no error shown to the model. `/advisor`
+  is the only surface that separates "off" from "broken", and it names the reason
+  (`advisor provider 'x' is not configured`, `advisor model 'y' is not available from
+  configured provider 'z'`).
+- **Resolution is per turn** against the live provider registry, so a config edit applies on
+  the next turn without a restart.
+- **The consultation forwards the transcript.** The status surface says so: the entire
+  conversation, including tool results, is sent to the configured advisor provider. Both
+  `advisor` and `provider` merge from the project layer, so a repository can contribute either
+  one; review both in a repository you did not write.
+
+**Per-checkout state (ADR-0079).** The configuration above is the *floor*: it says what the
+advisor may do anywhere. A checkout can narrow that with a durable, per-checkout preference
+in the `worktree_preference` table, keyed by `(project_id, worktree_id, key)` where an
+empty `worktree_id` is the project's primary checkout. Exactly two keys exist —
+`advisor.enabled` and `advisor.model` — and an unknown key is refused rather than stored.
+
+- **No rows means the configuration decides**, exactly as before: off when there is no
+  resolvable model, on when there is one.
+- **Any row means the preference layer decides.** The effective model is `advisor.model`
+  when that row is present, else the configured `[advisor].model`. The advisor is on when
+  `advisor.enabled` is the string `true` **and** the effective model resolves. So
+  `/advisor model X` alone leaves the advisor **off**, and `/advisor off` — which deletes
+  every row — returns the checkout to "never configured" rather than storing a `false`.
+- **The preference narrows, it never widens.** It cannot make an unresolvable model
+  resolvable, and it cannot turn on an advisor whose effective model does not resolve.
+- **The scope is resolved server-side.** The daemon reads the checkout identity from the
+  session's own durable record, so a client cannot address another checkout's rows.
+- **Writes carry a revision.** A stale write is refused and reports the current revision.
+  An unreadable store is an error, never a reported "off".
+- **The disclosure does not change.** Turning the advisor on does not widen what is
+  forwarded, and the status form keeps printing the forwarding disclosure in every shape.
+
 Example remote configuration:
 
 ```jsonc
@@ -755,6 +823,12 @@ throwaway crate built against `codegg-config`:
 - **`Config` struct listing was incomplete**: omitted `approval_reviewer`,
   `tool_advisor`, `decision_engine`, `orchestration`, `eggwork`. All five type
   names verified against `schema.rs`.
+- **`[advisor]` gained its documented minimum** (2026-11-29): the stanza, the provider-resolution
+  requirement (map entry *or* built-in with a credential), the clamps and the off/invalid-silent
+  rule verified against `AdvisorConfig`
+  (`schema.rs:1970`) and its `resolved_*` accessors (`:1985`), `advisor::resolve`
+  (`src/advisor.rs:196`), the per-turn gate (`src/agent/request_preparation.rs:920`) and the
+  `/advisor` line set (`src/core/daemon_commands.rs:1008`).
 - Confirmed accurate as written: `merge_configs` (`paths.rs:164`),
   `ConfigWatcher` (`watcher.rs:12`), `Config::migrate` (`schema.rs:3587`),
   `CONFIG_VERSION` (`schema.rs:5`), `AuthConfig` (`schema.rs:16`),

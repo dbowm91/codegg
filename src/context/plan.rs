@@ -90,26 +90,33 @@ impl ContextPlan {
         let mut planned = Vec::with_capacity(request.messages.len());
 
         for (sequence, message) in request.messages.iter().enumerate() {
-            let (kind, text, required) = message_block(message);
-            let block = ContextBlock::new(
-                kind,
-                &format!("message:{sequence}"),
-                text,
-                100,
-                required,
-                Lossiness::Lossless,
-                None,
-            );
-            match block.kind.tier() {
-                CacheClass::StablePrefix => stable_blocks.push(block),
-                CacheClass::SlowChanging => slow_blocks.push(block),
-                CacheClass::NeverCache => control_blocks.push(block),
-                CacheClass::Volatile => {}
+            let fragments = message_blocks(message);
+            let cache_class = fragments
+                .first()
+                .map(|(kind, _, _)| kind.tier())
+                .unwrap_or(CacheClass::Volatile);
+            for (segment, (kind, text, required)) in fragments.into_iter().enumerate() {
+                let (priority, required, lossiness) = message_block_policy(kind, required);
+                let source = if kind == ContextBlockKind::PlanSpine {
+                    "plan:spine".to_string()
+                } else if segment == 0 {
+                    format!("message:{sequence}")
+                } else {
+                    format!("message:{sequence}:segment:{segment}")
+                };
+                let block =
+                    ContextBlock::new(kind, &source, text, priority, required, lossiness, None);
+                match block.kind.tier() {
+                    CacheClass::StablePrefix => stable_blocks.push(block),
+                    CacheClass::SlowChanging => slow_blocks.push(block),
+                    CacheClass::NeverCache => control_blocks.push(block),
+                    CacheClass::Volatile => {}
+                }
             }
             planned.push(PlannedMessage {
                 sequence,
                 message: message.clone(),
-                cache_class: kind.tier(),
+                cache_class,
             });
         }
 
@@ -199,17 +206,20 @@ impl ContextPlan {
         blocks.extend(self.slow_blocks.clone());
         blocks.extend(self.control_blocks.clone());
         for planned in &self.messages {
-            if planned.cache_class == CacheClass::Volatile {
-                let (kind, text, required) = message_block(&planned.message);
-                blocks.push(ContextBlock::new(
-                    kind,
-                    &format!("message:{}", planned.sequence),
-                    text,
-                    100,
-                    required,
-                    Lossiness::Lossless,
-                    None,
-                ));
+            for (segment, (kind, text, required)) in
+                message_blocks(&planned.message).into_iter().enumerate()
+            {
+                if kind.tier() == CacheClass::Volatile {
+                    let (priority, required, lossiness) = message_block_policy(kind, required);
+                    let source = if segment == 0 {
+                        format!("message:{}", planned.sequence)
+                    } else {
+                        format!("message:{}:segment:{segment}", planned.sequence)
+                    };
+                    blocks.push(ContextBlock::new(
+                        kind, &source, text, priority, required, lossiness, None,
+                    ));
+                }
             }
         }
         blocks
@@ -248,6 +258,100 @@ fn message_block(message: &Message) -> (ContextBlockKind, String, bool) {
             format!("tool_call_id={tool_call_id}\n{content}"),
             true,
         ),
+    }
+}
+
+fn message_blocks(message: &Message) -> Vec<(ContextBlockKind, String, bool)> {
+    let (kind, text, required) = message_block(message);
+    let is_system = matches!(message, Message::System { .. });
+    let is_user = matches!(message, Message::User { .. });
+    if !is_system && !is_user {
+        return vec![(kind, text, required)];
+    }
+
+    // Separate cache tiers without changing provider chronology.
+    let plan_header = "Planning corpus spine\n";
+    let plan_start = if is_system && text.starts_with(plan_header) {
+        Some(0)
+    } else if is_system {
+        text.find(&format!("\n\n{plan_header}"))
+            .map(|index| index + 2)
+    } else {
+        text.strip_prefix("Instruction: ")
+            .filter(|rest| rest.starts_with(plan_header))
+            .map(|_| "Instruction: ".len())
+    };
+    let reminder_start = text
+        .find(crate::context::TODO_REMINDER_OPEN)
+        .filter(|start| {
+            *start == 0
+                || text[..*start].ends_with("\n\n")
+                || text[..*start].ends_with("Instruction: ")
+        });
+    let mut blocks = Vec::new();
+
+    if let Some(plan_start) = plan_start {
+        if plan_start > 0 {
+            blocks.push((kind, text[..plan_start].to_string(), required));
+        }
+        let plan_end = reminder_start
+            .filter(|start| *start >= plan_start)
+            .unwrap_or(text.len());
+        let mut plan_text = text[plan_start..plan_end].to_string();
+        if reminder_start.is_some() && plan_text.ends_with("\n\n") {
+            plan_text.truncate(plan_text.len() - 2);
+        }
+        blocks.push((ContextBlockKind::PlanSpine, plan_text, false));
+        if let Some(reminder_start) = reminder_start.filter(|start| *start >= plan_end) {
+            let reminder_body = reminder_start + crate::context::TODO_REMINDER_OPEN.len();
+            let reminder_end = text[reminder_body..]
+                .find(crate::context::TODO_REMINDER_CLOSE)
+                .map(|relative| reminder_body + relative)
+                .unwrap_or(text.len());
+            blocks.push((
+                ContextBlockKind::TodoReminder,
+                text[reminder_body..reminder_end].to_string(),
+                false,
+            ));
+            let suffix_start =
+                (reminder_end + crate::context::TODO_REMINDER_CLOSE.len()).min(text.len());
+            if suffix_start < text.len() {
+                blocks.push((kind, text[suffix_start..].to_string(), required));
+            }
+        }
+        return blocks;
+    }
+
+    if let Some(reminder_start) = reminder_start {
+        if reminder_start > 0 {
+            blocks.push((kind, text[..reminder_start].to_string(), required));
+        }
+        let reminder_body = reminder_start + crate::context::TODO_REMINDER_OPEN.len();
+        let reminder_end = text[reminder_body..]
+            .find(crate::context::TODO_REMINDER_CLOSE)
+            .map(|relative| reminder_body + relative)
+            .unwrap_or(text.len());
+        blocks.push((
+            ContextBlockKind::TodoReminder,
+            text[reminder_body..reminder_end].to_string(),
+            false,
+        ));
+        let suffix_start =
+            (reminder_end + crate::context::TODO_REMINDER_CLOSE.len()).min(text.len());
+        if suffix_start < text.len() {
+            blocks.push((kind, text[suffix_start..].to_string(), required));
+        }
+        return blocks;
+    }
+
+    vec![(kind, text, required)]
+}
+
+fn message_block_policy(kind: ContextBlockKind, required: bool) -> (u32, bool, Lossiness) {
+    match kind {
+        ContextBlockKind::PlanSpine => (72, false, Lossiness::SummaryOnly),
+        ContextBlockKind::TodoReminder => (40, false, Lossiness::SummaryOnly),
+        _ => (100, required, Lossiness::Lossless),
     }
 }
 
@@ -358,6 +462,43 @@ mod tests {
         assert_eq!(a.messages.len(), 4);
         assert!(matches!(a.messages[2].message, Message::Assistant { .. }));
         assert!(matches!(a.messages[3].message, Message::Tool { .. }));
+    }
+
+    #[test]
+    fn linked_spine_and_todo_reminder_keep_distinct_cache_tiers() {
+        let mut req = request();
+        req.messages[0] = Message::System {
+            content: std::sync::Arc::new(format!(
+                "system\n\nPlanning corpus spine\nStanding instructions\n- docs/plan.md#install\n\n{}Active todo state: write tests{}",
+                crate::context::TODO_REMINDER_OPEN,
+                crate::context::TODO_REMINDER_CLOSE,
+            )),
+        };
+
+        let plan =
+            ContextPlan::from_request(&req, "p", "a", "c", ContextPlanMode::Observation).unwrap();
+        let spine = plan
+            .slow_blocks
+            .iter()
+            .find(|block| block.kind == ContextBlockKind::PlanSpine)
+            .expect("linked spine is slow-changing");
+        assert_eq!(spine.source, "plan:spine");
+        assert_eq!(spine.priority, 72);
+        assert!(!spine.required);
+        assert_eq!(spine.lossiness, Lossiness::SummaryOnly);
+        assert!(plan
+            .stable_blocks
+            .iter()
+            .any(|block| block.text == "system\n\n"));
+
+        let reminder = plan
+            .packing_blocks()
+            .into_iter()
+            .find(|block| block.kind == ContextBlockKind::TodoReminder)
+            .expect("todo reminder remains a volatile block");
+        assert_eq!(reminder.text, "Active todo state: write tests");
+        assert_eq!(reminder.priority, 40);
+        assert_eq!(reminder.kind.tier(), CacheClass::Volatile);
     }
 
     #[test]

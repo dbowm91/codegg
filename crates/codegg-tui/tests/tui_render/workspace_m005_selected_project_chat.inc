@@ -1,4 +1,4 @@
-//! Team Collaboration M005 — Workspace selected-project chat view.
+//! Workspace selected-project chat view.
 //!
 //! Non-modal `Route::Workspace` primary view: the ordinary Session/Task
 //! composer stays editable for the selected project while the sidebar

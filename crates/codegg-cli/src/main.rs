@@ -328,7 +328,7 @@ enum Commands {
     },
     /// Launch a session in an isolated worktree
     ///
-    /// M006. Starts a new session, or forks an existing one, in a managed
+    /// Starts a new session, or forks an existing one, in a managed
     /// checkout. The launch is durable and idempotent: a retry with the
     /// same `--idempotency-key` converges on the original launch instead
     /// of allocating a second checkout.
@@ -455,6 +455,11 @@ enum Commands {
         #[command(subcommand)]
         command: mcp::cli::McpCommand,
     },
+    /// Diagnose or explicitly trust an SSH host (local only; no remote CodeGG process)
+    Remote {
+        #[command(subcommand)]
+        command: RemoteCommand,
+    },
     /// Run a deep research query
     Research {
         /// The research question
@@ -536,6 +541,104 @@ enum Commands {
             help = "Serve the protocol on stdin/stdout (the only v1 transport)"
         )]
         stdio: bool,
+    },
+    #[command(about = "Start or proxy to the local Unix-socket execution node")]
+    Node {
+        #[arg(
+            long,
+            help = "Run the private node listener",
+            conflicts_with = "proxy",
+            required_unless_present = "proxy"
+        )]
+        run: bool,
+        #[arg(
+            long,
+            help = "Bridge stdio to the node socket, auto-starting the listener if absent",
+            conflicts_with = "run",
+            required_unless_present = "run"
+        )]
+        proxy: bool,
+        #[arg(long, help = "Explicit absolute Unix-socket path")]
+        socket: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Refuse rather than start a missing node (proxy mode only)",
+            requires = "proxy",
+            conflicts_with = "run"
+        )]
+        no_start: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[value(rename_all = "lowercase")]
+enum RemoteConfigSource {
+    #[default]
+    Codegg,
+    System,
+}
+
+#[derive(Args, Clone, Debug)]
+struct RemoteHostArgs {
+    /// SSH host name or address (never a command-line option).
+    host: String,
+    /// SSH port.
+    #[arg(long, default_value_t = 22)]
+    port: u16,
+    /// Optional SSH user.
+    #[arg(long)]
+    user: Option<String>,
+    /// Reference a private-key file; key material is never read by CodeGG.
+    #[arg(long, conflicts_with = "identity_agent")]
+    identity_file: Option<PathBuf>,
+    /// Reference an SSH agent socket; the socket is not copied or logged.
+    #[arg(long, conflicts_with = "identity_file")]
+    identity_agent: Option<PathBuf>,
+    /// Configuration source. System mode may execute commands from SSH config.
+    #[arg(long, value_enum, default_value_t = RemoteConfigSource::Codegg)]
+    config_source: RemoteConfigSource,
+    /// Acknowledge that system SSH config can execute local commands on this machine.
+    #[arg(long)]
+    confirm_system_config_risk: bool,
+}
+
+impl RemoteHostArgs {
+    fn descriptor(&self) -> codegg::remote::HostDescriptor {
+        use codegg::remote::{ConfigSource, HostDescriptor, IdentityReference};
+        let mut host = HostDescriptor::new(self.host.clone());
+        host.port = self.port;
+        host.user = self.user.clone();
+        host.identity = self
+            .identity_file
+            .clone()
+            .map(IdentityReference::File)
+            .or_else(|| {
+                self.identity_agent
+                    .clone()
+                    .map(IdentityReference::AgentSocket)
+            });
+        host.config_source = match self.config_source {
+            RemoteConfigSource::Codegg => ConfigSource::Codegg,
+            RemoteConfigSource::System => ConfigSource::System,
+        };
+        host
+    }
+}
+
+#[derive(Subcommand, Clone, Debug)]
+enum RemoteCommand {
+    /// Read-only SSH host facts; does not register a workspace.
+    Probe {
+        #[command(flatten)]
+        host: RemoteHostArgs,
+        /// Remote directory to inspect; interpreted only by the fixed remote probe.
+        #[arg(long, default_value = ".")]
+        path: String,
+    },
+    /// Review an unauthenticated fingerprint and explicitly add host trust.
+    Trust {
+        #[command(flatten)]
+        host: RemoteHostArgs,
     },
 }
 
@@ -750,7 +853,7 @@ enum DaemonCommand {
         #[arg(long, default_value = "50")]
         lines: usize,
     },
-    /// Show the daemon-owned scratch usage (M006)
+    /// Show the daemon-owned scratch usage
     ///
     /// Measures the daemon's disposable scratch cache: tree count, total
     /// size, age, and whether the reclaim path would accept each tree.
@@ -765,7 +868,7 @@ enum DaemonCommand {
         #[arg(long)]
         refresh: bool,
     },
-    /// Dispose of one daemon-owned scratch tree (M007)
+    /// Dispose of one daemon-owned scratch tree
     ScratchReclaim {
         /// The opaque digest of the tree
         #[arg(long)]
@@ -801,7 +904,7 @@ fn resolve_endpoint(endpoint: Option<String>) -> String {
     codegg::core::instance::DaemonPaths::resolve_for_endpoint(endpoint.as_deref()).endpoint_uri()
 }
 
-/// The bounded wait for a daemon scratch report (M006).
+/// The bounded wait for a daemon scratch report.
 ///
 /// The socket client applies no timeout of its own, so the CLI applies one.
 /// A report is a bounded measurement; a daemon that cannot answer inside the
@@ -1757,6 +1860,32 @@ mod cli_surface_tests {
     }
 
     #[test]
+    fn node_cli_requires_one_mode_and_parses_proxy_flags() {
+        assert!(Cli::try_parse_from(["codegg", "node"]).is_err());
+        assert!(Cli::try_parse_from(["codegg", "node", "--run", "--proxy"]).is_err());
+        assert!(Cli::try_parse_from(["codegg", "node", "--run", "--no-start"]).is_err());
+
+        let cli = Cli::try_parse_from([
+            "codegg",
+            "node",
+            "--proxy",
+            "--socket",
+            "/tmp/codegg-node.sock",
+            "--no-start",
+        ])
+        .expect("proxy flags parse");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Node {
+                run: false,
+                proxy: true,
+                socket: Some(path),
+                no_start: true,
+            }) if path == std::path::Path::new("/tmp/codegg-node.sock")
+        ));
+    }
+
+    #[test]
     fn internal_transports_stay_parseable_but_hidden() {
         for args in [
             vec!["codegg", "--core-transport", "stdio"],
@@ -2116,6 +2245,21 @@ async fn main() -> Result<(), AppError> {
                     }
                 }
             }
+            Commands::Node {
+                run,
+                proxy,
+                socket,
+                no_start,
+            } => {
+                if *run {
+                    codegg::node::run(socket.clone())
+                        .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+                } else if *proxy {
+                    codegg::node::proxy(socket.clone(), *no_start)
+                        .await
+                        .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+                }
+            }
             Commands::Validate { config } => {
                 cmd_validate(config.as_deref()).await?;
             }
@@ -2154,6 +2298,7 @@ async fn main() -> Result<(), AppError> {
             Commands::Mcp { command } => {
                 mcp::cli::exec_mcp_command(command.clone())?;
             }
+            Commands::Remote { command } => cmd_remote(command).await?,
             Commands::Research {
                 question,
                 mode,
@@ -2318,7 +2463,7 @@ async fn main() -> Result<(), AppError> {
                                             s.status
                                         );
                                     }
-                                    // M006: the scratch summary is one line,
+                                    // The scratch summary is one line,
                                     // because this is the command an operator
                                     // already runs. A daemon that cannot
                                     // answer is not a reason to fail the
@@ -2580,7 +2725,7 @@ async fn cmd_sessions(archived: bool) -> Result<(), AppError> {
     Ok(())
 }
 
-/// M006: launch a session in an isolated managed checkout.
+/// Launch a session in an isolated managed checkout.
 ///
 /// The launch goes through the daemon, because the daemon owns the
 /// durable launch record, the worktree service and the workspace
@@ -3641,6 +3786,69 @@ fn cmd_config(command: ConfigSubcommand) -> Result<(), AppError> {
     }
 }
 
+async fn cmd_remote(command: &RemoteCommand) -> Result<(), AppError> {
+    let (host_args, path) = match command {
+        RemoteCommand::Probe { host, path } => (host, Some(path.as_str())),
+        RemoteCommand::Trust { host } => (host, None),
+    };
+    let descriptor = host_args.descriptor();
+    let data_dir = codegg::storage::paths::DaemonPaths::default_data_root();
+    let manager = codegg::remote::RemoteConnectionManager::new(data_dir);
+    if descriptor.config_source == codegg::remote::ConfigSource::System
+        && host_args.confirm_system_config_risk
+    {
+        eprintln!("Risk acknowledged: resolving system SSH config may execute local commands on this machine.");
+    }
+    let result = match path {
+        Some(path) => {
+            let facts = manager
+                .probe(&descriptor, path, host_args.confirm_system_config_risk)
+                .await
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+            println!("host: {}:{}", descriptor.host, descriptor.port);
+            println!("os: {}", facts.os);
+            println!("architecture: {}", facts.arch);
+            println!("libc: {}", facts.libc);
+            println!("home: {} (writable: {})", facts.home, facts.home_writable);
+            println!(
+                "exec-capable (real ELF copy): {}",
+                facts
+                    .exec_capable
+                    .map_or("unknown", |value| if value { "yes" } else { "no" })
+            );
+            println!("disk (KiB total, used, available): {}", facts.disk);
+            println!("shell: {}", facts.shell);
+            println!(
+                "CodeGG: {}",
+                facts.codegg_version.as_deref().unwrap_or("not present")
+            );
+            println!(
+                "Landlock: {}",
+                if facts.landlock {
+                    "present"
+                } else {
+                    "not detected"
+                }
+            );
+            println!(
+                "bubblewrap: {}",
+                if facts.bubblewrap {
+                    "present"
+                } else {
+                    "not detected"
+                }
+            );
+            println!("target directory: {}", facts.target_canonical);
+            Ok(())
+        }
+        None => manager
+            .trust_interactively(&descriptor, host_args.confirm_system_config_risk)
+            .await
+            .map_err(|error| AppError::Other(anyhow::anyhow!(error))),
+    };
+    result
+}
+
 fn cmd_auth(command: AuthSubcommand) -> Result<(), AppError> {
     let cli = AuthCli::new();
     match command {
@@ -3795,7 +4003,7 @@ fn print_deterministic_tools_report(config: &Config) {
     }
 }
 
-/// Secret-free installation/runfile report (self-contained-installation M002).
+/// Secret-free installation/runfile report.
 ///
 /// Covers the CodeGG executable location/version, expected sibling names
 /// and present/missing/invalid state, managed eggsearch version probe,
@@ -3952,7 +4160,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
     .with_active_mode(&config);
     // Bootstraps the search backend (eggsearch by default) before the agent
     // loop starts. Idempotent if already bootstrapped. The explicit
-    // runtime context (M005) flows into the registry so wrappers never
+    // runtime context flows into the registry so wrappers never
     // consult the deprecated process-global slots at execution time.
     let (search_runtime, _report) =
         codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
@@ -3968,7 +4176,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
         .map(|tool| tool.name().to_string())
         .collect();
     available_tools.sort();
-    // M005 C003: the CLI holds no managed checkout, so the fence contains
+    // The CLI holds no managed checkout, so the fence contains
     // native writers inside the project directory and mints no permit.
     let writer_fence: Option<codegg::tool::writer_fence::SharedWriterFence> =
         Some(std::sync::Arc::new(
@@ -4070,6 +4278,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
     }
     let compiled_prompt = codegg::agent::prompt::PromptCompiler::compile(
         codegg::agent::prompt::PromptCompilerInput {
+            subject: codegg::agent::prompt::PromptSubject::Primary,
             agent: &safe_agent,
             model_profile: &resolved_profile,
             config: &config,
@@ -4474,7 +4683,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     // forever, even when the turn had already failed.
     app.attach_core_client(core_client);
 
-    // M007-G (ADR-0057): the daemon is the single authority for the plugin
+    // The daemon is the single authority for the plugin
     // catalogue, so the TUI builds a plugin manager only when no daemon is
     // attached. This runs after `attach_core_client` so it sees the daemon.
     app.init_plugin_manager().await;
@@ -4700,7 +4909,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
                 project_dir: project_dir.clone(),
             }
         } else {
-            // M005: a plain launch opens a draft tab, not a durable session.
+            // A plain launch opens a draft tab, not a durable session.
             // The first prompt creates the row; see App::ensure_launch_session.
             InitialSessionRequest::None
         };
@@ -4745,7 +4954,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
         }
     }
 
-    // M007: kick off the runtime-policy restore snapshot. The completion
+    // Kick off the runtime-policy restore snapshot. The completion
     // announces the daemon-restored approval/sandbox preference (and any
     // ceiling narrowing) once; the TUI manifest model hint stays
     // display-only and the daemon selection remains authoritative.
@@ -5107,9 +5316,9 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
         daemon_id.clone(),
         guard.generation.clone(),
     ));
-    // C005 (ADR-0031): the serving daemon owns its delegated idle wake.
+    // The serving daemon owns its delegated idle wake.
     daemon.attach_idle_wake();
-    // M013: the serving daemon owns the LSP diagnostics cadence. Without it
+    // The serving daemon owns the LSP diagnostics cadence. Without it
     // nothing ever calls the publisher, so the push stream stays permanently
     // cold and every client reads that as "no diagnostics yet".
     daemon.start_lsp_diagnostics_driver();
@@ -5121,7 +5330,7 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
             "durable job recovery produced no report; previously scheduled work may not be recovered"
         );
     }
-    // C007: resolve any private Git index publication a prior daemon
+    // Resolve any private Git index publication a prior daemon
     // generation left in flight.
     daemon.reconcile_git_index_publications().await;
 
@@ -5407,9 +5616,9 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
                 .unwrap_or(false),
         ),
     ));
-    // C005 (ADR-0031): the serving daemon owns its delegated idle wake.
+    // The serving daemon owns its delegated idle wake.
     daemon.attach_idle_wake();
-    // M013: the serving daemon owns the LSP diagnostics cadence. Without it
+    // The serving daemon owns the LSP diagnostics cadence. Without it
     // nothing ever calls the publisher, so the push stream stays permanently
     // cold and every client reads that as "no diagnostics yet".
     daemon.start_lsp_diagnostics_driver();
@@ -5421,7 +5630,7 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
             "durable job recovery produced no report; previously scheduled work may not be recovered"
         );
     }
-    // C007: resolve any private Git index publication a prior daemon
+    // Resolve any private Git index publication a prior daemon
     // generation left in flight.
     daemon.reconcile_git_index_publications().await;
 
@@ -5523,6 +5732,7 @@ mod single_shot_ledger_tests {
             codegg::model_profile::ModelProfileResolver::new(&config).resolve("single-shot-model");
         let adapter = codegg::model_profile::resolve_adapter(None, "single-shot-model");
         PromptCompiler::compile(PromptCompilerInput {
+            subject: codegg::agent::prompt::PromptSubject::Primary,
             agent,
             model_profile: &model_profile,
             config: &config,

@@ -1,4 +1,4 @@
-//! M003: `CoreDaemon` runtime-refresh ownership.
+//! `CoreDaemon` runtime-refresh ownership.
 //!
 //! `CoreDaemon` remains the single daemon composition/lifecycle authority.
 //! This module owns runtime refresh coordinators only: session-projection
@@ -89,7 +89,7 @@ impl CoreDaemon {
         })
     }
 
-    /// M002: serve one bounded page of a delegated run's recorded transcript.
+    /// Serve one bounded page of a delegated run's recorded transcript.
     ///
     /// The authority is the run's **own durable ownership**. The run's task
     /// origin names the session that owns it, and that durable origin — not
@@ -546,7 +546,7 @@ impl CoreDaemon {
         // explicit context input. The snapshot builder never reads plugin
         // activation storage or mutable plugin state itself.
         //
-        // M007-G (ADR-0057): the refresh reads the **process's one**
+        // The refresh reads the **process's one**
         // plugin registry, the same instance the turn path and the
         // management path use. A second construction here would be a
         // second authority.
@@ -1693,7 +1693,7 @@ mod tests {
         assert_eq!(run_id.as_str(), snapshot.agent_runs[0].run_id);
     }
 
-    /// M002: ask the delegated-run family for one bounded transcript page.
+    /// Ask the delegated-run family for one bounded transcript page.
     ///
     /// The handler is called the way the daemon's dispatcher calls it, with
     /// a local-owner authority and the decision the authorization layer

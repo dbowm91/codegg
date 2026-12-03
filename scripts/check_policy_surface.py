@@ -25,12 +25,19 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TUI = ROOT / "src" / "tui"
+# The TUI is its own crate. This named the pre-split `src/tui/` tree, which no
+# longer exists: `Path.rglob` over a missing directory yields nothing, so every
+# rule below passed by finding no file to read.
+TUI = ROOT / "crates" / "codegg-tui" / "src"
 POLICY_SURFACE = ROOT / "src" / "policy_surface.rs"
 PERMISSION_MOD = ROOT / "src" / "permission" / "mod.rs"
 TOOL_BATCH = ROOT / "src" / "agent" / "tool_batch.rs"
@@ -170,14 +177,212 @@ def check_wiring() -> list[str]:
         batch = TOOL_BATCH.read_text()
     except OSError as exc:
         return [f"cannot read tool_batch.rs: {exc}"]
-    if "decision_scope_for_tool_call" not in batch:
+    if "decision_scopes_for_tool_call" not in batch:
         errors.append("tool_batch.rs: Always-choice persist must derive the capability scope")
     if "always_allow_scoped" not in batch or "always_deny_scoped" not in batch:
         errors.append("tool_batch.rs: Always-choice persist must use the scoped store variants")
     return errors
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree instead of re-reading the repository.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "TUI": "crates/codegg-tui/src",
+    "POLICY_SURFACE": "src/policy_surface.rs",
+    "PERMISSION_MOD": "src/permission/mod.rs",
+    "TOOL_BATCH": "src/agent/tool_batch.rs",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/policy_surface.rs",
+    "src/permission/mod.rs",
+    "src/agent/tool_batch.rs",
+    "crates/codegg-tui/src/commands/policy.rs",
+    "crates/codegg-tui/src/app/mod.rs",
+)
+
+_CLEAN_RESULT = "check_policy_surface: ok"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def inject_production(text: str, line: str) -> str:
+        marker = "#[cfg(test)]"
+        index = text.find(marker)
+        if index == -1:
+            return text + "\n" + line + "\n"
+        return text[:index] + line + "\n" + text[index:]
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def tui_forges_the_policy_view(tree: Path) -> None:
+        # A frontend that reaches the preference store is a second authority
+        # over the state the daemon owns.
+        edit(
+            tree,
+            "crates/codegg-tui/src/app/mod.rs",
+            lambda text: inject_production(text, "fn forged(store: &RuntimePreferenceStore) {}"),
+        )
+
+    def surface_imports_daemon_authority(tree: Path) -> None:
+        edit(
+            tree,
+            "src/policy_surface.rs",
+            lambda text: inject_production(text, "use crate::server::routes;"),
+        )
+
+    def surface_loses_a_required_item(tree: Path) -> None:
+        edit(
+            tree,
+            "src/policy_surface.rs",
+            lambda text: text.replace("pub fn warning_for", "pub fn warnings_for"),
+        )
+
+    def scope_leaves_the_signature(tree: Path) -> None:
+        edit(
+            tree,
+            "src/permission/mod.rs",
+            lambda text: text.replace("scope: Option<&str>", "scope: Option<ScopeRef>"),
+        )
+
+    def owner_loses_its_wiring(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-tui/src/commands/policy.rs",
+            lambda text: text.replace("pending_policy_confirm", "pending_policy_review"),
+        )
+
+    def always_choice_forgets_the_scope(tree: Path) -> None:
+        edit(
+            tree,
+            "src/agent/tool_batch.rs",
+            lambda text: text.replace("always_allow_scoped", "always_allow"),
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "the TUI forges the policy view",
+        tui_forges_the_policy_view,
+        1,
+        "preference-store access",
+    )
+    case(
+        "the presentation surface imports daemon authority",
+        surface_imports_daemon_authority,
+        1,
+        "server import",
+    )
+    case(
+        "the presentation surface loses a required item",
+        surface_loses_a_required_item,
+        1,
+        "missing required item pub fn warning_for",
+    )
+    case("scope leaves the signature", scope_leaves_the_signature, 1, "must take the scope")
+    case(
+        "the policy owner loses its wiring",
+        owner_loses_its_wiring,
+        1,
+        "missing required wiring pending_policy_confirm",
+    )
+    case(
+        "an Always choice forgets the capability scope",
+        always_choice_forgets_the_scope,
+        1,
+        "must use the scoped store variants",
+    )
+
+    # Anti-vacuity: the TUI half of this guard walked a directory that no
+    # longer exists, so it accepted every frontend violation by reading no
+    # file. This case pins the scan root to a directory that exists and holds
+    # at least one non-owner file.
+    tui_root = real_root / "crates" / "codegg-tui" / "src"
+    if not tui_root.is_dir():
+        failures.append(
+            "anti-vacuity: the TUI scan root does not exist, so the frontend "
+            "rules would check nothing"
+        )
+    else:
+        scanned = [
+            path
+            for path in tui_root.rglob("*.rs")
+            if str(path.relative_to(real_root)) != POLICY_OWNER
+        ]
+        if not scanned:
+            failures.append(
+                "anti-vacuity: the TUI scan root holds no file outside the policy "
+                "owner, so the frontend rules would check nothing"
+            )
+
+    if failures:
+        for failure in failures:
+            print(f"policy-surface self-test failed: {failure}")
+        return 1
+    print("policy-surface self-test ok (7 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     errors: list[str] = []
     errors.extend(check_tui())
     errors.extend(check_surface())

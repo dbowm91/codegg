@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program build/test matrix evaluation (M007).
+//! Integration tests for Tool Program build/test matrix evaluation.
 //!
 //! Tests that bounded matrices of child jobs respect global resource
 //! and contention policy, that all four operation types work correctly

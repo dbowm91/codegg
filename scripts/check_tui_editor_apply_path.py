@@ -126,68 +126,16 @@ class Violation:
 # ── Text surgery ─────────────────────────────────────────────────────────────
 
 
-def strip_comments(text: str) -> str:
-    """Comment-free text with the line count preserved, so lines stay true.
+def strip_comments(text: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Both `//` and `/* */` are removed. String and char literals are
-    respected: a `"` inside a literal is not the end of one, and a `/*`
-    inside a literal is not a comment.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    out: list[str] = []
-    index = 0
-    length = len(text)
-    in_string = False
-    in_char = False
-    in_block_comment = False
-    while index < length:
-        char = text[index]
-        if in_block_comment:
-            if text[index : index + 2] == "*/":
-                in_block_comment = False
-                out.append("  ")
-                index += 2
-                continue
-            out.append("\n" if char == "\n" else " ")
-            index += 1
-            continue
-        if in_string:
-            out.append(char)
-            if char == "\\" and index + 1 < length:
-                out.append(text[index + 1])
-                index += 2
-                continue
-            if char == '"':
-                in_string = False
-            index += 1
-            continue
-        if in_char:
-            out.append(char)
-            if char == "\\" and index + 1 < length:
-                out.append(text[index + 1])
-                index += 2
-                continue
-            if char == "'":
-                in_char = False
-            index += 1
-            continue
-        if text[index : index + 2] == "//":
-            while index < length and text[index] != "\n":
-                out.append(" ")
-                index += 1
-            continue
-        if text[index : index + 2] == "/*":
-            in_block_comment = True
-            out.append("  ")
-            index += 2
-            continue
-        if char == '"':
-            in_string = True
-        elif char == "'":
-            in_char = True
-        out.append(char)
-        index += 1
-    return "".join(out)
-
+    return rust_test_scan.strip_comments(text)
 
 def strip_test_modules(text: str) -> str:
     """Blank the `#[cfg(test)]` module blocks, keeping every line in place.

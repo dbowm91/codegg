@@ -166,7 +166,7 @@ impl NetworkIntent {
     }
 }
 
-/// Obtained filesystem enforcement for one execution context (M005).
+/// Obtained filesystem enforcement for one execution context.
 ///
 /// This is the *obtained* fact, distinct from the *requested*
 /// [`SandboxProfile`]. A constrained request that cannot be enforced
@@ -211,7 +211,7 @@ impl FilesystemEnforcement {
     }
 }
 
-/// Obtained network containment for one execution context (M005).
+/// Obtained network containment for one execution context.
 ///
 /// A network boundary is only ever reported when it was **obtained**.
 ///
@@ -219,7 +219,7 @@ impl FilesystemEnforcement {
 /// launch on that route truthfully reports
 /// [`NetworkEnforcement::Unrestricted`]. The Bubblewrap route can place the
 /// child in a private network namespace, and when it does, the launch reports
-/// [`NetworkEnforcement::Enforced`] — the M005 offline-network candidate.
+/// [`NetworkEnforcement::Enforced`] — the offline-network candidate.
 ///
 /// The distinction matters because "filesystem success never implies network
 /// isolation": the two dimensions are obtained separately and are reported
@@ -265,7 +265,7 @@ impl NetworkEnforcement {
     }
 }
 
-/// Requested profile plus obtained filesystem/network enforcement (M005).
+/// Requested profile plus obtained filesystem/network enforcement.
 ///
 /// `requested` is the daemon-resolved [`SandboxProfile`];
 /// `filesystem`/`network` are the separately reported facts per ADR-0004
@@ -364,9 +364,9 @@ impl SandboxEnforcement {
 }
 
 /// Bounded escalation hint when a command genuinely needs a path outside
-/// the current `WorkspaceWrite` roots (M005 §6).
+/// the current `WorkspaceWrite` roots.
 ///
-/// M005 does not implement a temporary-expansion store; the correct
+/// There is no temporary-expansion store; the correct
 /// behavior is to deny with this typed hint (or route through
 /// `ApprovalRouter` as an escalation) rather than silently switching
 /// the whole turn to `FullHost`.
@@ -400,7 +400,7 @@ impl SandboxEscalationRequest {
     }
 }
 
-/// Resolve a child sandbox profile against its parent ceiling (M005 §6).
+/// Resolve a child sandbox profile against its parent ceiling.
 ///
 /// Thin named wrapper over [`child_sandbox_allowed`] so subagent
 /// construction reads as policy, not a bare boolean. `FullHost` under a
@@ -643,21 +643,21 @@ pub struct RuntimePreference {
     /// Operator opt-in for child network isolation. Missing rows/values
     /// preserve the legacy unrestricted default.
     pub network_intent: Option<NetworkIntent>,
-    /// Reserved for M004: last-used provider connection identity.
+    /// Reserved: last-used provider connection identity.
     pub last_provider_connection_id: Option<String>,
-    /// Reserved for M004: last-used model identity.
+    /// Reserved: last-used model identity.
     pub last_model_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer provider connection
+    /// Last Task-composer provider connection
     /// identity. Separately scoped from the ordinary session
     /// (`last_provider_connection_id`/`last_model_id`) convenience
     /// preference: Task-mode selection reads/writes only these fields and
     /// ordinary session selection never touches them.
     pub last_task_provider_connection_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer model identity. A
+    /// Last Task-composer model identity. A
     /// convenience default snapshotted into `WorkOrderCreateRequest` at
     /// creation time; never execution authority.
     pub last_task_model_id: Option<String>,
-    /// Provider reasoning control M002: the daemon-owned, principal-scoped
+    /// The daemon-owned, principal-scoped
     /// extended-thinking selection.
     ///
     /// `None` means "no explicit selection": the turn then inherits the
@@ -683,7 +683,7 @@ impl RuntimePreference {
     }
 
     /// `true` when a last-used model preference is present (both
-    /// connection and model identity). M004 convenience default for
+    /// connection and model identity). convenience default for
     /// otherwise unselected sessions; never overrides an explicit
     /// session selection.
     pub fn has_model_preference(&self) -> bool {
@@ -698,7 +698,7 @@ impl RuntimePreference {
                 .unwrap_or(false)
     }
 
-    /// Project Work Orders M003: `true` when a Task-composer model
+    /// `True` when a Task-composer model
     /// preference is present. Scoped independently of
     /// [`Self::has_model_preference`]: writing the ordinary session
     /// preference never sets this, and writing the Task preference never
@@ -719,7 +719,7 @@ impl RuntimePreference {
     }
 }
 
-/// M004: bounded outcome of applying a principal's last-used
+/// Bounded outcome of applying a principal's last-used
 /// connection/model preference to a session with no explicit durable
 /// selection.
 ///
@@ -910,7 +910,7 @@ impl RuntimePreferenceStore {
         .await
     }
 
-    /// M007: atomically persist approval mode and/or sandbox profile in a
+    /// Atomically persist approval mode and/or sandbox profile in a
     /// single revision bump.
     ///
     /// `None` leaves that dimension unchanged; at least one dimension must
@@ -962,7 +962,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M003 Task-composer preference survives policy writes untouched.
+        // Task-composer preference survives policy writes untouched.
         let (task_connection_id, task_model_id) = match current.as_ref() {
             Some(p) => (
                 p.last_task_provider_connection_id.clone(),
@@ -970,7 +970,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M002 reasoning selection survives policy writes untouched.
+        // Reasoning selection survives policy writes untouched.
         let reasoning_selection = current_reasoning_selection(current.as_ref());
         sqlx::query(
             r#"
@@ -1006,7 +1006,7 @@ impl RuntimePreferenceStore {
             .ok_or_else(|| PreferenceError::Storage("preference write lost".into()))
     }
 
-    /// M004: persist last-used connection/model identity and an optional
+    /// Persist last-used connection/model identity and an optional
     /// reasoning selection in one revision bump.
     ///
     /// The model and the thinking level are chosen in one gesture in the
@@ -1104,7 +1104,7 @@ impl RuntimePreferenceStore {
             .ok_or_else(|| PreferenceError::Storage("preference write lost".into()))
     }
 
-    /// Reserved M004 contract: persist last-used connection/model identity.
+    /// Reserved contract: persist last-used connection/model identity.
     /// Re-resolved against the provider catalog on use; a stale identity
     /// never authorizes a silent provider/model switch (that check lives in
     /// the selection service, not here).
@@ -1143,7 +1143,7 @@ impl RuntimePreferenceStore {
         let sandbox_profile = current_row
             .as_ref()
             .and_then(|p| p.sandbox_profile.map(|s| s.as_str().to_owned()));
-        // M003 Task-composer preference survives ordinary model writes.
+        // Task-composer preference survives ordinary model writes.
         let (task_connection_id, task_model_id) = match current_row.as_ref() {
             Some(p) => (
                 p.last_task_provider_connection_id.clone(),
@@ -1151,7 +1151,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M002 reasoning selection survives ordinary model writes.
+        // Reasoning selection survives ordinary model writes.
         let reasoning_selection = current_reasoning_selection(current_row.as_ref());
         sqlx::query(
             r#"
@@ -1187,7 +1187,7 @@ impl RuntimePreferenceStore {
             .ok_or_else(|| PreferenceError::Storage("preference write lost".into()))
     }
 
-    /// Project Work Orders M003: persist the Task-composer last-used
+    /// Persist the Task-composer last-used
     /// connection/model identity in its own scope.
     ///
     /// Re-resolved against the provider catalog on use; a stale identity
@@ -1237,7 +1237,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M002 reasoning selection survives Task-composer writes.
+        // Reasoning selection survives Task-composer writes.
         let reasoning_selection = current_reasoning_selection(current_row.as_ref());
         sqlx::query(
             r#"
@@ -1313,7 +1313,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M003 Task-composer preference survives single-field writes.
+        // Task-composer preference survives single-field writes.
         let (task_connection_id, task_model_id) = match current.as_ref() {
             Some(p) => (
                 p.last_task_provider_connection_id.clone(),
@@ -1321,7 +1321,7 @@ impl RuntimePreferenceStore {
             ),
             None => (None, None),
         };
-        // M002 reasoning selection survives single-field writes.
+        // Reasoning selection survives single-field writes.
         let reasoning_selection = current_reasoning_selection(current.as_ref());
         sqlx::query(
             r#"
@@ -1359,7 +1359,7 @@ impl RuntimePreferenceStore {
             .ok_or_else(|| PreferenceError::Storage("preference write lost".into()))
     }
 
-    /// Provider reasoning control M002: persist the caller's durable,
+    /// Persist the caller's durable,
     /// principal-scoped extended-thinking selection.
     ///
     /// The selection is **open**: an effort label is a provider-scoped
@@ -1686,10 +1686,10 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// Additive M003 schema for `runtime_preferences`. Safe on existing
-/// databases via `IF NOT EXISTS`. Fresh databases include the M003
-/// Task-composer columns and the M002 reasoning-selection column;
-/// pre-M003 databases gain the former via `migrate_v62` and pre-M002
+/// Additive schema for `runtime_preferences`. Safe on existing
+/// databases via `IF NOT EXISTS`. Fresh databases include the
+/// Task-composer columns and the reasoning-selection column;
+/// older databases gain the former via `migrate_v62` and older
 /// databases gain the latter via `migrate_v84`.
 pub const RUNTIME_PREFERENCE_SCHEMA_STATEMENTS: &[&str] = &[
     r#"
@@ -1710,9 +1710,9 @@ pub const RUNTIME_PREFERENCE_SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_runtime_preferences_updated ON runtime_preferences(updated_at DESC)",
 ];
 
-/// Additive M003 Work Orders migration statements for `runtime_preferences`.
+/// Additive Work Orders migration statements for `runtime_preferences`.
 ///
-/// Applied by `migrate_v62` on pre-M003 databases. Plain `ADD COLUMN`
+/// Applied by `migrate_v62` on older databases. Plain `ADD COLUMN`
 /// keeps every existing row (ordinary session preference, approval,
 /// sandbox untouched); new columns default to `NULL` ("no Task
 /// preference"). Bounds are enforced in Rust (`validate_identity_field`
@@ -1723,10 +1723,10 @@ pub const RUNTIME_PREFERENCE_TASK_MODEL_MIGRATION_STATEMENTS: &[&str] = &[
     "ALTER TABLE runtime_preferences ADD COLUMN last_task_model_id TEXT",
 ];
 
-/// Additive M002 provider-reasoning migration statements for
+/// Additive provider-reasoning migration statements for
 /// `runtime_preferences`.
 ///
-/// Applied by `migrate_v88` on pre-M002 databases. Plain `ADD COLUMN`
+/// Applied by `migrate_v88` on older databases. Plain `ADD COLUMN`
 /// keeps every existing row untouched — approval, sandbox, model and
 /// Task preferences are all preserved — and the new column defaults to
 /// `NULL` ("no explicit reasoning selection"). The column holds the
@@ -1742,7 +1742,7 @@ pub const RUNTIME_PREFERENCE_TASK_MODEL_MIGRATION_STATEMENTS: &[&str] = &[
 pub const RUNTIME_PREFERENCE_REASONING_MIGRATION_STATEMENTS: &[&str] =
     &["ALTER TABLE runtime_preferences ADD COLUMN reasoning_selection TEXT"];
 
-/// M005 offline networking opt-in. Existing principals remain unrestricted
+/// Offline networking opt-in. Existing principals remain unrestricted
 /// because the nullable value resolves to `LegacyUnrestricted`.
 pub const RUNTIME_PREFERENCE_NETWORK_INTENT_MIGRATION_STATEMENTS: &[&str] = &[
     "ALTER TABLE runtime_preferences ADD COLUMN network_intent TEXT CHECK (network_intent IS NULL OR network_intent IN ('legacy_unrestricted','offline_required'))",
@@ -2405,7 +2405,7 @@ mod tests {
         assert!(matches!(err, PreferenceError::Validation(_)));
     }
 
-    /// M004: the model and the thinking level are one preference write.
+    /// The model and the thinking level are one preference write.
     ///
     /// The regression this pins is the user's own two writes conflicting:
     /// the model write bumped the row revision and the reasoning write then
@@ -2479,7 +2479,7 @@ mod tests {
     async fn task_model_migration_preserves_existing_rows() {
         use sqlx::sqlite::SqlitePoolOptions;
         use std::time::Duration;
-        // Simulate a pre-M003 database: v58-shape table without the Task
+        // Simulate a older database: v58-shape table without the Task
         // columns, holding an ordinary session preference row.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -2516,13 +2516,13 @@ mod tests {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
         // A real legacy database also received `migrate_v88`, which adds the
-        // M002 reasoning column. The read path selects that column, so a
+        // Reasoning column. The read path selects that column, so a
         // database that never received it cannot be read at all — the
         // migration chain is what makes the row readable, not the row.
         for statement in RUNTIME_PREFERENCE_REASONING_MIGRATION_STATEMENTS {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
-        // And `migrate_v84`, which adds the M005 network-intent column; the
+        // And `migrate_v84`, which adds the network-intent column; the
         // read path selects that one too.
         for statement in RUNTIME_PREFERENCE_NETWORK_INTENT_MIGRATION_STATEMENTS {
             sqlx::query(statement).execute(&pool).await.unwrap();

@@ -1,6 +1,6 @@
-//! C001: one-time external-trigger bearer display.
+//! One-time external-trigger bearer display.
 //!
-//! Transient secret-safe surface for the M005 `WorkOrderTriggerCreate`
+//! Transient secret-safe surface for the `WorkOrderTriggerCreate`
 //! response. The bearer exists only in [`OneTimeTriggerSecret`] (TUI-local
 //! opaque wrapper with redacted `Debug`) and is rendered here exactly
 //! once. Closing the dialog drops the secret; metadata remains listable

@@ -278,7 +278,8 @@ pub async fn run(
                         if active.is_some() { write_error(&stdout, request.id.unwrap_or(Value::Null), -32000, "only one active ACP prompt is supported per connection").await?; continue; }
                         let sid = session_id(&request.params)?;
                         let text = prompt_text(&request.params)?;
-                        let agents = native_agents(&sid, sessions.get(&sid).and_then(|b| b.root.as_deref()))?;
+                        let (agents, selectable_agents, default_agent) =
+                            native_agents(&sid, sessions.get(&sid).and_then(|b| b.root.as_deref()))?;
                         let requested_model = request.params.get("model").and_then(Value::as_str);
                         let requested_agent = request.params.get("codeggAgent").and_then(Value::as_str);
                         if policy.is_some() && (requested_model.is_none() || requested_agent.is_none()) {
@@ -292,15 +293,17 @@ pub async fn run(
                             .unwrap_or(0);
                         let projection_subscription_id = sessions.get(&sid)
                             .and_then(|binding| binding.subscription_id.clone());
-                        let current_agent_idx = match requested_agent {
-                            Some(name) => match agents.iter().position(|agent| agent.name == name) {
-                                Some(index) => index,
-                                None => {
-                                    write_error(&stdout, request.id.unwrap_or(Value::Null), -32602, "requested CodeGG agent is unavailable").await?;
-                                    continue;
-                                }
-                            },
-                            None => 0,
+                        let current_agent_idx = match resolve_acp_agent_index(
+                            &agents,
+                            &selectable_agents,
+                            default_agent.as_deref(),
+                            requested_agent,
+                        ) {
+                            Ok(index) => index,
+                            Err(message) => {
+                                write_error(&stdout, request.id.unwrap_or(Value::Null), -32602, message).await?;
+                                continue;
+                            }
                         };
                         tracing::info!(model = %model, agent = %agents.get(current_agent_idx).map(|agent| agent.name.as_str()).unwrap_or("unknown"), "selected ACP turn identity");
                         let submission_event_floor = drain_event_floor(&mut events);
@@ -735,20 +738,67 @@ fn prompt_text(params: &Value) -> Result<String, crate::error::AppError> {
     Ok(out)
 }
 
+/// The agents, the names the caller may select, and the default agent name.
+type NativeAgents = (
+    Vec<crate::protocol::dto::Agent>,
+    Vec<String>,
+    Option<String>,
+);
+
 fn native_agents(
     _session_id: &str,
     project_root: Option<&Path>,
-) -> Result<Vec<crate::protocol::dto::Agent>, crate::error::AppError> {
+) -> Result<NativeAgents, crate::error::AppError> {
     let config = crate::core::load_config_or_default();
     let agents = agent::resolve_agents_with_context(&config, project_root)
         .map_err(|e| crate::error::AppError::Other(anyhow::anyhow!(e.to_string())))?;
-    agents
+    let selectable_agents = agents
+        .iter()
+        .filter(|agent| agent.resolved_axes().0)
+        .map(|agent| agent.name.clone())
+        .collect();
+    let default_agent =
+        agent::file_agents::find_default_agent(&agents).map(|agent| agent.name.clone());
+    let agents = agents
         .into_iter()
         .map(|a| {
             serde_json::from_value(serde_json::to_value(a).unwrap_or_default())
                 .map_err(crate::error::AppError::Json)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok((agents, selectable_agents, default_agent))
+}
+
+fn resolve_acp_agent_index(
+    agents: &[crate::protocol::dto::Agent],
+    selectable_agents: &[String],
+    default_agent: Option<&str>,
+    requested_agent: Option<&str>,
+) -> Result<usize, &'static str> {
+    if let Some(name) = requested_agent {
+        let Some(index) = agents.iter().position(|agent| agent.name == name) else {
+            return Err("requested CodeGG agent is unavailable");
+        };
+        if selectable_agents
+            .iter()
+            .any(|selectable| selectable == name)
+        {
+            return Ok(index);
+        }
+        return Err("requested CodeGG agent is not selectable");
+    }
+
+    default_agent
+        .and_then(|name| agents.iter().position(|agent| agent.name == name))
+        .or_else(|| {
+            agents.iter().position(|agent| {
+                selectable_agents
+                    .iter()
+                    .any(|selectable| selectable == &agent.name)
+            })
+        })
+        .or_else(|| (!agents.is_empty()).then_some(0))
+        .ok_or("no CodeGG agent is available")
 }
 
 async fn subscribe(
@@ -1170,8 +1220,8 @@ fn safe_task_spawn_agent(arguments: &str) -> Option<String> {
     let agent = object
         .get("agent")
         .and_then(Value::as_str)
-        .unwrap_or("general");
-    Some(if agent == "verifier" {
+        .unwrap_or(crate::agent::names::GENERAL);
+    Some(if agent == crate::agent::names::VERIFIER {
         "verifier".to_owned()
     } else {
         "other".to_owned()
@@ -1826,6 +1876,33 @@ mod tests {
         assert!(!metadata.to_string().contains("task-123"));
         assert!(!metadata.to_string().contains("run-456"));
         assert!(safe_task_spawn_metadata("Task queued\nTask: x\nRun: x\nStatus: queued").is_none());
+    }
+
+    #[test]
+    fn acp_selection_requires_selectable_agent_and_defaults_by_declaration() {
+        let agents = vec![
+            crate::protocol::dto::Agent {
+                name: "build".to_string(),
+                ..Default::default()
+            },
+            crate::protocol::dto::Agent {
+                name: "general".to_string(),
+                ..Default::default()
+            },
+        ];
+        let selectable = vec!["general".to_string()];
+        assert_eq!(
+            resolve_acp_agent_index(&agents, &selectable, Some("build"), None),
+            Ok(0),
+        );
+        assert_eq!(
+            resolve_acp_agent_index(&agents, &selectable, Some("build"), Some("build")),
+            Err("requested CodeGG agent is not selectable"),
+        );
+        assert_eq!(
+            resolve_acp_agent_index(&agents, &selectable, Some("build"), Some("general")),
+            Ok(1),
+        );
     }
 
     #[test]

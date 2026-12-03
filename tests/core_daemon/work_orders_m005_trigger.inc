@@ -1,4 +1,4 @@
-//! Project Work Orders M005 — external task-trigger capability and endpoint.
+//! External task-trigger capability and endpoint.
 //!
 //! Closure qualification for the plan: verifier-only trigger records,
 //! one-time secret display, authorized create/list-metadata/revoke,
@@ -863,6 +863,7 @@ async fn catalog_project(pool: &sqlx::SqlitePool, name: &str) -> ProjectId {
     let now = chrono::Utc::now();
     let workspace = WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: std::path::PathBuf::from(format!("/tmp/trigger-{n}")),
         display_name: format!("Trigger test workspace {n}"),
         created_at: now,

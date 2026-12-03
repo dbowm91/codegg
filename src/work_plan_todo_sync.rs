@@ -1,4 +1,4 @@
-//! WorkPlan-to-Todo one-way sync helpers (long-horizon M003).
+//! WorkPlan-to-Todo one-way sync helpers.
 //!
 //! WorkPlan selects current/actionable items; TodoState projects a small
 //! subset per the resolved `TaskStatePolicy`. Permitted Todo status changes
@@ -107,9 +107,13 @@ pub async fn project_plan_to_session_todos(
     let inputs: Vec<codegg_core::session::models::TodoItemInput> = projected
         .iter()
         .map(|item| codegg_core::session::models::TodoItemInput {
+            id: Some(item.id.clone()),
             content: format!("[{}] {}", item.id, item.content),
             status: item.status_str().to_string(),
             priority: item.priority_str().to_string(),
+            blocker: item.blocker.clone(),
+            plan_ref_json: None,
+            plan_digest: None,
         })
         .collect();
     let count = inputs.len();

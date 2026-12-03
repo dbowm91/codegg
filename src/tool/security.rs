@@ -71,7 +71,7 @@ impl Tool for SecurityTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: deterministic scanning is specialist for ordinary coding;
+    /// Deterministic scanning is specialist for ordinary coding;
     /// deferred with immediate override for the `security-review` role.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())

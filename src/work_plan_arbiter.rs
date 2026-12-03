@@ -1,4 +1,4 @@
-//! Host-owned WorkPlan completion arbiter (long-horizon M003).
+//! Host-owned WorkPlan completion arbiter.
 //!
 //! The arbiter runs at the terminal-answer boundary before an ordinary turn
 //! or a Goal-bound request is considered done. When required actionable work
@@ -116,7 +116,7 @@ pub async fn assess_active_plan(
 }
 
 /// Assess the active plan for a session through the Eggplan-backed engine
-/// selection (M002). Git-backed supported-evidence paths use the Eggplan
+/// selection. Git-backed supported-evidence paths use the Eggplan
 /// facade; the returned assessment carries its engine and S1 subject for
 /// completion revalidation. See `crate::work_plan_eggplan`.
 pub async fn assess_active_plan_with_eggplan(
@@ -178,7 +178,7 @@ pub async fn assess_goal_plan(
 }
 
 /// Assess the Goal-bound plan through the Eggplan-backed engine selection
-/// (M002). Callers resolve the session workspace root (e.g. via
+/// Callers resolve the session workspace root (e.g. via
 /// `crate::work_plan_eggplan::session_workspace_root`) and pass `None`
 /// only when no root is resolvable, which selects an explicit legacy
 /// engine rather than a fabricated subject.
@@ -259,7 +259,7 @@ pub async fn check_ordinary_completion(
 }
 
 /// Terminal-answer check through the Eggplan-backed engine selection
-/// (M002). Production Git-backed supported-evidence paths must use this;
+/// Production Git-backed supported-evidence paths must use this;
 /// the legacy `check_ordinary_completion` remains for explicitly
 /// non-Git/test callers.
 pub async fn check_ordinary_completion_with_eggplan(
@@ -351,7 +351,7 @@ pub async fn record_verifier_feedback(
 ///
 /// A plan bound to an Eggplan repository Plan is refused outright: its
 /// closure authority is `RepositoryStore::finalize_closure`, reached through
-/// the M003 binding service, and the ordinary CodeGG `Completed`
+/// the binding service, and the ordinary CodeGG `Completed`
 /// transition must never stand in for guarded repository closure.
 pub async fn maybe_complete_plan_on_turn_end(
     pool: &SqlitePool,

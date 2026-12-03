@@ -1,18 +1,18 @@
-//! GitHub Actions CI completion watching (async-background-jobs M004).
+//! GitHub Actions CI completion watching.
 //!
 //! A daemon-owned `watch_ci`-equivalent operation registers one remote
 //! GitHub Actions workflow run (or an immutable commit SHA plus a check
 //! selector that resolves to exactly one run), returns a stable watch
 //! handle, observes completion with finite daemon-owned scheduled
 //! observations — never model `gh run view` / sleep loops — and reports a
-//! single actionable terminal result through M001/M003.
+//! single actionable terminal result.
 //!
 //! # What this is not
 //!
 //! - Not a remote process execution job and not a CPU/process permit held
 //!   for the CI duration. A dormant watcher holds no task, no permit, no
 //!   interval: only a durable row with `next_check_at`.
-//! - Not a second scheduler or per-watch timer loop. Since C001 the canonical
+//! - Not a second scheduler or per-watch timer loop. Since the canonical
 //!   idle trigger is one daemon-lifecycle-owned `CiWatchIdleDriver`
 //!   (earliest-due wake, bounded global advancement); explicit `ci_watch`
 //!   tool calls and turn-boundary advancement (both bounded) remain as
@@ -28,15 +28,15 @@
 //! occurrences (Subagent templates with overlap/missed-run policies). A CI
 //! watch is a *finite* observation sequence with per-watch adaptive state
 //! (ETag, exponential backoff with Retry-After, attempt budget, TTL) and
-//! terminal reconciliation into exactly one M001 notice. Forcing watches
+//! terminal reconciliation into exactly one notice. Forcing watches
 //! through recurring schedules would clutter the schedule namespace,
 //! misrepresent sub-second network reads as compute jobs, and risk overlap
 //! mis-semantics. Instead this module is the narrowly typed watch
 //! schedule/record adapter the plan anticipates: each due observation is a
 //! short bounded network read executed inline under a per-watch mutex (one
 //! active occurrence), with all timing/budget state durable in `ci_watch`.
-//! The durable completion path (persist final, then one M001 notice, then
-//! M003 delivery) reuses the existing scheduler-owned notification
+//! The durable completion path (persist final, then one notice, then
+//! Delivery) reuses the existing scheduler-owned notification
 //! authority. A dormant watcher costs zero: no task, no permit, no poller.
 
 use std::collections::HashMap;
@@ -274,7 +274,7 @@ pub struct CiWatchRecord {
     pub on_complete: JobCompletionDisposition,
     pub created_at: i64,
     pub updated_at: i64,
-    /// C001 persisted cross-service observation lease. `None` when unclaimed;
+    /// Persisted cross-service observation lease. `None` when unclaimed;
     /// an expired `claim_until` is recoverable by any live service. The DB
     /// columns are the cross-service authority; the in-memory `in_flight`
     /// mutex remains a fast-path optimization only.
@@ -282,7 +282,7 @@ pub struct CiWatchRecord {
     pub claim_owner: Option<String>,
     #[serde(default)]
     pub claim_until: Option<i64>,
-    /// C001 claim epoch. Bumped on every successful CAS claim; a slow old
+    /// Claim epoch. Bumped on every successful CAS claim; a slow old
     /// holder whose generation no longer matches the durable row must not
     /// overwrite a newer terminal state.
     #[serde(default)]
@@ -379,7 +379,7 @@ pub struct CiWatchService {
     /// Per-watch mutex: process-local fast path. Concurrent callers on this
     /// instance observe `Busy` semantics (skip) rather than duplicate polls.
     /// Cross-service authority is the persisted `claim_owner/claim_until`
-    /// lease (C001); this map remains an optimization only.
+    /// lease; this map remains an optimization only.
     in_flight: AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     notifier: Arc<JobNotificationService>,
     pub config: CiWatchConfig,
@@ -389,7 +389,7 @@ pub struct CiWatchService {
     /// durable watch must interrupt an empty-queue sleep so its first due
     /// observation does not wait for the driver's bounded 60s backstop.
     idle_driver_notify: Arc<Notify>,
-    /// C001 stable per-handle identity used as `claim_owner`. Two independent
+    /// Stable per-handle identity used as `claim_owner`. Two independent
     /// `CiWatchService` handles (two turns, two daemons, restart) never share
     /// this value, so the DB lease distinguishes holders.
     service_id: String,
@@ -434,7 +434,7 @@ impl CiWatchService {
         }
     }
 
-    /// C001 per-handle identity (the `claim_owner` value this handle writes).
+    /// Per-handle identity (the `claim_owner` value this handle writes).
     pub fn service_id(&self) -> &str {
         &self.service_id
     }
@@ -445,7 +445,7 @@ impl CiWatchService {
         self.idle_driver_notify.clone()
     }
 
-    /// Borrow the M001 notifier (the daemon-owned singleton shares one).
+    /// Borrow the notifier (the daemon-owned singleton shares one).
     pub fn notifier(&self) -> &Arc<JobNotificationService> {
         &self.notifier
     }
@@ -574,7 +574,7 @@ impl CiWatchService {
             watches.insert(watch_id.clone(), record.clone());
         }
         // The watch row is the durable subscription proof for its exactly
-        // one terminal notice. Register the matching M001 subscription (and
+        // one terminal notice. Register the matching subscription (and
         // opt-in resume lease) so terminal delivery reuses the verified
         // notice/lease machinery verbatim: notice_id = `ciwatch:<watch_id>`.
         let notice_job_id = codegg_core::jobs::JobId::new_unchecked(format!("ciwatch:{watch_id}"));
@@ -718,7 +718,7 @@ impl CiWatchService {
         done
     }
 
-    // ── C001 daemon-owned idle observation ─────────────────────────────
+    // ── Daemon-owned idle observation ──────────────────────────────────
     //
     // The turn-boundary `advance_due_watches(session)` above stays as the
     // safe-boundary view; the daemon-owned idle driver below is the new
@@ -727,7 +727,7 @@ impl CiWatchService {
     // same finite `observe_once` work. No per-watch timer, no second
     // scheduler, no model polling.
 
-    /// C001 persisted CAS claim for one due observation.
+    /// Persisted CAS claim for one due observation.
     ///
     /// Returns `Ok(true)` when this handle now owns the lease (the DB row
     /// was atomically claimed and the in-memory copy refreshed), `Ok(false)`
@@ -767,7 +767,7 @@ impl CiWatchService {
         Ok(true)
     }
 
-    /// C001 release a held lease without changing watch state. Best-effort:
+    /// Release a held lease without changing watch state. Best-effort:
     /// only the current owner may release; expiry recovers anything else.
     pub async fn release_due_lease(&self, watch_id: &str) -> Result<(), CiWatchError> {
         if let Some(pool) = &self.pool {
@@ -793,7 +793,7 @@ impl CiWatchService {
         Ok(())
     }
 
-    /// C001 globally due watch ids, fair-ordered: earliest `next_check_at`
+    /// Globally due watch ids, fair-ordered: earliest `next_check_at`
     /// first, `watch_id` as a stable tie-break, bounded `LIMIT`. Sessions
     /// share the queue in due order so two projects cannot starve one
     /// another indefinitely; per-session caps stay at creation/listing time.
@@ -832,7 +832,7 @@ impl CiWatchService {
             .collect())
     }
 
-    /// C001 daemon-owned global advancement: query due rows globally and
+    /// Daemon-owned global advancement: query due rows globally and
     /// observe each (each observation CAS-claims its own lease). Bounded so
     /// an idle scan never stalls: at most `limit` observations per call.
     /// Returns the number of watches that reached a durable outcome
@@ -842,7 +842,7 @@ impl CiWatchService {
         self.observe_many(&ids).await
     }
 
-    /// C001 earliest due horizon (ms) for timer scheduling. `None` when no
+    /// Earliest due horizon (ms) for timer scheduling. `None` when no
     /// nonterminal watch exists; the driver sleeps without busy polling.
     pub async fn earliest_due_ms(&self) -> Result<Option<i64>, CiWatchError> {
         if let Some(pool) = &self.pool {
@@ -862,7 +862,7 @@ impl CiWatchService {
             .min())
     }
 
-    /// C001 operator counts: active / overdue / leased / expired-attention.
+    /// Operator counts: active / overdue / leased / expired-attention.
     /// No secrets, no unbounded text; backed by columns, not the map.
     pub async fn watch_counts(&self) -> Result<WatchCounts, CiWatchError> {
         let now = chrono::Utc::now().timestamp_millis();
@@ -938,8 +938,8 @@ impl CiWatchService {
         Ok(out)
     }
 
-    /// C001 crash repair: reconcile watches persisted without their matching
-    /// M001 subscription (crash between row write and `subscribe_with_options`,
+    /// Crash repair: reconcile watches persisted without their matching
+    /// Subscription (crash between row write and `subscribe_with_options`,
     /// subscription failure on create, restart during terminal-before-notice).
     ///
     /// For every nonterminal watch, ensure `job_background_subscription` row
@@ -1258,7 +1258,7 @@ impl CiWatchService {
         let status = run.status.as_deref().unwrap_or("");
         if status != "completed" {
             // Nonterminal updates projections only — never model wakeups.
-            // (The watch row is the projection; M003 wakes only on terminal.)
+            // (The watch row is the projection; wakes only on terminal.)
             // Release the per-observation lease so the next due can be claimed.
             record.state = CiWatchState::Observing;
             self.advance_schedule(record, false).await?;
@@ -1268,7 +1268,7 @@ impl CiWatchService {
             return Ok(ObserveOutcome::Nonterminal);
         }
         // Authoritative completed state: persist final result FIRST, then the
-        // single M001 notice (M003 delivers notify/resume from there).
+        // single notice.
         let conclusion = run
             .conclusion
             .clone()
@@ -1471,7 +1471,7 @@ impl CiWatchService {
         Ok(())
     }
 
-    /// Emit the exactly-one terminal M001 notice for a terminal watch.
+    /// Emit the exactly-one terminal notice for a terminal watch.
     /// Duplicate responses, restarts, and races with user cancel cannot
     /// issue multiple notices (idempotent on `ciwatch:<watch_id>), and
     /// terminal targets are never re-polled (callers check terminal first).
@@ -1838,7 +1838,7 @@ impl CiWatchService {
             return Ok(None);
         };
         let mut record: CiWatchRecord = serde_json::from_str(&json)?;
-        // Prefer the column authorities (state + C001 lease) over a possibly
+        // Prefer the column authorities over a possibly
         // stale JSON snapshot. Column reads use a tolerant row decode so
         // pre-v76 databases (no lease columns) still load.
         let auth: Option<CiWatchAuthRow> = sqlx::query_as(
@@ -1878,7 +1878,7 @@ impl CiWatchService {
         for json in rows {
             parsed.push(serde_json::from_str(&json)?);
         }
-        // Prefer the column authorities (state + C001 lease) over a possibly
+        // Prefer the column authorities over a possibly
         // stale JSON snapshot, mirroring `load_one`. Resolved before taking
         // the map lock so no guard is held across pool awaits.
         for record in &mut parsed {
@@ -1920,7 +1920,7 @@ pub enum ObserveOutcome {
     BudgetExhausted,
 }
 
-/// C001 bounded operator counts for daemon diagnostics. No secrets, no
+/// Bounded operator counts for daemon diagnostics. No secrets, no
 /// unbounded text. `last_observed_ms` is the freshest durable `updated_at`
 /// across watches (None when no watch exists).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1933,7 +1933,7 @@ pub struct WatchCounts {
     pub last_observed_ms: Option<i64>,
 }
 
-/// C001 DB authority row for a watch: `(state, claim_owner, claim_until, generation)`.
+/// DB authority row for a watch: `(state, claim_owner, claim_until, generation)`.
 type CiWatchAuthRow = (String, Option<String>, Option<i64>, Option<i64>);
 
 #[derive(Debug, Clone, Deserialize)]

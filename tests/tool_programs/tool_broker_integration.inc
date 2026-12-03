@@ -947,7 +947,7 @@ async fn broker_contract_read_only_palette_programmatic() {
     let registry = make_registry();
     let broker = ToolBroker::new(&registry);
 
-    // M006: read, grep, glob are now DirectOrProgrammatic with ReadOnly effect
+    // Read, grep, glob are now DirectOrProgrammatic with ReadOnly effect
     let programmable_tools = ["grep", "glob", "read"];
     for name in programmable_tools {
         if let Some(contract) = broker.catalog().get(name) {

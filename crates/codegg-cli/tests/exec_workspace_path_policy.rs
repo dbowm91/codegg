@@ -424,10 +424,12 @@ fn workspace_scoped_tool_call_is_authorized_by_a_workspace_path_policy(mode: Hea
     let stop = Arc::new(AtomicBool::new(false));
     let server = spawn_scripted_openai(listener, Arc::clone(&requests), Arc::clone(&stop));
 
+    // `general`, not `build`: the roster's default agent is deliberately not
+    // selectable by name (ADR-0068), so naming it is refused.
     let json_input = serde_json::json!({
         "prompt": "Read the marker file in the workspace and report its contents.",
         "model": format!("{PROVIDER_ID}/{MODEL_ID}"),
-        "agent": "build",
+        "agent": "general",
     })
     .to_string();
 

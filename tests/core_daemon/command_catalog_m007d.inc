@@ -1,4 +1,4 @@
-//! M007-D: the daemon-owned command catalog and the daemon-effect command
+//! The daemon-owned command catalog and the daemon-effect command
 //! executor.
 //!
 //! ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon.
@@ -116,9 +116,8 @@ async fn execute(
     argument: &str,
     version: u64,
 ) -> codegg_protocol::core::CommandExecuteResultDto {
-    // The daemon's request future is deep enough that one more `async fn`
-    // layer over it costs the crate its default recursion budget, so the
-    // response is matched here rather than through another helper.
+    // The daemon's request future is deep enough that one more `async fn` layer
+    // over it costs the crate its recursion budget, so the response is matched here.
     let response = Box::pin(daemon.handle_request_for_client(
         RequestEnvelope {
             protocol_version: PROTOCOL_VERSION,
@@ -160,8 +159,8 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// Reviewed classification: 88 commands, 147 forms, 86 daemon-effect and 61
-/// frontend-effect forms after the two-level family migration.
+/// Reviewed classification: 82 commands, 152 forms, 88 daemon-effect and 64
+/// frontend-effect forms.
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
     let pool = migrated_pool().await;
@@ -184,20 +183,29 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        // 134 until M003 folded `diff`, `security_review_show` and
-        // `security_review_cancel` into forms of `review` and `security_review`;
-        // 88: M003 folded twenty leaf commands into their eight parent families.
-        88,
-        "the catalog holds 88 commands"
+        // 134 before `diff`, `security_review_show` and
+        // `security_review_cancel` became forms of `review` and `security_review`;
+        // 88: the fold put twenty leaf commands into their eight parent families;
+        // 90: the reconciliation restored `/advisor` and `/toast`, which the
+        // fold could not see because they landed on this branch after the fork;
+        // 82: the consolidation retired ten identities and added two parents.
+        82,
+        "the catalog holds 82 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        // 156 until M003 fused `diff`/`review` and added `review files`;
-        147,
-        "the catalog holds 147 command forms"
+        // 156 until fused `diff`/`review` and added `review files`;
+        // 149: the reconciliation adds one form each for `/advisor` and `/toast`;
+        // 148: the consolidation folded the retired spellings; `/statusline` added one;
+        // 152: `/advisor` carries the `on`, `off`, `model` and `status` forms.
+        152,
+        "the catalog holds 152 command forms"
     );
-    assert_eq!(daemon_effect, 86, "86 forms are daemon effects");
-    assert_eq!(frontend_effect, 61, "61 forms are frontend effects");
+    // 85/63: the consolidation folded the retired spellings; `/statusline` added one;
+    // 88/64: `/advisor`'s bare form is served by the frontend, leaving three
+    // daemon forms (`on`, `off`, `model`) plus the `status` read.
+    assert_eq!(daemon_effect, 88, "88 forms are daemon effects");
+    assert_eq!(frontend_effect, 64, "64 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -231,7 +239,8 @@ async fn command_execute_refuses_a_frontend_effect() {
     let pool = migrated_pool().await;
     let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007d-frontend"));
     let version = codegg_core::command_catalog::catalog_version();
-    let result = execute(&daemon, "agent_select", "", "", version).await;
+    // `agent_select` retired with the consolidation; `/themes` is still published.
+    let result = execute(&daemon, "themes", "", "", version).await;
 
     assert_eq!(
         result.status,
@@ -305,9 +314,8 @@ async fn command_execute_refuses_an_over_long_argument() {
     );
 }
 
-/// A daemon-effect execution is audited as a canonical `Run`: the run
-/// exists even when the effect itself cannot be served, because the audit
-/// records the attempt.
+/// A daemon-effect execution is audited as a canonical `Run`: the run exists even
+/// when the effect cannot be served, because the audit records the attempt.
 #[tokio::test]
 async fn command_execute_audits_a_daemon_effect_as_a_run() {
     let pool = migrated_pool().await;
@@ -336,9 +344,8 @@ async fn command_execute_audits_a_daemon_effect_as_a_run() {
 
 /// The catalog's families, as the domain names the catalog carries.
 ///
-/// The regression coverage is organised by family, and the family list is
-/// this constant: a family's coverage is one test, and the list is the
-/// closure artifact's family column.
+/// The regression coverage is organised by family: a family's coverage is one
+/// test, and the family list is the closure artifact's family column.
 const FAMILIES: &[&str] = &[
     "Agent",
     "Collaboration",
@@ -356,9 +363,8 @@ const FAMILIES: &[&str] = &[
 /// The probe argument a form needs, for the rows whose effect reads the
 /// argument rather than the scope.
 ///
-/// A row that acts on a session the **caller** named reads it from the
-/// argument, so the probe has to name one. A row that reads only the scope
-/// needs no argument.
+/// A row that acts on a session the **caller** named reads it from the argument,
+/// so the probe has to name one. A row that reads only the scope needs none.
 fn probe_argument(command_id: &str) -> &'static str {
     match command_id {
         "share" | "unshare" | "export" | "observe" => "probe-session",
@@ -563,8 +569,9 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
-    assert_eq!(frontend, 61, "61 forms are frontend effects");
+    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
+    // 64: `/advisor`'s bare form is served by the frontend.
+    assert_eq!(frontend, 64, "64 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -612,6 +619,7 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    // 61: `review files` plus M005's six rows, less M004's two deleted stubs.
-    assert_eq!(frontend, 61, "61 forms are frontend effects");
+    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
+    // 64: `/advisor`'s bare form is served by the frontend.
+    assert_eq!(frontend, 64, "64 forms are frontend effects");
 }

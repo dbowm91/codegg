@@ -1,4 +1,4 @@
-//! M013 ledger integrity and replay storage tests.
+//! Ledger integrity and replay storage tests.
 //!
 //! Covers closure criteria related to F07 (G1–G4):
 //! - G1: Storage is concurrency-safe with explicit locking.
@@ -32,7 +32,7 @@ fn make_completed_call(sequence: u32, tool_name: &str, input: &str) -> Completed
     }
 }
 
-/// M013 G3: input digest must be real SHA-256 (64 hex chars), not MD5.
+/// G3: input digest must be real SHA-256 (64 hex chars), not MD5.
 #[tokio::test(flavor = "current_thread")]
 async fn g3_input_digest_is_real_sha256() {
     let temp = tempfile::tempdir().unwrap();
@@ -77,7 +77,7 @@ async fn g3_input_digest_is_real_sha256() {
     );
 }
 
-/// M013 G3: output digest must be real SHA-256 (64 hex chars), not MD5.
+/// G3: output digest must be real SHA-256 (64 hex chars), not MD5.
 #[tokio::test(flavor = "current_thread")]
 async fn g3_output_digest_is_real_sha256() {
     let temp = tempfile::tempdir().unwrap();
@@ -122,7 +122,7 @@ async fn g3_output_digest_is_real_sha256() {
     );
 }
 
-/// M013 G3: digest is deterministic across reads (idempotent snapshot).
+/// G3: digest is deterministic across reads (idempotent snapshot).
 #[tokio::test(flavor = "current_thread")]
 async fn g3_input_digest_is_deterministic() {
     let temp = tempfile::tempdir().unwrap();
@@ -157,7 +157,7 @@ async fn g3_input_digest_is_deterministic() {
     assert_eq!(first, second, "SHA-256 must be deterministic across reads");
 }
 
-/// M013 G1+G4: concurrent reservations for different sequences must not lose updates.
+/// G1+G4: concurrent reservations for different sequences must not lose updates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g1_concurrent_reservations_do_not_lose_updates() {
     let temp = tempfile::tempdir().unwrap();
@@ -230,7 +230,7 @@ async fn g1_concurrent_reservations_do_not_lose_updates() {
     );
 }
 
-/// M013 G1: concurrent completions for distinct sequences must all persist.
+/// G1: concurrent completions for distinct sequences must all persist.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn g1_concurrent_completions_do_not_overwrite() {
     let temp = tempfile::tempdir().unwrap();
@@ -279,7 +279,7 @@ async fn g1_concurrent_completions_do_not_overwrite() {
     );
 }
 
-/// M013 G2: input digest is a sha256-prefixed string and never contains raw paths.
+/// G2: input digest is a sha256-prefixed string and never contains raw paths.
 #[tokio::test(flavor = "current_thread")]
 async fn g2_input_digest_no_raw_secret_leak() {
     let temp = tempfile::tempdir().unwrap();
@@ -318,7 +318,7 @@ async fn g2_input_digest_no_raw_secret_leak() {
     );
 }
 
-/// M013 G4: Independent writers (separate ToolProgramLedger instances on
+/// G4: Independent writers (separate ToolProgramLedger instances on
 /// the same directory) cannot lose, tear, or overwrite reservations.
 #[tokio::test(flavor = "current_thread")]
 async fn g4_independent_writers_no_corruption() {

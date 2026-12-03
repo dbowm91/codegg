@@ -1,4 +1,4 @@
-//! C001: the orchestrator always hears about its child.
+//! The orchestrator always hears about its child.
 //!
 //! A delegated run (a subagent spawned by an orchestrator turn) has no
 //! durable record of its terminal state unless the delegated job is

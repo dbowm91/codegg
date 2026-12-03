@@ -1,4 +1,4 @@
-//! Durable generic job terminal notifications (async-background-jobs M001).
+//! Durable generic job terminal notifications.
 //!
 //! When a model tool submits work in `execution_mode=background`, the parent
 //! agent continues immediately. When the scheduler-owned job reaches a truly
@@ -10,7 +10,7 @@
 //! - One accepted model call -> one durable job. Retry of the same accepted
 //!   invocation (same `SubmissionKey` + same fingerprint) reuses the same
 //!   job; same key + different payload is a conflict; two independent calls
-//!   with identical payloads are distinct jobs (M009 semantics, enforced by
+//!   with identical payloads are distinct jobs ( semantics, enforced by
 //!   [`crate::scheduler::submission::JobSubmissionService`]).
 //! - A `JobHandle` is returned only after durable job acceptance *and*
 //!   durable background subscription. Crash between submit and subscribe is
@@ -182,26 +182,26 @@ pub struct JobBackgroundSubscription {
     pub invocation_key: String,
     pub kind: String,
     pub created_at: i64,
-    /// M003 delivery disposition requested at submit time. `notify_only`
+    /// Delivery disposition requested at submit time. `notify_only`
     /// is the conservative default; `resume_owner` opts one background
-    /// wait into a single bounded continuation. Old rows (pre-M003)
+    /// wait into a single bounded continuation. Old rows
     /// deserialize as `notify_only`.
     #[serde(default)]
     pub disposition: JobCompletionDisposition,
     /// The host-resolved owner principal of the subscribing session.
     ///
     /// Recorded so the subscription states the authority it was created
-    /// under. Old rows (pre-C001) deserialize as absent.
+    /// under. Old rows deserialize as absent.
     #[serde(default)]
     pub owner_principal: Option<String>,
     /// The workspace the subscribed job belongs to.
     ///
-    /// Old rows (pre-C001) deserialize as absent.
+    /// Old rows deserialize as absent.
     #[serde(default)]
     pub workspace_id: Option<String>,
 }
 
-/// M003 typed completion dispositions.
+/// Typed completion dispositions.
 ///
 /// - `notify_only` (default): persist a redacted attention event and let
 ///   frontends show it; the next model turn may inspect and consume it.
@@ -239,7 +239,7 @@ impl JobCompletionDisposition {
     }
 }
 
-/// M003 single-use continuation lease: exactly one accepted
+/// Single-use continuation lease: exactly one accepted
 /// model-continuation per logical terminal notification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobContinuationLease {
@@ -281,7 +281,7 @@ pub fn job_continuation_status_to_str(s: JobContinuationStatus) -> &'static str 
     }
 }
 
-/// Delivery state diagram (M003 work package A):
+/// Delivery state diagram:
 /// `Pending -> SessionEventCommitted -> AvailableToOwner / ResumeQueued
 /// -> Consumed / Expired / Suppressed`.
 ///
@@ -362,21 +362,21 @@ pub struct JobNotificationService {
     pub policy: JobNotificationPolicy,
     pub continuation_policy: JobContinuationPolicy,
     pool: Option<SqlitePool>,
-    /// C004 daemon-owned post-commit completion fanout. Installed once by
+    /// Daemon-owned post-commit completion fanout. Installed once by
     /// the daemon at startup; `None` in legacy/test paths that never asked
     /// for live delivery. Fired only for newly stored terminals (never for
     /// idempotent duplicates), after the durable commit, best-effort.
     completion_tx: std::sync::RwLock<Option<tokio::sync::mpsc::UnboundedSender<JobTerminalNotice>>>,
 }
 
-/// Bounds for single-use continuation leases (M003).
+/// Bounds for single-use continuation leases.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobContinuationPolicy {
     /// Default lease TTL in milliseconds when the caller supplies none.
     pub default_ttl_ms: i64,
     /// Maximum TTL a caller may request.
     pub max_ttl_ms: i64,
-    /// Maximum wakes per lease (always 1 in M003: exactly one continuation
+    /// Maximum wakes per lease (always 1: exactly one continuation
     /// per logical terminal).
     pub max_wakes: u32,
 }
@@ -434,7 +434,7 @@ impl JobNotificationService {
         }
     }
 
-    /// C004: install the daemon-owned post-commit live-delivery sender.
+    /// Install the daemon-owned post-commit live-delivery sender.
     /// The daemon calls this once at startup; tests may install their own
     /// channel to observe exactly-once fanout without a daemon. Sync so
     /// daemon construction (which is sync) can install without awaiting.
@@ -494,7 +494,7 @@ impl JobNotificationService {
         .await
     }
 
-    /// M003 subscription with an explicit delivery disposition.
+    /// Subscription with an explicit delivery disposition.
     ///
     /// `resume_owner` additionally creates a single-use continuation lease
     /// bound to the host-resolved session/turn/principal/workspace ancestry.
@@ -595,7 +595,7 @@ impl JobNotificationService {
             }
             subs.insert(job_id_str.clone(), sub.clone());
         }
-        // M003: opt-in single-use resume lease for exactly one background
+        // Opt-in single-use resume lease for exactly one background
         // wait. Created alongside the subscription (task-level authorization);
         // consumed exactly once at delivery. Default stays notify_only.
         if disposition == JobCompletionDisposition::ResumeOwner {
@@ -659,7 +659,7 @@ impl JobNotificationService {
 
     /// Consume a pending resume lease exactly once (CAS Pending→Consumed).
     ///
-    /// Enforces the M003 authority rule: the consuming session must equal
+    /// Enforces the authority rule: the consuming session must equal
     /// the lease's owning session; expiry, prior consumption, suppression,
     /// and wake-budget exhaustion all fail (returning `Ok(false)`) rather
     /// than spending inference. User cancellation suppresses the lease
@@ -715,7 +715,7 @@ impl JobNotificationService {
             .is_none_or(|l| l.status != JobContinuationStatus::Pending))
     }
 
-    /// Classify the delivery state for a notice (M003 work package A).
+    /// Classify the delivery state for a notice.
     pub async fn delivery_state(
         &self,
         notice_id: &str,
@@ -1044,7 +1044,7 @@ impl JobNotificationService {
         }
     }
 
-    /// Record the exactly-one terminal notice for a CI watch (M004).
+    /// Record the exactly-one terminal notice for a CI watch.
     ///
     /// Watches are not scheduler jobs, so there is no `JobRecord`; the
     /// durable `ci_watch` row (created explicitly by the owning session)
@@ -1229,7 +1229,7 @@ impl JobNotificationService {
     }
 
     /// All durable terminal notices for startup idle-hint reconciliation
-    /// (crash-gap healing, ADR-0031 §Decision.5).
+    /// (crash-gap healing, ADR-0031 Decision.5).
     ///
     /// Returns pool rows merged by notice id when pooled (bounded, newest
     /// behavior matches `recover_from_store`'s 512-row ceiling), or the
@@ -1325,7 +1325,7 @@ impl JobNotificationService {
                 entry.push(notice.notice_id.clone());
             }
         }
-        // C004 post-commit fanout: durable first-write won, so publish the
+        // Post-commit fanout: durable first-write won, so publish the
         // live hint exactly once. Duplicates return above without emitting.
         self.emit_completion(&notice);
         Ok(notice)
@@ -1978,7 +1978,7 @@ pub fn format_job_notice_content(notice: &JobTerminalNotice) -> String {
             "Background job {} (kind {}) expired: {}",
             notice.job_id, notice.kind, notice.summary
         ),
-        // M004: an unverified/ambiguous CI result is attention, never a
+        // An unverified/ambiguous CI result is attention, never a
         // CI failure. The message names the condition explicitly so a
         // failed API call or unclear conclusion cannot read as "CI failed".
         "needs_attention" => format!(
@@ -2179,7 +2179,7 @@ mod tests {
         let _ = std::mem::size_of::<NewJob>();
     }
 
-    // ── C001: the delegated notice names its run ──────────────────────────
+    // ── The delegated notice names its run ────────────────────────────────
 
     fn delegated_job(run_id: &str, state: JobState) -> JobRecord {
         let mut job = test_job(Some("s1"), state);

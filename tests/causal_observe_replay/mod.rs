@@ -1,4 +1,4 @@
-//! Consolidated the causal observe-and-replay projection integration test family (M004).
+//! Consolidated the causal observe-and-replay projection integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — 1 executable for 1 file.

@@ -1,6 +1,6 @@
-//! M008 fault-injection and reliability qualification.
+//! Fault-injection and reliability qualification.
 //!
-//! Integrated, deterministic qualification of the M001-M007 contract:
+//! Integrated, deterministic qualification of the contract:
 //! provider/retry taxonomy, nested retry budgets, uncertain-side-effect
 //! reconciliation, approval/reviewer/sandbox matrices, persistence/restart,
 //! child ceilings, secret-safe diagnostics, and migration compatibility.
@@ -1333,7 +1333,7 @@ fn m008_diagnostics_are_secret_safe_and_useful() {
 
 #[test]
 fn m008_legacy_compat_matrix() {
-    // Plan §9: legacy PermissionConfig/permissions file, pre-preference DB,
+    // Plan: legacy PermissionConfig/permissions file, pre-preference DB,
     // legacy snapshot JSON, legacy exec permissive mapping, legacy sandbox
     // mode name, unsupported-host sandbox behavior.
     let legacy_snapshot = json!({
@@ -1406,7 +1406,7 @@ async fn m008_legacy_permission_file_and_preference_db_compat() {
 
 #[test]
 fn m008_no_missing_event_is_treated_as_success() {
-    // Plan §8 oracle rule: each typed outcome is explicit; there is no
+    // Plan oracle rule: each typed outcome is explicit; there is no
     // default-allow on missing events.
     let router = ApprovalRouter::new(snapshot_for(
         ApprovalMode::Automatic,

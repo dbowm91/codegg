@@ -24,8 +24,8 @@ roadmap state; this skill deliberately does not restate milestone status.
 
 Canonical map: `goal` = session intent, `work_plan` = actionable slice +
 revision, `work_order` = future-session queue, `todowrite` = in-turn steps,
-`task` = live subagent runs. Each tool description carries a one-line
-router pointing back to this table; this table is the single canonical copy.
+`task` = live subagent runs. This table is the single canonical copy; tool
+descriptions provide concise routing guidance and point here where useful.
 
 | Tool | Use when | Not for |
 |---|---|---|
@@ -507,68 +507,4 @@ When adding to `plans/registry.md`:
 
 ## Source verification
 
-Verified 2026-10-06 against `plans/registry.md`, `plans/README.md`,
-`plans/003-planning-process.md`,
-`plans/{adrs,subsystems,implementation,closure,archive}/README.md`, and
-the `plans/{subsystems,implementation,closure}/` directory listings.
-Confirmed correct as written: the status vocabulary table matches
-`plans/registry.md:12-22`; the five-step authority order matches
-`plans/003-planning-process.md:204-210`; the 10-item handoff review and
-the 10 planning anti-patterns match `plans/003-planning-process.md` §10
-and §11; the corrective-pass rules match
-`plans/003-planning-process.md` §7 and
-`plans/implementation/README.md`; the archive workflow matches
-`plans/archive/README.md`; and the Related Files table paths all exist.
-
-Removed this revision's restated milestone status (a worked "this
-closure unblocked nothing" example and two milestone-number citations) and
-replaced them with pointers to `plans/registry.md` and the closure
-template's Registry updates section.
-Removed "One commit = one status change", which no document in `plans/`
-states. Corrected the registry contents list to the sections that exist
-today (`plans/registry.md` §24 onwards), which include Current execution
-order and dependency gates, Milestones eligible for fresh planning, and
-Verification policy. Split `plans/003-planning-process.md` out of the
-canonical-long-term row: `plans/README.md` treats only 000–002 as the
-stable architectural references and describes 003 as the rules for
-deriving interim plans. Added the sibling `-addendum`/`-experiment`
-roadmap naming used throughout `plans/subsystems/`, which the
-`<subsystem>-roadmap.md` convention alone does not describe. Claims
-without a traceable source were removed rather than guessed.
-
-Second pass (2026-10-23): re-verified against `plans/registry.md`,
-`plans/README.md`, `plans/000-long-term-specification.md`,
-`plans/001-terminology-and-domain-model.md`, `plans/002-long-term-roadmap.md`,
-`plans/003-planning-process.md`,
-`plans/{adrs,subsystems,implementation,closure,archive}/README.md`, and the
-`plans/{subsystems,implementation,closure,adrs,archive}/` directory listings.
-
-Confirmed unchanged: the nine-status vocabulary table matching
-`plans/registry.md:12-22` exactly (`proposed`, `ready`, `active`, `blocked`,
-`closing`, `closed`, `conditionally closed`, `superseded`, `archived`); the
-five-step authority order matching `plans/003-planning-process.md:204-210`;
-the Related Files table — every path exists, including `plans/adrs/README.md`
-and `plans/archive/README.md`; and the sibling naming convention — there are
-`-corrective-closure-addendum.md` and `-corrective-addendum.md` roadmaps in
-`plans/subsystems/`, plus five `-experiment-roadmap.md` files (the
-`tool-selection-advisor-*` set).
-
-Corrected: the registry's section list was incomplete. It named nine of the
-registry's thirteen `##` sections and omitted **Status vocabulary**
-(`plans/registry.md:12`), **Eggplan integration planning reconciliation**
-(`:122`), **Active implementation plans** (`:149`), and **Eggwork
-remote-execution control point** (`:583`). The list now names all thirteen.
-
-Added the missing `## See Also` section, naming `plans/003-planning-process.md`
-— the canonical planning-governance document that this skill's authority-order
-and handoff-review rules come from — alongside the registry and the closure
-template. The `plans/` tree has no `architecture/` counterpart, so this skill's
-authoritative documents are the planning documents themselves.
-
-Third pass (2026-10-25): added the `## Tool Decision Table` above as the
-single canonical copy of the goal/work_plan/work_order/todowrite/task map.
-Each of `todowrite`, `goal_*`, `work_plan_*`, and `work_order` now carries a
-one-line router in its tool description pointing back to this table; the
-repeated Map paragraph was removed from those descriptions. Re-verified the
-registry sections and the Related Files table paths still exist.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

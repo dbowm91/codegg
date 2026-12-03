@@ -121,6 +121,7 @@ impl Provider for ScriptedProvider {
 fn create_test_agent(name: &str, model: &str) -> Agent {
     Agent {
         git_read_only: false,
+        capability: codegg::agent::AgentCapability::Full,
         name: name.to_string(),
         role: None,
         description: format!("Test agent {}", name),
@@ -135,6 +136,9 @@ fn create_test_agent(name: &str, model: &str) -> Agent {
         system_prompt: Some("You are a delegated test agent".to_string()),
         permissions: std::collections::HashMap::new(),
         hidden: false,
+        selectable: true,
+        subagent: false,
+        default: false,
         thinking_budget: None,
         reasoning_effort: None,
         fallback_model: None,
@@ -1026,7 +1030,7 @@ fn chatting_reading_provider(call_id: &str, path: &str) -> ScriptedProvider {
     )
 }
 
-/// C001: the daemon publishes the advance while the child is still blocked.
+/// The daemon publishes the advance while the child is still blocked.
 ///
 /// The child is inside a tool that cannot return until the test releases
 /// it. Its rows are committed before the tool runs, and the advisory that

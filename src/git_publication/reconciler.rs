@@ -1,4 +1,4 @@
-//! The C007 reconciler: resolve publications a prior daemon generation left
+//! The reconciler: resolve publications a prior daemon generation left
 //! unresolved.
 //!
 //! The reconciler runs once at daemon start. It reads every journal entry

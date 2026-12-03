@@ -71,7 +71,7 @@ pub enum TaskRow {
         /// The projection's canonical task identity.
         ///
         /// Carried rather than re-derived so the overlay can address the
-        /// subject when a row is activated — a tab, or (from M004) a sessions
+        /// subject when a row is activated — a tab, or a sessions
         /// panel section — without the caller having to match the rendered
         /// label back to a row. A label is not an identity: two live
         /// subagents can display the same name, and `display_name` is optional
@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_subagent_row_carries_the_projected_descriptor() {
-        // C005: the overlay's subagent rows are derived from `SubagentRow`, and
+        // The overlay's subagent rows are derived from `SubagentRow`, and
         // this is where the `/sessions` dialog gets its copy too. If the
         // descriptor were dropped here, *both* of those surfaces would silently
         // fall back to the task description.
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn a_subagent_row_without_a_descriptor_carries_none() {
-        // The C002-era shape: no descriptor, and the surface falls back to the
+        // The shape: no descriptor, and the surface falls back to the
         // description it always showed.
         let rows = build_task_rows(&[], &[subagent("explore", "running")], &[]);
         let carried = rows.iter().find_map(|r| match r {

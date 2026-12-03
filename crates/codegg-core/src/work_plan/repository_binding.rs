@@ -1,5 +1,4 @@
 //! Generic, Eggplan-free persistence seam for repository Plan binding
-//! (Eggplan M003, additive storage v68).
 //!
 //! This module stores *identity and reconciliation bookkeeping only*:
 //!
@@ -273,7 +272,7 @@ impl RepositoryBindingStore {
     /// `true` when the v68 binding tables exist in this database.
     ///
     /// A catalog that has not been migrated yet has no bindings; read paths
-    /// must treat that exactly like "unbound" so pre-M003 behavior is
+    /// must treat that exactly like "unbound" so older behavior is
     /// preserved instead of hard-failing.
     pub async fn schema_available(pool: &SqlitePool) -> bool {
         sqlx::query_scalar::<_, i64>(

@@ -1,8 +1,8 @@
-//! Authoritative continuation snapshot assembler (M002).
+//! Authoritative continuation snapshot assembler.
 //!
 //! Single host-side assembler that turns host-owned session/goal/todo,
 //! ledger, and user-intent state into one typed [`ContinuationSnapshot`]
-//! accepted by the M001 continuation store and renderable as exactly one
+//! accepted by the continuation store and renderable as exactly one
 //! versioned continuation frame.
 //!
 //! Source precedence (encoded, not just documented):
@@ -31,7 +31,7 @@
 //! checkpoint plus current-epoch evidence; they never override host facts.
 //! ```
 //!
-//! Prompt-block precedence (documented for M004 activation):
+//! Prompt-block precedence:
 //!
 //! ```text
 //! current turn user input (newest, always visible)
@@ -53,7 +53,7 @@ use crate::provider::{ContentPart, Message};
 use crate::session::continuation::{ContinuationCheckpoint, ContinuationCheckpointPayload};
 use serde::{Deserialize, Serialize};
 
-/// Maximum estimated tokens for the exact user-intent spine (M002 §6.3).
+/// Maximum estimated tokens for the exact user-intent spine.
 ///
 /// Comparable to the separate retained-user budget used by reference
 /// implementations (order of 20k tokens); measured with CodeGG token
@@ -103,8 +103,8 @@ pub enum CurrentTaskSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContinuationIntentEntry {
     /// Checkpoint-owned intent ID (`intent_origin`, `intent_steer_<n>`,
-    /// `intent_current`). Stable within one snapshot; M003 may add exact
-    /// evidence references without inventing MessageStore provenance.
+    /// `intent_current`). Stable within one snapshot; exact evidence
+    /// references are added without inventing MessageStore provenance.
     pub id: String,
     /// SHA-256 digest of the full original user text (even when inline
     /// text is truncated).
@@ -164,7 +164,7 @@ pub struct ContinuationPreviousState {
 /// One typed authoritative continuation snapshot.
 ///
 /// Assembled purely from host-owned inputs by
-/// [`assemble_continuation_snapshot`]. Convertible into an M001 store
+/// [`assemble_continuation_snapshot`]. Convertible into an store
 /// payload ([`to_payload`]) and into one versioned model-visible frame
 /// ([`to_context_frame`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +180,7 @@ pub struct ContinuationSnapshot {
     pub current_task: Option<String>,
     pub current_task_source: CurrentTaskSource,
     pub plan: ContinuationPlanState,
-    /// Bounded WorkPlan provenance (M004). `None` for legacy sessions
+    /// Bounded WorkPlan provenance. `None` for legacy sessions
     /// without an active WorkPlan; the full plan stays in
     /// `codegg-core::work_plan` and is reachable through WorkPlan tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,7 +224,7 @@ pub struct ContinuationAssemblyInput<'a> {
     /// `plan_path = Some` records a `plan_unavailable` diagnostic.
     pub plan_content: Option<&'a str>,
     /// Active durable WorkPlan plus its items for bounded checkpoint
-    /// provenance (M004). `None` for legacy sessions without a plan.
+    /// provenance. `None` for legacy sessions without a plan.
     pub active_work_plan: Option<(
         &'a codegg_core::work_plan::WorkPlan,
         &'a [codegg_core::work_plan::WorkItem],
@@ -408,7 +408,7 @@ fn extract_intent_spine(
     (entries, truncated)
 }
 
-/// Previous installed semantic state decoded from an M001 payload body.
+/// Previous installed semantic state decoded from an payload body.
 ///
 /// Unknown shapes degrade to empty state with a diagnostic; a decode
 /// failure never partially merges.
@@ -612,7 +612,7 @@ pub fn assemble_continuation_snapshot(
     };
     diagnostics.push(format!("current_task_source({:?})", current_task_source));
 
-    // --- WorkPlan provenance (M004, bounded handoff, never full plan) ---
+    // --- WorkPlan provenance ---
     let work_plan = input.active_work_plan.as_ref().map(|(plan, items)| {
         let provenance = codegg_core::work_plan::build_checkpoint_provenance(plan, items);
         diagnostics.push(format!(
@@ -960,7 +960,7 @@ impl ContinuationSnapshot {
         text
     }
 
-    /// Typed checkpoint body accepted by the M001 store.
+    /// Typed checkpoint body accepted by the store.
     ///
     /// Keys avoid the store's forbidden content classes; user text travels
     /// as values only.
@@ -1027,7 +1027,7 @@ impl ContinuationSnapshot {
             }),
             "diagnostics": self.diagnostics,
         });
-        // Additive WorkPlan provenance (M004). Absent for legacy sessions;
+        // Additive WorkPlan provenance. Absent for legacy sessions;
         // present bodies never embed the full plan.
         if let Some(work_plan) = self.work_plan.as_ref() {
             if let Ok(json) = serde_json::to_value(work_plan) {
@@ -1039,7 +1039,7 @@ impl ContinuationSnapshot {
         body
     }
 
-    /// Build the M001 payload envelope for this snapshot.
+    /// Build the payload envelope for this snapshot.
     pub fn to_payload(&self) -> Result<ContinuationCheckpointPayload, crate::error::StorageError> {
         ContinuationCheckpointPayload::new(self.to_payload_body())
     }
@@ -1161,6 +1161,8 @@ mod tests {
             status: crate::task_state::TodoStatus::InProgress,
             priority: crate::task_state::TodoPriority::High,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         }];
         let snapshot = assemble_continuation_snapshot(ContinuationAssemblyInput {
             session_id: "sess",

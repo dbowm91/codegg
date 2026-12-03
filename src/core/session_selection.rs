@@ -1,5 +1,4 @@
-//! Provider Connections Milestone 3 + Execution Reliability M004:
-//! daemon-owned session selection service.
+//! Daemon-owned session selection service.
 //!
 //! This module exposes the typed operations that the protocol uses to
 //! read, list, and update a session's connection + model selection. The
@@ -7,7 +6,7 @@
 //! construct providers or resolve secrets — they only call into this
 //! module.
 //!
-//! M004 convergence: `CoreRequest::ModelSelect` is a compatibility
+//! Convergence: `CoreRequest::ModelSelect` is a compatibility
 //! adapter over [`update_selection`]. The runtime `selected_model`
 //! cache is only a projection of the durable row, and the principal's
 //! last-used preference is only a convenience default for otherwise
@@ -772,7 +771,7 @@ impl SelectionService {
     }
 }
 
-/// M004: `true` when the session row already carries an explicit
+/// `True` when the session row already carries an explicit
 /// durable selection. Explicit bindings are authoritative over the
 /// last-used preference.
 pub fn has_explicit_selection(session: &Session) -> bool {
@@ -788,14 +787,14 @@ pub fn has_explicit_selection(session: &Session) -> bool {
             .unwrap_or(false)
 }
 
-/// M004: canonical runtime cache form for a durable selection:
+/// Canonical runtime cache form for a durable selection:
 /// `provider_kind/model_id` (e.g. `openai/gpt-4o`). The runtime cache
 /// is a projection of this string, never an independent source.
 pub fn canonical_runtime_model(provider_kind: &str, model_id: &str) -> String {
     format!("{provider_kind}/{model_id}")
 }
 
-/// M004: project the runtime cache value for a durable selection DTO.
+/// Project the runtime cache value for a durable selection DTO.
 /// Returns `None` for unselected/legacy-unresolved states so callers
 /// keep the prior cache instead of inventing a model.
 pub fn durable_selected_runtime_model(
@@ -812,7 +811,7 @@ pub fn durable_selected_runtime_model(
     }
 }
 
-/// M004: typed failure resolving a legacy `ModelSelect` model string
+/// Typed failure resolving a legacy `ModelSelect` model string
 /// (`provider/model`) to an explicit connection + model pair. No
 /// variant ever selects a different credentialed endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -873,7 +872,7 @@ impl ModelSelectResolveError {
     }
 }
 
-/// M004: resolve a `ModelSelect` model string to its explicit
+/// Resolve a `ModelSelect` model string to its explicit
 /// connection + model pair using the read-only legacy resolver. The
 /// caller must still validate the model against the bounded catalog
 /// via [`update_selection`]; this step only resolves identity.
@@ -1319,7 +1318,7 @@ pub async fn classify_durable_model_selection(
     })
 }
 
-/// M004: error applying a last-used preference. Preference-store
+/// Error applying a last-used preference. Preference-store
 /// failures are distinct from selection-store failures so callers can
 /// report "preference unavailable" without implying the session is
 /// broken.
@@ -1343,10 +1342,10 @@ pub fn apply_preference_error_code(error: &ApplyPreferenceError) -> &'static str
     }
 }
 
-/// M004: apply a principal's last-used connection/model preference to
+/// Apply a principal's last-used connection/model preference to
 /// an otherwise unselected session.
 ///
-/// Contract (plan §6):
+/// Contract:
 /// 1. load the session; an explicit durable selection wins immediately
 ///    (`ExplicitSelectionPresent`);
 /// 2. load the principal preference; absent/incomplete rows yield

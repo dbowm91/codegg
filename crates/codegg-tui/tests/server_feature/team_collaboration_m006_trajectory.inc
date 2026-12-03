@@ -1,7 +1,7 @@
-//! Team Collaboration Corrective M006 — multi-user trajectory and security
+//! Multi-user trajectory and security
 //! qualification.
 //!
-//! Final cross-cutting gate over M001–M005. One reusable multi-principal
+//! Final cross-cutting gate. One reusable multi-principal
 //! fixture (Alice Owner, Bob Contributor, Carol Viewer, Mallory outsider,
 //! Alice second device; Project A/B) exercises the complete trajectory:
 //!
@@ -14,15 +14,15 @@
 //!   gating, reconnect/restart convergence.
 //! - WP F: Workspace dashboard filtering + rapid selected-project chat
 //!   switching without cross-routing (daemon isolation plus TUI panel
-//!   routing over the M005 surface).
+//!   routing over the surface).
 //! - WP G: idempotent-retry/CAS contention convergence + secret-negative
 //!   census.
-//! - §9: pre-corrective compatibility (role-default chat) + LocalOwner
+//! - Pre-corrective compatibility (role-default chat) + LocalOwner
 //!   solo mode without team setup.
 //!
 //! No new production semantics: harness-only qualification. Any defect found
-//! here that violates an M001–M005 invariant would require a production fix
-//! recorded in closure; none was found (see
+//! here that violates a stated invariant would require a production fix
+//! recorded in the evidence; none was found (see
 //! `plans/closure/team-collaboration-corrective/006-status.md`).
 
 use std::sync::Arc;
@@ -137,7 +137,7 @@ async fn seed_session(pool: &sqlx::SqlitePool, project: &ProjectId, session_id: 
 /// A has a default channel plus a restricted channel where Bob is denied;
 /// B has a default channel. Carol's grant scopes to A only.
 ///
-/// Projects are catalog-registered through the daemon (the M001 path) so
+/// Projects are catalog-registered through the daemon so
 /// ProjectGet/WorkspaceDashboard resolve exactly like production.
 struct World {
     daemon: CoreDaemon,
@@ -412,7 +412,7 @@ async fn history_len(daemon: &CoreDaemon, client: &str, channel: &str) -> usize 
 }
 
 /// Install one active turn in `session` with a durable lease held by Alice
-/// (M004 pattern: in-memory handle + durable acquire). Returns the turn id
+/// Returns the turn id
 /// and keeps the runtime channels alive via the returned guards.
 async fn install_alice_turn(
     world: &World,
@@ -518,7 +518,7 @@ async fn http_core_parity_for_reads_and_enumeration() {
     // Session resolution is server-side: Bob's B session probe fails closed
     // on both surfaces. The Core gate uses its accepted typed code while
     // the HTTP adapter maps the same denial to the privacy-safe shape
-    // (M001 §5: typed Core codes are by design; the network boundary is
+    // (typed Core codes are by design; the network boundary is
     // where existence becomes indistinguishable).
     let core_sess = call(
         &w.daemon,
@@ -1273,7 +1273,7 @@ async fn workspace_dashboard_filters_by_membership_and_revocation() {
     }
 }
 
-// TUI panel routing across rapid selection changes (M005 surface).
+// TUI panel routing across rapid selection changes.
 
 use async_trait::async_trait;
 use codegg::core::CoreClient;
@@ -1768,7 +1768,7 @@ async fn secret_negative_census_across_trajectory() {
     assert!(!format!("{composing2:?}").contains(marker));
 }
 
-// ── §9: pre-corrective compatibility + LocalOwner solo ─────────────────
+// ── pre-corrective compatibility + LocalOwner solo ─────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn pre_corrective_role_defaults_and_local_owner_solo() {

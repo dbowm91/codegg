@@ -831,6 +831,7 @@ dependencies = [
  "codegg-document",
  "codegg-git",
  "codegg-host-protocol",
+ "codegg-node-protocol",
  "codegg-protocol",
  "codegg-providers",
  "codegg-sandbox",
@@ -1040,6 +1041,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "codegg-node-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

@@ -809,7 +809,7 @@ def _self_test_cases() -> List[Tuple[str, str, str, str, str]]:
         ),
         (
             "the capture path reinstalls a post-run batch reconstruction",
-            re.escape("let report = serde_json::from_str::<SubAgentReport>(&output).ok();"),
+            re.escape("let mut report = serde_json::from_str::<SubAgentReport>(&output).ok();"),
             "let calls_by_id = HashMap::new();\n    let captured_call_ids = HashSet::new();\n"
             "    let report = serde_json::from_str::<SubAgentReport>(&output).ok();",
             "delegated-transcript-capture-not-in-execution",

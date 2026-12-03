@@ -137,6 +137,7 @@ pub enum MsgPart {
         output: String,
         status: ToolStatus,
         duration_ms: Option<u64>,
+        started_at: Option<std::time::Instant>,
         exit_code: Option<i32>,
         output_lines: Option<usize>,
         expanded: bool,
@@ -467,6 +468,9 @@ use crate::wrap::wrap_to_strings;
 /// target to the width the row actually has.
 fn extract_tool_target(name: &str, input: &str) -> String {
     if input.is_empty() {
+        return String::new();
+    }
+    if name == "advisor" {
         return String::new();
     }
     let parsed: Result<serde_json::Value, _> = serde_json::from_str(input);
@@ -865,7 +869,7 @@ impl MessagesWidget {
                             msg.parts.push(MsgPart::Reasoning {
                                 content: thinking_chunk.to_string(),
                                 // A reasoning block is one row until the user
-                                // asks for its body (M003).
+                                // asks for its body.
                                 collapsed: true,
                             });
                         }
@@ -881,7 +885,7 @@ impl MessagesWidget {
                         msg.parts.push(MsgPart::Reasoning {
                             content: thinking_chunk.to_string(),
                             // A reasoning block is one row until the user asks
-                            // for its body (M003).
+                            // for its body.
                             collapsed: true,
                         });
                     }
@@ -934,7 +938,7 @@ impl MessagesWidget {
                     last.parts.push(MsgPart::Reasoning {
                         content: reasoning,
                         // A reasoning block is one row until the user asks
-                        // for its body (M003).
+                        // for its body.
                         collapsed: true,
                     });
                 }
@@ -950,7 +954,7 @@ impl MessagesWidget {
             parts: vec![MsgPart::Reasoning {
                 content: reasoning,
                 // A reasoning block is one row until the user asks for its
-                // body (M003).
+                // body.
                 collapsed: true,
             }],
             timestamp: Some(chrono::Local::now().timestamp()),
@@ -1088,6 +1092,7 @@ impl MessagesWidget {
                 output: String::new(),
                 status: ToolStatus::Pending,
                 duration_ms: None,
+                started_at: None,
                 exit_code: None,
                 output_lines: None,
                 expanded: false,
@@ -1108,11 +1113,15 @@ impl MessagesWidget {
                 if let MsgPart::ToolCall {
                     id: part_id,
                     status,
+                    started_at,
                     ..
                 } = part
                 {
                     if part_id == id {
                         *status = ToolStatus::Running;
+                        if started_at.is_none() {
+                            *started_at = Some(std::time::Instant::now());
+                        }
                         updated = Some(msg_idx);
                         break;
                     }
@@ -1123,6 +1132,45 @@ impl MessagesWidget {
             }
         }
         if let Some(msg_idx) = updated {
+            self.invalidate_rows_from(msg_idx);
+        }
+    }
+
+    /// Refresh in-flight tool durations on the existing render cadence.
+    ///
+    /// The start instant is local to the TUI and is captured when the
+    /// ToolStarted event is observed. No duration is added to the protocol.
+    pub fn refresh_running_tool_elapsed(&mut self) {
+        self.refresh_running_tool_elapsed_at(std::time::Instant::now());
+    }
+
+    fn refresh_running_tool_elapsed_at(&mut self, now: std::time::Instant) {
+        let mut first_updated = None;
+        for (msg_idx, msg) in self.messages.iter_mut().enumerate() {
+            for part in &mut msg.parts {
+                let MsgPart::ToolCall {
+                    status,
+                    duration_ms,
+                    started_at,
+                    ..
+                } = part
+                else {
+                    continue;
+                };
+                if *status != ToolStatus::Running {
+                    continue;
+                }
+                let Some(started_at) = started_at else {
+                    continue;
+                };
+                let elapsed_ms = now.saturating_duration_since(*started_at).as_millis() as u64;
+                if *duration_ms != Some(elapsed_ms) {
+                    *duration_ms = Some(elapsed_ms);
+                    first_updated.get_or_insert(msg_idx);
+                }
+            }
+        }
+        if let Some(msg_idx) = first_updated {
             self.invalidate_rows_from(msg_idx);
         }
     }
@@ -1144,6 +1192,7 @@ impl MessagesWidget {
                     output: part_output,
                     status: part_status,
                     duration_ms: part_duration,
+                    started_at,
                     exit_code: part_exit_code,
                     output_lines: part_output_lines,
                     ..
@@ -1152,7 +1201,11 @@ impl MessagesWidget {
                     if part_id == id {
                         *part_output = output.clone();
                         *part_status = status.clone();
-                        *part_duration = duration_ms;
+                        let local_duration_ms = started_at
+                            .as_ref()
+                            .map(|started_at| started_at.elapsed().as_millis() as u64);
+                        *part_duration = duration_ms.or(local_duration_ms);
+                        *started_at = None;
                         *part_exit_code = exit_code;
                         *part_output_lines = output_lines;
                         updated = Some(msg_idx);
@@ -2541,12 +2594,15 @@ impl MessagesWidget {
                         // backup way back into it.
                         let awaiting_approval =
                             self.pending_permission_tools.contains(name.as_str());
-                        let detail = match (status, awaiting_approval) {
-                            (ToolStatus::Pending, true) => {
+                        let detail = match (status, awaiting_approval, name.as_str()) {
+                            (ToolStatus::Pending, true, _) => {
                                 "queued — waiting on your approval · Enter to review"
                             }
-                            (ToolStatus::Pending, false) => {
+                            (ToolStatus::Pending, false, _) => {
                                 "queued — not started yet (waiting on admission or approval)"
+                            }
+                            (ToolStatus::Running, _, "advisor") => {
+                                "running — waiting for advice · /stop stops this turn"
                             }
                             _ => "running — waiting for command/tool output...",
                         };
@@ -4553,6 +4609,69 @@ pub fn highlight_code(code: &str, lang: &str, code_theme: &str) -> Vec<Line<'sta
 }
 
 #[cfg(test)]
+mod advisor_elapsed_tests {
+    use super::*;
+
+    #[test]
+    fn running_advisor_elapsed_advances_and_freezes_on_completion() {
+        let started_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(2))
+            .expect("the clock has run for at least two seconds");
+        let mut widget = MessagesWidget::default();
+        widget.set_width(60);
+        widget.messages.push(UIMessage {
+            role: MessageRole::Assistant,
+            parts: vec![MsgPart::ToolCall {
+                id: "advisor-call".to_string(),
+                name: "advisor".to_string(),
+                input: "{}".to_string(),
+                output: String::new(),
+                status: ToolStatus::Running,
+                duration_ms: None,
+                started_at: Some(started_at),
+                exit_code: None,
+                output_lines: None,
+                expanded: false,
+            }],
+            timestamp: None,
+            is_plan_mode: None,
+        });
+
+        let row_target = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { name, input, .. } => extract_tool_target(name, input),
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert!(row_target.is_empty());
+
+        widget.refresh_running_tool_elapsed_at(started_at + std::time::Duration::from_millis(1500));
+        let measured = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert_eq!(measured, Some(1500));
+
+        widget.update_tool_call(
+            "advisor-call",
+            "advice".to_string(),
+            ToolStatus::Completed,
+            None,
+            None,
+            None,
+        );
+        let completed_duration = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        widget.refresh_running_tool_elapsed_at(started_at + std::time::Duration::from_secs(30));
+        let after_future_refresh = match &widget.messages[0].parts[0] {
+            MsgPart::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => panic!("the fixture is an advisor tool call"),
+        };
+        assert_eq!(after_future_refresh, completed_duration);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::wrap::wrap_count;
@@ -5134,6 +5253,7 @@ mod tests {
                 output: output.to_string(),
                 status: ToolStatus::Completed,
                 duration_ms: Some(1),
+                started_at: None,
                 exit_code: Some(0),
                 output_lines: None,
                 expanded,
@@ -5242,7 +5362,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M002 — the detail view shows a formatted document.
+    // The detail view shows a formatted document.
     // -----------------------------------------------------------------
 
     /// A web-search result, dense and on one line, the way the search
@@ -5455,7 +5575,7 @@ mod tests {
     /// The detail view shows the result, not the banner. A framed tool used
     /// to lead with the security warning and hide what the user asked for.
     ///
-    /// M003 rewrote this: the collapsed view is the header alone (one row),
+    /// The collapsed view is the header alone (one row),
     /// so the result is what the *expanded* view shows. The banner is not
     /// shown as the result in either state.
     #[test]
@@ -5556,7 +5676,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M003 — collapsed by default: one line per tool call and per
+    // Collapsed by default: one line per tool call and per
     // reasoning block.
     // -----------------------------------------------------------------
 
@@ -5564,7 +5684,7 @@ mod tests {
     /// and whose output is long enough to be worth counting.
     const M003_TARGET: &str = "cargo test -p codegg --all-targets --locked";
 
-    /// The output the M003 fixtures hide: eight lines, so a collapsed call
+    /// The output the fixtures hide: eight lines, so a collapsed call
     /// has something to disclose.
     fn m003_output() -> String {
         (0..8)
@@ -5733,7 +5853,7 @@ mod tests {
 
     /// The content of a collapsed call must stay reachable: the toggle
     /// flips it and the expanded form renders. (Which part a *click*
-    /// lands on is M004's to fix; this is the `messages.rs`-level
+    /// lands on is a separate concern; this is the `messages.rs`-level
     /// assertion that the collapsed layout did not remove the route.)
     #[test]
     fn a_collapsed_tool_call_is_still_toggleable_and_the_expanded_form_renders() {
@@ -6100,6 +6220,7 @@ mod tests {
                 output: long.clone(),
                 status: ToolStatus::Completed,
                 duration_ms: None,
+                started_at: None,
                 exit_code: None,
                 output_lines: None,
                 expanded: true,
@@ -6543,7 +6664,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — row-precise disclosure: a row resolves to the part that
+    // Row-precise disclosure: a row resolves to the part that
     // owns it, and every part can be opened or closed on its own.
     // -----------------------------------------------------------------
 
@@ -6556,6 +6677,7 @@ mod tests {
             output: "running 3 tests\ntest result: ok".to_string(),
             status: ToolStatus::Completed,
             duration_ms: Some(7),
+            started_at: None,
             exit_code: Some(0),
             output_lines: Some(2),
             expanded: false,
@@ -6662,6 +6784,7 @@ mod tests {
             output: String::new(),
             status: ToolStatus::Pending,
             duration_ms: None,
+            started_at: None,
             exit_code: None,
             output_lines: None,
             expanded: false,
@@ -6797,7 +6920,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the code-block wrapper emits one span per style run
+    // The code-block wrapper emits one span per style run
     // -----------------------------------------------------------------
 
     /// The per-character wrapper the style-run wrapper replaced.
@@ -6978,7 +7101,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the recorded length-key limitation and search-path defect
+    // The recorded length-key limitation and search-path defect
     // -----------------------------------------------------------------
 
     /// A same-length replacement of a part's content hits the part cache
@@ -7033,7 +7156,7 @@ mod tests {
     /// — the flag that says the reasoning header has already been drawn — so a
     /// text part that *was* the searched part left the flag set and the
     /// reasoning block after it drew no header: one row fewer than the same
-    /// transcript without a search. M004 preserved the behaviour because its
+    /// transcript without a search. The behaviour was preserved because its
     /// rendered output had to be byte-identical; the defect was recorded here so
     /// a fix could not land unnoticed, and this is that fix. The fixture is the
     /// shape that exposed it — a reasoning block, the searched prose, then a
@@ -7101,7 +7224,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the tail cache's epoch and the part cache's miss
+    // The tail cache's epoch and the part cache's miss
     // -----------------------------------------------------------------
 
     /// A new epoch drops the tail's assembly, because it describes one width.

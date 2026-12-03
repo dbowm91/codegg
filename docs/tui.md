@@ -4,7 +4,7 @@ The TUI connects to or starts CodeGG's local daemon and opens a session for the 
 
 ## Contents
 
-[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Transcript](#transcript) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
+[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Transcript](#transcript) · [Notifications](#notifications) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
 
 ## Launching
 
@@ -35,7 +35,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/help` | Show help |
 | `Shift+F` | Choose a project (picker, not a slash command) |
 | `/sessions` | Browse sessions |
-| `/agent <name>` | Select an agent |
+| `/agents` | Manage agents and subagents: edit, add, scope, disable, restore, delete |
+| `/advisor` | Pick the advisor's model for this checkout; `/advisor on`, `/advisor off`, `/advisor model <provider/model>`, `/advisor status` |
 | `/connect`, `/connections` | Configure or select a provider connection |
 | `/approval`, `/sandbox` | Select policy settings |
 | `/queue` | View prompts waiting for a later turn |
@@ -43,6 +44,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
+| `/toast` | Show this session's notifications without the daemon log tail |
+| `/logs` | Show the daemon log tail followed by the notifications |
 
 Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
@@ -67,7 +70,7 @@ The composer has Insert and Normal modes. The mode badge shows which mode is act
 
 ### Slash-command completion
 
-Type `/` to browse exactly the 88 top-level catalog command names, in alphabetical order; a bare slash never mixes in forms or navigation groups. Type a space after a parent command to browse its next level. The current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` runs a command that declares a form of its own — the bare `/agents` opens the agents surface — and opens the level of a navigation group, which declares no form of its own. If a command needs an argument, the composer reports its accepted-argument hint instead of dispatching it. For `/lsp`, the first level mixes the four groups with the ten single-segment forms alphabetically; `/lsp cache ` narrows to `clear` and `status`. Group rows have no description and are navigation prefixes, not executable forms.
+Type `/` to browse exactly the 89 top-level catalog command names, in alphabetical order; a bare slash never mixes in forms or navigation groups. Type a space after a parent command to browse its next level. The current segment filters prefix matches before substring matches. The popup border shows the resolved path. `↑`/`↓` wrap through the visible choices. While the slash popup is open, `Tab` completes the highlighted segment (adding a space for a parent) without running it; elsewhere, Tab keeps its existing composer behavior. `Enter` runs a command that declares a form of its own — the bare `/agents` opens the agents surface — and opens the level of a navigation group, which declares no form of its own. An exact spelling outranks a longer name that starts with the same letters: `/models` runs even though another command begins with it, while `/mod` only narrows the list. If a command needs an argument, the composer reports its accepted-argument hint instead of dispatching it. For `/lsp`, the first level mixes the four groups with the ten single-segment forms alphabetically; `/lsp cache ` narrows to `clear` and `status`. Group rows have no description and are navigation prefixes, not executable forms.
 
 ### Moving the caret in `[NOR]` mode
 
@@ -130,9 +133,27 @@ Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the 
 
 The project picker and panel manager have their own key hints. Press `?` or `Space` to see the current bindings.
 
+### The agents panel
+
+`/agents` opens the agents panel, which **manages** agents and subagents; it does not select the session agent. `Ctrl+A` still cycles the session agent, and nothing inside the panel changes it.
+
+Every row carries the agent's name, where it comes from (built-in, global, project or worktree), its description, and the badges that describe its authority: `subagent`, `disabled` and `default`. A disabled agent is listed — it has to be, or it could not be restored.
+
+| Key | Action |
+|---|---|
+| `a` | Add an agent. You are asked for the scope first — global, project or worktree — and project is the default. The new file opens in the editor on a template that lists every option an agent file accepts: `name`, `description`, `mode`, `selectable`, `subagent`, `hidden`, `default`, `capability`, `permissions`, `model`, `tools` and the `role` field. |
+| `e` or `Enter` | Edit the agent's file. A built-in opens an override instead. |
+| `d` | Delete or disable. Press `d` twice to confirm. A custom agent's file is deleted. A built-in is **disabled** by writing `disable = true` — the built-in itself is never deleted. Pressing `d` on a disabled built-in removes the flag and re-enables it, with no confirmation. An agent with an override has that override deleted, and the message says which file was removed. |
+| `r` | Restore: drop the override so the built-in definition applies again. |
+| `s` | Move the agent between global, project and worktree. The current scope is marked. A built-in has no scope to move — it offers an override instead. |
+| `j` `k` `g` `G` | Move the selection. |
+| `Shift+Q` | Leave the panel and give the keyboard back to the composer. `Esc` is the mode switch, as everywhere else; while a scope question is open it cancels that question and leaves you in the panel. |
+
+The three scopes are three real roots, not three names for one: **global** is the user's own agent directory, **project** is the catalog project's primary checkout, and **worktree** is the checkout this session runs in. A move creates the file at the target first and deletes it at the source second, so a failed move leaves the agent where it was.
+
 ## Workspace view
 
-`/workspace` is the central full-frame project → workspace → worktree surface.
+`/projects` is the central full-frame project → workspace → worktree surface.
 It keeps the existing Chat panel docked on the right and paints the shared composer
 at the bottom; the composer badge names its destination before typing. From the tree
 in NOR, `Shift+H` focuses that composer, `Shift+L` focuses Chat, and `Shift+X` leaves
@@ -162,10 +183,20 @@ The route does not create a second chat buffer.
   step lives in the global Project Picker (`Shift+F` / `Ctrl+\\`): `Tab` includes
   archived projects, then `d` opens the counted destroy confirmation. The route has
   no archived-list mode of its own. These lifecycle forms remain in the main panel.
-- `/worktree [selector]` navigates to this route. An exact, case-insensitive workspace ID,
-  workspace name, worktree ID, or branch selects the matching row. Lookup is lazy and
-  bounded to the loaded project page and 512 workspace worktree reads; misses and
-  lookup errors stay as in-panel notices, with no toast or dialog.
+- `/worktree` manages this project's worktrees and never opens this route. On its own
+  it opens a box listing them; `Enter` switches, `n` creates, `d` removes, `Esc` closes. `/worktree `
+  lists the `new` subcommand first and one row per worktree under it, and
+  `/worktree <name>` switches directly. `/worktree new` creates a worktree on the
+  daemon's generated branch and switches to it; `/worktree new <name>` uses the name you
+  typed. The rows are one bounded `ManagedWorktreeList` answer for the session's
+  **project** — the daemon resolves the workspace to its project and lists every checkout
+  of it, so the box lists them from inside any checkout rather than only from the
+  workspace a launch happened to start in. An unknown name is refused in the box when the box is open and as a toast when it is
+  not, so a refusal typed at the prompt is never silent. `d` removes the selected
+  worktree after a second `d` confirms it; the row this session is running in is
+  refused, the confirmation is cancelled by `Esc`, and any other refusal is the
+  daemon’s own wording — a stale lease generation, a live lease, or a checkout whose
+  health forbids removal.
 
 The **Workspace** panel (`/panels`) lists the project catalog for a quick switch
 without opening the whole view.
@@ -184,6 +215,24 @@ and the active session is never included.
 ## Transcript
 
 Tool calls and reasoning details are collapsed by default. Select a row to expand it. Use `Ctrl+Alt+O` to expand or collapse all details.
+
+`/advisor` is the advisor's control surface, and it acts on **this checkout**. The bare form opens the shared model picker in an advisor-target mode, where `Enter` writes the advisor's model and leaves the session's model alone; `/advisor on` enables it, `/advisor off` clears every advisor preference for the checkout, and `/advisor model <provider/model>` sets the model without enabling it. `/advisor status` reports whether consultation is off, resolved, or configured but unresolvable, names the scope it read, and —when configured —shows the resolved provider/model, the deadline, and that the entire conversation—including tool results—is forwarded. There is no per-turn limit on consultations. A checkout with no advisor preference follows the `[advisor]` configuration exactly; a preference can narrow what the configuration allows but never widen it. A running advisor row shows frontend-observed elapsed time; the call takes no arguments, so the row shows no target. `/stop` stops the turn. The row does not show the advisor model because `ToolStarted` and `ToolCompleted` do not publish it. Completed advice remains behind the ordinary collapsed tool-output disclosure.
+
+## Notifications
+
+A toast announces something you might have missed: a subagent that finished while you were reading
+elsewhere, a job that failed, a message that arrived. It is not a receipt for a key you pressed, and
+not a second copy of a panel you are already looking at — when you can see the change, the change is
+the feedback.
+
+An error is never only a toast. The same message is also in the transcript, in the panel that
+failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
+is a fault you cannot report.
+
+`/toast` shows what this session has notified you about: the level, how long ago it fired, and the
+message, newest last. `/logs` shows the same records after the daemon log tail. The history is kept
+in the running TUI — 50 records, most recent kept — so it starts empty when the TUI starts and is
+never written to disk.
 
 ## Prompt queue
 

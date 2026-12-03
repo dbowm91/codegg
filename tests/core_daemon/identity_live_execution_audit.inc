@@ -1,4 +1,4 @@
-//! Identity / audit corrective M004 — live execution qualification.
+//! Live execution audit qualification.
 //!
 //! Deterministic single-host trajectory across the three corrected live
 //! hooks plus guard-closure negatives:

@@ -23,7 +23,7 @@ to violate.
 | MCP auth/CLI | `src/mcp/auth.rs`, `cli.rs`, `ide_server.rs` | `OAuthManager` (PKCE, token encryption, callback server), `add/list/remove/enable/debug`, `openDiff` IDE server |
 | Eggsearch wiring | `src/search_backend/`, `src/mcp/` bootstrap | Production search wrappers dispatch via `search_backend` → eggsearch MCP; CodeGG has no in-tree external-search provider implementation. New web-search providers belong in external `eggsearch`. |
 | Plugin service | `src/plugin/service.rs`, `registry.rs`, `manifest.rs` | `PluginService` hook dispatch + command invocation; `PluginRegistry` capability index; `PluginManifest`/`PluginCapability`/`PluginRuntimeSpec` |
-| Plugin runtimes | `src/plugin/runtime/process.rs`, `runtime/wasm.rs`, `runtime/wasm_cache.rs`, `runtime/builtin.rs`, `loader.rs`, `src/plugin/builtin/` | Process commands, sandboxed WASM (`plugins` feature; `WasmModuleCache` mtime-keyed), `BuiltinRuntime`/`BuiltinHandlerRegistry`, native auth hook handlers (copilot, gitlab, codex, poe) |
+| Plugin runtimes | `src/plugin/runtime/process.rs`, `runtime/wasm.rs`, `runtime/wasm_cache.rs`, `runtime/builtin.rs`, `src/plugin/loader.rs`, `src/plugin/builtin/` | Process commands, sandboxed WASM (`plugins` feature; `WasmModuleCache` mtime-keyed), `BuiltinRuntime`/`BuiltinHandlerRegistry`, native auth hook handlers (copilot, gitlab, codex, poe) |
 | Plugin policy | `src/plugin/policy.rs`, `permission.rs`, `lifecycle.rs`, `activation.rs` | Composite `PluginPolicy`, `check_*_allowed`, typed lifecycle I/O, durable global/workspace activation |
 | Plugin UX | `src/plugin/management.rs`, `management_ui.rs`, `marketplace.rs`, `install.rs`, `hooks.rs`, `event_bus.rs`, `api.rs` | Manager/doctor views, marketplace, path-validated install/uninstall, hook types, `PluginEventBus`, `API_VERSION` |
 
@@ -39,17 +39,17 @@ to violate.
    grants permissions.
 4. **MCP OAuth is server-scoped lifecycle, not a single secret.** Reuses
    only the canonical master key + crypto from provider-auth; retains a
-   decrypt-only `CODEGG_ENC_v1` reader (`src/mcp/auth.rs:22`).
+   decrypt-only `CODEGG_ENC_v1` reader (`src/mcp/auth.rs`).
 5. **Plugin UI goes through `UiNode`/`UiEffect`.** Management renderers in
    `management_ui.rs` stay within `crates/codegg-protocol` wire limits.
 6. **The MCP config key is the server name.** `Config.mcp` is
    `Option<HashMap<String, McpEntry>>`
-   (`crates/codegg-config/src/schema.rs:245`), so the TOML is
+   (`crates/codegg-config/src/schema.rs`), so the TOML is
    `[mcp.<name>]` / JSON `"mcp": { "<name>": {...} }`. There is no
    `mcp.servers` level — nesting one registers a phantom all-`None` entry
    named `servers` instead of the intended servers, and does not fail
    loudly.
-7. **The plugin manifest filename is `manifest.toml`.** `loader.rs:61`
+7. **The plugin manifest filename is `manifest.toml`.** `src/plugin/loader.rs` (`load_manifest`)
    joins `plugin_dir.join("manifest.toml")`; there is no `plugin.toml`
    discovery fallback. Every example under `examples/plugins/` ships
    `manifest.toml`.
@@ -94,45 +94,4 @@ Docs: `docs/MCP.md` and `docs/PLUGINS.md` are user integration notes;
 
 ## Source verification
 
-Verified 2026-10-06 against `architecture/mcp.md`, `architecture/plugin.md`,
-`src/mcp/mod.rs`, `src/mcp/auth.rs`, `src/mcp/cli.rs`, `src/mcp/ide_server.rs`,
-`src/mcp/local.rs`, `src/mcp/remote.rs`, `src/plugin/mod.rs`,
-`src/plugin/service.rs`, `src/plugin/registry.rs`, `src/plugin/manifest.rs`,
-`src/plugin/policy.rs`, `src/plugin/permission.rs`, `src/plugin/install.rs`,
-`src/plugin/api.rs`, `src/plugin/event_bus.rs`, `src/plugin/loader.rs`,
-`src/plugin/runtime/wasm.rs`, `src/plugin/runtime/wasm_cache.rs`,
-`src/plugin/runtime/builtin.rs`, `src/plugin/builtin/mod.rs`,
-`crates/codegg-protocol/src/ui.rs`, `examples/plugins/sdk-python`, and
-`tests/`. Corrected two module attributions in the Plugin runtimes row
-(`WasmModuleCache` lives in `runtime/wasm_cache.rs`, and the native auth
-hook handlers for copilot/gitlab/codex/poe live in `src/plugin/builtin/`,
-not `runtime/builtin.rs`, which holds `BuiltinRuntime`/
-`BuiltinHandlerRegistry`), and removed the `cargo test --test
-mcp_no_hanging_promises` command, which no longer exists in `tests/`
-(`tests/config_provider/mcp.inc` and `tests/config_provider/mcp_reconnect.inc` do). Claims without a
-traceable source were removed rather than guessed.
-
-Second pass (2026-10-23): re-verified against `src/mcp/{mod,auth,cli,ide_server,local,remote}.rs`,
-`src/plugin/{service,registry,manifest,policy,permission,install,api,event_bus,loader,lifecycle,activation,management,management_ui,marketplace,hooks}.rs`,
-`src/plugin/runtime/{process,wasm,wasm_cache,builtin}.rs`,
-`src/plugin/builtin/{codex,copilot,gitlab,poe}.rs`,
-`src/search_backend/`, `crates/codegg-config/src/schema.rs`,
-`crates/codegg-protocol/src/ui.rs`, `scripts/validate_plugin_ui.sh`, and the
-`config_provider` test family.
-
-Confirmed unchanged: `Config.mcp` being
-`Option<HashMap<String, McpEntry>>` (`crates/codegg-config/src/schema.rs:245`),
-which is what makes the "`mcp.servers` registers a phantom entry" rule
-correct; the decrypt-only `CODEGG_ENC_v1` reader
-(`src/mcp/auth.rs:22`, `LEGACY_MAGIC_BYTES`); the manifest filename rule
-(`src/plugin/loader.rs:61`, `plugin_dir.join("manifest.toml")`); the native
-auth hook handlers living in `src/plugin/builtin/` (`codex.rs`, `copilot.rs`,
-`gitlab.rs`, `poe.rs`) rather than in `runtime/builtin.rs`; the existence of
-`scripts/validate_plugin_ui.sh`; and the WASM feature gating.
-
-Corrected: the three MCP integration-test commands named targets that do not
-exist. `mcp.inc`, `mcp_reconnect.inc`, and `fake_eggsearch_mcp.inc` are
-members of the `config_provider` family, so `cargo test --test <member>`
-selected zero tests and exited 0; they now read
-`cargo test --test config_provider -- <member>`.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

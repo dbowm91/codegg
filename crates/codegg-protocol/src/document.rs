@@ -29,15 +29,13 @@ pub struct DocumentTransactionDto {
 /// This is a **narrowing** axis, not a widening one. `Workspace` is the
 /// ordinary case and confines the document to the resolved workspace root
 /// under the usual relative-path rules. `GlobalAgent` confines it to the
-/// single user-level agent directory and *additionally* accepts only a bare
-/// `<name>.toml` file — no subdirectories, no traversal, no other extension.
+/// single user-level agent directory, while `ProjectAgent` confines it to one
+/// bare `<name>.toml` in the catalog project's primary checkout.
 ///
-/// The global scope exists because a global agent config lives outside every
-/// workspace, so `Workspace` containment can never reach it. Rather than
-/// relaxing that containment, the daemon resolves a second, separately named
-/// root whose allowed filename set is a strict subset of what a workspace
-/// accepts. A caller cannot widen a workspace document into a global one, and
-/// a global document can never address anything but one agent TOML.
+/// Both scopes exist because a global agent config and a project primary
+/// checkout can each be a different tree from the one the session runs in, so
+/// workspace containment cannot reach them: the daemon resolves separately
+/// named roots whose filename sets are strict subsets of a workspace's.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentScope {
@@ -46,6 +44,8 @@ pub enum DocumentScope {
     Workspace,
     /// Confined to the user-level agent root, restricted to one `.toml` leaf.
     GlobalAgent,
+    /// Confined to the catalog project's primary checkout, restricted to one `.toml` leaf.
+    ProjectAgent,
 }
 
 impl DocumentScope {
@@ -53,19 +53,23 @@ impl DocumentScope {
     pub fn is_global_agent(self) -> bool {
         matches!(self, Self::GlobalAgent)
     }
+
+    pub fn is_project_agent(self) -> bool {
+        matches!(self, Self::ProjectAgent)
+    }
 }
 
 /// Maximum length of the `<name>` stem in a global agent config filename.
 pub const MAX_GLOBAL_AGENT_NAME_CHARS: usize = 64;
 
+/// Maximum length of the `<name>` stem in a project agent config filename.
+pub const MAX_PROJECT_AGENT_NAME_CHARS: usize = 64;
+
 impl DocumentScope {
     /// Validate `relative_path` against the *narrower* global-agent rule.
     ///
-    /// The returned string is the normalized filename. This is intentionally
-    /// a whole second policy rather than a relaxed workspace check: a global
-    /// agent is one flat file in one directory, so anything that is not a
-    /// bare `<name>.toml` is refused before it ever reaches the filesystem
-    /// containment checks.
+    /// The returned string is the normalized filename. This is intentionally a
+    /// whole second policy rather than a relaxed workspace check.
     pub fn validate_global_agent_filename(
         self,
         relative_path: &str,
@@ -73,26 +77,64 @@ impl DocumentScope {
         if !self.is_global_agent() {
             return Err("not a global agent scope");
         }
-        let normalized = relative_path.replace('\\', "/");
-        // No separators at all: a global agent is a flat file, never nested.
-        if normalized.contains('/') || normalized.is_empty() {
-            return Err("global agent configs are a single .toml file in the agent directory");
-        }
-        if !normalized.ends_with(".toml") {
-            return Err("global agent configs must end in .toml");
-        }
-        let stem = &normalized[..normalized.len() - ".toml".len()];
-        if stem.is_empty() || stem.len() > MAX_GLOBAL_AGENT_NAME_CHARS {
-            return Err("global agent name must be 1-64 characters");
-        }
-        if !stem
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        {
-            return Err("global agent names use letters, digits, `-` and `_` only");
-        }
-        Ok(normalized)
+        validate_agent_filename(relative_path, MAX_GLOBAL_AGENT_NAME_CHARS, true)
     }
+}
+
+impl DocumentScope {
+    /// Validate `relative_path` against the project-agent rule: the same flat
+    /// filename policy, under the project's own named root.
+    pub fn validate_project_agent_filename(
+        self,
+        relative_path: &str,
+    ) -> Result<String, &'static str> {
+        if !self.is_project_agent() {
+            return Err("not a project agent scope");
+        }
+        validate_agent_filename(relative_path, MAX_PROJECT_AGENT_NAME_CHARS, false)
+    }
+}
+
+/// The shared flat-filename rule: one bare `<name>.toml` leaf, never nested.
+fn validate_agent_filename(
+    relative_path: &str,
+    limit: usize,
+    global: bool,
+) -> Result<String, &'static str> {
+    let normalized = relative_path.replace('\\', "/");
+    if normalized.contains('/') || normalized.is_empty() {
+        return Err(if global {
+            "global agent configs are a single .toml file in the agent directory"
+        } else {
+            "project agent configs are a single .toml file in the agent directory"
+        });
+    }
+    if !normalized.ends_with(".toml") {
+        return Err(if global {
+            "global agent configs must end in .toml"
+        } else {
+            "project agent configs must end in .toml"
+        });
+    }
+    let stem = &normalized[..normalized.len() - ".toml".len()];
+    if stem.is_empty() || stem.len() > limit {
+        return Err(if global {
+            "global agent name must be 1-64 characters"
+        } else {
+            "project agent name must be 1-64 characters"
+        });
+    }
+    if !stem
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return Err(if global {
+            "global agent names use letters, digits, `-` and `_` only"
+        } else {
+            "project agent names use letters, digits, `-` and `_` only"
+        });
+    }
+    Ok(normalized)
 }
 
 /// Maximum serialized size of one daemon directory-listing response.
@@ -154,7 +196,7 @@ pub enum WorkspaceDirectoryListStatusDto {
     Unavailable,
 }
 
-/// C005 (ADR-0022 §3): daemon-owned workspace directory listing request.
+/// Daemon-owned workspace directory listing request.
 ///
 /// Carries only a project/workspace locator plus an optional
 /// workspace-relative `prefix`. The daemon resolves the canonical root
@@ -201,7 +243,7 @@ impl WorkspaceDirectoryListRequestDto {
     }
 }
 
-/// C005 (ADR-0022 §3): daemon-owned workspace directory listing result.
+/// Daemon-owned workspace directory listing result.
 ///
 /// Advisory metadata only: a file may disappear between listing and
 /// `DocumentOpen`, which independently reauthorizes. `workspace_id` and
@@ -381,6 +423,54 @@ mod tests {
         assert!(DocumentScope::Workspace
             .validate_global_agent_filename("reviewer.toml")
             .is_err());
+    }
+
+    #[test]
+    fn a_project_agent_is_one_bare_toml_file() {
+        assert_eq!(
+            DocumentScope::ProjectAgent
+                .validate_project_agent_filename("build.toml")
+                .as_deref(),
+            Ok("build.toml")
+        );
+        for rejected in [
+            "nested/build.toml",
+            "../escape.toml",
+            "/abs/build.toml",
+            "build.txt",
+            ".toml",
+        ] {
+            assert!(
+                DocumentScope::ProjectAgent
+                    .validate_project_agent_filename(rejected)
+                    .is_err(),
+                "expected {rejected:?} to be refused"
+            );
+        }
+        assert!(DocumentScope::ProjectAgent
+            .validate_project_agent_filename(&format!("{}.toml", "a".repeat(65)))
+            .is_err());
+        assert!(DocumentScope::GlobalAgent
+            .validate_project_agent_filename("build.toml")
+            .is_err());
+    }
+
+    #[test]
+    fn project_agent_scope_serializes_and_unknown_scopes_are_refused() {
+        let encoded = serde_json::to_value(DocumentScope::ProjectAgent).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::Value::String("project_agent".to_owned())
+        );
+        let decoded: DocumentScope = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, DocumentScope::ProjectAgent);
+        let snapshot = serde_json::json!({
+            "document_id": "doc-1", "project_id": "p", "workspace_id": "w",
+            "relative_path": "build.toml", "revision": 1, "text": "x",
+            "dirty": false, "conflicted": false, "writer": true,
+            "disk_base_digest": "d", "scope": "future_scope"
+        });
+        assert!(serde_json::from_value::<DocumentSnapshotDto>(snapshot).is_err());
     }
 
     #[test]

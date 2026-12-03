@@ -13,7 +13,7 @@ use codegg::command_planner::{plan_execution, ExecutionBackend};
 use codegg::command_routing::{resolve_routing, RoutingDecision};
 use std::path::PathBuf;
 
-// M004 design fixture only. Production command dispatch does not call this
+// Design fixture only. Production command dispatch does not call this
 // predicate. It captures the admission facts a constrained specialized route
 // would need before any future promotion: immutable accepted authority,
 // matching profile, and observed backend effects.
@@ -62,7 +62,7 @@ fn m004_test_only_route_admitted(
             snapshot.sandbox_profile() == SandboxProfile::FullHost
                 && filesystem == TestObtainedFilesystem::Disabled
         }
-        // The Linux Git C002 filter/hook containment dependency is still
+        // The Linux Git filter/hook containment dependency is still
         // blocked, independent of command syntax or a status label.
         TestRouteClass::GitFilter => false,
     }

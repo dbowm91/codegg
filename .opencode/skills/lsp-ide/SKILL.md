@@ -142,44 +142,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-10-27 against `crates/egglsp/src/server.rs`,
-`crates/egglsp/src/bin/`, `crates/egglsp-test-server/src/main.rs`,
-`src/lsp/`, `src/core/daemon_lsp.rs`, `src/tui/commands/change_review.rs`,
-`crates/codegg-protocol/src/core.rs`,
-`scripts/check_tui_editor_apply_path.py`, `Cargo.toml`, and `AGENTS.md`.
-
-Confirmed unchanged: `crates/egglsp` owning the implementation with
-`src/lsp/` as a thin shim (the shim holds `mod.rs`, `mutation.rs`,
-`semantic_context.rs`, the `hunk_nav*` modules, and `m004.rs` — no language
-server implementation); `CoreDaemon::start_lsp_diagnostics_driver`
-(`src/core/daemon_lsp.rs:1456`), called from `src/main.rs:4580,4860`;
-`build_apply_request` (`src/tui/commands/change_review.rs:77`) as the single
-place a `CoreRequest::LspPreviewApply` is built;
-`CoreRequest::LspPreviewApply` (`crates/codegg-protocol/src/core.rs:3530`);
-`scripts/check_tui_editor_apply_path.py` enforcing that single apply path;
-and the two distinct test-server binaries — `codegg-lsp-test-server` is the
-root package's `[[bin]]` behind `lsp-test-support`
-(`Cargo.toml:106-109`, path `crates/egglsp-test-server/src/main.rs`), while
-the `egglsp` package builds `egglsp-test-server` from `crates/egglsp/src/bin/`.
-
-No claim in this skill was contradicted by the current tree. The only changes
-are the addition of this note and of the missing `## See Also` section, which
-the skill's own intro pointed at (`architecture/lsp.md`, `architecture/tui.md`,
-`architecture/client.md`) but never listed under a `## See Also` heading.
-
-Verified the diagnostics stream contract against
-`crates/codegg-client/src/lsp.rs`, `src/tui/commands/editor.rs`,
-`src/tui/editor_lsp.rs`, `apps/desktop/src-tauri/src/document.rs`,
-`apps/desktop/src-tauri/src/lib.rs`, and `apps/desktop/src/editor/session.ts`:
-both frontends receive events before subscribing, perform an authoritative
-readiness pull, retain complete content on `NotReady`, clear on `Ready(empty)`,
-and resubscribe after loss. This is a stream cursor protocol; the snapshot
-does not carry a ready status.
-
-Not verified: the F2–F7 key bindings and the `space k` / `space s` /
-`space S` / `space d` / `space h` / `gr` / `gd` / `gi` / `space r` / `=` /
-`space a` chords are asserted by this skill but were **not** re-checked
-line-by-line against the TUI keymap in this pass — the TUI keymap lives in
-`src/tui/` and is owned by the `tui` skill's audit. Treat the chord list as
-authoritative only after reading the TUI editor's own keymap.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

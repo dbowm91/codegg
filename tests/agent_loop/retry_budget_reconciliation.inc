@@ -1,4 +1,4 @@
-//! M002 unified retry budget and side-effect reconciliation.
+//! The unified retry budget and side-effect reconciliation.
 //!
 //! Proves one logical retry chain bounds nested layers and ambiguous
 //! non-idempotent effects are reconciled or surfaced, never blindly

@@ -1,7 +1,7 @@
-//! C007: the private index publication vertical.
+//! The private index publication vertical.
 //!
 //! These tests cover the parts of the vertical that do **not** need the
-//! M004/M005 containment tier: the durable journal, the reconciler, and the
+//! Containment tier: the durable journal, the reconciler, and the
 //! publication half — the compare-and-swap, the Git index lock, the object
 //! import, and the atomic replacement.
 //!
@@ -744,7 +744,7 @@ async fn a_path_outside_the_repository_is_refused_before_any_child_runs() {
     assert!(store.get("escape").await.unwrap().is_none());
 }
 
-/// C007: the dispatch path publishes an `Add` and nothing else.
+/// The dispatch path publishes an `Add` and nothing else.
 ///
 /// The publisher's preflight is the same one the test-only path used, and it
 /// serves `Add` only. A non-`Add` mutation is never handed to the publisher:
@@ -792,9 +792,9 @@ async fn a_non_add_mutation_is_never_published() {
     );
 }
 
-// ── The C007 publication invariants ─────────────────────────────────
+// ── The publication invariants ──────────────────────────────────────
 //
-// The closure record claims four invariants of the publication vertical.
+// The publication vertical claims four invariants.
 // These tests are the regression cover for them:
 //
 // 1. the real `Add` dispatch runs its **preflight** before the publisher is
@@ -848,7 +848,7 @@ fn staged_paths(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-/// C007: the real `Add` dispatch runs its preflight before the publisher is
+/// The real `Add` dispatch runs its preflight before the publisher is
 /// consulted.
 ///
 /// The `Add` arm's preflight is the execution-policy classification of the
@@ -945,7 +945,7 @@ async fn the_real_add_dispatch_preflight_refuses_before_the_publisher_is_consult
     assert!(result.success, "the legacy route failed: {result:?}");
 }
 
-/// C007: the publisher's scratch is scoped **outside** the repository.
+/// The publisher's scratch is scoped **outside** the repository.
 ///
 /// A scratch root inside the repository would put the private index — and
 /// every other staging artifact — inside the very tree the publication is
@@ -1038,7 +1038,7 @@ fn declare_filter(repo: &Path, command: &str) {
     );
 }
 
-/// C007: the publisher never invokes a repository-declared clean/smudge
+/// The publisher never invokes a repository-declared clean/smudge
 /// filter.
 ///
 /// The staging child reads the **daemon-authored** private gitdir, whose
@@ -1187,7 +1187,7 @@ impl GitIndexStaging for LiveMutableStaging {
     }
 }
 
-/// C003: the publisher refuses a live-class prepared index before any
+/// The publisher refuses a live-class prepared index before any
 /// mutation.
 ///
 /// A live-class preparation was read from a concurrently mutable

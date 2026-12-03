@@ -23,8 +23,12 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,7 +95,154 @@ def check_file(path: Path) -> list[str]:
     return errors
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree. A path the detector reads but this table omits would
+# leave part of the scan pointed at the real repository.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+    "SRC": "src",
+}
+
+# The files the fixture must contain. The scan root itself is asserted to be
+# non-empty separately: this guard's failure mode is a renamed directory
+# leaving the walk with nothing to read, which passes silently.
+_SELF_TEST_SOURCES = (
+    "src/permission/approval.rs",
+    "src/core/daemon.rs",
+)
+
+_CLEAN_RESULT = "approval-router guard passed"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def _write(tree: Path, rel: str, text: str) -> None:
+        path = tree / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def register_outside_router(tree: Path) -> None:
+        _write(
+            tree,
+            "src/core/daemon_injected.rs",
+            "fn register_directly() { PermissionRegistry::register(pending); }\n",
+        )
+
+    def register_inside_test_module(tree: Path) -> None:
+        _write(
+            tree,
+            "src/core/daemon_injected.rs",
+            "#[cfg(test)]\nmod injected {\n"
+            "    fn f() { PermissionRegistry::register(pending); }\n}\n",
+        )
+
+    def register_inside_router(tree: Path) -> None:
+        # The owner itself is the one place a direct registration is allowed,
+        # so a minimal owner fixture carrying one must still pass.
+        _write(
+            tree,
+            "src/permission/approval.rs",
+            "fn request(pending: Pending) { PermissionRegistry::register(pending); }\n",
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    # The regression: a second requester registers PermissionPending directly.
+    case(
+        "direct registration outside the router",
+        register_outside_router,
+        1,
+        "PermissionRegistry::register",
+    )
+    # Two shapes the rule must keep accepting, so the guard is not merely a
+    # text search that fails on its own subject.
+    case("registration in the router", register_inside_router, 0, _CLEAN_RESULT)
+    case(
+        "registration inside a test module",
+        register_inside_test_module,
+        0,
+        _CLEAN_RESULT,
+    )
+
+    # Anti-vacuity: the walk is the whole rule. Two guards in this repository
+    # passed by scanning zero files after a directory rename, so the set the
+    # guard walks is asserted to be non-empty in both the fixture and the tree.
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = _synthetic_tree(real_root, Path(tmp))
+        scanned = len(list((tree / "src").rglob("*.rs")))
+        if scanned != len(_SELF_TEST_SOURCES):
+            failures.append(
+                "anti-vacuity: the fixture scan set is "
+                f"{scanned} file(s), expected {len(_SELF_TEST_SOURCES)}"
+            )
+    real_scanned = len(list((real_root / "src").rglob("*.rs")))
+    if real_scanned == 0:
+        failures.append(
+            "anti-vacuity: the real src/ scan set is empty, so the guard would "
+            "pass by checking nothing"
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"approval-router self-test failed: {failure}")
+        return 1
+    print(f"approval-router self-test ok (6 cases, {real_scanned} production files)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     violations: list[str] = []
     for rust_file in sorted(SRC.rglob("*.rs")):
         violations.extend(check_file(rust_file))

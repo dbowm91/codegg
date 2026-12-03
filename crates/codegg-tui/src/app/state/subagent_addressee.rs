@@ -1,4 +1,4 @@
-//! C007 / ADR-0041 Option A: who the composer's next submission is for.
+//! / ADR-0041 Option A: who the composer's next submission is for.
 //!
 //! An armed addressee is **composer data, not a focus mode**. `InputTarget`
 //! stays `{Build, Chat}` (ADR-0041, *Neutral or deferred*) because this state
@@ -9,7 +9,7 @@
 //! The captured identity is what the user was *looking at* when they armed it.
 //! Nothing here re-derives a name, an agent type, or a description: the pool
 //! that mints display names lives in `src/agent/subagent_names/`, and the TUI
-//! deliberately has no pool (C005's I1 boundary). Copying the facts off the
+//! deliberately has no pool. Copying the facts off the
 //! row is the only thing this type may do, which is also why it stores them
 //! rather than holding a row: the row moves under the user, the captured
 //! addressee must not silently retarget to a re-opened tab showing a different

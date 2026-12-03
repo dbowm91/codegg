@@ -1,7 +1,7 @@
 //! Modal and focus lifecycle integration.
 //!
 //! Modal construction, project-picker opening, and info-surface promotion all
-//! use the M007 FocusManager owner. The compatibility Dialog discriminator is
+//! use the FocusManager owner. The compatibility Dialog discriminator is
 //! updated only as a projection of that live modal stack.
 
 use super::{App, Dialog};
@@ -10,7 +10,6 @@ use crate::components::dialogs::import::ImportDialog;
 use crate::components::dialogs::keybind::KeybindDialog;
 use crate::components::dialogs::theme::ThemePickerDialog;
 use crate::theme_projection::ThemeRegistryTuiExt;
-use codegg::agent::Agent;
 use codegg::config::schema::SessionTemplate;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,6 +25,13 @@ const LOG_TAIL_MAX_LINES: usize = 400;
 /// Upper bound on bytes kept per rendered log line, so one pathological
 /// line cannot dominate the window.
 const LOG_LINE_MAX_BYTES: usize = 512;
+
+/// Select the content shown by the existing Logs surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogsView {
+    All,
+    Notifications,
+}
 
 /// Read at most [`LOG_TAIL_MAX_BYTES`] from the end of `path` and return
 /// the lines it contains, oldest first.
@@ -102,17 +108,12 @@ impl App {
         }
     }
 
-    /// Open the `/logs` window: a bounded tail of the user-scoped daemon
-    /// log plus every toast notification this session has shown.
-    ///
-    /// The TUI process has no in-memory tracing capture and writes no log
-    /// of its own by default, so the daemon log file is the only durable
-    /// source. When it is missing or unreadable the window still opens
-    /// with the notification history and says plainly what is missing —
-    /// it never substitutes a fabricated source.
-    pub(crate) fn open_logs_window(&mut self) {
+    /// Open the Logs surface with the requested body view. A one-shot view
+    /// queued by `/toast` takes precedence and is cleared as it is consumed.
+    pub(crate) fn open_logs_window(&mut self, view: LogsView) {
         use crate::components::dialogs::info::InfoDialog;
-        let lines = self.logs_window_lines();
+        let view = self.pending_logs_view.take().unwrap_or(view);
+        let lines = self.logs_window_lines(view);
         self.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
         // The window is append-only; land on its newest entry so the
         // most recent log line is visible without scrolling.
@@ -120,33 +121,35 @@ impl App {
             .with_component_mut::<InfoDialog, _>(|dialog| dialog.scroll_to_end());
     }
 
-    /// Build the `/logs` body: log source header, bounded daemon log
-    /// tail, then the retained notification history oldest-first.
-    fn logs_window_lines(&self) -> Vec<String> {
+    /// Build the Logs body, optionally omitting the bounded daemon log tail.
+    fn logs_window_lines(&self, view: LogsView) -> Vec<String> {
         use crate::components::toast::MAX_TOAST_HISTORY;
 
-        let log_path = codegg_client::LocalDaemonPaths::resolve().log_path;
         let mut lines: Vec<String> = Vec::new();
-        lines.push(format!("== Daemon log: {} ==", log_path.display()));
-        match read_log_tail(&log_path) {
-            Ok(tail) if tail.is_empty() => {
-                lines.push("(log file is empty)".to_string());
+        if view == LogsView::All {
+            let log_path = codegg_client::LocalDaemonPaths::resolve().log_path;
+            lines.push(format!("== Daemon log: {} ==", log_path.display()));
+            match read_log_tail(&log_path) {
+                Ok(tail) if tail.is_empty() => {
+                    lines.push("(log file is empty)".to_string());
+                }
+                Ok(tail) => {
+                    lines.push(format!(
+                        "(last {} line{} of at most {} KiB)",
+                        tail.len(),
+                        if tail.len() == 1 { "" } else { "s" },
+                        LOG_TAIL_MAX_BYTES / 1024
+                    ));
+                    lines.extend(tail);
+                }
+                Err(err) => {
+                    lines.push(format!("(daemon log unavailable: {err})"));
+                }
             }
-            Ok(tail) => {
-                lines.push(format!(
-                    "(last {} line{} of at most {} KiB)",
-                    tail.len(),
-                    if tail.len() == 1 { "" } else { "s" },
-                    LOG_TAIL_MAX_BYTES / 1024
-                ));
-                lines.extend(tail);
-            }
-            Err(err) => {
-                lines.push(format!("(daemon log unavailable: {err})"));
-            }
+
+            lines.push(String::new());
         }
 
-        lines.push(String::new());
         lines.push(format!(
             "== Notifications (newest last, at most {MAX_TOAST_HISTORY} retained) =="
         ));
@@ -275,7 +278,7 @@ impl App {
     /// own listing, so it opens where a previous browse left off and both
     /// surfaces agree about the current workspace.
     ///
-    /// The listing itself is daemon-owned (ADR-0022, C005) — the TUI never
+    /// The listing itself is daemon-owned — the TUI never
     /// walks its own filesystem.
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;
@@ -294,6 +297,31 @@ impl App {
         let structure = self.file_tree_state.structure();
         dialog.adopt_structure(revision, &|| structure.clone());
         self.focus_manager.push(Box::new(dialog));
+    }
+
+    /// Ask the daemon for the model list and the per-model reasoning
+    /// capabilities the `/models` box renders, reusing the session-selection
+    /// load — no new request and no protocol change.
+    ///
+    /// The box paints from a snapshot of the map taken when it opens, so the
+    /// map must be complete *before* that snapshot.
+    fn ensure_model_capabilities(&mut self) {
+        let Some(session_id) = self.session_state.session.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        let complete = !self.agent_state.models.is_empty()
+            && self.agent_state.models.iter().all(|model| {
+                self.ui_state
+                    .reasoning_capabilities
+                    .contains_key(crate::components::dialogs::model::bare_model_id(model))
+            });
+        if complete {
+            return;
+        }
+        self.enqueue_tui_command(crate::app::TuiCommand::SessionSelectionLoad {
+            session_id,
+            focus_connection_id: None,
+        });
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog) {
@@ -321,6 +349,10 @@ impl App {
                     .push(Box::new(self.dialog_state.session_dialog.clone()));
             }
             Dialog::Model => {
+                // Supply the levels before the box takes its snapshot: a row
+                // with no capability is a fallback, but a row whose model
+                // *did* publish one must not be drawn as a fallback.
+                self.ensure_model_capabilities();
                 self.dialog_state
                     .model_dialog
                     .set_current(&self.agent_state.current_model);
@@ -332,22 +364,13 @@ impl App {
                     .model_dialog
                     .set_current_level(self.ui_state.reasoning_mode.clone());
                 self.dialog_state.model_dialog.initialize_selection();
-                self.focus_manager
-                    .push(Box::new(self.dialog_state.model_dialog.clone()));
-            }
-            Dialog::Agent => {
-                let visible: Vec<&Agent> = self
-                    .agent_state
-                    .agents
-                    .iter()
-                    .filter(|a| !a.hidden)
-                    .collect();
-                self.dialog_state.agent_dialog.set_agents(visible);
-                self.dialog_state.agent_dialog.initialize_selection(
-                    &self.agent_state.agents[self.agent_state.current_agent].name,
-                );
-                self.focus_manager
-                    .push(Box::new(self.dialog_state.agent_dialog.clone()));
+                // The caller's target travels on the clone; the seed resets to the
+                // session default so a later `/models` cannot open in advisor mode.
+                let dialog = self.dialog_state.model_dialog.clone();
+                self.dialog_state
+                    .model_dialog
+                    .set_target(crate::components::dialogs::model::ModelTarget::Session);
+                self.focus_manager.push(Box::new(dialog));
             }
             Dialog::Help(route) => {
                 // Always recreate to reflect current input mode
@@ -379,6 +402,16 @@ impl App {
             Dialog::Files => {
                 self.open_file_picker();
             }
+            Dialog::Agents => {
+                // An empty roster on purpose: `open_agents_box` loads it before
+                // the push returns, and a route that mounts the box without
+                // going through that seam gets an empty list rather than a
+                // roster left over from a surface that is no longer open.
+                let dialog = crate::components::dialogs::agents::AgentsDialog::new(Arc::clone(
+                    &self.ui_state.theme,
+                ));
+                self.focus_manager.push(Box::new(dialog));
+            }
             Dialog::Theme => {
                 if self.dialog_state.theme_picker.is_none() {
                     let picker = ThemePickerDialog::with_themes(
@@ -392,6 +425,20 @@ impl App {
                     picker.initialize_selection();
                     self.focus_manager.push(Box::new(picker.clone()));
                 }
+            }
+            Dialog::StatusLine => {
+                // The box needs the facts and the selection at the moment it
+                // opens, so it is built here rather than rebuilt from a dialog
+                // discriminator: a second read of the same state is a second
+                // answer to the same question, and the two could disagree.
+                let facts = self.build_status_summary();
+                let selection = self.status_bar.selection().clone();
+                let dialog = crate::components::dialogs::status_line::StatusLineDialog::new(
+                    Arc::clone(&self.ui_state.theme),
+                    facts,
+                    selection,
+                );
+                self.focus_manager.push(Box::new(dialog));
             }
             Dialog::Question => {
                 if let Some(ref mut qd) = self.dialog_state.question_dialog {
@@ -448,6 +495,9 @@ impl App {
             }
             Dialog::ProjectPicker => {
                 self.open_project_picker();
+            }
+            Dialog::WorktreePicker => {
+                crate::commands::worktree_picker::open(self);
             }
             Dialog::Import => {
                 if self.dialog_state.import_dialog.is_none() {

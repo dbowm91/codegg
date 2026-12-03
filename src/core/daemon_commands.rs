@@ -1,4 +1,4 @@
-//! M007-D: the `commands` request family for `CoreDaemon`.
+//! The `commands` request family for `CoreDaemon`.
 //!
 //! ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon:
 //! [`CoreRequest::CommandCatalog`] serves the daemon's catalog, the single
@@ -108,6 +108,14 @@ fn argument_number(rest: &str) -> Result<Option<u64>, ()> {
     rest.parse::<u64>().map(Some).map_err(|_| ())
 }
 
+/// The revision a write expects: the status read's token, unreadable if not an integer.
+fn advisor_revision(text: &str) -> Result<Option<i64>, ()> {
+    match argument_number(text.trim())? {
+        Some(revision) => i64::try_from(revision).map(Some).map_err(|_| ()),
+        None => Ok(None),
+    }
+}
+
 /// The listing bound in the argument's first token.
 ///
 /// `Ok(None)` — the argument names no bound, so the row reads an absent
@@ -209,6 +217,16 @@ pub enum CommandEffect {
     ChatSend,
     /// Resume a stopped session by submitting its persisted transcript plus the draft.
     StartTurn,
+    /// The command status is produced from daemon-owned config and the shared advisor resolver.
+    AdvisorStatus,
+    AdvisorSetEnabled {
+        enabled: bool,
+        expected_revision: Option<i64>,
+    },
+    AdvisorSetModel {
+        model: String,
+        expected_revision: Option<i64>,
+    },
 }
 
 /// The command's effect table.
@@ -229,6 +247,41 @@ pub fn build_inner_request(
     let first = argument_identifier(argument);
     let rest = trimmed[first.len()..].trim_start();
     let shape = match (command_id, form) {
+        // ── advisor ──
+        //
+        // ADR-0079: bare `/advisor` is the frontend's picker, so only the verbs
+        // are rows. Each arm returns its effect so one table serves the closure
+        // test and `scripts/check_command_catalog_ownership.py`.
+        ("advisor", "status") => {
+            return Some(if argument.trim().is_empty() {
+                CommandEffect::AdvisorStatus
+            } else {
+                CommandEffect::UnreadableArgument
+            });
+        }
+        ("advisor", "on") | ("advisor", "off") => {
+            let expected_revision = match advisor_revision(trimmed) {
+                Ok(revision) => revision,
+                Err(()) => return Some(CommandEffect::UnreadableArgument),
+            };
+            return Some(CommandEffect::AdvisorSetEnabled {
+                enabled: form == "on",
+                expected_revision,
+            });
+        }
+        ("advisor", "model") => {
+            if first.is_empty() {
+                return Some(CommandEffect::UnreadableArgument);
+            }
+            let expected_revision = match advisor_revision(rest) {
+                Ok(revision) => revision,
+                Err(()) => return Some(CommandEffect::UnreadableArgument),
+            };
+            return Some(CommandEffect::AdvisorSetModel {
+                model: first.to_owned(),
+                expected_revision,
+            });
+        }
         // ── assets and the project ──
         ("reload", "") => json!({
             "type": "asset_refresh",
@@ -246,7 +299,7 @@ pub fn build_inner_request(
 
         // ── the effective policy and the preferences ──
         //
-        // M007-D, decision shape one: the `policy` row names **no** session.
+        // The `policy` row names **no** session.
         // The effective runtime policy is a global reading, so a
         // session-scoped read would answer a different question.
         ("policy", "") => json!({
@@ -274,7 +327,7 @@ pub fn build_inner_request(
                 "expected_revision": expected_revision,
             })
         }
-        // M002: the profile first, then the revision its policy read published.
+        // The profile first, then the revision its policy read published.
         ("sandbox", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -296,8 +349,8 @@ pub fn build_inner_request(
 
         // ── the daemon's own catalogues ──
         //
-        // M007-017: `skills`, `worktree` and `tool_contracts` are frontend effects.
-        ("models_refresh", "") => json!({ "type": "models_refresh" }),
+        // `Skills`, `worktree` and `tool_contracts` are frontend effects.
+        ("models", "refresh") => json!({ "type": "models_refresh" }),
         ("nodes", "") => json!({ "type": "node_telemetry", "node_id": null }),
         ("research", "") => {
             let Ok((question, mode, depth)) = parse_research_argument(argument) else {
@@ -312,7 +365,7 @@ pub fn build_inner_request(
 
         // ── sessions ──
         //
-        // M007-D, decision shape two: the session a share, an unshare or
+        // The session a share, an unshare or
         // an export acts on is the one the **caller** named, so the session id
         // travels as the argument — the same place the turn id travels for
         // `stop`. A call that names no session is refused with `no_session`.
@@ -334,7 +387,7 @@ pub fn build_inner_request(
             }
             json!({ "type": "session_export", "session_id": first })
         }
-        // C002 (ADR-0060): the compaction request acts on the session the
+        // The compaction request acts on the session the
         // **caller** selected, so the session travels in the scope and a
         // call that names none is refused with `no_session`.
         ("compact", "") => {
@@ -346,7 +399,7 @@ pub fn build_inner_request(
                 "session_id": session_id,
             })
         }
-        // M007-017: `status` is a frontend effect now, so its row is gone.
+        // `Status` is a frontend effect now, so its row is gone.
 
         // ── goals, tasks and schedules ──
         //
@@ -354,7 +407,7 @@ pub fn build_inner_request(
         // The bound is a *reading* bound — how many work orders the
         // caller wants to see — and it belongs to the caller, so the
         // daemon does not pick one for it.
-        ("tasks", "") | ("task", "") => {
+        ("tasks", "") => {
             let limit = match argument_bound(first) {
                 Ok(Some(limit)) => serde_json::json!(limit),
                 // A caller that names no bound gets the daemon's own
@@ -376,7 +429,7 @@ pub fn build_inner_request(
             "workspace_id": workspace_id,
             "include_archived": false,
         }),
-        // M002: the interval and the message are the argument's two tokens.
+        // The interval and the message are the argument's two tokens.
         ("loop", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -454,7 +507,7 @@ pub fn build_inner_request(
 
         // ── the skill promotion workflow ──
         //
-        // M002: one daemon-owned request; the **action** is the form's meaning.
+        // One daemon-owned request; the **action** is the form's meaning.
         ("skill", "promote") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -527,7 +580,7 @@ pub fn build_inner_request(
 
         // ── collaboration ──
         //
-        // M007-017: the presence panel's own effect gets its own form. The
+        // The presence panel's own effect gets its own form. The
         // panel refreshes a **named** project, so the project travels in the
         // argument rather than in the scope.
         ("collaborators", "presence") => {
@@ -622,13 +675,6 @@ pub fn build_inner_request(
             "type": "projection_unsubscribe",
             "subscription_id": first,
         }),
-        // The background schedule the user named. The frontend resolves a
-        // short id to the full one first, so the full id travels as the
-        // argument.
-        ("task_del", "") => json!({
-            "type": "schedule_delete",
-            "schedule_id": first,
-        }),
         // The newest window of one channel. The channel travels as the
         // argument and the cursor is unanchored, which is the "newest N"
         // query the chat window wants.
@@ -720,7 +766,11 @@ pub fn build_inner_request(
         }
 
         // ── the editor's checkpoints ──
-        ("edit_undo", "") => {
+        //
+        // The three operations are `/edit`'s verbs. The form path is
+        // the selector; the argument is the same one the retired spelling
+        // carried.
+        ("edit", "undo") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -730,7 +780,7 @@ pub fn build_inner_request(
                 "session_id": session_id,
             })
         }
-        ("edit_reapply", "") => {
+        ("edit", "reapply") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -740,7 +790,7 @@ pub fn build_inner_request(
                 "session_id": session_id,
             })
         }
-        ("edit_checkpoints", "") => {
+        ("edit", "checkpoints") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
             };
@@ -754,7 +804,7 @@ pub fn build_inner_request(
 
         // ── the editor and the subagents ──
         //
-        // M007-H: `/open` opens a document; the argument is the path.
+        // `/Open` opens a document; the argument is the path.
         ("open_document", "") => {
             let path = argument.trim();
             if path.is_empty() {
@@ -767,7 +817,7 @@ pub fn build_inner_request(
                 "relative_path": path,
             })
         }
-        // M007-H: `/subagent-send` steers the **parent** turn, so the row
+        // `/Subagent-send` steers the **parent** turn, so the row
         // names the turn the session is running. A session with no active
         // turn names none, and the turn handler refuses it — exactly as the
         // `stop` row refuses a turn it cannot name.
@@ -853,8 +903,8 @@ pub fn build_inner_request(
                 }
             })
         }
-        // M007-I (work package A), folded by M003 into `/review-change
-        // patch`: the read is the working tree against `HEAD`. The daemon
+        // Folded into `/review-change patch`: the read is the working tree
+        // against `HEAD`. The daemon
         // owns it: it resolves the checkout from its own durable binding and
         // reads the bytes through the read-only git fact layer. The argument
         // is the repository-relative path; the **empty** argument is the bare
@@ -876,7 +926,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        // M007-H (work package C): `/revert` restores paths in the
+        // `/Revert` restores paths in the
         // project's checkout. The daemon owns the write: it resolves the
         // checkout from its own durable binding, contains every path inside
         // it, and takes the checkout's writer permit before the first
@@ -899,7 +949,7 @@ pub fn build_inner_request(
 
         // ── the human shell ──
         //
-        // M007-017: `shell_list` is a frontend effect now.
+        // `Shell_list` is a frontend effect now.
         ("shell", "show") | ("shell", "expand") => json!({
             "type": "human_shell_run_read",
             "request": {
@@ -937,7 +987,7 @@ pub fn build_inner_request(
         // default is the bound the caller asked for, and a bound written
         // into the row would silently change how many terminals it shows.
         //
-        // M007-017: `terminal_show` is a frontend effect now.
+        // `Terminal_show` is a frontend effect now.
         ("terminal", "list") => json!({
             "type": "interactive_process_list",
             "workspace_id": workspace_id,
@@ -1106,7 +1156,7 @@ pub fn build_inner_request(
             json!({ "type": "lsp_workflow_execute", "request": request })
         }
 
-        // ── M007-G (ADR-0057): the plugin family ──
+        // ── The plugin family ──
         //
         // The three read-only plugin forms are frontend effects over the
         // daemon's published catalogue, so they have no row here. The four
@@ -1320,8 +1370,609 @@ pub struct CommandOutcome {
     pub report: Option<CommandReportDto>,
 }
 
+const ADVISOR_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const ADVISOR_FORWARDING_DISCLOSURE: &str =
+    "Forwarded: the entire conversation, including tool results, is sent to this advisor provider.";
+
+enum AdvisorWrite {
+    Enabled { enabled: bool },
+    Model { model: String },
+}
+
+enum AdvisorWriteDone {
+    Enabled {
+        selection: String,
+        row: codegg_core::storage::WorktreePreference,
+    },
+    Model {
+        model: String,
+        row: codegg_core::storage::WorktreePreference,
+    },
+    Cleared(usize),
+}
+
+enum AdvisorWriteFailure {
+    Refused(String),
+    Storage(codegg_core::error::StorageError),
+}
+
+fn advisor_deadline_ms(advisor: Option<&crate::config::schema::AdvisorConfig>) -> u64 {
+    advisor.map_or_else(
+        || crate::config::schema::AdvisorConfig::default().resolved_deadline_ms(),
+        crate::config::schema::AdvisorConfig::resolved_deadline_ms,
+    )
+}
+
+fn format_advisor_status(
+    scope: &crate::advisor::AdvisorScope,
+    advisor: Option<&crate::config::schema::AdvisorConfig>,
+    preferences: Result<&crate::advisor::AdvisorPreferences, &str>,
+    resolution: Result<Option<(String, String)>, String>,
+) -> Vec<String> {
+    let mut lines = vec![scope.line()];
+    let preferences = match preferences {
+        Ok(preferences) => preferences,
+        Err(reason) => {
+            lines.push(
+                "Advisor: unknown (the checkout preference store could not be read)".to_owned(),
+            );
+            lines.push(format!("Store: {reason}"));
+            lines.push("State: unknown; an unreadable store is never reported as off".to_owned());
+            lines.push(ADVISOR_FORWARDING_DISCLOSURE.to_owned());
+            return lines;
+        }
+    };
+    let selection = preferences.selection(advisor);
+    let configured_model = || {
+        selection
+            .clone()
+            .unwrap_or_else(|| "invalid model selection".to_owned())
+    };
+    let deadline = format!("Deadline: {}ms", advisor_deadline_ms(advisor));
+    if !preferences.enabled(advisor) {
+        lines.push("Advisor: off".to_owned());
+        match selection {
+            None => {
+                lines.push("Reason: no advisor model is configured for this checkout".to_owned());
+                lines.push("Fix: run /advisor and pick a model".to_owned());
+            }
+            Some(model) => {
+                lines.push(format!("Model: {model}"));
+                lines.push(
+                    "Reason: a model is set but the advisor is not enabled for this checkout"
+                        .to_owned(),
+                );
+                lines.push("Fix: run /advisor on (the model is kept)".to_owned());
+            }
+        }
+    } else {
+        match resolution {
+            Ok(Some((provider_id, model))) => {
+                lines.push("Advisor: on".to_owned());
+                lines.push(format!("Model: {provider_id}/{model}"));
+                lines.push(deadline);
+                lines.push(format!(
+                    "Source: {}",
+                    if preferences.decides() {
+                        "checkout preference"
+                    } else {
+                        "config"
+                    }
+                ));
+            }
+            Ok(None) => {
+                lines.push("Advisor: configured but unresolvable".to_owned());
+                lines.push(format!("Configured model: {}", configured_model()));
+                lines.push(deadline);
+                lines.push("Resolution: no model was resolved".to_owned());
+            }
+            Err(reason) => {
+                lines.push("Advisor: configured but unresolvable".to_owned());
+                lines.push(format!("Configured model: {}", configured_model()));
+                lines.push(deadline);
+                lines.push(format!("Resolution: {reason}"));
+            }
+        }
+    }
+    lines.push(ADVISOR_FORWARDING_DISCLOSURE.to_owned());
+    lines
+}
+
+fn advisor_write_outcome(
+    status: CommandOutcomeStatusDto,
+    reason: String,
+) -> (CommandOutcome, Option<CoreResponse>) {
+    (
+        CommandOutcome {
+            status,
+            summary: reason.clone(),
+            lines: vec![reason],
+            report: None,
+        },
+        None,
+    )
+}
+
+fn advisor_enable_selection(
+    advisor: Option<&crate::config::schema::AdvisorConfig>,
+    preferences: &crate::advisor::AdvisorPreferences,
+) -> Result<String, String> {
+    preferences.selection(advisor).ok_or_else(|| {
+        "no advisor model is configured for this checkout; run /advisor and pick a model".to_owned()
+    })
+}
+
+/// Remove both advisor keys, so off and never-configured are one state (R2).
+async fn clear_advisor_preferences(
+    store: &codegg_core::storage::WorktreePreferences,
+    scope: &crate::advisor::AdvisorScope,
+) -> Result<usize, codegg_core::error::StorageError> {
+    let Some((project_id, worktree_id)) = scope.checkout() else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    for key in [
+        crate::advisor::ADVISOR_ENABLED_KEY,
+        crate::advisor::ADVISOR_MODEL_KEY,
+    ] {
+        if store
+            .delete_worktree_preference(project_id, worktree_id, key)
+            .await?
+        {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+async fn current_preference_revision(
+    store: &codegg_core::storage::WorktreePreferences,
+    scope: &crate::advisor::AdvisorScope,
+    key: &str,
+) -> String {
+    let Some((project_id, worktree_id)) = scope.checkout() else {
+        return "none".to_owned();
+    };
+    match store
+        .get_worktree_preference(project_id, worktree_id, key)
+        .await
+    {
+        Ok(Some(row)) => row.revision.to_string(),
+        Ok(None) => "none".to_owned(),
+        Err(error) => format!("unknown ({error})"),
+    }
+}
+
+async fn advisor_write_refusal(
+    store: &codegg_core::storage::WorktreePreferences,
+    scope: &crate::advisor::AdvisorScope,
+    key: &str,
+    error: codegg_core::error::StorageError,
+) -> (CommandOutcome, Option<CoreResponse>) {
+    let message = error.to_string();
+    let mut lines = vec![format!("Refused: {message}")];
+    if matches!(error, codegg_core::error::StorageError::Conflict(_)) {
+        let revision = current_preference_revision(store, scope, key).await;
+        lines.push(format!("Current revision: {revision}"));
+    }
+    (
+        CommandOutcome {
+            status: CommandOutcomeStatusDto::Refused,
+            summary: message,
+            lines,
+            report: None,
+        },
+        None,
+    )
+}
+
+#[cfg(test)]
+mod advisor_status_tests {
+    use super::{
+        build_inner_request, format_advisor_status, CommandContext, CommandEffect,
+        CommandOutcomeStatusDto, ADVISOR_FORWARDING_DISCLOSURE,
+    };
+    use crate::advisor::{AdvisorPreferences, AdvisorScope};
+    use crate::config::schema::AdvisorConfig;
+
+    fn checkout_scope() -> AdvisorScope {
+        AdvisorScope::Checkout {
+            project_id: "project-1".to_owned(),
+            worktree_id: "worktree-a".to_owned(),
+        }
+    }
+
+    #[test]
+    fn advisor_status_distinguishes_off_resolved_and_unresolvable() {
+        let unconfigured = AdvisorPreferences::default();
+        let off = format_advisor_status(
+            &AdvisorScope::Config,
+            None,
+            Ok(&unconfigured),
+            Err("unused".to_string()),
+        );
+        assert!(off.iter().any(|line| line == "Advisor: off"));
+        assert!(off
+            .iter()
+            .any(|line| line == "Fix: run /advisor and pick a model"));
+        assert!(off
+            .iter()
+            .any(|line| line == "Scope: config (no checkout preference)"));
+        assert!(off.iter().any(|line| line == ADVISOR_FORWARDING_DISCLOSURE));
+        assert!(off
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+
+        let resolved_config = AdvisorConfig {
+            model: Some("reviewer/model-a".to_string()),
+            ..Default::default()
+        };
+        let resolved = format_advisor_status(
+            &checkout_scope(),
+            Some(&resolved_config),
+            Ok(&unconfigured),
+            Ok(Some(("reviewer".to_string(), "model-a".to_string()))),
+        );
+        assert!(resolved.iter().any(|line| line == "Advisor: on"));
+        assert!(resolved
+            .iter()
+            .any(|line| line == "Model: reviewer/model-a"));
+        assert!(resolved.iter().any(|line| line == "Deadline: 300000ms"));
+        assert!(resolved
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+        assert!(resolved
+            .iter()
+            .any(|line| line.contains("including tool results")));
+
+        let unresolved_config = AdvisorConfig {
+            model: Some("reviewer/missing".to_string()),
+            ..Default::default()
+        };
+        let unresolved = format_advisor_status(
+            &checkout_scope(),
+            Some(&unresolved_config),
+            Ok(&unconfigured),
+            Err("provider model catalog is unavailable".to_string()),
+        );
+        assert!(unresolved
+            .iter()
+            .any(|line| line == "Advisor: configured but unresolvable"));
+        assert!(unresolved
+            .iter()
+            .any(|line| line == "Configured model: reviewer/missing"));
+        assert!(unresolved.iter().any(|line| line == "Deadline: 300000ms"));
+        assert!(unresolved
+            .iter()
+            .all(|line| !line.contains("Maximum consultations per turn")));
+        assert!(unresolved
+            .iter()
+            .any(|line| line.contains("including tool results")));
+        assert!(unresolved
+            .iter()
+            .any(|line| line.contains("catalog is unavailable")));
+    }
+
+    #[test]
+    fn advisor_status_refuses_extra_arguments_as_unreadable() {
+        let request = |form: &'static str, argument: &'static str| {
+            build_inner_request(
+                "advisor",
+                form,
+                &CommandContext {
+                    project_id: "project",
+                    workspace_id: "workspace",
+                    session_id: Some("session"),
+                    turn_id: None,
+                    argument,
+                    authority: None,
+                },
+            )
+        };
+        // The bare form is the frontend's picker, so the daemon serves no row.
+        assert!(request("", "unexpected").is_none());
+        assert!(matches!(
+            request("status", "unexpected"),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+        assert!(matches!(
+            request("on", "unexpected"),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+        assert!(matches!(
+            request("off", "unexpected"),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+        assert!(matches!(
+            request("model", "vendor/model unexpected"),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+    }
+
+    #[test]
+    fn the_advisor_verbs_are_served_and_the_picker_is_not() {
+        let request = |form: &'static str, argument: &'static str| {
+            build_inner_request(
+                "advisor",
+                form,
+                &CommandContext {
+                    project_id: "project",
+                    workspace_id: "workspace",
+                    session_id: Some("session"),
+                    turn_id: None,
+                    argument,
+                    authority: None,
+                },
+            )
+        };
+        assert!(
+            request("", "").is_none(),
+            "the bare form opens the frontend's picker"
+        );
+        assert!(matches!(
+            request("status", ""),
+            Some(CommandEffect::AdvisorStatus)
+        ));
+        assert!(matches!(
+            request("on", ""),
+            Some(CommandEffect::AdvisorSetEnabled {
+                enabled: true,
+                expected_revision: None
+            })
+        ));
+        assert!(matches!(
+            request("off", "7"),
+            Some(CommandEffect::AdvisorSetEnabled {
+                enabled: false,
+                expected_revision: Some(7)
+            })
+        ));
+        assert!(matches!(
+            request("model", "vendor/model-a"),
+            Some(CommandEffect::AdvisorSetModel {
+                model,
+                expected_revision: None
+            }) if model == "vendor/model-a"
+        ));
+        assert!(matches!(
+            request("model", "vendor/model-a 3"),
+            Some(CommandEffect::AdvisorSetModel {
+                expected_revision: Some(3),
+                ..
+            })
+        ));
+        assert!(matches!(
+            request("model", ""),
+            Some(CommandEffect::UnreadableArgument)
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_preference_store_is_reported_and_never_as_off() {
+        let lines =
+            format_advisor_status(&checkout_scope(), None, Err("database is locked"), Ok(None));
+        assert!(
+            lines.iter().any(|line| line.contains("could not be read")),
+            "the store failure must be named, got {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line == "Advisor: off"),
+            "an unreadable store is never reported as off, got {lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("database is locked")));
+        assert!(lines
+            .iter()
+            .any(|line| line == ADVISOR_FORWARDING_DISCLOSURE));
+        assert!(lines
+            .iter()
+            .any(|line| line == "Scope: checkout worktree-a of project project-1"));
+    }
+
+    #[test]
+    fn advisor_status_reads_the_checkout_before_the_config_block() {
+        let model_only = AdvisorPreferences {
+            model: Some(codegg_core::storage::WorktreePreference {
+                project_id: "project-1".to_owned(),
+                worktree_id: "worktree-a".to_owned(),
+                key: crate::advisor::ADVISOR_MODEL_KEY.to_owned(),
+                value: "vendor/reviewer".to_owned(),
+                revision: 1,
+                updated_at: 0,
+            }),
+            ..Default::default()
+        };
+        let off = format_advisor_status(&checkout_scope(), None, Ok(&model_only), Ok(None));
+        assert!(off.iter().any(|line| line == "Advisor: off"));
+        assert!(off.iter().any(|line| line == "Model: vendor/reviewer"));
+        assert!(off
+            .iter()
+            .any(|line| line == "Fix: run /advisor on (the model is kept)"));
+        assert!(off.iter().any(|line| line == ADVISOR_FORWARDING_DISCLOSURE));
+
+        let enabled = AdvisorPreferences {
+            enabled: Some(codegg_core::storage::WorktreePreference {
+                project_id: "project-1".to_owned(),
+                worktree_id: "worktree-a".to_owned(),
+                key: crate::advisor::ADVISOR_ENABLED_KEY.to_owned(),
+                value: "true".to_owned(),
+                revision: 2,
+                updated_at: 0,
+            }),
+            ..model_only
+        };
+        let on = format_advisor_status(
+            &checkout_scope(),
+            Some(&AdvisorConfig {
+                model: Some("other/model".to_owned()),
+                ..Default::default()
+            }),
+            Ok(&enabled),
+            Ok(Some(("vendor".to_owned(), "reviewer".to_owned()))),
+        );
+        assert!(on.iter().any(|line| line == "Advisor: on"));
+        assert!(on.iter().any(|line| line == "Model: vendor/reviewer"));
+        assert!(on.iter().any(|line| line == "Source: checkout preference"));
+        assert!(on.iter().any(|line| line == "Deadline: 300000ms"));
+        assert!(on.iter().any(|line| line == ADVISOR_FORWARDING_DISCLOSURE));
+    }
+
+    #[test]
+    fn advisor_on_without_a_model_refuses_and_names_the_picker() {
+        let refusal = super::advisor_enable_selection(None, &AdvisorPreferences::default())
+            .expect_err("no model must refuse");
+        assert!(
+            refusal.contains("run /advisor and pick a model"),
+            "the refusal must name the picker, got {refusal:?}"
+        );
+        let config = AdvisorConfig {
+            model: Some("vendor/reviewer".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::advisor_enable_selection(Some(&config), &AdvisorPreferences::default())
+                .expect("the config block names a model"),
+            "vendor/reviewer"
+        );
+    }
+
+    async fn preference_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect to the preference store");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrate the preference schema");
+        pool
+    }
+
+    #[tokio::test]
+    async fn advisor_off_clears_both_keys_of_its_checkout_only() {
+        let store = codegg_core::storage::WorktreePreferences::new(preference_pool().await);
+        store
+            .set_worktree_preference(
+                "project-1",
+                "worktree-a",
+                crate::advisor::ADVISOR_ENABLED_KEY,
+                "true",
+                None,
+            )
+            .await
+            .expect("enable checkout a");
+        store
+            .set_worktree_preference(
+                "project-1",
+                "worktree-a",
+                crate::advisor::ADVISOR_MODEL_KEY,
+                "vendor/reviewer",
+                None,
+            )
+            .await
+            .expect("set a model on checkout a");
+        store
+            .set_worktree_preference(
+                "project-1",
+                "worktree-b",
+                crate::advisor::ADVISOR_ENABLED_KEY,
+                "true",
+                None,
+            )
+            .await
+            .expect("enable checkout b");
+
+        let removed = super::clear_advisor_preferences(&store, &checkout_scope())
+            .await
+            .expect("clear checkout a");
+        assert_eq!(removed, 2, "off removes the enabled and the model row");
+        assert!(
+            crate::advisor::read_preferences(&store, &checkout_scope())
+                .await
+                .expect("read cleared checkout")
+                .enabled
+                .is_none(),
+            "no advisor row survives /advisor off"
+        );
+        let other = crate::advisor::read_preferences(
+            &store,
+            &AdvisorScope::Checkout {
+                project_id: "project-1".to_owned(),
+                worktree_id: "worktree-b".to_owned(),
+            },
+        )
+        .await
+        .expect("read checkout b");
+        assert!(
+            other.enabled.is_some(),
+            "clearing one checkout must not touch another"
+        );
+        assert_eq!(
+            super::clear_advisor_preferences(&store, &checkout_scope())
+                .await
+                .expect("clear an already clear checkout"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_preference_write_is_refused_with_the_current_revision() {
+        let store = codegg_core::storage::WorktreePreferences::new(preference_pool().await);
+        store
+            .set_worktree_preference(
+                "project-1",
+                "worktree-a",
+                crate::advisor::ADVISOR_MODEL_KEY,
+                "vendor/reviewer",
+                None,
+            )
+            .await
+            .expect("create the model row");
+        let error = store
+            .set_worktree_preference(
+                "project-1",
+                "worktree-a",
+                crate::advisor::ADVISOR_MODEL_KEY,
+                "vendor/other",
+                Some(0),
+            )
+            .await
+            .expect_err("a stale revision must be refused");
+        let (outcome, response) = super::advisor_write_refusal(
+            &store,
+            &checkout_scope(),
+            crate::advisor::ADVISOR_MODEL_KEY,
+            error,
+        )
+        .await;
+        assert!(response.is_none());
+        assert_eq!(outcome.status, CommandOutcomeStatusDto::Refused);
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .any(|line| line == "Current revision: 1"),
+            "the refusal reports the typed current revision, got {:?}",
+            outcome.lines
+        );
+        assert_eq!(
+            store
+                .get_worktree_preference(
+                    "project-1",
+                    "worktree-a",
+                    crate::advisor::ADVISOR_MODEL_KEY
+                )
+                .await
+                .expect("re-read the row")
+                .expect("the row survives the refusal")
+                .value,
+            "vendor/reviewer",
+            "a refused write must not change the stored value"
+        );
+    }
+}
+
 impl CoreDaemon {
-    /// M007-D: the `commands` request family.
+    /// The `commands` request family.
     pub(crate) async fn handle_command_request(
         &self,
         request: CoreRequest,
@@ -1529,7 +2180,7 @@ impl CoreDaemon {
             workspace_id: scope.workspace_id.as_str(),
             session_id: scope.session_id.as_deref(),
         });
-        // M007-H: a row that steers a turn names the turn the session runs.
+        // A row that steers a turn names the turn the session runs.
         let active_turn_id = match request.scope.session_id.as_deref() {
             Some(session_id) => match self.sessions.get(session_id) {
                 Some(runtime) => runtime
@@ -1542,7 +2193,7 @@ impl CoreDaemon {
             },
             None => None,
         };
-        // M007-H: the cancel names the review run's turn.
+        // The cancel names the review run's turn.
         let turn_id = match request.command_id.as_str() {
             "security_review_cancel" => match request.scope.session_id.as_deref() {
                 Some(session_id) => self.security_reviews.running_turn_id(session_id),
@@ -1558,7 +2209,8 @@ impl CoreDaemon {
             argument: &request.argument,
             authority: command_authority,
         };
-        match build_inner_request(command.command_id, form.form, &ctx) {
+        let effect = build_inner_request(command.command_id, form.form, &ctx);
+        match effect.as_ref() {
             None => {
                 return Ok(refusal(
                     &request.command_id,
@@ -1593,11 +2245,14 @@ impl CoreDaemon {
                 CommandEffect::Ready(_)
                 | CommandEffect::Research { .. }
                 | CommandEffect::ChatSend
-                | CommandEffect::StartTurn,
+                | CommandEffect::StartTurn
+                | CommandEffect::AdvisorStatus
+                | CommandEffect::AdvisorSetEnabled { .. }
+                | CommandEffect::AdvisorSetModel { .. },
             ) => {}
         }
 
-        // M007-D: the daemon audits every daemon-effect command as a
+        // The daemon audits every daemon-effect command as a
         // canonical `Run` (ADR-0052), and the run lands in the
         // **workspace's own** run store — `<workspace_root>/.codegg/runs`.
         //
@@ -1677,16 +2332,70 @@ impl CoreDaemon {
         };
         let run_id = handle.run_id.as_str().to_string();
 
-        let (outcome, inner) = self
-            .dispatch_command_effect(
-                command.command_id,
-                form.form,
-                &ctx,
-                request_id,
-                trusted_client_id,
-                authority,
-            )
-            .await;
+        let (outcome, inner) = match effect {
+            Some(CommandEffect::AdvisorStatus) => {
+                let lines = self
+                    .advisor_status_lines(request.scope.session_id.as_deref())
+                    .await;
+                let summary = lines
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Advisor: off".into());
+                (
+                    CommandOutcome {
+                        status: CommandOutcomeStatusDto::Completed,
+                        summary,
+                        lines,
+                        report: None,
+                    },
+                    None,
+                )
+            }
+            Some(CommandEffect::AdvisorSetEnabled {
+                enabled,
+                expected_revision,
+            }) => {
+                self.dispatch_advisor_write(
+                    request.scope.session_id.as_deref(),
+                    AdvisorWrite::Enabled { enabled },
+                    expected_revision,
+                )
+                .await
+            }
+            Some(CommandEffect::AdvisorSetModel {
+                model,
+                expected_revision,
+            }) => {
+                self.dispatch_advisor_write(
+                    request.scope.session_id.as_deref(),
+                    AdvisorWrite::Model { model },
+                    expected_revision,
+                )
+                .await
+            }
+            // Everything else preflight admits is daemon-owned work that
+            // `dispatch_command_effect` builds and runs: the JSON ready shapes,
+            // plus the three effects main's hierarchy added that carry their own
+            // request. The arm lists them explicitly so the set here and the
+            // preflight set above stay the same set.
+            Some(
+                CommandEffect::Ready(_)
+                | CommandEffect::Research { .. }
+                | CommandEffect::ChatSend
+                | CommandEffect::StartTurn,
+            ) => {
+                self.dispatch_command_effect(
+                    command.command_id,
+                    form.form,
+                    &ctx,
+                    request_id,
+                    trusted_client_id,
+                    authority,
+                )
+                .await
+            }
+            _ => unreachable!("non-executable command effect passed preflight"),
+        };
 
         let completed_at_ms = chrono::Utc::now().timestamp_millis();
         let run_status = match outcome.status {
@@ -1966,9 +2675,289 @@ impl CoreDaemon {
         }
     }
 
-    /// Serve one command effect by running the daemon's own handler for the
-    /// equivalent request.
-    #[allow(clippy::too_many_arguments)]
+    /// The checkout the session's own durable record binds, never the caller's.
+    async fn checkout_preference_scope(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<crate::advisor::AdvisorScope, String> {
+        let Some(session_id) = session_id else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        let Some(pool) = self.pool.clone() else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+        let binding = storage
+            .session_binding(session_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(workspace_id) = binding
+            .filter(|binding| {
+                binding.status == codegg_core::project_storage::BindingStatus::Resolved
+            })
+            .and_then(|binding| binding.workspace_id)
+        else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        match storage.resolve_worktree_scope(&workspace_id).await {
+            Ok(Some((project_id, worktree_id))) => Ok(crate::advisor::AdvisorScope::Checkout {
+                project_id,
+                worktree_id,
+            }),
+            Ok(None) => Ok(crate::advisor::AdvisorScope::Config),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn advisor_registry(
+        &self,
+        config: &crate::config::schema::Config,
+    ) -> crate::provider::ProviderRegistry {
+        let locators = match self.pool.as_ref() {
+            Some(pool) => {
+                crate::core::session_selection::pool_connection_credential_locators(pool).await
+            }
+            None => Vec::new(),
+        };
+        let mut registry = crate::provider::ProviderRegistry::new();
+        crate::provider::register_builtin_with_config_connections(
+            &mut registry,
+            config,
+            &locators,
+            None,
+        );
+        registry
+    }
+
+    async fn advisor_turn_provider_id(&self, session_id: Option<&str>) -> String {
+        match (self.selection_service.as_ref(), session_id) {
+            (Some(service), Some(session_id)) => match service.get(session_id).await {
+                Ok(crate::protocol::provider::SessionSelectionDto::Selected {
+                    connection, ..
+                }) => connection.provider_kind.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    async fn advisor_preferences(
+        &self,
+        scope: &crate::advisor::AdvisorScope,
+    ) -> Result<crate::advisor::AdvisorPreferences, String> {
+        let Some(pool) = self.pool.clone() else {
+            return Ok(crate::advisor::AdvisorPreferences::default());
+        };
+        crate::advisor::read_preferences(
+            &codegg_core::storage::WorktreePreferences::new(pool),
+            scope,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// The status form: the checkout preference first, the config block second.
+    async fn advisor_status_lines(&self, session_id: Option<&str>) -> Vec<String> {
+        let config = super::load_config_or_default();
+        let scope = match self.checkout_preference_scope(session_id).await {
+            Ok(scope) => scope,
+            Err(reason) => {
+                return format_advisor_status(
+                    &crate::advisor::AdvisorScope::Config,
+                    config.advisor.as_ref(),
+                    Err(&reason),
+                    Ok(None),
+                )
+            }
+        };
+        let preferences = match self.advisor_preferences(&scope).await {
+            Ok(preferences) => preferences,
+            Err(reason) => {
+                return format_advisor_status(
+                    &scope,
+                    config.advisor.as_ref(),
+                    Err(&reason),
+                    Ok(None),
+                )
+            }
+        };
+        if !preferences.enabled(config.advisor.as_ref()) {
+            return format_advisor_status(
+                &scope,
+                config.advisor.as_ref(),
+                Ok(&preferences),
+                Ok(None),
+            );
+        }
+        let resolution = tokio::time::timeout(ADVISOR_STATUS_TIMEOUT, async {
+            let registry = self.advisor_registry(&config).await;
+            let turn_provider_id = self.advisor_turn_provider_id(session_id).await;
+            let advisor_session = session_id.map(std::sync::Arc::from);
+            crate::advisor::resolve_effective(
+                config.advisor.as_ref(),
+                &preferences,
+                &registry,
+                &turn_provider_id,
+                advisor_session,
+            )
+            .await
+            .map(|resolved| resolved.map(|resolved| (resolved.provider_id, resolved.model)))
+            .map_err(|error| error.to_string())
+        })
+        .await;
+        let resolution = match resolution {
+            Ok(resolution) => resolution,
+            Err(_) => Err("provider status resolution exceeded the 5-second bound".to_string()),
+        };
+        format_advisor_status(
+            &scope,
+            config.advisor.as_ref(),
+            Ok(&preferences),
+            resolution,
+        )
+    }
+
+    async fn dispatch_advisor_write(
+        &self,
+        session_id: Option<&str>,
+        write: AdvisorWrite,
+        expected_revision: Option<i64>,
+    ) -> (CommandOutcome, Option<CoreResponse>) {
+        let config = super::load_config_or_default();
+        let scope = match self.checkout_preference_scope(session_id).await {
+            Ok(scope) => scope,
+            Err(reason) => {
+                return advisor_write_outcome(
+                    CommandOutcomeStatusDto::Refused,
+                    format!("the checkout preference store could not be read: {reason}"),
+                )
+            }
+        };
+        let Some((project_id, worktree_id)) = scope.checkout() else {
+            return advisor_write_outcome(
+                CommandOutcomeStatusDto::Refused,
+                "the session's workspace is not bound to a checkout, so this preference has no \
+                 checkout to be scoped to"
+                    .to_owned(),
+            );
+        };
+        let Some(pool) = self.pool.clone() else {
+            return advisor_write_outcome(
+                CommandOutcomeStatusDto::Refused,
+                "the daemon has no session storage, so the checkout preference cannot be stored"
+                    .to_owned(),
+            );
+        };
+        let (project_id, worktree_id) = (project_id.to_owned(), worktree_id.to_owned());
+        let store = codegg_core::storage::WorktreePreferences::new(pool);
+        let key = match &write {
+            AdvisorWrite::Enabled { .. } => crate::advisor::ADVISOR_ENABLED_KEY,
+            AdvisorWrite::Model { .. } => crate::advisor::ADVISOR_MODEL_KEY,
+        };
+        let bounded = tokio::time::timeout(ADVISOR_STATUS_TIMEOUT, async {
+            let preferences = crate::advisor::read_preferences(&store, &scope)
+                .await
+                .map_err(|error| AdvisorWriteFailure::Refused(error.to_string()))?;
+            match &write {
+                AdvisorWrite::Enabled { enabled: false } => {
+                    clear_advisor_preferences(&store, &scope)
+                        .await
+                        .map(AdvisorWriteDone::Cleared)
+                        .map_err(AdvisorWriteFailure::Storage)
+                }
+                AdvisorWrite::Enabled { enabled: true } => {
+                    let selection = advisor_enable_selection(config.advisor.as_ref(), &preferences)
+                        .map_err(AdvisorWriteFailure::Refused)?;
+                    let registry = self.advisor_registry(&config).await;
+                    let turn_provider_id = self.advisor_turn_provider_id(session_id).await;
+                    crate::advisor::resolve_selection(
+                        config.advisor.as_ref(),
+                        &selection,
+                        &registry,
+                        &turn_provider_id,
+                        None,
+                    )
+                    .await
+                    .map_err(|error| {
+                        AdvisorWriteFailure::Refused(format!(
+                            "{error}; run /advisor and pick a model"
+                        ))
+                    })?;
+                    let expected = expected_revision
+                        .or_else(|| preferences.enabled.as_ref().map(|row| row.revision));
+                    store
+                        .set_worktree_preference(&project_id, &worktree_id, key, "true", expected)
+                        .await
+                        .map(|row| AdvisorWriteDone::Enabled { selection, row })
+                        .map_err(AdvisorWriteFailure::Storage)
+                }
+                AdvisorWrite::Model { model } => {
+                    let registry = self.advisor_registry(&config).await;
+                    let turn_provider_id = self.advisor_turn_provider_id(session_id).await;
+                    crate::advisor::resolve_selection(
+                        config.advisor.as_ref(),
+                        model,
+                        &registry,
+                        &turn_provider_id,
+                        None,
+                    )
+                    .await
+                    .map_err(|error| AdvisorWriteFailure::Refused(error.to_string()))?;
+                    let expected = expected_revision
+                        .or_else(|| preferences.model.as_ref().map(|row| row.revision));
+                    store
+                        .set_worktree_preference(&project_id, &worktree_id, key, model, expected)
+                        .await
+                        .map(|row| AdvisorWriteDone::Model {
+                            model: model.clone(),
+                            row,
+                        })
+                        .map_err(AdvisorWriteFailure::Storage)
+                }
+            }
+        })
+        .await;
+        let done = match bounded {
+            Err(_) => {
+                return advisor_write_outcome(
+                    CommandOutcomeStatusDto::Refused,
+                    "the checkout preference write exceeded the 5-second bound".to_owned(),
+                )
+            }
+            Ok(Err(AdvisorWriteFailure::Refused(reason))) => {
+                return advisor_write_outcome(CommandOutcomeStatusDto::Refused, reason)
+            }
+            Ok(Err(AdvisorWriteFailure::Storage(error))) => {
+                return advisor_write_refusal(&store, &scope, key, error).await
+            }
+            Ok(Ok(done)) => done,
+        };
+        let changed = match &done {
+            AdvisorWriteDone::Enabled { selection, row } => format!(
+                "Set: advisor.enabled = \"true\" for this checkout at revision {} (model {selection})",
+                row.revision
+            ),
+            AdvisorWriteDone::Cleared(removed) => format!(
+                "Cleared: removed {removed} advisor preference row(s) from this checkout"
+            ),
+            AdvisorWriteDone::Model { model, row } => format!(
+                "Set: advisor.model = \"{model}\" at revision {}; this does not enable the advisor",
+                row.revision
+            ),
+        };
+        let mut lines = vec![changed.clone()];
+        lines.extend(self.advisor_status_lines(session_id).await);
+        (
+            CommandOutcome {
+                status: CommandOutcomeStatusDto::Completed,
+                summary: changed,
+                lines,
+                report: None,
+            },
+            None,
+        )
+    }
+
     async fn dispatch_command_effect(
         &self,
         command_id: &str,
@@ -2254,14 +3243,13 @@ mod tests {
         ("reasoning", "", ""),
         ("network", "", "offline 7"),
         ("sandbox", "", "workspace-write"),
-        ("models_refresh", "", ""),
+        ("models", "refresh", ""),
         ("nodes", "", ""),
         ("share", "", "session-1"),
         ("unshare", "", "session-1"),
         ("export", "", "session-1"),
         ("compact", "", ""),
         ("tasks", "", "200"),
-        ("task", "", "200"),
         ("schedules", "", ""),
         ("loop", "", "5m \"check status\""),
         ("goal", "", ""),
@@ -2291,17 +3279,16 @@ mod tests {
         ("chat", "send", "hello @reviewer"),
         ("chat", "actions", ""),
         ("stop_observing", "", ""),
-        ("task_del", "", ""),
         ("chat", "history", ""),
         ("chat", "sync", "probe 1"),
         ("chat", "read", "probe 1"),
         ("terminal", "attach", "probe 1"),
         ("terminal", "resume", "probe 1"),
         ("test", "", "probe 1"),
-        ("edit_undo", "", ""),
-        ("edit_reapply", "", ""),
-        ("edit_checkpoints", "", ""),
-        // M007-H: the editor, the subagents, the review, the shell.
+        ("edit", "undo", ""),
+        ("edit", "reapply", ""),
+        ("edit", "checkpoints", ""),
+        // The editor, the subagents, the review, the shell.
         ("open_document", "", "src/lib.rs"),
         ("subagent_send", "", "probe-agent"),
         ("review", "", "preview-1"),
@@ -2310,7 +3297,7 @@ mod tests {
         ("security_review", "show", ""),
         ("security_review", "cancel", ""),
         ("shell", "rerun", "run-1"),
-        // M007-H (work package C): the daemon's own `/revert`.
+        // The daemon's own `/revert`.
         ("revert", "", "src/lib.rs"),
         ("shell", "show", "probe"),
         ("shell", "expand", "probe"),
@@ -2334,11 +3321,21 @@ mod tests {
         ("lsp", "interface", "src/lib.rs:Thing"),
         ("lsp", "repair cross", "src/lib.rs tests/foo.rs"),
         ("lsp", "call-neighbors", "src/lib.rs:1:1 incoming"),
-        // M007-G (ADR-0057): the four mutating plugin forms.
+        // The four mutating plugin forms.
         ("plugin", "enable", "probe-plugin"),
         ("plugin", "disable", "probe-plugin"),
         ("plugin", "remove", "probe-plugin"),
         ("plugin", "install", "/tmp/probe-plugin"),
+    ];
+
+    /// Served daemon-effect forms whose effect is not a `Ready` request, so no
+    /// table row can describe them. The `/advisor` verbs answer with their own
+    /// effects, and the row shape below would refuse them as a wrong shape.
+    const NON_READY_SERVED: &[(&str, &str)] = &[
+        ("advisor", "status"),
+        ("advisor", "on"),
+        ("advisor", "off"),
+        ("advisor", "model"),
     ];
 
     fn daemon_effect_forms() -> Vec<(&'static str, &'static str)> {
@@ -2374,13 +3371,19 @@ mod tests {
                 "{command_id}/{form} is listed but the daemon does not build a request for it"
             );
         }
+        for (command_id, form) in NON_READY_SERVED {
+            assert!(
+                daemon_forms.contains(&(*command_id, *form)) && serves_form(command_id, form),
+                "{command_id}/{form} is excused from the table and must still be served"
+            );
+        }
         let served = daemon_forms
             .iter()
             .filter(|(command_id, form)| serves_form(command_id, form))
             .count();
         assert_eq!(
             served,
-            EFFECT_TABLE.len(),
+            EFFECT_TABLE.len() + NON_READY_SERVED.len(),
             "the served daemon-effect forms and the listed rows must agree"
         );
     }
@@ -2408,7 +3411,7 @@ mod tests {
         }
     }
 
-    /// M007-G (ADR-0057): the seven plugin forms split across the daemon's
+    /// The seven plugin forms split across the daemon's
     /// two surfaces exactly as the accepted ADR says they do.
     ///
     /// The three read-only forms are frontend effects over the daemon's
@@ -2666,7 +3669,7 @@ mod tests {
     /// The `subagent_send` row steers the turn the **session** runs, and never
     /// the subagent's task id.
     ///
-    /// M007-H moved `/subagent-send` behind the command executor, so this row
+    /// `/subagent-send` runs behind the command executor, so this row
     /// is what names the turn. The frontend holds the subagent's `task_id` — a
     /// daemon-local `u64` — and `TurnSteer` is keyed on a *session turn*, so a
     /// steer naming the task id would resolve to `turn_id_mismatch` every
@@ -2716,7 +3719,7 @@ mod tests {
         );
     }
 
-    /// C002 (ADR-0060): the `compact` row asks the daemon to compact the
+    /// The `compact` row asks the daemon to compact the
     /// **caller's** session, and refuses a call that names none.
     #[test]
     fn the_compact_row_asks_for_the_callers_session() {
@@ -2878,7 +3881,7 @@ mod tests {
         assert!(!serves_form("reload", "not_a_form"));
     }
 
-    /// M002: the three promotion forms are one request; the action is the form's meaning.
+    /// The three promotion forms are one request; the action is the form's meaning.
     #[test]
     fn the_promotion_rows_name_the_action_the_form_means() {
         use crate::protocol::skill::{SkillPromotionActionDto, SkillTargetScopeDto};
@@ -2942,7 +3945,7 @@ mod tests {
         };
     }
 
-    /// M002: `/loop` is one durable interval schedule on the caller's session.
+    /// `/Loop` is one durable interval schedule on the caller's session.
     #[test]
     fn the_loop_row_schedules_an_interval_job_on_the_callers_session() {
         let ctx = CommandContext {
@@ -3004,7 +4007,7 @@ mod tests {
         );
     }
 
-    /// M002: the sandbox write carries the profile and the revision, so it stays checked.
+    /// The sandbox write carries the profile and the revision, so it stays checked.
     #[test]
     fn the_sandbox_row_carries_the_profile_and_the_revision() {
         let ctx = CommandContext {
@@ -3213,10 +4216,9 @@ mod tests {
 
     /// The rows whose whole identifier travels as the argument.
     ///
-    /// The projection subscription and the background schedule are named by
-    /// ids the frontend holds, and nothing else. The test pins the encoding
-    /// because a frontend that encoded them differently would unsubscribe
-    /// the wrong subscription or delete the wrong schedule.
+    /// The projection subscription is named by an id the frontend holds, and
+    /// nothing else. The test pins the encoding because a frontend that
+    /// encoded it differently would unsubscribe the wrong subscription.
     #[test]
     fn the_identifier_rows_carry_their_identifier_in_the_argument() {
         let ctx = CommandContext {
@@ -3240,31 +4242,11 @@ mod tests {
             ),
             "the unsubscribe row must name the subscription the daemon issued"
         );
-
-        let ctx = CommandContext {
-            project_id: "project",
-            workspace_id: "workspace",
-            session_id: Some("session"),
-            argument: "schedule-1",
-
-            authority: None,
-            turn_id: None,
-        };
-        let Some(CommandEffect::Ready(request)) = build_inner_request("task_del", "", &ctx) else {
-            panic!("task_del must build a request");
-        };
-        assert!(
-            matches!(
-                request.as_ref(),
-                CoreRequest::ScheduleDelete { schedule_id } if schedule_id == "schedule-1"
-            ),
-            "the schedule-delete row must name the schedule the frontend resolved"
-        );
     }
 
     /// The policy rows name no session, and the preference rows cannot.
     ///
-    /// M007-D, decision shape one. The effective runtime policy is a
+    /// The effective runtime policy is a
     /// **global** reading, so the `policy` row names no session even when
     /// the scope carries one. `approval` and `reasoning` are unit variants:
     /// their requests carry no session field at all.
@@ -3310,7 +4292,7 @@ mod tests {
     /// The rows that act on a session the **caller** named carry that
     /// session in the argument.
     ///
-    /// M007-D, decision shape two. The scope's session is the *attached*
+    /// The scope's session is the *attached*
     /// session; the share surface and `/observe` name another one. So the
     /// session id travels as the argument, and a call that names none is
     /// refused with `no_session` rather than silently retargeted at the
@@ -3463,34 +4445,29 @@ mod tests {
             authority: None,
             turn_id: None,
         };
-        for command_id in ["tasks", "task"] {
-            let Some(CommandEffect::Ready(request)) = build_inner_request(command_id, "", &ctx)
-            else {
-                panic!("{command_id} must build a request");
-            };
-            assert!(
-                matches!(
-                    request.as_ref(),
-                    CoreRequest::WorkOrderList { limit, .. } if *limit == Some(200)
-                ),
-                "the {command_id} row must list as many work orders as the caller asked for"
-            );
-        }
+        let Some(CommandEffect::Ready(request)) = build_inner_request("tasks", "", &ctx) else {
+            panic!("tasks must build a request");
+        };
+        assert!(
+            matches!(
+                request.as_ref(),
+                CoreRequest::WorkOrderList { limit, .. } if *limit == Some(200)
+            ),
+            "the tasks row must list as many work orders as the caller asked for"
+        );
 
         // A bound that is not a number is the argument's own refusal.
         let ctx = CommandContext {
             argument: "many",
             ..ctx
         };
-        for command_id in ["tasks", "task"] {
-            assert!(
-                matches!(
-                    build_inner_request(command_id, "", &ctx),
-                    Some(CommandEffect::UnreadableArgument)
-                ),
-                "a bound the daemon cannot read must be its own outcome"
-            );
-        }
+        assert!(
+            matches!(
+                build_inner_request("tasks", "", &ctx),
+                Some(CommandEffect::UnreadableArgument)
+            ),
+            "a bound the daemon cannot read must be its own outcome"
+        );
     }
 
     /// The rows whose argument carries an identifier and a cursor.

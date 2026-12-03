@@ -3,11 +3,9 @@
 //! ## Why this half only, and why it is deliberately weak
 //!
 //! I3 has two halves. **I3a** ("focused differs from unfocused") holds today,
-//! because every panel marks focus with something; M001 asserts it so M002
-//! cannot remove the only difference while it changes everything else.
-//! **I3b** ("the difference is a border or title *style* change, uniformly")
-//! cannot hold before M002 and belongs there. Adding it here would make this
-//! milestone unclosable, so it is not added.
+//! because every panel marks focus with something; it is asserted here so a
+//! later change cannot remove the only difference. **I3b** (a uniform border
+//! or title *style* change) does not hold yet and belongs to that later pass.
 //!
 //! ## What the assertion reads
 //!
@@ -20,10 +18,8 @@
 //! ## Which panels are left out
 //!
 //! None. `TerminalPanel::is_empty` is deliberately `false` — the panel can
-//! always act (`i` starts a shell when none exists), so refusing focus there
-//! would strand the keyboard on the one surface that can fix an empty
-//! terminal. The sweep below therefore expects every panel to take the
-//! keyboard, and fails if one stops doing so.
+//! always act, so refusing focus there would strand the keyboard on the one
+//! surface that can fix an empty terminal.
 
 use std::sync::Arc;
 
@@ -184,12 +180,11 @@ fn every_dockable_dialog_changes_its_column_when_the_column_is_focused() {
 
     unhosted.sort_by_key(|(_, panel)| panel.label());
     unhosted.dedup();
+    // `Agent` used to be here; its box is deleted, so
+    // `Terminal` is now the only surface whose target panel is bespoke.
     assert_eq!(
         unhosted,
-        vec![
-            ("Agent", SidePanelId::Agents),
-            ("Terminal", SidePanelId::Terminal)
-        ],
+        vec![("Terminal", SidePanelId::Terminal)],
         "the set of viewer dialogs whose target panel holds its own component changed; \
          a box that is no longer adopted has lost its column, and one that is adopted \
          here has gained a panel it did not have"
@@ -206,7 +201,7 @@ fn every_dockable_dialog_changes_its_column_when_the_column_is_focused() {
 #[test]
 fn the_focus_difference_check_is_not_vacuous() {
     // I3a's acceptance evidence: two renders of the same unfocused panel must
-    // not read as a focus difference, and a focused render must. M002 widens
+    // not read as a focus difference, and a focused render must. widens
     // the difference beyond the `●` to the border and title styles, so this
     // stays the check on *whether* focus is visible rather than on how.
     let theme = theme();

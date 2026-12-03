@@ -1,6 +1,6 @@
 //! Tool-call inspection and model-surface classification helpers.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): pure/typed helpers
+//! Physical decomposition of [`super::r#loop`]: pure/typed helpers
 //! with narrow inputs live here with their focused tests. This module owns
 //! no provider, broker, scheduler, or persistence authority.
 
@@ -240,9 +240,9 @@ pub(super) fn filter_tools_for_model<'a>(
     flags: &ModelFlags,
 ) -> Vec<&'a dyn crate::tool::Tool> {
     // Plan-mode surface is owned by the canonical disclosure module
-    // (M002). It includes `tool_search` so deferred capability remains
+    // It includes `tool_search` so deferred capability remains
     // discoverable, and both the canonical `repo_search` and the retained
-    // `codesearch` alias (M001) for repo inspection.
+    // `codesearch` alias for repo inspection.
     tools
         .iter()
         .filter(|t| {
@@ -271,7 +271,7 @@ pub(super) fn compute_model_flags(
     // model catalog independent of provider-specific environment variables;
     // execution reports an actionable eggsearch/bootstrap error instead.
     // The backend comes from the loop-owned explicit search context
-    // (M005), never a process-global slot.
+    // never a process-global slot.
     let search_provider_available = !matches!(
         search_backend,
         crate::config::schema::SearchBackendConfig::Disabled

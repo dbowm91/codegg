@@ -1361,7 +1361,7 @@ mod tests {
         let _ = window(rows.len(), end, 1);
     }
 
-    // ── M003: the row model is built once per content change ──────────
+    // ── The row model is built once per content change ────────────────
 
     /// What one cached read cost, on this thread.
     fn rows_cost(work: impl FnOnce()) -> (u64, u64) {

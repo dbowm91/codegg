@@ -1,4 +1,4 @@
-//! M007: the daemon-owned scratch retention sweep.
+//! The daemon-owned scratch retention sweep.
 //!
 //! The daemon owns one disposable scratch tree per session. Scratch contents
 //! are disposable by contract, but "disposable" is not "bounded": a session
@@ -23,7 +23,7 @@
 //! Each candidate is decided inside one immediate transaction: take the
 //! writer lock, re-read the session's activity and liveness inside that lock,
 //! reclaim only if the recheck still says the tree is reclaimable, then
-//! commit. This is the M004 pattern generalised from "deleted" to "idle by
+//! commit. This is the pattern generalised from "deleted" to "idle by
 //! age", and it uses the same shared `begin_immediate` helper: a deferred
 //! transaction would have to upgrade a shared read lock at its first write,
 //! which SQLite refuses without waiting.
@@ -184,7 +184,7 @@ impl SweepStop {
 /// The daemon's scratch retention policy.
 ///
 /// The defaults are **specified**, not measured: they are derived from the
-/// disposal contract. M006's census ran as this milestone's WP0 and was
+/// disposal contract. the census ran as this milestone's WP0 and was
 /// consulted — it did not contradict the default, so the default was not
 /// adjusted — but the measured population was synthetic, so the number itself
 /// is still contract-derived.
@@ -494,7 +494,7 @@ async fn load_sessions(pool: &SqlitePool) -> Result<Vec<SessionRow>, sqlx::Error
 /// The writer lock is taken **first**, before any read. A deferred
 /// transaction would take a shared read lock at its first `SELECT` and then
 /// have to upgrade it at its first write, which SQLite refuses without
-/// waiting — the C002 deadlock shape.
+/// waiting — the deadlock shape.
 async fn reclaim_session_scratch_for_sweep(
     pool: &SqlitePool,
     runs: &dyn AgentRunStore,
@@ -864,7 +864,7 @@ mod tests {
             .expect("backdate the session");
     }
 
-    /// Mark a session as soft-deleted, the way the M004 event-driven
+    /// Mark a session as soft-deleted, the way the event-driven
     /// reclaimer sees it.
     async fn soft_delete(pool: &SqlitePool, session_id: &str) {
         let now = chrono::Utc::now().timestamp_millis();

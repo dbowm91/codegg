@@ -1,0 +1,42 @@
+# docs/skill-budget.toml
+#
+# The byte budget of the first-party skill corpus (`.opencode/skills/*/SKILL.md`).
+#
+# Every value here is a CEILING derived from a measurement of the tree:
+# `python3 scripts/check_first_party_skills.py --bank` recomputes it. The
+# budget is a ratchet, not a snapshot - a reduction may lower the ceiling
+# and no ceiling may be exceeded, so spending the bytes a reduction frees
+# requires an edit here, in the same diff as the skill that took them.
+
+total_bytes = 312526
+
+# Per-skill sizes, recorded for the audit trail. The guard enforces the
+# corpus total; a per-skill row is evidence, not a second ceiling.
+[skills]
+agent = 9562
+architecture-review = 10611
+authorization = 6459
+bus-projection = 5918
+config = 7171
+context = 13025
+core = 14043
+documentation = 5788
+git = 6479
+human-shell = 11300
+jobs = 9408
+lsp-ide = 8907
+mcp-plugin = 5723
+permission = 10792
+planning = 25208
+provider-auth = 18805
+scheduler = 19878
+security-hardening = 2991
+server = 18849
+session-storage = 9303
+skills = 12611
+testing-ci = 6155
+tool-execution = 10831
+tool-program-harness = 7483
+tui = 44392
+upgrade = 4687
+util = 6147

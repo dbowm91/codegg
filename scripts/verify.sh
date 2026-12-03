@@ -63,6 +63,21 @@ run_guards() {
     echo "==> python3 scripts/generate_subagent_names.py --check"
     (cd "$REPO_ROOT" && python3 scripts/generate_subagent_names.py --check)
 
+    # The remaining generators carry the same check: regenerate in memory and
+    # compare. None of them writes on the --check path, so a stale asset is
+    # reported by a gate rather than silently refreshed by the next author who
+    # happens to run the generator.
+    echo "==> python3 scripts/generate_decision_runtime_fixtures.py --check"
+    (cd "$REPO_ROOT" && python3 scripts/generate_decision_runtime_fixtures.py --check)
+
+    echo "==> python3 scripts/generate_tool_advisor_corpus.py --check"
+    (cd "$REPO_ROOT" && python3 scripts/generate_tool_advisor_corpus.py --check)
+
+    echo "==> python3 scripts/generate_causal_m005_holdout.py --check"
+    (cd "$REPO_ROOT" && python3 scripts/generate_causal_m005_holdout.py --check)
+
+    echo "==> ./scripts/check-core-boundary.sh --self-test"
+    (cd "$REPO_ROOT" && ./scripts/check-core-boundary.sh --self-test)
     echo "==> ./scripts/check-core-boundary.sh"
     (cd "$REPO_ROOT" && ./scripts/check-core-boundary.sh)
 
@@ -102,6 +117,15 @@ run_guards() {
     (cd "$REPO_ROOT" && python3 scripts/check_frontend_action_set.py --self-test)
     echo "==> python3 scripts/check_frontend_action_set.py"
     (cd "$REPO_ROOT" && python3 scripts/check_frontend_action_set.py)
+
+    # The notification surface: every toast-emitting call site in
+    # crates/codegg-tui/src carries a recorded disposition, and an entry whose
+    # calls are gone fails too. Adding a toast without deciding what it is for
+    # is how the surface grew to 1142 calls, one line at a time.
+    echo "==> python3 scripts/check_toast_disposition.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py --self-test)
+    echo "==> python3 scripts/check_toast_disposition.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_toast_disposition.py)
 
     # The desktop tree is a separate Cargo workspace that the root check
     # never compiles, so the hosted desktop qualification is the only
@@ -180,6 +204,28 @@ run_guards() {
 
     echo "==> python3 scripts/check_tool_broker_boundary.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tool_broker_boundary.py)
+
+    echo "==> python3 scripts/check_advisor_consultation.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_advisor_consultation.py --self-test)
+    echo "==> python3 scripts/check_advisor_consultation.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_advisor_consultation.py)
+
+    # Builtin roster axes are the target table for selection, spawn, and the
+    # default agent. The self-test proves the guard rejects an axis mismatch.
+    echo "==> python3 scripts/check_agent_roster_consistency.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_roster_consistency.py --self-test)
+    echo "==> python3 scripts/check_agent_roster_consistency.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_roster_consistency.py)
+
+    # A name is not a role. A production site may not compare a builtin agent
+    # name where a property exists, and every prompt asset must be reachable.
+    # The self-test injects one literal and one orphaned asset and proves the
+    # guard rejects both.
+    echo "==> python3 scripts/check_agent_identity_literals.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_identity_literals.py --self-test)
+    echo "==> python3 scripts/check_agent_identity_literals.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_agent_identity_literals.py)
+
     # The daemon's turn code resolves its workspace root from the execution
     # context, never from the process working directory: a user-scoped
     # daemon's working directory is wherever it was launched. The guard
@@ -328,6 +374,8 @@ run_guards() {
     echo "==> python3 scripts/check_network_intent_owner_wiring.py"
     (cd "$REPO_ROOT" && python3 scripts/check_network_intent_owner_wiring.py)
 
+    echo "==> python3 scripts/check_tui_project_authority.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_project_authority.py --self-test)
     echo "==> python3 scripts/check_tui_project_authority.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_project_authority.py)
 
@@ -376,12 +424,36 @@ run_guards() {
     echo "==> python3 scripts/check_tui_files_keymap_drift.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_files_keymap_drift.py)
 
+    # One dialog frame: the hint is chrome on the bottom edge and the frame
+    # comes from Section. The regression is silent -- the box still draws and
+    # the keys still work -- so the guard runs here with its self-test, and it
+    # fails on a stale exception record as well as on a new hand-rolled frame.
+    echo "==> python3 scripts/check_dialog_frame_conformance.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_dialog_frame_conformance.py --self-test)
+
+    echo "==> python3 scripts/check_dialog_frame_conformance.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_dialog_frame_conformance.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 
     echo "==> python3 scripts/check_comment_budget.py"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py)
 
+    echo "==> python3 scripts/audit_legibility.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/audit_legibility.py --self-test)
+
+    echo "==> python3 scripts/audit_legibility.py --check"
+    (cd "$REPO_ROOT" && python3 scripts/audit_legibility.py --check)
+
+    echo "==> python3 scripts/check_doc_budget.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_doc_budget.py --self-test)
+
+    echo "==> python3 scripts/check_doc_budget.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_doc_budget.py)
+
+    echo "==> python3 scripts/check_tui_transport_authority.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_transport_authority.py --self-test)
     echo "==> python3 scripts/check_tui_transport_authority.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_transport_authority.py)
 
@@ -427,6 +499,8 @@ run_guards() {
     echo "==> python3 scripts/check_daemon_listing_authority.py"
     (cd "$REPO_ROOT" && python3 scripts/check_daemon_listing_authority.py)
 
+    echo "==> python3 scripts/check_http_route_disposition.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_http_route_disposition.py --self-test)
     echo "==> python3 scripts/check_http_route_disposition.py"
     (cd "$REPO_ROOT" && python3 scripts/check_http_route_disposition.py)
 
@@ -435,6 +509,12 @@ run_guards() {
 
     echo "==> python3 scripts/check_writer_disposition.py"
     (cd "$REPO_ROOT" && python3 scripts/check_writer_disposition.py)
+
+    echo "==> python3 scripts/check_remote_trust_policy.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_remote_trust_policy.py --self-test)
+
+    echo "==> python3 scripts/check_remote_trust_policy.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_remote_trust_policy.py)
 
     echo "==> python3 scripts/check_process_denial.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_process_denial.py --self-test)
@@ -528,6 +608,8 @@ run_guards() {
     echo "==> python3 scripts/check_provider_catalog_consistency.py"
     (cd "$REPO_ROOT" && python3 scripts/check_provider_catalog_consistency.py)
 
+    echo "==> python3 scripts/check_no_hardcoded_models.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_no_hardcoded_models.py --self-test)
     echo "==> python3 scripts/check_no_hardcoded_models.py"
     (cd "$REPO_ROOT" && python3 scripts/check_no_hardcoded_models.py)
 
@@ -688,6 +770,16 @@ run_guards() {
     echo "==> python3 scripts/check_project_catalog_invariants.py"
     (cd "$REPO_ROOT" && python3 scripts/check_project_catalog_invariants.py)
 
+    echo "==> python3 scripts/check_plan_corpus_read_authority.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_plan_corpus_read_authority.py --self-test)
+    echo "==> python3 scripts/check_plan_corpus_read_authority.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_plan_corpus_read_authority.py)
+
+    echo "==> python3 scripts/check_planning_corpus_authority.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_planning_corpus_authority.py --self-test)
+    echo "==> python3 scripts/check_planning_corpus_authority.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_planning_corpus_authority.py)
+
     # An escaped defect gets a dated postmortem naming the guard that now
     # prevents it. This guard fails when a record names a guard that does not
     # exist, when that guard never mentions the defect, when a required section
@@ -699,6 +791,126 @@ run_guards() {
 
     echo "==> python3 scripts/check_postmortems.py"
     (cd "$REPO_ROOT" && python3 scripts/check_postmortems.py)
+
+    # ── Q005: the guard surface ─────────────────────────────────────────
+    # Twenty-one guards were reachable by nothing — neither this function
+    # nor CI named them — so a regression in what they assert could not
+    # turn anything red. Every one now runs. Each is a static text scan
+    # over the tree except the SDM compatibility gate, whose operator form
+    # needs an external checkout and pinned SHA and which therefore
+    # contributes its own proof (--self-test) rather than its product
+    # assertion. All of them run in CI too: CI stays a strict subset of
+    # quick, never the reverse.
+    echo "==> python3 scripts/check_approval_reviewer.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_approval_reviewer.py --self-test)
+    echo "==> python3 scripts/check_approval_reviewer.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_approval_reviewer.py)
+
+    echo "==> python3 scripts/check_approval_router.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_approval_router.py --self-test)
+    echo "==> python3 scripts/check_approval_router.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_approval_router.py)
+
+    # The audit pair owns two different surfaces: the store's append-only
+    # shape and additive migration (this guard) and the instrumentation
+    # coverage matrix (check_audit_coverage.py, already wired). Neither
+    # subsumes the other, so both run.
+    echo "==> python3 scripts/check_audit_invariants.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_audit_invariants.py --self-test)
+    echo "==> python3 scripts/check_audit_invariants.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_audit_invariants.py)
+
+    echo "==> python3 scripts/check_authorization_matrix.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_authorization_matrix.py --self-test)
+    echo "==> python3 scripts/check_authorization_matrix.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_authorization_matrix.py)
+
+    echo "==> python3 scripts/check_discovery_invariants.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_discovery_invariants.py --self-test)
+    echo "==> python3 scripts/check_discovery_invariants.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_discovery_invariants.py)
+
+    echo "==> python3 scripts/check_execution_subject_ownership.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_execution_subject_ownership.py --self-test)
+    echo "==> python3 scripts/check_execution_subject_ownership.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_execution_subject_ownership.py)
+    echo "==> python3 scripts/check_identity_path_usage.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_identity_path_usage.py --self-test)
+    echo "==> python3 scripts/check_identity_path_usage.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_identity_path_usage.py)
+
+    # ADR-0031's delegated entry: wiring this guard adds no caller. The
+    # permitted set is the fan-out and the restart twin, and the guard
+    # fails when the entry is defined twice or dispatch becomes a wire
+    # operation.
+    echo "==> python3 scripts/check_idle_continuation_callsites.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_idle_continuation_callsites.py --self-test)
+    echo "==> python3 scripts/check_idle_continuation_callsites.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_idle_continuation_callsites.py)
+
+    echo "==> python3 scripts/check_master_key_resolver.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_master_key_resolver.py --self-test)
+    echo "==> python3 scripts/check_master_key_resolver.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_master_key_resolver.py)
+
+    echo "==> python3 scripts/check_model_select_convergence.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_model_select_convergence.py --self-test)
+    echo "==> python3 scripts/check_model_select_convergence.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_model_select_convergence.py)
+
+    echo "==> python3 scripts/check_policy_surface.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_policy_surface.py --self-test)
+    echo "==> python3 scripts/check_policy_surface.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_policy_surface.py)
+
+    echo "==> python3 scripts/check_project_agent_pwd_inference.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_project_agent_pwd_inference.py --self-test)
+    echo "==> python3 scripts/check_project_agent_pwd_inference.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_project_agent_pwd_inference.py)
+
+    echo "==> python3 scripts/check_projection_transport_isolation.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_projection_transport_isolation.py --self-test)
+    echo "==> python3 scripts/check_projection_transport_isolation.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_projection_transport_isolation.py)
+    echo "==> python3 scripts/check_projection_transport_lifecycle.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_projection_transport_lifecycle.py --self-test)
+    echo "==> python3 scripts/check_projection_transport_lifecycle.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_projection_transport_lifecycle.py)
+
+    echo "==> ./scripts/check_provider_connections_m4_coverage.sh --self-test"
+    (cd "$REPO_ROOT" && ./scripts/check_provider_connections_m4_coverage.sh --self-test)
+    echo "==> ./scripts/check_provider_connections_m4_coverage.sh"
+    (cd "$REPO_ROOT" && ./scripts/check_provider_connections_m4_coverage.sh)
+    echo "==> ./scripts/check_provider_connections_tombstone_compat.sh --self-test"
+    (cd "$REPO_ROOT" && ./scripts/check_provider_connections_tombstone_compat.sh --self-test)
+    echo "==> ./scripts/check_provider_connections_tombstone_compat.sh"
+    (cd "$REPO_ROOT" && ./scripts/check_provider_connections_tombstone_compat.sh)
+
+    # The operator form needs an external SDM checkout and a pinned SHA, so
+    # it cannot run here. Its gate can, and does: the self-test proves the
+    # usage contract, the SHA-shape check and the revision comparison each
+    # reject what they must, and that a matching revision passes the gate.
+    echo "==> ./scripts/check_sdm_compatibility.sh --self-test"
+    (cd "$REPO_ROOT" && ./scripts/check_sdm_compatibility.sh --self-test)
+
+    echo "==> python3 scripts/check_task_trigger_boundaries.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_task_trigger_boundaries.py --self-test)
+    echo "==> python3 scripts/check_task_trigger_boundaries.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_task_trigger_boundaries.py)
+
+    echo "==> python3 scripts/check_windows_test_support_release.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_windows_test_support_release.py --self-test)
+    echo "==> python3 scripts/check_windows_test_support_release.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_windows_test_support_release.py)
+
+    echo "==> python3 scripts/check_work_order_coordinator.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_work_order_coordinator.py --self-test)
+    echo "==> python3 scripts/check_work_order_coordinator.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_work_order_coordinator.py)
+    echo "==> python3 scripts/check_work_plan_repository_binding.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_work_plan_repository_binding.py --self-test)
+    echo "==> python3 scripts/check_work_plan_repository_binding.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_work_plan_repository_binding.py)
 }
 
 # ── Quick tier ──────────────────────────────────────────────────────────────

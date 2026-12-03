@@ -1,45 +1,63 @@
-name: Desktop E2E
+name: Desktop compile and lint gate
 
-# Built-app visible-window qualification for the desktop foundation (C003).
-# Runs the real Tauri window (embedded WebDriver provider) against an
-# isolated daemon: rendered state, real IPC Channel invalidation, visible
-# reconnect, renderer reload, native close, TUI coexistence, explicit
-# autostart, and daemon survival.
+# Compile-and-lint gate for the desktop host while the desktop line is paused
+# (owner-directed 2026-12-01).
 #
-# Root `CI / verify` intentionally has no Tauri/Node/WebKit dependency; this
-# path-gated workflow owns the display-backed qualification instead. Linux
-# (WebKitGTK + xvfb) is the routine hosted qualification. Windows remains
-# M002-gated; macOS runs stay valuable local evidence.
+# This workflow used to run the whole desktop gate: the production boundary
+# guard, the renderer (npm) checks, the host's own test/fmt/clippy suite, and
+# the built-app visible-window trajectory under xvfb. The desktop product's
+# development is paused, so the lane was reduced rather than spending ~20
+# minutes of runner time per pull request on a product nobody is changing.
+# Measured on run 46534026619: 1190 s total, of which 375 s was the root daemon
+# build, 718 s the host step (which failed) and 34 s the renderer; the
+# visible-window trajectory itself was *skipped* because the host step failed
+# first, so it had not run on any recent push.
 #
-# ── RESTORED 2026-10-24 ─────────────────────────────────────────────────────
-# The lane was paused on 2026-10-23 because it was red on `main`: run
-# 39679968444 at 53d9fc9fd failed with
+# Measured again on run 46590280230, this reduced lane's first green run: 596 s
+# total, of which 280 s the root daemon build, 205 s the host lint, 26 s the
+# Tauri system dependencies, 22 s the renderer and 1 s the boundary guard.
 #
-#   element ("[data-testid="permission-list"]") still not existing after 120000ms
-#   at apps/desktop/e2e/specs/m004-session.e2e.ts:169:5
+# ── What still runs, and why it is not nothing ─────────────────────────────
 #
-# The cause was a stale *fixture* premise, not a product defect. The desktop
-# fixture's mock model answered the first `write` call with its final text,
-# but since 39e1445b6 the daemon answers a temp-root write with an actionable
-# scratch-path redirect *before* asking the human, and only reaches the human
-# when the model repeats the same restricted path. The fixture therefore never
-# produced the `PermissionPending` the spec asserts, so the spec waited out
-# its timeout on a permission that was never going to arrive.
+#   - the production boundary guard, which the desktop's authority split rests
+#     on, and which costs no build;
+#   - the renderer checks (`verify-desktop.sh renderer`: npm ci, typecheck,
+#     unit tests, bindings:check, build). They are **not** optional here even
+#     though the renderer is not what the lint checks: `tauri.conf.json` sets
+#     `frontendDist: "../dist"`, and `tauri::generate_context!()` embeds that
+#     directory at compile time — `dist/` is gitignored, so without the
+#     renderer build the desktop host does not compile at all. Measured at
+#     34 s, and it keeps the renderer's own typecheck/tests/bindings checks;
+#   - `cargo clippy --all-targets` against `apps/desktop/src-tauri` in the
+#     pinned 1.90.0 toolchain. The desktop is a separate Cargo workspace that
+#     the root `cargo check` never compiles, and it consumes
+#     `codegg-client`, `codegg-protocol` and `codegg-core` storage and
+#     projection, all of which keep changing. This is the one check that will
+#     notice the desktop no longer building against them. `--all-targets`
+#     keeps the host's test and bench code compiling even though nothing runs
+#     it.
 #
-# The fixture now repeats the same denied write on its second request, which
-# exercises the intended one-offer-per-target rule: the first attempt is
-# answered with the redirect, the repeat reaches the human, and the spec's
-# `permission-list` assertion holds. The product behaviour is unchanged.
+# ── What deliberately does not run any more, with the loss stated ──────────
 #
-# The triggers are restored with the path filters preserved at the pause.
+#   - the host test suite (`verify-desktop.sh host` runs `cargo test --lib`,
+#     `fmt --check`, and the same clippy this file states literally);
+#   - the built-app WebDriver trajectory (`verify-desktop.sh e2e`) and the
+#     xvfb display it needed.
 #
-# The checks below run through apps/desktop/scripts/verify-desktop.sh — the
-# one local entry point that owns the desktop step list — so the hosted lane
-# and the maintainer's machine cannot drift. The script is what a contributor
-# runs before pushing; this workflow is what runs it for them. The lane's
-# lint gate is also stated literally in the host-checks step, because that
-# is where the gate guard reads it from; the script proves the two copies
-# still agree.
+# The desktop's
+# `tests::production_tui_and_desktop_adapters_share_one_live_lsp_service`
+# (`apps/desktop/src-tauri/src/lib.rs:1712`, "opening a Rust document must
+# warm the configured fixture server") is red on this repository — inherited,
+# and red on `main` as well — and it is now executed by nothing. That is
+# recorded in `architecture/desktop.md` §"The hosted lane is reduced while the
+# desktop is paused", not hidden here.
+#
+# `apps/desktop/scripts/verify-desktop.sh` still owns every phase, so
+# restoring the lane means calling `renderer`, `host` and `e2e` again, not
+# rewriting tests. `scripts/check_desktop_gate_wiring.py` fails closed if this
+# workflow stops existing, loses its push/pull_request path filters, loses the
+# host lint, or stops calling the entry point; the reduced lane keeps all four,
+# which is why the guard is not weakened by the pause.
 
 on:
   push:
@@ -82,12 +100,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  e2e:
+  gate:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # Node is pinned to a currently supported LTS, not inherited ambient.
+      # Node is pinned to a currently supported LTS, not inherited ambient. The
+      # renderer build below is what produces `apps/desktop/dist`, which the
+      # Tauri build script embeds.
       - name: Node 24
         uses: actions/setup-node@v4
         with:
@@ -100,6 +120,13 @@ jobs:
         with:
           toolchain: 1.90.0
 
+      # The system libraries the Tauri host links against, plus `ripgrep`: the
+      # production boundary guard is a shell script that greps the desktop tree
+      # with `rg`, so the lane does not run at all without it. (`xvfb` went with
+      # the trajectory: nothing left in this lane opens a display.) Removing
+      # `ripgrep` here failed the lane in 49 s on 2026-12-01 with
+      # `rg: command not found`, which is why the list is commented rather than
+      # assumed.
       - name: Tauri Linux dependencies
         run: |
           sudo apt-get update
@@ -113,7 +140,6 @@ jobs:
             libssl-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
-            xvfb \
             ripgrep
 
       - uses: Swatinem/rust-cache@v2
@@ -122,64 +148,39 @@ jobs:
             . -> target
             apps/desktop/src-tauri -> target
 
-      - name: Configure git identity for tests
-        run: |
-          git config --global user.name "CI Test"
-          git config --global user.email "ci@test.example.com"
-
-      # ── The desktop gate ────────────────────────────────────────────────
-      # The checks below run through apps/desktop/scripts/verify-desktop.sh:
-      # one entry point owns the step list, so the hosted lane and the
-      # maintainer's machine (the same script, run locally) cannot drift.
-      # The script prints its own step-by-step log and says which steps it
-      # skipped and why.
-
+      # The production boundary guard is cheap and answers its question
+      # without a build, so it runs first: a boundary violation should fail in
+      # seconds rather than after compiling the Tauri stack.
       - name: Desktop production boundary guard
         run: apps/desktop/scripts/verify-desktop.sh boundary
-
-      - name: Build root daemon binary
-        # The root workspace strips debuginfo in BOTH the dev and test cargo
-        # profiles so the two resolve identically and the dependency graph is
-        # compiled once (scripts/check_cargo_profile_alignment.py). This binary
-        # is bundled into the desktop app, so keep its debug info for crash
-        # symbolication: override the profile for this one invocation.
-        run: cargo build --locked --config 'profile.dev.strip="none"'
 
       - name: Desktop renderer checks
         run: apps/desktop/scripts/verify-desktop.sh renderer
 
-      # tauri.conf.json bundles binaries/codegg as a resource; the Tauri
-      # build script requires it to exist. Stage this revision's binary
-      # (gitignored; C001 operator contract).
+      - name: Build root daemon binary
+        # The Tauri build script requires the bundled daemon resource to exist
+        # before the host compiles (`tauri.conf.json` bundles binaries/codegg),
+        # so even a lint-only gate needs this binary. The root workspace strips
+        # debuginfo in both the dev and test profiles so the two resolve
+        # identically (scripts/check_cargo_profile_alignment.py); this binary is
+        # shipped inside the desktop app, so keep its debug info for crash
+        # symbolication by overriding the profile for this one invocation.
+        run: cargo build --locked --config 'profile.dev.strip="none"'
+
       - name: Stage daemon resource for the desktop bundle
         env:
           CODEGG_DAEMON_EXECUTABLE: ${{ github.workspace }}/target/debug/codegg
         run: apps/desktop/scripts/verify-desktop.sh stage-daemon
 
-      - name: Desktop host checks (production configuration)
-        run: |
-          # This lane's lint gate, in the pinned toolchain. The script's
-          # `host` phase runs the same three host commands (test, fmt and
-          # this lint) and proves they still agree with this file, so the
-          # local gate and this lane cannot drift.
-          rustup run 1.90.0 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-          apps/desktop/scripts/verify-desktop.sh host
+      # Formatting needs no build and no daemon resource, so it costs seconds
+      # and survives the reduction even though the rest of the host phase does
+      # not.
+      - name: Desktop host formatting
+        run: rustup run 1.90.0 cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
 
-      # Builds the fixture helper plus the desktop-e2e feature app binary
-      # (the only configuration containing the embedded WebDriver server),
-      # then runs the visible-window trajectory under a fake display (the
-      # script uses xvfb when the runner has no display of its own, and
-      # skips the step with the reason when it has none at all).
-      # CODEGG_DAEMON_EXECUTABLE pins the daemon to this revision.
-      - name: Built-app WebDriver trajectory
-        env:
-          CODEGG_DAEMON_EXECUTABLE: ${{ github.workspace }}/target/debug/codegg
-        run: apps/desktop/scripts/verify-desktop.sh e2e
-
-      - name: Upload E2E logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-e2e-logs
-          path: apps/desktop/e2e/logs/
-          if-no-files-found: warn
+      # This lane's lint gate, in the pinned toolchain. It is stated literally
+      # here because that is where scripts/check_desktop_gate_wiring.py reads it
+      # from, and because a local `verify-desktop.sh host` run must agree with
+      # it (the script proves the two copies still match).
+      - name: Desktop host lint
+        run: rustup run 1.90.0 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings

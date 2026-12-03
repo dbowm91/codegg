@@ -1,6 +1,6 @@
-//! M005 corrective C009 — the agent-loop writer fence, qualified.
+//! The agent-loop writer fence, qualified.
 //!
-//! C009 closed three ways a write could reach a shared checkout without the
+//! Closed three ways a write could reach a shared checkout without the
 //! authority the fence exists to enforce:
 //!
 //! * the `commit` tool was registered without the fail-closed `unrooted(...)`
@@ -175,7 +175,7 @@ async fn a_registry_without_a_workspace_root_refuses_every_mutating_tool() {
 // ---------------------------------------------------------------------------
 
 /// One managed checkout, leased to one run, with a live group that covers a
-/// second run on the same checkout. Copied from the C003 qualification
+/// second run on the same checkout. Copied from the qualification
 /// fixture: the shape is what makes the checkout *shared*, and a shared
 /// checkout is where the writer permit and the principal both matter.
 struct Shared {
@@ -506,7 +506,7 @@ async fn two_writers_on_one_shared_checkout_have_distinguishable_principals() {
     );
 }
 
-/// M005 corrective C009 (implementation review): an unreadable run store is
+/// An unreadable run store is
 /// an **unresolved** lease, not an absent one.
 ///
 /// The fence factory used to discard the run-store error (`.ok().flatten()`),
@@ -598,7 +598,7 @@ async fn the_fence_factory_refuses_when_the_run_store_cannot_be_read() {
 
 /// A delegated child writes under the dispatching turn's actor.
 ///
-/// M005 corrective C009 (U1). A delegated child has no daemon-owned turn of
+/// A delegated child has no daemon-owned turn of
 /// its own, so it resolves no actor of its own: its write on a shared
 /// checkout is anonymous, and a daemon with a team policy refuses it. The
 /// dispatch site carries the dispatching turn's durable attribution in, and
@@ -701,7 +701,7 @@ async fn a_delegated_child_writes_under_the_dispatching_turns_actor() {
 /// The production permit service must consult the daemon's authorization
 /// service.
 ///
-/// M005 corrective C009 (U2). The permit authority used to be built without
+/// The permit authority used to be built without
 /// an `AuthorizationService`, so its `file.modify` check never ran: every
 /// writer that reached it held the same blanket authority the local owner
 /// has, so a team member with no `file.modify` in the checkout's project

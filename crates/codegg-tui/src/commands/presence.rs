@@ -1,4 +1,4 @@
-//! Collaborator presence commands (Presence M002).
+//! Collaborator presence commands.
 //!
 //! The TUI owns no presence truth. Every refresh performs an explicit
 //! `PresenceCapabilities` negotiation followed by a bounded presence read
@@ -6,7 +6,7 @@
 //! loop as `TuiCommand::PresenceSnapshotLoaded` completions guarded by
 //! per-project request id + reconnect epoch.
 //!
-//! M007-017: a refresh a **user** asked for travels through the catalog's
+//! A refresh a **user** asked for travels through the catalog's
 //! `presence` form, so the daemon records it as a canonical `Run`. The
 //! daemon's liveness hint does not. See [`PresenceRefresh`].
 
@@ -267,14 +267,18 @@ pub(crate) fn apply_presence_snapshot_loaded(
     }
 }
 
+fn report_missing_project(app: &mut App) {
+    app.messages_state
+        .toasts
+        .info("No active project — open a project tab first");
+}
+
 /// Render the collaborator panel for the active project, fetching on demand
 /// when the entry is missing or stale, then opening the scrollable dialog.
 /// No session state is mutated.
 pub(crate) fn show_collaborators(app: &mut App) {
     let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .info("No active project — open a project tab first");
+        report_missing_project(app);
         return;
     };
     if app.presence.needs_refresh(&project_id) {
@@ -290,9 +294,7 @@ pub(crate) fn show_collaborators(app: &mut App) {
 /// Explicit `/collaborators refresh` path.
 pub(crate) fn refresh_collaborators(app: &mut App) {
     let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .info("No active project — open a project tab first");
+        report_missing_project(app);
         return;
     };
     // `start_refresh_presence` coalesces while loading; for an explicit user

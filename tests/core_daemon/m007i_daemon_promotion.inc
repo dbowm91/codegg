@@ -1,4 +1,4 @@
-//! M007-I (work packages B, C, D and E): the daemon-owned promotion
+//! The daemon-owned promotion
 //! workflow, its publication and the ask.
 //!
 //! The properties proved here are the ones the milestone's acceptance
@@ -9,7 +9,7 @@
 //!    through the frontend is submitted successfully by the daemon tool;
 //! 6. a legacy proposal that cannot be migrated **fails loudly**;
 //! 7. the daemon publishes to **both** scopes;
-//! 8. the C004 gate **refuses** a publication into a reserved checkout, and
+//! 8. the gate **refuses** a publication into a reserved checkout, and
 //!    the refusal is durable and attributable;
 //! 9. the sink enum and the manifest agree in **both** directions;
 //! 10. the ask's single request leaves **no** orphan `pending` row.
@@ -592,7 +592,7 @@ async fn the_daemon_publishes_to_both_scopes() {
     );
 }
 
-/// The C004 gate refuses a publication into a reserved checkout, and the
+/// The gate refuses a publication into a reserved checkout, and the
 /// refusal is durable and attributable.
 #[tokio::test(flavor = "current_thread")]
 async fn the_c004_gate_refuses_a_publication_into_a_reserved_checkout() {

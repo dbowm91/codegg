@@ -26,7 +26,7 @@
 //! and reports that, rather than stalling a frame on a file nobody can
 //! realistically edit in one sitting.
 //!
-//! ## Bounded work (C002, unchanged)
+//! ## Bounded work
 //!
 //! This module adds no budget of its own to the render path: it is asked
 //! for one visible row at a time and returns that row's spans. The frame
@@ -900,7 +900,7 @@ mod tests {
         );
     }
 
-    // ── M005: the prefix check's seed ─────────────────────────────────
+    // ── The prefix check's seed ───────────────────────────────────────
 
     /// An edit **above** the cached scan is detected.
     ///

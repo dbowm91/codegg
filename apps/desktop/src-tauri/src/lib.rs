@@ -1693,7 +1693,7 @@ while True:
             .await
             .expect("production TUI socket attachment"),
         );
-        let tui_session = codegg::tui::document_session::TuiDocumentSession::new(tui.clone());
+        let tui_session = codegg_tui::document_session::TuiDocumentSession::new(tui.clone());
         tui_session
             .controller()
             .open(
@@ -1714,7 +1714,7 @@ while True:
             "opening a Rust document must warm the configured fixture server"
         );
 
-        let mut app = codegg::tui::app::App::new_for_testing(root.to_string_lossy().into_owned());
+        let mut app = codegg_tui::app::App::new_for_testing(root.to_string_lossy().into_owned());
         let tab = app.active_tab_mut().expect("default project tab");
         tab.project_id = Some(project_id.clone());
         tab.workspace_id = Some(workspace_id.clone());
@@ -1722,13 +1722,13 @@ while True:
         tab.session_id = Some(session_id);
         app.ui_state
             .routes
-            .navigate_to(codegg::tui::route::Route::Editor);
-        app.ui_state.input_mode = codegg::tui::input::InputMode::Normal;
+            .navigate_to(codegg_tui::route::Route::Editor);
+        app.ui_state.input_mode = codegg_tui::input::InputMode::Normal;
         let mut session = tui_session;
-        session.presentation_mut().mode = codegg::tui::editor::EditorMode::Normal;
+        session.presentation_mut().mode = codegg_tui::editor::EditorMode::Normal;
         app.editor_state.session = Some(session);
         app.editor_state.path = Some("src/lib.rs".into());
-        app.editor_state.status = codegg::tui::app::state::editor::EditorStatus::Synced;
+        app.editor_state.status = codegg_tui::app::state::editor::EditorStatus::Synced;
         app.set_core_client(tui.clone());
         let (tx, mut tui_results) = tokio::sync::mpsc::channel(8);
         app.tui_cmd_tx = Some(tx);
@@ -1757,7 +1757,7 @@ while True:
             .expect("production TUI hover completes")
             .expect("TUI command channel remains open")
         {
-            codegg::tui::app::TuiCommand::EditorLspReadFinished {
+            codegg_tui::app::TuiCommand::EditorLspReadFinished {
                 operation,
                 result: Some(result),
                 error: None,

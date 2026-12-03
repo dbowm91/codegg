@@ -1,4 +1,4 @@
-//! M013 process-level closure harness tests.
+//! Process-level closure harness tests.
 //!
 //! Covers closure criteria related to F09 / J1-J4:
 //! - J1: Durable storage boundaries survive simulated restart (SQLite close/reopen).
@@ -38,7 +38,7 @@ use codegg_core::tool_program::{
 use codegg_core::workspace::WorkspaceId;
 use std::sync::Arc;
 
-/// Helper: build a ReplayFingerprint with all M013-F1 fields.
+/// Helper: build a ReplayFingerprint with all fields.
 fn make_fingerprint() -> codegg_core::tool_program::ReplayFingerprint {
     codegg_core::tool_program::ReplayFingerprint {
         schema_version: 2,

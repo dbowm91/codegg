@@ -1,4 +1,4 @@
-//! Consolidated tool program execution, the tool broker, and the tool contract integration test family (M004).
+//! Consolidated tool program execution, the tool broker, and the tool contract integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.

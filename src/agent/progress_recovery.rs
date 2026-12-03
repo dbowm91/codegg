@@ -123,7 +123,7 @@ impl ToolExecutionOutcome {
             // (rather than a transport fault) keeps it on the same recovery
             // path as any other refusal.
             | crate::error::ToolError::MissingWorkspaceRoot { .. }
-            // M005 C005: a refused process launch is a deterministic
+            // A refused process launch is a deterministic
             // refusal, exactly like a missing workspace root: the call was
             // not permitted by the checkout's profile, and the same call
             // will be refused again while the reservation holds. It is not
@@ -387,16 +387,19 @@ impl RecoveryController {
             && successful
             && observation.error_class.is_none()
             && is_read_effect(observation.effect_class);
+        let argument_free = is_argument_free(&observation);
+        let prior_result_changed = self.history.iter().any(|o| {
+            o.action_key() == action_key && o.result_fingerprint != observation.result_fingerprint
+        });
+        let prior_result_identical = self.history.iter().any(|o| {
+            o.action_key() == action_key && o.result_fingerprint == observation.result_fingerprint
+        });
         let novel_read_result = is_read_effect(observation.effect_class)
             && successful
             && observation.error_class.is_none()
-            // Only the first changed result for an action is evidence. This
-            // bounded rule prevents volatile output from resetting recovery
-            // forever while still recognizing a genuine read transition.
-            && same_action_count == 1
-            && self.history.iter().any(|o| {
-                o.action_key() == action_key && o.result_fingerprint != observation.result_fingerprint
-            });
+            && prior_result_changed
+            && (same_action_count == 1
+                || (argument_free && same_action_count >= 1 && !prior_result_identical));
         // Deliberately narrow, and deliberately *not* widened to "the call
         // succeeded". A successful mutating or process-class call — `bash`,
         // git, a job submission — carries no progress signal on its own,
@@ -525,6 +528,15 @@ impl RecoveryController {
         }
         self.history.push_back(observation);
     }
+}
+
+fn is_argument_free(observation: &ProgressObservation) -> bool {
+    let Some(actual) = observation.argument_fingerprint.as_deref() else {
+        return false;
+    };
+    [serde_json::json!({}), serde_json::Value::Null]
+        .iter()
+        .any(|arguments| fingerprint(&normalize_json(arguments)).1 == actual)
 }
 
 pub fn fingerprint<T: Serialize>(value: &T) -> (String, String) {
@@ -657,6 +669,76 @@ mod tests {
         let mut second = obs("status", "a", "new");
         second.effect_class = Some(ToolEffectClass::ReadOnly);
         assert_eq!(c.observe(second), RecoveryDecision::Progress);
+    }
+
+    #[test]
+    fn parameterless_read_changes_are_progress_but_repeated_advice_is_not() {
+        let mut controller = RecoveryController::default();
+        for result in [
+            "advice one",
+            "advice two",
+            "advice three",
+            "advice four",
+            "advice five",
+        ] {
+            let mut observation =
+                ProgressObservation::tool("advisor", "advisor", &serde_json::json!({}), result, 0);
+            observation.effect_class = Some(ToolEffectClass::ReadOnly);
+            observation.execution_status = Some(ToolExecutionStatus::Success);
+            assert_eq!(controller.observe(observation), RecoveryDecision::Progress);
+        }
+
+        let mut repeated = ProgressObservation::tool(
+            "advisor",
+            "advisor",
+            &serde_json::json!({}),
+            "advice five",
+            0,
+        );
+        repeated.effect_class = Some(ToolEffectClass::ReadOnly);
+        repeated.execution_status = Some(ToolExecutionStatus::Success);
+        assert!(matches!(
+            controller.observe(repeated),
+            RecoveryDecision::Recover {
+                incident: RecoveryIncident {
+                    kind: IncidentKind::EquivalentResult,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        let mut null_arguments = RecoveryController::default();
+        for result in ["null advice one", "null advice two"] {
+            let mut observation = ProgressObservation::tool(
+                "advisor",
+                "advisor",
+                &serde_json::Value::Null,
+                result,
+                0,
+            );
+            observation.effect_class = Some(ToolEffectClass::ReadOnly);
+            observation.execution_status = Some(ToolExecutionStatus::Success);
+            assert_eq!(
+                null_arguments.observe(observation),
+                RecoveryDecision::Progress
+            );
+        }
+    }
+
+    #[test]
+    fn argument_bearing_read_result_variation_is_credited_at_most_once() {
+        let mut controller = RecoveryController::default();
+        assert_eq!(
+            controller.observe(read_obs("read", "path-a", "one")),
+            RecoveryDecision::Progress
+        );
+        assert_eq!(
+            controller.observe(read_obs("read", "path-a", "two")),
+            RecoveryDecision::Progress
+        );
+        let decision = controller.observe(read_obs("read", "path-a", "three"));
+        assert!(!matches!(decision, RecoveryDecision::Progress));
     }
 
     #[test]

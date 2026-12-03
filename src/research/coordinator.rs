@@ -73,7 +73,7 @@ impl ResearchCoordinator {
         self.provider.is_some() && self.model.is_some()
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005) to the
+    /// Attach an explicit runtime-owned search/MCP context to the
     /// eggsearch evidence adapter. The adapter is swapped (matched by its
     /// stable `"eggsearch"` adapter name) so deep-research evidence
     /// collection executes against this context instead of the deprecated

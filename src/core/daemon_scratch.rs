@@ -1,4 +1,4 @@
-//! M006: the daemon-owned scratch census.
+//! The daemon-owned scratch census.
 //!
 //! The daemon owns one disposable scratch tree per session. This module
 //! measures that tree and answers the operator's questions about it. It is
@@ -84,7 +84,7 @@ impl ScratchCensus {
 }
 
 impl CoreDaemon {
-    /// Dispatch one M006 scratch measurement request, or one M007 operator
+    /// Dispatch one scratch measurement request, or one operator
     /// reclaim request.
     pub(crate) async fn handle_scratch_request(
         &self,
@@ -118,7 +118,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Answer one operator reclaim request (M007).
+    /// Answer one operator reclaim request.
     ///
     /// The request names a tree by its opaque digest, never by a path. A dry
     /// run is the default, so an operator sees the verdict before anything is

@@ -1,4 +1,4 @@
-//! M003 (ADR-0038, accepted — Option B): the queue delivery slice.
+//! The queue delivery slice.
 //!
 //! Delivery is the band between "an entry is live" and "a turn exists". This
 //! file covers the store half of that band: the claim fence, the three terminal
@@ -7,7 +7,7 @@
 //!
 //! A separate file from the M002a and M002b files on purpose — both are closed
 //! and reviewed. Every test name carries the `user_prompt_queue` prefix so the
-//! plan's §11 filter selects them by name rather than by module path.
+//! plan's filter selects them by name rather than by module path.
 //!
 //! What this file deliberately does **not** cover is the daemon half: who the
 //! delivery principal is, and that the submission ran under that principal. Those
@@ -103,10 +103,10 @@ async fn status_of(store: &UserPromptQueueStore, entry_id: &str) -> UserPromptQu
 /// `rows_affected == 1`, and because the UPDATE is guarded on the row still being
 /// `pending`, at most one can win.
 ///
-/// **This test used to be flaky**, and its assertion is left exactly as M003 wrote
-/// it. M006 found the cause while repeating the suite — reproduced 4 times in 12
-/// runs — and the maintainer landed M007 without fixing it, filing a corrective
-/// instead. C002 fixed it; see
+/// **This test used to be flaky**, and its assertion is left exactly as wrote
+/// it. found the cause while repeating the suite — reproduced 4 times in 12
+/// runs — and the maintainer landed without fixing it, filing a corrective
+/// instead. The fix is below; see
 /// `user_prompt_queue_concurrent_claims_never_deadlock_on_lock_upgrade` below for
 /// the repeated form that measures the rate rather than betting on one round.
 ///
@@ -139,7 +139,7 @@ async fn user_prompt_queue_concurrent_claims_admit_exactly_one_entry() {
 /// The same race as above, run often enough that its rate is a measurement rather
 /// than an anecdote.
 ///
-/// A single round cannot prove the lock-upgrade deadlock is gone: before C002 this
+/// A single round cannot prove the lock-upgrade deadlock is gone: before the fix this
 /// shape failed a minority of rounds, which is exactly why it read as an
 /// unexplained flake for three milestones. Asserting over one round would let the
 /// old code pass whenever the two connections happened not to interleave, and a
@@ -277,7 +277,7 @@ async fn user_prompt_queue_delivery_follows_ordinal_order() {
     );
 }
 
-/// Before M003 gave `delivering` a producer, `list_live` selected
+/// While `delivering` had no producer, `list_live` selected
 /// `status = 'pending'` only. Once an entry starts delivering it would vanish
 /// from the client's list — which reads as data loss for a prompt the user can
 /// still see a turn start for.
@@ -337,9 +337,9 @@ async fn user_prompt_queue_delivering_entry_counts_against_the_backlog_bound() {
 
 /// A claim is made under the entry's TTL, so a `delivering` row must still expire.
 ///
-/// This is the second of the three `status = 'pending'` literals M003 had to
-/// widen. Left as-is, a row stranded by a daemon killed mid-claim would outlive
-/// its TTL forever while still being counted as live backlog.
+/// This is the second of the three `status = 'pending'` literals that had to
+/// widen. Left as-is, a row stranded by a daemon killed mid-claim would
+/// outlive its TTL forever while still being counted as live backlog.
 #[tokio::test]
 async fn user_prompt_queue_stranded_delivering_entry_still_expires() {
     let pool = isolated_pool().await;
@@ -799,7 +799,7 @@ async fn user_prompt_queue_claim_returns_its_own_entry_not_a_stranded_one() {
 }
 
 // ---------------------------------------------------------------------------
-// M006 (ADR-0036): the steer settlement.
+// The steer settlement.
 //
 // `mark_steer_delivered` is the only path into `delivered` that never passes
 // through `delivering`, because the prompt went into a turn that already
@@ -983,7 +983,7 @@ async fn user_prompt_queue_a_steer_settlement_is_at_most_once() {
     // sees a storage refusal it already reports as
     // `AcceptedNotSettled`. What must never happen is two winners.
     //
-    // The same exposure is why M003's own `concurrent_claims_admit_exactly_one_entry`
+    // The same exposure is why this file's own `concurrent_claims_admit_exactly_one_entry`
     // flakes — see this file's note above that test.
     let attempts = [("turn-a", first), ("turn-b", second)];
     let winners: Vec<&str> = attempts
@@ -1122,7 +1122,7 @@ async fn user_prompt_queue_a_steer_settlement_does_not_cross_sessions() {
     );
 }
 
-/// The settlement writes no ordinal. C001 made the surviving rows keep their
+/// The settlement writes no ordinal. The surviving rows keep their
 /// ranks, and a settlement that renumbered would silently reorder everything
 /// still waiting behind the steered entry.
 #[tokio::test]
@@ -1150,7 +1150,7 @@ async fn user_prompt_queue_a_steer_settlement_preserves_the_live_order() {
     );
 }
 
-// ── M007 (ADR-0039): delayed delivery ─────────────────────────────
+// ── Delayed delivery ──────────────────────────────────────────────
 //
 // The property under test is **never early**. Everything else here exists to
 // show that a second, less obvious way of being early has not been introduced:
@@ -1199,7 +1199,7 @@ async fn user_prompt_queue_not_yet_due_is_never_claimed_and_due_is_claimed_at_it
 }
 
 /// An immediate entry is unchanged: the `NULL` branch of the predicate is the
-/// pre-M007 behaviour exactly, not an approximation of it.
+/// older behaviour exactly, not an approximation of it.
 #[tokio::test]
 async fn user_prompt_queue_immediate_entry_is_unaffected_by_the_eligibility_predicate() {
     let pool = isolated_pool().await;
@@ -1275,7 +1275,7 @@ async fn user_prompt_queue_ordinal_orders_eligible_entries_and_skips_not_yet_due
 }
 
 /// Reorder permutes only what is *already* eligible, so it cannot invert timer
-/// precedence. This is the plan's §3.4 decision, asserted as behaviour rather
+/// precedence. This is the plan's decision, asserted as behaviour rather
 /// than as a comment.
 #[tokio::test]
 async fn user_prompt_queue_reorder_cannot_deliver_a_not_yet_due_entry_early() {

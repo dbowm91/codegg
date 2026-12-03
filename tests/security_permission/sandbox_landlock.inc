@@ -349,7 +349,7 @@ fn toolchain_probes() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-/// The C002 finding, proved on a real launch: another process's `/proc` entry
+/// The finding, proved on a real launch: another process's `/proc` entry
 /// is out of reach under the default grant set, and the grant is the barrier.
 #[cfg(target_os = "linux")]
 #[test]

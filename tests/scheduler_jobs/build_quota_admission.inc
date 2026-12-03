@@ -1,4 +1,4 @@
-//! M007 — per-workspace build admission.
+//! Per-workspace build admission.
 //!
 //! The contract under test:
 //!

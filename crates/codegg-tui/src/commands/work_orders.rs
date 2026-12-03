@@ -1,10 +1,10 @@
-//! Project Work Orders M003: Task composer, scheduling sheet, and Task view.
+//! Task composer, scheduling sheet, and Task view.
 //!
 //! Frontend projection/controller for project Task mode. Durable
 //! WorkOrder truth stays in daemon/core stores; this module never
 //! creates sessions or jobs directly — a Task confirm sends exactly one
 //! `CoreRequest::WorkOrderCreate` through the canonical WorkOrder
-//! service, and materialization stays daemon-owned (M002).
+//! service, and materialization stays daemon-owned.
 //!
 //! Async discipline mirrors `prompt.rs`: every completion carries the
 //! captured [`UiRouteToken`] plus request/generation identity and is
@@ -46,17 +46,8 @@ pub struct SheetPrefetchData {
 pub(crate) fn toggle_composer_mode(app: &mut App) {
     let mode = app.prompt_state.toggle_composer_mode();
     match mode {
-        ComposerMode::Session => {
-            app.messages_state
-                .toasts
-                .info("Composer: Session — Enter sends a normal prompt");
-        }
-        ComposerMode::Task => {
-            app.messages_state
-                .toasts
-                .info("Composer: Task — Enter opens the scheduling sheet (Tab back to Session)");
-            prefetch_task_model(app);
-        }
+        ComposerMode::Session => {}
+        ComposerMode::Task => prefetch_task_model(app),
     }
 }
 
@@ -231,7 +222,7 @@ pub(crate) fn open_task_sheet_for_prompt(app: &mut App, prompt_text: String) {
     if prompt_text.trim().is_empty() {
         return;
     }
-    // M005: Workspace selection owns Task routing while the view is
+    // Workspace selection owns Task routing while the view is
     // active; otherwise the active tab. Fail visibly, never cwd/active
     // fallback when the selection has no tab/root.
     let context = match crate::commands::workspace_dashboard::composer_execution_context(app) {
@@ -310,11 +301,7 @@ pub(crate) fn open_task_sheet_for_prompt(app: &mut App, prompt_text: String) {
         app.messages_state
             .toasts
             .error("TUI command channel unavailable; task was not scheduled");
-        return;
     }
-    app.messages_state
-        .toasts
-        .info("Loading scheduling options…");
 }
 
 async fn fetch_sheet_context(
@@ -461,13 +448,19 @@ pub(crate) fn apply_sheet_prefetched(
         from_preference: data.task_model.is_some(),
     });
     let (model, from_pref, fallback_notice) = resolve_task_model(app);
+    if let Some(notice) = fallback_notice {
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec![notice],
+        );
+    }
     let policy = app.policy_ui.cached.clone();
     let mut draft = TaskScheduleDraft::default();
     if let Some(first) = data.lanes.first() {
         draft.lane_id = Some(first.lane_id.clone());
         draft.lane_label = first.label.clone();
     }
-    // C001: trigger capability hint. Current daemons bundle M005 with
+    // Trigger capability hint. Current daemons bundle with
     // WorkOrders; older servers leave the row disabled. No protocol
     // change: `supported` is the existing capability flag.
     draft.external_trigger_capable = data.capabilities_supported;
@@ -479,9 +472,6 @@ pub(crate) fn apply_sheet_prefetched(
     draft.requested_sandbox = policy
         .as_ref()
         .map(|view| view.effective_profile.as_str().to_string());
-    if let Some(notice) = fallback_notice {
-        app.messages_state.toasts.warning(&notice);
-    }
     app.dialog_state.task_schedule_draft = Some(draft.clone());
     open_task_schedule_dialog(app, &draft, data.lanes, data.summary);
 }
@@ -506,7 +496,7 @@ fn open_task_schedule_dialog(
         .as_ref()
         .and_then(|lane_id| lanes.iter().position(|lane| &lane.lane_id == lane_id))
         .unwrap_or(0);
-    // C001 queue preview: per-lane order + revision + pinned head from
+    // Queue preview: per-lane order + revision + pinned head from
     // the Task-view cache when available (running/claimed head is a
     // frontend pin hint; durable safety stays CAS-guarded).
     let mut queue_orders: Vec<Vec<String>> = Vec::with_capacity(lanes.len());
@@ -581,12 +571,7 @@ pub(crate) fn confirm_task_schedule(
 ) {
     let mut draft = match app.dialog_state.task_schedule_draft.clone() {
         Some(draft) => draft,
-        None => {
-            app.messages_state
-                .toasts
-                .warning("Scheduling sheet is not open");
-            return;
-        }
+        None => return,
     };
     draft.delay_text = delay_text;
     draft.not_before_text = not_before_text;
@@ -613,7 +598,6 @@ pub(crate) fn confirm_task_schedule(
         Ok(validated) => validated,
         Err(error) => {
             sync_sheet_error(app, &error);
-            app.messages_state.toasts.warning(&error);
             return;
         }
     };
@@ -624,10 +608,13 @@ pub(crate) fn confirm_task_schedule(
     if let Some(model) = draft.model.clone() {
         let trimmed = model.trim();
         if !trimmed.is_empty() && !known.is_empty() && !known.iter().any(|m| m == trimmed) {
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec![format!(
+                    "Task model '{trimmed}' is unavailable; using current model"
+                )],
+            );
             let current = app.agent_state.current_model.clone();
-            app.messages_state.toasts.warning(&format!(
-                "Task model '{trimmed}' is unavailable; using current model"
-            ));
             draft.model = Some(current);
             draft.model_from_task_preference = false;
         }
@@ -636,7 +623,6 @@ pub(crate) fn confirm_task_schedule(
         Ok(context) => context,
         Err(error) => {
             sync_sheet_error(app, &error);
-            app.messages_state.toasts.error(&error);
             return;
         }
     };
@@ -647,7 +633,6 @@ pub(crate) fn confirm_task_schedule(
         None => {
             let error = "Task mode needs an active project tab".to_string();
             sync_sheet_error(app, &error);
-            app.messages_state.toasts.error(&error);
             return;
         }
     };
@@ -655,14 +640,12 @@ pub(crate) fn confirm_task_schedule(
     if prompt.trim().is_empty() {
         let error = "Task prompt is empty".to_string();
         sync_sheet_error(app, &error);
-        app.messages_state.toasts.warning(&error);
         return;
     }
     let request_id = app.dialog_state.work_order_create_request.begin();
     let Some(route) = capture_route(app, request_id) else {
         let error = "No active project tab".to_string();
         sync_sheet_error(app, &error);
-        app.messages_state.toasts.error(&error);
         let _ = app
             .dialog_state
             .work_order_create_request
@@ -898,14 +881,17 @@ pub(crate) fn apply_work_order_created(
     } else {
         ""
     };
-    app.messages_state.toasts.info(&format!(
-        "Task {short} created: {schedule_summary}{duplicate_note}"
-    ));
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::TaskList,
+        vec![format!(
+            "Task {short} created: {schedule_summary}{duplicate_note}"
+        )],
+    );
     // Remember the snapshotted Task model through the canonical
     // settings service (best-effort; warn-only on failure, like the
     // session model-preference path).
     persist_task_model_best_effort(app, work_order.requested_model.clone());
-    // C001 §6.2: honor the focused queue insertion position. The
+    // Honor the focused queue insertion position. The
     // WorkOrder was appended by creation; move it to the selected
     // position best-effort via the existing lane CAS contract. Stale
     // revisions refresh with `queue changed; retry` instead of a
@@ -915,7 +901,7 @@ pub(crate) fn apply_work_order_created(
     }
     // A visible Task view for this project refreshes in place.
     refresh_task_view_if_open(app, &project_id);
-    // C001 §6.4: chain exactly one trigger create when the draft
+    // Chain exactly one trigger create when the draft
     // requested an external gate. The WorkOrder stands regardless;
     // trigger failure surfaces setup-incomplete with a retry path.
     if wants_trigger {
@@ -958,7 +944,7 @@ fn fallback_pending(
     }
 }
 
-// ── Focused queue placement (C001 §6.2) ─────────────────────────────
+// ── Focused queue placement ─────────────────────────────────────────
 
 /// Best-effort placement of a newly created WorkOrder at the sheet's
 /// focused insertion position. Creation appends; this moves the new
@@ -1137,7 +1123,7 @@ fn place_new_work_order_in_lane(
     }
 }
 
-// ── External trigger (C001 §6.3–§6.6, §7) ───────────────────────────
+// ── External trigger ────────────────────────────────────────────────
 
 /// Start one project-authorized `WorkOrderTriggerCreate` bound to the
 /// WorkOrder's single external gate (`trigger_ref: None` binds
@@ -1283,7 +1269,7 @@ pub(crate) fn apply_trigger_created(
             .trigger_create_request
             .fail(request_id, error.clone())
         {
-            // C001 case C/D: transient/authorization error without commit
+            // Case C/D: transient/authorization error without commit
             // keeps the WorkOrder intact and offers idempotent retry.
             // Ambiguous timeouts should reconcile first; this path is for
             // explicit errors, so record setup-incomplete directly.
@@ -1344,11 +1330,6 @@ pub(crate) fn apply_trigger_created(
         // Converged retry or lost one-time response: plaintext cannot be
         // reconstructed. Show active metadata and require explicit rotate
         // for a new bearer (never auto-revoke another bearer's credential).
-        let short: String = work_order_id.chars().take(8).collect();
-        app.messages_state.toasts.info(&format!(
-            "Task {short}: trigger {} is active (secret shown only at creation); press T to rotate for a new bearer",
-            short_trigger_id(&trigger.trigger_id)
-        ));
         sync_task_view_dialog(app);
         refresh_task_view_if_open(app, &project_id);
         return;
@@ -1408,10 +1389,6 @@ pub(crate) fn clear_trigger_secret_on_scope_loss(app: &mut App) {
     app.dialog_state.trigger_create_request.cancel();
 }
 
-fn short_trigger_id(id: &str) -> String {
-    id.chars().take(8).collect()
-}
-
 /// Selected Task-view row's WorkOrder identity, if any.
 fn selected_trigger_target(app: &App) -> Option<(String, String)> {
     let row = app.dialog_state.task_view.selected_row()?;
@@ -1424,22 +1401,18 @@ fn selected_trigger_target(app: &App) -> Option<(String, String)> {
     Some((project_id, row.work_order.work_order_id.clone()))
 }
 
-/// C001 §7 + §6.6 case D: list metadata first, then decide. If an active
-/// trigger exists but the bearer is unavailable, require explicit rotate.
-/// If none exists, retry creation with the original key. Never blindly
-/// mint a second credential.
+/// Case D: list metadata first, then decide. If an active trigger exists
+/// but the bearer is unavailable, require explicit rotate. If none exists,
+/// retry creation with the original key. Never blindly mint a second
+/// credential.
 pub(crate) fn setup_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     // If we already know an active trigger exists, don't create again —
     // point at rotation instead (prevents accidental second credential).
     if let Some(triggers) = app.dialog_state.trigger_metadata.get(&work_order_id) {
         if triggers.iter().any(|t| t.status == "active") {
-            app.messages_state.toasts.info(
-                "An active trigger already exists (secret shown only at creation); press T to rotate for a new bearer",
-            );
             return;
         }
     }
@@ -1456,7 +1429,6 @@ pub(crate) fn setup_trigger_for_selected(app: &mut App) {
 /// Fetch trigger metadata for the selected row (never secrets).
 pub(crate) fn refresh_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let request_id = app.dialog_state.trigger_manage_request.begin();
@@ -1617,9 +1589,6 @@ pub(crate) fn apply_triggers_listed(
         .remove(&work_order_id)
     {
         if triggers.iter().any(|t| t.status == "active") {
-            app.messages_state.toasts.info(
-                "An active trigger already exists (secret shown only at creation); press T to rotate for a new bearer",
-            );
             return;
         }
         // No durable trigger: retry creation with the stable key so
@@ -1642,7 +1611,6 @@ pub(crate) fn apply_triggers_listed(
 /// mutation; idempotent/monotonic, fail-closed on authority loss).
 pub(crate) fn revoke_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let Some(trigger_id) = app
@@ -1652,9 +1620,6 @@ pub(crate) fn revoke_trigger_for_selected(app: &mut App) {
         .and_then(|triggers| triggers.iter().find(|t| t.status == "active"))
         .map(|t| t.trigger_id.clone())
     else {
-        app.messages_state.toasts.info(
-            "No active trigger to revoke (refresh with e to reconcile, or set one up with t)",
-        );
         return;
     };
     let request_id = app.dialog_state.trigger_manage_request.begin();
@@ -1795,7 +1760,6 @@ pub(crate) fn apply_trigger_revoked(
         list.retain(|existing| existing.trigger_id != trigger_id);
     }
     let _ = project_id;
-    app.messages_state.toasts.info("Trigger revoked");
     sync_task_view_dialog(app);
     refresh_task_view_if_open(
         app,
@@ -1807,13 +1771,12 @@ pub(crate) fn apply_trigger_revoked(
     );
 }
 
-/// Explicit rotation (C001 §7): revoke the old trigger (idempotent)
+/// Explicit rotation: revoke the old trigger (idempotent)
 /// then create a replacement bound to the same external gate, showing
 /// only the new bearer. The human must choose it; lost responses never
 /// auto-revoke.
 pub(crate) fn rotate_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let active = app
@@ -2277,10 +2240,9 @@ fn start_task_view_refresh(app: &mut App, project_id: String, command_id: &'stat
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope = task_scope(&route);
-    // M007-D: the daemon owns the effect. The listing is the catalog's
-    // `tasks` command (or `task` — the two share one effect, and each is
-    // executed under the id the user typed), and the bound travels as the
-    // command's argument.
+    // The daemon owns the effect. The listing is the catalog's
+    // `tasks` command, and the bound travels as the command's argument.
+    // Retired the `/task` spelling; the daemon serves `tasks` alone.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
         project_id: project_id.clone(),
@@ -2490,9 +2452,6 @@ pub(crate) fn apply_task_view_refreshed(
                 app.dialog_state.task_view.loading = false;
                 app.dialog_state.task_view.error = Some(error.clone());
                 sync_task_view_dialog(app);
-                if app.ui_state.dialog == Dialog::TaskView {
-                    app.messages_state.toasts.warning(&error);
-                }
             }
         }
         return;
@@ -2610,7 +2569,6 @@ fn sync_task_view_dialog(app: &mut App) {
 /// Fetch occurrence detail for the selected row only (never N+1).
 pub(crate) fn fetch_selected_task_detail(app: &mut App) {
     let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let work_order_id = row.work_order.work_order_id.clone();
@@ -2760,19 +2718,12 @@ pub(crate) fn apply_occurrence_loaded(
 /// refresh the lane with "queue changed; retry".
 pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
     let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     if row.is_running() {
-        app.messages_state
-            .toasts
-            .warning("Running tasks are pinned; only waiting tasks can be reordered");
         return;
     }
     if row.is_terminal() {
-        app.messages_state
-            .toasts
-            .warning("Terminal tasks cannot be reordered");
         return;
     }
     let work_order_id = row.work_order.work_order_id.clone();
@@ -2784,9 +2735,6 @@ pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
         .find(|lane| lane.ordered_work_order_ids.contains(&work_order_id))
         .cloned()
     else {
-        app.messages_state
-            .toasts
-            .warning("Selected task is not in a sequence lane; enable sequential ordering first");
         return;
     };
     // Pinned head: the first member when it has a running/claimed
@@ -2809,9 +2757,6 @@ pub(crate) fn start_lane_reorder(app: &mut App, delta: isize) {
         &work_order_id,
         delta,
     ) else {
-        app.messages_state
-            .toasts
-            .info("Task cannot move there (lane head is pinned or at the edge)");
         return;
     };
     let generation = app.dialog_state.task_view.generation;
@@ -2962,7 +2907,6 @@ pub(crate) fn apply_lane_reordered(
     {
         lane.revision = revision;
     }
-    app.messages_state.toasts.info("Task order updated");
     refresh_task_view(app);
 }
 
@@ -2981,23 +2925,15 @@ pub(crate) fn resume_selected_task(app: &mut App) {
 
 fn mutate_selected_task(app: &mut App, op: &str) {
     let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     if row.is_running() {
-        app.messages_state.toasts.warning(
-            "Running tasks use session controls (stop/cancel/steer); Task view only cancels waiting work",
-        );
         return;
     }
     if op == "resume" && row.work_order.state != "paused" {
-        app.messages_state
-            .toasts
-            .warning("Only paused tasks can be resumed");
         return;
     }
     if op == "cancel" && row.is_terminal() {
-        app.messages_state.toasts.info("Task is already terminal");
         return;
     }
     let generation = app.dialog_state.task_view.generation;
@@ -3103,8 +3039,8 @@ pub(crate) fn apply_task_mutation_finished(
     request_id: u64,
     route: UiRouteToken,
     generation: u64,
-    op: String,
-    work_order_id: String,
+    _op: String,
+    _work_order_id: String,
     error: Option<String>,
 ) {
     if let Some(error) = error {
@@ -3133,15 +3069,6 @@ pub(crate) fn apply_task_mutation_finished(
     if !route.matches(&check) {
         return;
     }
-    let short: String = work_order_id.chars().take(8).collect();
-    app.messages_state.toasts.info(&format!(
-        "Task {short} {}",
-        if op == "cancel" {
-            "cancelled"
-        } else {
-            "resumed"
-        }
-    ));
     refresh_task_view(app);
 }
 
@@ -3153,15 +3080,11 @@ pub(crate) fn apply_task_mutation_finished(
 /// opening a fake session.
 pub(crate) fn open_selected_task(app: &mut App) {
     let Some(row) = app.dialog_state.task_view.selected_row().cloned() else {
-        app.messages_state.toasts.info("No task selected");
         return;
     };
     let Some(session_id) = row.materialized_session_id().map(str::to_string) else {
         // Future work: show detail/edit actions, never a fake session.
         fetch_selected_task_detail(app);
-        app.messages_state.toasts.info(
-            "Future task: showing detail (no session exists until the WorkOrder materializes)",
-        );
         return;
     };
     // Project-correct routing: the task's project must own the target
@@ -3176,9 +3099,13 @@ pub(crate) fn open_selected_task(app: &mut App) {
                 crate::commands::project_picker::switch_active_tab(app, &tab_id);
             }
             None => {
-                app.messages_state
-                    .toasts
-                    .warning("Task belongs to a project with no open tab; open its project first");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![
+                        "Task belongs to a project with no open tab; open its project first"
+                            .to_string(),
+                    ],
+                );
                 return;
             }
         }
@@ -3370,7 +3297,7 @@ fn capture_route(app: &App, request_id: u64) -> Option<UiRouteToken> {
     // `composer_execution_context` validates explicit project scope
     // (never process cwd); the token carries the same scope plus tab,
     // session, view-epoch, and reconnect identity for stale guards.
-    // M005: Workspace selection owns routing while the view is active.
+    // Workspace selection owns routing while the view is active.
     let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
     let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app)?;
     Some(UiRouteToken::new(
@@ -3781,7 +3708,7 @@ mod tests {
         use crate::input::{default_bindings, vim_bindings, InputAction};
         use crossterm::event::{KeyCode, KeyModifiers};
         for bindings in [default_bindings(), vim_bindings()] {
-            // C001: bare Tab owns the composer cycle at root prompt focus.
+            // Bare Tab owns the composer cycle at root prompt focus.
             assert_eq!(
                 bindings.get(&(KeyModifiers::NONE, KeyCode::Tab)),
                 Some(&InputAction::ToggleComposerMode)
@@ -4443,7 +4370,7 @@ mod isolation_tests {
             .messages_state
             .toasts
             .iter()
-            .any(|toast| toast.message.contains("rotate")));
+            .all(|toast| !toast.message.contains("rotate")));
     }
 
     #[test]

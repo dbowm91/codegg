@@ -1,6 +1,6 @@
-//! M006-A: TUI editor commands.
+//! TUI editor commands.
 //!
-//! Connects the editor presentation model to the shared M005
+//! Connects the editor presentation model to the shared
 //! `DocumentController`.
 //!
 //! ## Invariants enforced here
@@ -157,9 +157,6 @@ fn open_document_as_tab(app: &mut App, path: &str, scope: DocumentScope) -> bool
         && app.editor_state.path.as_deref() == Some(path)
         && app.editor_state.scope == scope
     {
-        app.messages_state
-            .toasts
-            .info("Document is already open in the editor");
         enter_editor_normal(app);
         return false;
     }
@@ -292,7 +289,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
 
 /// Open one workspace-relative document in the editor, through the daemon.
 ///
-/// M007-H (work package A): the daemon owns the open, so the TUI sends the
+/// The daemon owns the open, so the TUI sends the
 /// `open_document` command and attaches the response. The scope comes from
 /// the attached session's canonical binding — the daemon learns the project
 /// and the workspace from that binding and never from the frontend's guess.
@@ -413,9 +410,8 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
 
 /// Delete one file confined to `scope`.
 ///
-/// The daemon owns both the unlink and its containment; the TUI names a scope
-/// and never resolves a root. A missing file is reported as success — the
-/// caller's intent ("this should not exist") already holds.
+/// The daemon owns the unlink and its containment; the TUI names a scope and never
+/// resolves a root. A missing file is success — the caller's intent already holds.
 pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -475,24 +471,184 @@ pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope
     );
 }
 
-/// Create a new agent config from the template at `scope`, prompting is not
-/// needed because the panel supplies the name it is creating under.
-pub(crate) fn open_agent_template(app: &mut App, name: &str, scope: DocumentScope) {
-    let name = name.trim();
-    crate::commands::agent_editor::create_agent_draft(app, name, scope);
+/// Write one new file under `scope` without attaching it to the editor: the
+/// daemon's `DocumentCreate` under the same containment, with no replica kept.
+/// Completion reuses [`TuiCommand::DocumentDeleted`], whose apply arm is the
+/// write-finished fact both writers need; two variants for it would be two channels.
+pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope: DocumentScope) {
+    let path = match normalize_relative_path(raw_path) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot write document: {error}"));
+            return;
+        }
+    };
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state.toasts.warning(&format!(
+                "Cannot write document: {error}. Select a project tab first."
+            ));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state
+            .toasts
+            .warning("Cannot write document: the active tab has no bound project/workspace.");
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Cannot write document: daemon unavailable — check /doctor");
+        return;
+    };
+    let tx = app.tui_cmd_tx.clone();
+    let reported_path = path.clone();
+    let content = content.to_string();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_write",
+        async move {
+            let session = crate::document_session::TuiDocumentSession::new(core_client);
+            let result = match session
+                .create(project_id, workspace_id, path, content, scope)
+                .await
+            {
+                Ok(()) => session
+                    .close()
+                    .await
+                    .map_err(|error| describe_error(&error)),
+                Err(error) => Err(describe_error(&error)),
+            };
+            Some(TuiCommand::DocumentDeleted {
+                path: reported_path,
+                scope,
+                error: result.err(),
+            })
+        },
+    );
 }
 
-/// Create one new file under `scope` from `template` and open it.
-///
-/// The daemon writes the file (`DocumentCreate`) and attaches it in the same
-/// round trip, so this is the only path that produces a file the user has
-/// not typed yet. It refuses rather than overwriting when the target already
-/// exists, which makes the "create" action safe to retry.
+/// Move one file from `source_scope` to `target_scope` through the document path.
+/// Order is the contract: **create at the target, then delete the source**, so a
+/// failed delete reports "both scopes now hold the agent" rather than claiming
+/// nothing happened. Content comes from the file the registry named.
+pub(crate) fn move_file_in(
+    app: &mut App,
+    raw_source: &str,
+    source_scope: DocumentScope,
+    raw_target: &str,
+    target_scope: DocumentScope,
+    content: &str,
+) {
+    let source = match normalize_relative_path(raw_source) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot move document: {error}"));
+            return;
+        }
+    };
+    let target = match normalize_relative_path(raw_target) {
+        Ok(path) => path,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot move document: {error}"));
+            return;
+        }
+    };
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state.toasts.warning(&format!(
+                "Cannot move document: {error}. Select a project tab first."
+            ));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state
+            .toasts
+            .warning("Cannot move document: the active tab has no bound project/workspace.");
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .warning("Cannot move document: daemon unavailable — check /doctor");
+        return;
+    };
+    let tx = app.tui_cmd_tx.clone();
+    let reported_target = target.clone();
+    let content = content.to_string();
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_move",
+        async move {
+            let session = crate::document_session::TuiDocumentSession::new(core_client.clone());
+            let created = match session
+                .create(
+                    project_id.clone(),
+                    workspace_id.clone(),
+                    target,
+                    content,
+                    target_scope,
+                )
+                .await
+            {
+                Ok(()) => session
+                    .close()
+                    .await
+                    .map_err(|error| describe_error(&error)),
+                Err(error) => Err(describe_error(&error)),
+            };
+            if let Err(error) = created {
+                return Some(TuiCommand::DocumentDeleted {
+                    path: reported_target,
+                    scope: target_scope,
+                    error: Some(format!("{error} — the source file was left untouched")),
+                });
+            }
+            let result = crate::document_session::TuiDocumentSession::delete_file(
+                core_client,
+                project_id,
+                workspace_id,
+                source,
+                source_scope,
+            )
+            .await;
+            Some(TuiCommand::DocumentDeleted {
+                path: reported_target,
+                scope: target_scope,
+                error: match result {
+                    Ok(_) => None,
+                    Err(error) => Some(format!(
+                        "{} — the agent now exists at both scopes; remove the source by hand",
+                        describe_error(&error)
+                    )),
+                },
+            })
+        },
+    );
+}
+
+/// Create a template file as a file tab; `provisional` marks a draft a close discards.
 pub(crate) fn open_editor_template_in(
     app: &mut App,
     raw_path: &str,
     template: &str,
     scope: DocumentScope,
+    provisional: bool,
 ) {
     let path = match normalize_relative_path(raw_path) {
         Ok(path) => path,
@@ -503,6 +659,9 @@ pub(crate) fn open_editor_template_in(
             return;
         }
     };
+    if !open_document_as_tab(app, &path, scope) {
+        return;
+    }
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
@@ -537,15 +696,14 @@ pub(crate) fn open_editor_template_in(
     app.editor_state.path = Some(path.clone());
     app.editor_state.scope = scope;
     app.editor_state.wants_writer = true;
+    app.editor_state.provisional_create = provisional;
 
     let session = TuiDocumentSession::new(core_client);
     app.editor_state.session = Some(session);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         app.ui_state.routes.navigate_to(crate::route::Route::Editor);
     }
-    // `:new <name>` also lands in Normal, for the same reason opening an
-    // existing file does. The one difference is that a fresh template has
-    // nothing to navigate, so the status row already says `i` inserts.
+    // A fresh template has nothing to navigate, so Normal already fits.
     enter_editor_normal(app);
 
     let controller = app
@@ -594,11 +752,9 @@ pub(crate) fn open_editor_template_in(
     }
 }
 
-/// Apply a completed `DocumentOpen`.
-///
-/// A failure detaches the session entirely: the editor must never show a
-/// partially populated buffer, and the controller holds no attachment of
-/// its own after a failed open.
+/// Apply a completed `DocumentOpen`; a failure detaches the session entirely,
+/// because the editor must never show a partially populated buffer and the
+/// controller holds no attachment of its own after a failed open.
 pub(crate) fn apply_editor_opened(
     app: &mut App,
     request_id: u64,
@@ -626,10 +782,8 @@ pub(crate) fn apply_editor_opened(
         if !app.editor_state.request.fail(request_id, message) {
             return;
         }
-        // The open failed, so the keyboard stays where it was. The file tree
-        // asked for this document; the tree is still the surface the reader
-        // is on, and taking the keyboard would hand them an editor with no
-        // document in it.
+        // The open failed, so the keyboard stays where it was: taking it would
+        // hand the reader an editor with no document in it.
         super::file_tree::complete_editor_open_handoff(app, false);
         app.editor_state.operation = None;
         app.editor_state.status = EditorStatus::Closed;
@@ -1590,9 +1744,9 @@ fn structural_selection_step(app: &mut App, expand: bool) {
                 EditorLspReadArgument::None,
             );
         } else {
-            app.messages_state
-                .toasts
-                .info("No current syntax selection to shrink");
+            app.editor_state.notice = Some(EditorNotice::Note(
+                "No current syntax selection to shrink".to_string(),
+            ));
         }
         return;
     }
@@ -1616,11 +1770,12 @@ fn structural_selection_step(app: &mut App, expand: bool) {
         index.checked_sub(1)
     };
     let Some(next) = next else {
-        app.messages_state.toasts.info(if expand {
+        let message = if expand {
             "No larger syntax range is available"
         } else {
             "No smaller syntax range is available"
-        });
+        };
+        app.editor_state.notice = Some(EditorNotice::Note(message.to_string()));
         return;
     };
     app.editor_state.lsp.selection_range_index = next;
@@ -1796,7 +1951,7 @@ fn semantic_token_range_for_viewport(
     }
 }
 
-// ── Completion (M004) ────────────────────────────────────────────────────────
+// ── Completion ───────────────────────────────────────────────────────────────
 
 /// Why a completion scope could not be built for an explicit request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1814,7 +1969,7 @@ enum CompletionScopeError {
 /// The read scope proves session/project/workspace/path binding; the
 /// attachment adds the real document identity and daemon revision; the
 /// cursor resolves to the UTF-16 position the server will see through a
-/// bounded rope-chunk walk (C003/F3), never by materializing a giant line
+/// bounded rope-chunk walk, never by materializing a giant line
 /// prefix. Returns an error when anything is missing or the line is over
 /// budget, leaving the popup closed: a completion request without a bound
 /// attachment is a client bug, and an over-budget line is an explicit
@@ -1883,7 +2038,7 @@ pub(crate) fn service_editor_completion_debounce(app: &mut App, now: std::time::
 
 /// Start one completion request on explicit user action.
 ///
-/// Opens the popup in its loading state and issues the M003 read through
+/// Opens the popup in its loading state and issues the read through
 /// the scoped task seam. A re-trigger supersedes the in-flight request: the
 /// state guard drops the older answer on arrival. Nothing here polls,
 /// retries, or auto-accepts.
@@ -1961,7 +2116,7 @@ pub(crate) fn start_editor_completion(app: &mut App) {
         }
     };
     let request_id = app.editor_state.completion.begin(&scope);
-    // C003/F2: the epoch travels with the completion so a pre-reset answer
+    // The epoch travels with the completion so a pre-reset answer
     // can never satisfy a post-reset request, even when scope and request
     // id coincide after a clear, reconnect, or scope ping-pong.
     let epoch = app.editor_state.completion.epoch();
@@ -2169,14 +2324,14 @@ fn accept_selected_completion(app: &mut App) {
         || app.editor_state.generation != scope.read_scope.generation
     {
         app.editor_state.completion.clear();
-        app.messages_state
-            .toasts
-            .info("Completion expired — re-trigger to refresh");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Completion expired — re-trigger to refresh".to_string(),
+        ));
         return;
     }
     let candidate = app.editor_state.completion.selected_candidate().cloned();
     let Some(candidate) = candidate else {
-        app.messages_state.toasts.info("No completion selected");
+        app.editor_state.notice = Some(EditorNotice::Note("No completion selected".to_string()));
         return;
     };
     let edit = match &candidate.applicability {
@@ -2202,7 +2357,6 @@ fn accept_selected_completion(app: &mut App) {
             };
             app.editor_state
                 .set_notice(EditorNotice::Rejected(message.to_string()));
-            app.messages_state.toasts.warning(message);
             return;
         }
     };
@@ -2218,16 +2372,16 @@ fn accept_selected_completion(app: &mut App) {
     };
     if attachment.document_id != scope.document_id || attachment.revision != scope.revision {
         app.editor_state.completion.clear();
-        app.messages_state
-            .toasts
-            .info("Completion expired — re-trigger to refresh");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Completion expired — re-trigger to refresh".to_string(),
+        ));
         return;
     }
     let stay_insert = app.editor_state.mode() == EditorMode::Insert;
     let Some(resolved) = editor::resolve_completion_edit(&snapshot, &edit, stay_insert) else {
-        app.messages_state
-            .toasts
-            .warning("Completion no longer applies to the current text");
+        app.editor_state.notice = Some(EditorNotice::Rejected(
+            "Completion no longer applies to the current text".to_string(),
+        ));
         return;
     };
     submit_edit(&mut app.editor_state, resolved);
@@ -2236,10 +2390,8 @@ fn accept_selected_completion(app: &mut App) {
 
 /// Close the attachment and leave the editor view.
 ///
-/// The close is asynchronous because it is a `DocumentClose` round trip.
-/// Leaving the view happens immediately so the user is not trapped in a
-/// route whose attachment is going away; the completion is still guarded so
-/// a late result cannot be applied to a future attachment.
+/// Leaving happens immediately so the user is not trapped in a route whose
+/// attachment is going away; the close itself is a round trip.
 pub(crate) fn close_editor(app: &mut App) {
     app.cancel_lsp_diagnostics_stream();
     // The document on screen belongs to a tab, so closing it closes the tab.
@@ -2252,18 +2404,123 @@ pub(crate) fn close_editor(app: &mut App) {
         leave_editor_view(app);
         return;
     }
-    start_operation(
-        app,
-        EditorOperation::Close,
-        "editor_document_close",
-        move |controller| {
-            Box::pin(async move {
-                let result = controller.close().await;
-                (result, controller.state().await)
-            })
-        },
-    );
+    if app.editor_state.provisional_create {
+        close_provisional_attached(app);
+    } else {
+        start_operation(
+            app,
+            EditorOperation::Close,
+            "editor_document_close",
+            move |controller| {
+                Box::pin(async move {
+                    let result = controller.close().await;
+                    (result, controller.state().await)
+                })
+            },
+        );
+    }
     leave_editor_view(app);
+}
+
+/// The no-tab fallback for a provisional close; removal rides the close task.
+fn close_provisional_attached(app: &mut App) {
+    if app.editor_state.is_busy() {
+        app.editor_state.set_notice(EditorNotice::from_error(
+            &DocumentControllerError::LifecycleBusy,
+        ));
+        return;
+    }
+    if !app.editor_state.is_writer() {
+        app.editor_state
+            .set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
+        return;
+    }
+    let Some(session) = app.editor_state.session.as_ref() else {
+        return;
+    };
+    let Some(info) = session.attachment_info() else {
+        return;
+    };
+    let discard = DiscardTarget {
+        project_id: info.project_id,
+        workspace_id: info.workspace_id,
+        path: info.relative_path,
+        scope: info.scope,
+    };
+    let controller = session.controller();
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let scope_tab_id = app.active_tab_id().map(|tab_id| tab_id.to_string());
+    let task_id = spawn_scoped_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Editor,
+        "editor_document_close",
+        scope_tab_id,
+        None,
+        None,
+        async move { close_and_discard(controller, core_client, Some(discard)).await },
+    );
+    if task_id.is_none() {
+        app.editor_state.set_notice(EditorNotice::from_transport(
+            "TUI command channel unavailable".to_string(),
+        ));
+        return;
+    }
+    app.editor_state.detach();
+}
+
+struct DiscardTarget {
+    project_id: String,
+    workspace_id: String,
+    path: String,
+    scope: DocumentScope,
+}
+
+async fn close_and_discard(
+    controller: Arc<DocumentController>,
+    core_client: Option<Arc<dyn codegg::core::CoreClient>>,
+    discard: Option<DiscardTarget>,
+) -> Option<TuiCommand> {
+    let Some(target) = discard else {
+        let _ = controller.close().await;
+        return None;
+    };
+    if let Err(error) = controller.close().await {
+        return Some(TuiCommand::DocumentDeleted {
+            path: target.path,
+            scope: target.scope,
+            error: Some(format!(
+                "the unsaved new agent was kept: closing the document failed ({})",
+                describe_error(&error)
+            )),
+        });
+    }
+    let Some(core_client) = core_client else {
+        return Some(TuiCommand::DocumentDeleted {
+            path: target.path,
+            scope: target.scope,
+            error: Some(
+                "the unsaved new agent was kept: the daemon is unavailable, so it could not be \
+                 discarded"
+                    .to_string(),
+            ),
+        });
+    };
+    // The delete must follow the close round trip, or it races the writer lease.
+    let result = TuiDocumentSession::delete_file(
+        core_client,
+        target.project_id,
+        target.workspace_id,
+        target.path.clone(),
+        target.scope,
+    )
+    .await;
+    Some(TuiCommand::DocumentDeleted {
+        path: target.path,
+        scope: target.scope,
+        error: result.err().map(|error| describe_error(&error)),
+    })
 }
 
 pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
@@ -2281,6 +2538,17 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
         return;
     };
     let controller = session.controller();
+    let discard = if state.provisional_create {
+        session.attachment_info().map(|info| DiscardTarget {
+            project_id: info.project_id,
+            workspace_id: info.workspace_id,
+            path: info.relative_path,
+            scope: info.scope,
+        })
+    } else {
+        None
+    };
+    let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope_tab_id = app.active_tab_id().map(|tab_id| tab_id.to_string());
     spawn_scoped_registered_tui_task(
@@ -2291,10 +2559,7 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
         scope_tab_id,
         None,
         None,
-        async move {
-            let _ = controller.close().await;
-            None
-        },
+        async move { close_and_discard(controller, core_client, discard).await },
     );
 }
 
@@ -2329,7 +2594,7 @@ fn leave_editor_view(app: &mut App) {
 
 /// Save the attached document through the controller.
 ///
-/// A disk conflict is surfaced with the retained draft. M006-A never
+/// A disk conflict is surfaced with the retained draft. never
 /// auto-reloads, auto-replays, or auto-discards.
 pub(crate) fn save_editor(app: &mut App) {
     start_operation(
@@ -2393,7 +2658,6 @@ where
         + 'static,
 {
     if !app.editor_state.is_open() {
-        app.messages_state.toasts.info("No document is open");
         return;
     }
     if app.editor_state.is_busy() {
@@ -2468,6 +2732,13 @@ pub(crate) fn apply_editor_operation_finished(
     state: DocumentState,
 ) {
     if app.editor_state.generation != generation {
+        // A save that completed for a parked document wrote its file, so it
+        // still has to make that document permanent.
+        if operation == EditorOperation::Save && error.is_none() {
+            if let Some(editor) = app.editor_state_for_generation(generation) {
+                editor.provisional_create = false;
+            }
+        }
         return;
     }
     if let Some(message) = error {
@@ -2491,10 +2762,7 @@ pub(crate) fn apply_editor_operation_finished(
             editor::clear_history(session.presentation_mut());
         }
     }
-    // Reload, resync, and save can replace the replica revision; stale
-    // semantic spans must never paint against the new text. Save re-reads
-    // immediately below, reload/resync leave a clean no-highlight state
-    // until the next explicit LSP request.
+    // A replaced revision leaves stale semantic spans; never paint them.
     if matches!(
         operation,
         EditorOperation::Reload | EditorOperation::Resync | EditorOperation::Save
@@ -2507,6 +2775,7 @@ pub(crate) fn apply_editor_operation_finished(
     if operation == EditorOperation::Close {
         app.editor_state.detach();
     } else if operation == EditorOperation::Save {
+        app.editor_state.provisional_create = false;
         refresh_editor_diagnostics(app);
         request_editor_semantic_tokens(app);
         // A saved agent config must become visible in `/agents` without a
@@ -2555,14 +2824,8 @@ pub(crate) fn apply_document_deleted(
             false,
             super::agents::AssetRefreshTrigger::Internal,
         );
-        app.messages_state.toasts.info(
-            format!(
-                "Deleted {} ({})",
-                path,
-                crate::commands::agent_editor::scope_label(scope)
-            )
-            .as_str(),
-        );
+        // Two projections of one registry: the write moves both or the row lies.
+        crate::commands::agent_editor::reload_agents_rows(app);
     }
 }
 
@@ -2771,7 +3034,7 @@ fn editable(state: &EditorState) -> bool {
 /// [`YankTarget::Unnamed`], and `Alt-d`/`Alt-c` and the blackhole report
 /// [`YankTarget::Nothing`]. The bytes are read **before** the delete — after it
 /// they no longer exist — and written **after** the submission is accepted, so
-/// a refused delete writes no register. M002's promise survives: no arm here
+/// a refused delete writes no register. the promise survives: no arm here
 /// reaches the system clipboard, whatever the target says.
 fn submit_range_delete(
     state: &mut EditorState,
@@ -3011,13 +3274,13 @@ fn apply_clipboard_text(app: &mut App, verb: ClipboardVerb, read: Option<String>
         return;
     }
     let Some(text) = read else {
-        app.messages_state
-            .toasts
-            .warning("Clipboard unavailable — nothing to paste");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Clipboard unavailable — nothing to paste".to_string(),
+        ));
         return;
     };
     if text.is_empty() {
-        app.messages_state.toasts.warning("Clipboard is empty");
+        app.editor_state.notice = Some(EditorNotice::Note("Clipboard is empty".to_string()));
         return;
     }
     apply_paste_text(app, verb, &text);
@@ -3043,7 +3306,9 @@ fn apply_register_text(app: &mut App, verb: ClipboardVerb, register: RegisterNam
         return;
     };
     match read {
-        Err(refusal) => app.messages_state.toasts.warning(&refusal.message()),
+        Err(refusal) => {
+            app.editor_state.notice = Some(EditorNotice::Note(refusal.message()));
+        }
         Ok(text) => apply_paste_text(app, verb, &text),
     }
 }
@@ -3803,7 +4068,7 @@ pub(crate) fn leave_insert_mode(state: &mut EditorState) {
 /// Returns `true` when the key was consumed. The composer keeps every key
 /// the editor does not claim, so session composition is unaffected while
 /// the editor is open and unfocused.
-/// M006-D: handle one key while the file tree holds focus.
+/// Handle one key while the file tree holds focus.
 ///
 /// Returns `true` only for keys the tree owns. Everything else returns
 /// `false` so it falls through to the editor and composer unchanged — the
@@ -3874,7 +4139,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if !is_editor_view_active(app) {
         return false;
     }
-    // M006-D: the tree pane claims keys only while it is focused, and only
+    // The tree pane claims keys only while it is focused, and only
     // the ones it owns. Anything else falls through, so a focused tree never
     // silently swallows composer or editor input.
     //
@@ -3974,7 +4239,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if !app.editor_state.is_open() {
         return false;
     }
-    // M006-F: with the editor on screen it has taken the place of the main
+    // With the editor on screen it has taken the place of the main
     // buffer, so the directional pane gestures stay available here — `Shift+L`
     // into the column, `Shift+H` back — and they are answered *before* the
     // buffer keymap, which would otherwise read `L`/`H` as an unknown
@@ -4029,7 +4294,8 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::F(7) => {
             let Some(query) = editor_word_at_cursor(&app.editor_state) else {
-                app.messages_state.toasts.info("No symbol at the cursor");
+                app.editor_state.notice =
+                    Some(EditorNotice::Note("No symbol at the cursor".to_string()));
                 return true;
             };
             start_editor_lsp_read(
@@ -4328,7 +4594,7 @@ fn step_editor_diagnostic(app: &mut App, direction: EditorDiagnosticStep) {
 /// The App layer owns the core client, the task registry and the toasts, which
 /// is exactly why the prefix resolver stops at naming the effect. Every arm
 /// reports something: a leaf that neither answers nor explains would be the
-/// same silent no-op M002 recorded.
+/// silent no-op this dispatch must not produce.
 fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
     match effect {
         EditorPendingEffect::Read(LspReadOperation::WorkspaceSymbols) => {
@@ -4336,7 +4602,8 @@ fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
             // picker to supply one. The token under the cursor is what F7
             // already uses, and it is the only query a keypress can carry.
             let Some(query) = editor_word_at_cursor(&app.editor_state) else {
-                app.messages_state.toasts.info("No symbol at the cursor");
+                app.editor_state.notice =
+                    Some(EditorNotice::Note("No symbol at the cursor".to_string()));
                 return;
             };
             start_editor_lsp_read(
@@ -4410,11 +4677,11 @@ fn yank_primary_selection(app: &mut App) {
 
 /// Open the workspace file browser from the editor.
 ///
-/// The browser is daemon-owned (ADR-0022, C005): the listing is resolved from
+/// The browser is daemon-owned: the listing is resolved from
 /// the active tab's canonical project/workspace binding and the TUI never
 /// walks its own filesystem. So the picker needs that binding, and says so
 /// when there is none — a browser that opens empty is a key that appears to
-/// do nothing, which is the M002 failure mode in a new costume.
+/// do nothing, which is the failure mode in a new costume.
 fn open_editor_file_picker(app: &mut App) {
     let context = match app.project_execution_context() {
         Ok(context) => context,
@@ -4489,7 +4756,7 @@ fn note_jumplist_jump(state: &mut EditorState, before: Option<usize>) {
 /// Open the **jumplist picker** from `space j`.
 ///
 /// Refused with a reason when nothing has been recorded: an empty picker is a
-/// key that appears to do nothing, which is the M002 failure mode. The reason
+/// key that appears to do nothing, which is the failure mode. The reason
 /// names the gestures that fill it, so the key is not a dead end either.
 fn open_editor_jumplist_picker(app: &mut App) {
     let empty = {
@@ -4603,7 +4870,7 @@ fn select_jumplist_entry(app: &mut App) {
 /// command and waiting for the new name.
 ///
 /// The `:` command line is the established mechanism for an argument, not a
-/// new input mode: M008's three regex verbs opened it already filled in, and
+/// new input mode: the three regex verbs opened it already filled in, and
 /// this is the same gesture with a different argument. The line the reader
 /// sees is the one they could have typed by hand, the name has somewhere to
 /// live, and `Esc` already knows how to abort.
@@ -4628,9 +4895,9 @@ fn open_editor_rename_prompt(app: &mut App) {
 /// `/` search and the LSP jumps follow, so all three land the same way.
 fn goto_editor_line(app: &mut App, line: usize) {
     if line == 0 {
-        app.messages_state
-            .toasts
-            .warning("`:0` is not a line — the first line is `:1`");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "`:0` is not a line — the first line is `:1`".to_string(),
+        ));
         return;
     }
     let Some(session) = app.editor_state.session.as_mut() else {
@@ -4688,9 +4955,9 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         }
         EditorCommandName::Open => {
             let Some(path) = argument else {
-                app.messages_state
-                    .toasts
-                    .warning("`:open` needs a workspace-relative path");
+                app.editor_state.notice = Some(EditorNotice::Note(
+                    "`:open` needs a workspace-relative path".to_string(),
+                ));
                 return;
             };
             open_editor(app, &path);
@@ -4703,16 +4970,16 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         // would be a jump to somewhere the reader did not ask for.
         EditorCommandName::GotoLine => {
             let Some(argument) = argument else {
-                app.messages_state
-                    .toasts
-                    .warning("`:goto` needs a line number");
+                app.editor_state.notice = Some(EditorNotice::Note(
+                    "`:goto` needs a line number".to_string(),
+                ));
                 return;
             };
             let trimmed = argument.trim();
             let Ok(line) = trimmed.parse::<usize>() else {
-                app.messages_state
-                    .toasts
-                    .warning(&format!("`:{trimmed}` is not a line number"));
+                app.editor_state.notice = Some(EditorNotice::Note(format!(
+                    "`:{trimmed}` is not a line number"
+                )));
                 return;
             };
             goto_editor_line(app, line);
@@ -4734,7 +5001,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         | EditorCommandName::SelectRegex => {
             let Some(pattern) = argument.filter(|value| !value.trim().is_empty()) else {
                 let message = format!("`:{}` needs a regex pattern", command.spec());
-                app.messages_state.toasts.warning(&message);
+                app.editor_state.notice = Some(EditorNotice::Note(message));
                 return;
             };
             run_selection_regex(&mut app.editor_state, command, pattern);
@@ -4755,7 +5022,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             let name = match checked_new_name(argument.as_deref()) {
                 Ok(name) => name,
                 Err(reason) => {
-                    app.messages_state.toasts.warning(&reason);
+                    app.editor_state.notice = Some(EditorNotice::Note(reason));
                     return;
                 }
             };
@@ -4822,9 +5089,9 @@ fn refuse_quit_with_unsaved_draft(app: &mut App) -> bool {
         crate::app::state::editor::EditorStatus::DirtyLocal
             | crate::app::state::editor::EditorStatus::Flushing
     ) {
-        app.messages_state
-            .toasts
-            .warning("Unsaved changes — use `:w` to write first, or `:q!` to discard them");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Unsaved changes — use `:w` to write first, or `:q!` to discard them".to_string(),
+        ));
         return true;
     }
     false
@@ -4984,9 +5251,9 @@ fn open_selected_lsp_target(app: &mut App) {
             _ => None,
         });
     let Some(target) = target else {
-        app.messages_state
-            .toasts
-            .info("This result has no validated workspace-relative target");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "This result has no validated workspace-relative target".to_string(),
+        ));
         return;
     };
     match normalize_relative_path(&target) {
@@ -5002,13 +5269,12 @@ fn open_selected_lsp_target(app: &mut App) {
 ///
 /// A code action is a **choice**, and the panel is where the choice is made:
 /// `j`/`k` move the selection and `Enter` acts on the one selected. The
-/// review it opens is M016's carried review, so the candidate reviewed is
+/// review it opens is the carried review, so the candidate reviewed is
 /// the candidate applied.
 ///
-/// An action with no candidate is not a failure. The panel already said why
-/// it cannot be applied, and this says the same thing in the place the user
-/// pressed the key — the same words, from the same helper, so the two
-/// cannot drift apart.
+/// An action with no candidate is not a failure. The panel already says why
+/// it cannot be applied, so this keypress does not echo that reason in another
+/// surface.
 fn open_selected_code_action(app: &mut App) {
     use codegg::protocol::lsp::LspReadPayloadDto;
     let Some(actions) = app
@@ -5024,21 +5290,19 @@ fn open_selected_code_action(app: &mut App) {
         return;
     };
     let Some(action) = actions.get(app.editor_state.lsp.selected_index) else {
-        app.messages_state.toasts.info("No code action is selected");
+        app.editor_state.notice =
+            Some(EditorNotice::Note("No code action is selected".to_string()));
         return;
     };
-    if let Some(reason) = crate::editor_lsp::code_action_unavailable_reason(action) {
-        app.messages_state
-            .toasts
-            .info(&format!("\"{}\" cannot be applied: {reason}", action.title));
+    if crate::editor_lsp::code_action_unavailable_reason(action).is_some() {
         return;
     }
     let Some(candidate) = action.candidate.clone() else {
         // A daemon-minted action carries a candidate or a reason, never
         // neither. Refuse rather than open a review of nothing.
-        app.messages_state
-            .toasts
-            .info("This code action carries no preview");
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "This code action carries no preview".to_string(),
+        ));
         return;
     };
     crate::commands::change_review::open_carried(app, candidate);
@@ -5091,7 +5355,7 @@ enum YankTarget {
     /// is not register-aware, which is what keeps cross-application paste
     /// predictable.
     Clipboard,
-    /// `Alt-d` / `Alt-c` — nothing at all. M002's no-yank spelling.
+    /// `Alt-d` / `Alt-c` — nothing at all. the no-yank spelling.
     Nothing,
 }
 
@@ -5610,7 +5874,7 @@ enum PrefixResolution {
 /// `r` and `f` cannot disagree about which keystrokes are capture-able.
 ///
 /// `:` and `/` are refused with no modifier. On this route they open modal
-/// lines that own the keyboard outright, and M003 requires them to keep
+/// lines that own the keyboard outright, and they must keep
 /// outranking everything including a pending target — `f` then `:` opens the
 /// command line rather than searching for a colon. With `SHIFT` they are
 /// ordinary characters: the `:` arm does not accept `SHIFT`, so there is no
@@ -5620,7 +5884,7 @@ enum PrefixResolution {
 /// grammar already made, and diverging here would make the two disagree.
 ///
 /// Every other non-character key is refused too, and the prefix then *retries*
-/// it rather than eating it. That is the whole hazard of this milestone: an
+/// it rather than eating it. That is the whole hazard of this grammar: an
 /// armed `f` that swallowed the arrow that follows it would be an arrow that
 /// never reaches the composer.
 fn capture_char(key: KeyEvent) -> Option<char> {
@@ -5643,7 +5907,7 @@ fn capture_char(key: KeyEvent) -> Option<char> {
 /// `PrefixLeaf::glyph`'s own doc has always claimed the leaf lookup did too —
 /// but the lookup gated on `NONE` alone, so `space S`, `space F` and every
 /// other capital leaf would have been live on one terminal and dead on the
-/// next. That is a key that silently does nothing, which is the M002 failure
+/// next. That is a key that silently does nothing, which is the failure
 /// mode this milestone exists to end, so the claim is made true here rather
 /// than left as a doc that outruns the code.
 ///
@@ -6330,7 +6594,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::PageUp, visible_lines);
             BufferKey::Consumed
         }
-        // ── The count (M004) ──────────────────────────────────────────────
+        // ── The count ─────────────────────────────────────────────────────
         //
         // One arm, not nine, and **ahead of the `0` arm**: `0` begins no count
         // (with nothing pending it is `LineStart`, which the arm below still
@@ -6493,7 +6757,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix(state, editor::HelixVerb::SelectLine);
             BufferKey::Consumed
         }
-        // ── Line-shape verbs (M001, selection shape parity) ────────────────
+        // ── Line-shape verbs ───────────────────────────────────────────────
         //
         // `X`, `_` and `Alt-x` reshape the selection and write nothing; `J`,
         // `Alt-J`, `>` and `<` write, so they go through `apply_helix_edit` and
@@ -6539,7 +6803,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             apply_helix_edit(state, editor::HelixVerb::IndentSelection { outdent: true });
             BufferKey::Consumed
         }
-        // ── Selection manipulation (M008) ───────────────────────────────────
+        // ── Selection manipulation ──────────────────────────────────────────
         //
         // Every chord below resolves a **set** of selections rather than one.
         // The pure set algebra is in `helix_selection` and the byte geometry
@@ -6700,7 +6964,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             BufferKey::Consumed
         }
         // Helix `=` formats the document. CodeGG's `=` shows the **preview** —
-        // what the formatter *would* change — and, since M016, opens the
+        // what the formatter *would* change — and opens the
         // change review on it when the whole change is known. The write path
         // is ADR-0008's, and the editor reaches it by carrying the candidate
         // to the one builder: nothing is registered, and the daemon's digest
@@ -6714,8 +6978,8 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         // Claimed even with nothing selected: an unclaimed `d` escapes to the
         // global `OpenDiff` binding, so the reader never gets "delete this".
         //
-        // M007: the deleted bytes go to the **unnamed register**, and never to
-        // the system clipboard. That is M002's D1 discharged — `d` then `p`
+        // The deleted bytes go to the **unnamed register**, and never to
+        // the system clipboard. That is the D1 discharged — `d` then `p`
         // moves text without clobbering what the reader copied elsewhere —
         // and the `Alt-d` arm below stays the spelling that writes nothing.
         (m, KeyCode::Char('d')) if m == none => {
@@ -6735,7 +6999,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         // the mode moves only on acceptance (the `ChangeRanges` drain in
         // `handle_editor_key`). Entering Insert first would leave the reader in
         // Insert on a buffer whose text survived a refused delete — the state
-        // §8 of the milestone forbids. A read-only attachment is refused by
+        // of the milestone forbids. A read-only attachment is refused by
         // `apply_helix` (`mutates_buffer`), which also means this arm returns
         // `Consumed` rather than a change request.
         (m, KeyCode::Char('c')) if m == none => {
@@ -6749,7 +7013,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         }
         // Helix `Alt-c` / `Alt-d` — the explicit **no-yank** spellings. They
         // resolve to the same delete as `c` and `d` and differ only in where
-        // the bytes go: nowhere. M002 bound them for this milestone, and the
+        // the bytes go: nowhere. bound them for this milestone, and the
         // promise is asserted at the dispatch boundary — the target is
         // `Nothing`, so not even the unnamed register is written, and the
         // system clipboard was never in reach.
@@ -6772,16 +7036,15 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             }
         }
         // Helix `y` — yank the held selection into the **selected register**,
-        // which is the unnamed one unless `"` named another. M007 splits what
-        // used to be one path: bare `y` still reaches the system clipboard
-        // (D1(a): every yank does), and additionally writes the register, so
+        // which is the unnamed one unless `"` named another. Bare `y` reaches the
+        // system clipboard (D1(a): every yank does) and additionally writes the
+        // register, so
         // `y` then `p` round-trips through the unnamed register and `"ay`
         // reaches `a`. `space y` is the spelling that means the clipboard
         // alone.
         //
         // Helix keeps the selection after a yank; this editor drops it, and
-        // that was already true of `space y`, which M004 is required to
-        // preserve byte for byte. Two spellings of one verb that behaved
+        // `space y` already did. Two spellings of one verb that behaved
         // differently would be a worse surprise than either behaviour alone,
         // so bare `y` keeps its sibling's rule rather than Helix's.
         (m, KeyCode::Char('y')) if m == none => {
@@ -6797,7 +7060,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         }
         // Helix's paste round trip. `p` pastes after, `P` before, and `R`
         // replaces — all three read the **selected register** (the unnamed one
-        // by default), which is what M007 added. The bytes are the App
+        // by default). The bytes are the App
         // layer's, so the buffer reports the verb and the source and lets it
         // read them. They are claimed even when that read refuses, because a
         // `p` that fell through to the composer would type a `p` into a
@@ -6876,7 +7139,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             session.presentation_mut().arm_prefix(EditorPrefix::Space);
             BufferKey::Consumed
         }
-        // Helix's unimpaired prefixes. M006 gave them the non-ts leaves in
+        // Helix's unimpaired prefixes. They carry their non-ts leaves in
         // `editor::{OPEN,CLOSE}_BRACKET_LEAVES`, so this arm's whole job is to
         // arm; the leaves resolve through `resolve_pending_prefix`, which runs
         // ahead of every bare-key arm below — that ordering is what lets `]`
@@ -7209,7 +7472,7 @@ fn apply_helix(state: &mut EditorState, verb: editor::HelixVerb) -> editor::Heli
         // Reported once, here, where the outcome is read — so every caller
         // gets it and no caller can forget. A verb that reports nothing and
         // changes nothing is indistinguishable from a key that was never
-        // delivered, which is exactly the failure §8 of the milestone forbids.
+        // delivered, which is exactly the failure of the milestone forbids.
         state.set_notice(EditorNotice::Note(reason.clone()));
     }
     outcome
@@ -7261,7 +7524,7 @@ fn comment_extension(path: &str) -> String {
 
 /// Apply a verb that edits the buffer, submitting its transaction.
 ///
-/// The single place an M008 verb's text reaches the document. Going through
+/// The single place an verb's text reaches the document. Going through
 /// [`submit_edit`] rather than the controller directly is what makes undo, the
 /// retained-bytes bound, LSP staleness, and the selection-clearing rule apply
 /// to `&`, `Alt-(` and `Alt-)` for free rather than by a second
@@ -7444,7 +7707,7 @@ fn yank_editor_ranges_with(
     };
     let text = read_range_text(&snapshot, &ranges);
     if text.is_empty() {
-        app.messages_state.toasts.warning("Nothing to yank");
+        app.editor_state.notice = Some(EditorNotice::Note("Nothing to yank".to_string()));
         return;
     }
     publish_yank(app, target, &text, copy);
@@ -7467,7 +7730,7 @@ fn publish_yank(
     let mut written: Option<RegisterName> = None;
     let mut truncation: Option<(RegisterName, usize, usize)> = None;
     let copies = match target {
-        // Never reached from the keymap — M002's `Alt-d`/`Alt-c` write nothing
+        // Never reached from the keymap — the `Alt-d`/`Alt-c` write nothing
         // and report nothing — but the arm keeps the funnel total rather than
         // inventing a destination for a target that names none.
         YankTarget::Nothing => return,
@@ -7487,9 +7750,10 @@ fn publish_yank(
             // stated refusal, not a write to a register that would then lie
             // about the last search.
             RegisterName::Search => {
-                app.messages_state
-                    .toasts
-                    .warning("the search register is read-only — it holds the last search pattern");
+                app.editor_state.notice = Some(EditorNotice::Rejected(
+                    "the search register is read-only — it holds the last search pattern"
+                        .to_string(),
+                ));
                 return;
             }
             named => {
@@ -7535,12 +7799,11 @@ fn note_truncation(
     }
 }
 
-/// Say what the gesture did, in one toast.
+/// Record a refusal in the editor's persistent notice surface.
 ///
-/// A truncation and a refused clipboard are both refusals and both belong on
-/// screen, so they compose into one sentence rather than two toasts racing
-/// each other. A write that reached no register and no clipboard is the
-/// `space` family's plain copy, and keeps its original wording.
+/// A successful yank needs no echo: its text is already in the selected
+/// register (and, when available, the clipboard). Failures stay visible in
+/// the editor instead of producing a toast for the direct keypress.
 fn report_yank(
     app: &mut App,
     bytes: usize,
@@ -7556,26 +7819,18 @@ fn report_yank(
         if let Some(error) = clipboard {
             message.push_str(&format!("; clipboard unavailable: {error}"));
         }
-        app.messages_state.toasts.warning(&message);
+        app.editor_state.notice = Some(EditorNotice::Rejected(message));
         return;
     }
-    match (written, clipboard) {
-        (Some(register), Some(error)) => app.messages_state.toasts.warning(&format!(
-            "Copied {bytes} bytes to {}; clipboard unavailable: {error}",
-            register.label()
-        )),
-        (Some(register), None) => app
-            .messages_state
-            .toasts
-            .info(&format!("Copied {bytes} bytes to {}", register.label())),
-        (None, Some(error)) => app
-            .messages_state
-            .toasts
-            .warning(&format!("Clipboard unavailable: {error}")),
-        (None, None) => app
-            .messages_state
-            .toasts
-            .info(&format!("Copied {bytes} bytes")),
+    if let Some(error) = clipboard {
+        let message = match written {
+            Some(register) => format!(
+                "Copied {bytes} bytes to {}; clipboard unavailable: {error}",
+                register.label()
+            ),
+            None => format!("Clipboard unavailable: {error}"),
+        };
+        app.editor_state.notice = Some(EditorNotice::Rejected(message));
     }
 }
 
@@ -7674,18 +7929,19 @@ pub(crate) fn dispatch_editor(app: &mut App) {
 }
 
 pub(crate) fn dispatch_open_document(app: &mut App, argument: &str) {
-    // M006-A: `/open <workspace-relative path>`. With no
+    // `/Open <workspace-relative path>`. With no
     // argument the composer keeps the key so the user can
     // type the path after the command.
     //
-    // M007-H (work package A): the daemon owns the open, so the
+    // The daemon owns the open, so the
     // TUI sends the `open_document` command and attaches the
     // response. It issues no open request of its own.
     let path = argument;
     if path.is_empty() {
-        app.messages_state
-            .toasts
-            .info("Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)".to_string()],
+        );
     } else {
         crate::commands::editor::open_editor_via_command(app, path);
     }
@@ -7701,8 +7957,12 @@ mod tests {
     use crate::app::state::EditorNoticeSeverity;
     use crate::editor::EditorPoint;
     use crate::helix_selection::Selection;
-    use codegg::protocol::core::{CoreRequest, CoreResponse};
+    use codegg::protocol::core::{CoreRequest, CoreResponse, RequestEnvelope};
     use codegg_protocol::lsp::{LspDiagnosticDto, LspRangeDto};
+
+    use crate::app::state::project_tabs::{ProjectTabId, ProjectTabState, ProjectTabs};
+    use crate::commands::agent_editor::{agent_rows_for_root, AgentRoots};
+    use codegg::core::CoreClient;
 
     use crate::app::state::EditorState;
     use crate::input::InputMode;
@@ -8185,7 +8445,7 @@ mod tests {
         assert_eq!(editor_text(&state), "alpha\nbeta!\n");
         assert_eq!(state.status, EditorStatus::DirtyLocal);
         // Leaving insert mode closes the typing burst, and a closed burst is
-        // one undo step (M011).
+        // one undo step.
         leave_insert_mode(&mut state);
         assert_eq!(undo_depth(&state), 1);
 
@@ -8319,7 +8579,7 @@ mod tests {
         assert!(daemon.change_count.load(Ordering::Acquire) > 0);
         assert_eq!(daemon.daemon_text(), "a".repeat(25));
         // The daemon still saw one change per keystroke; the *history* does
-        // not, because a typing burst is one undo step (M011). Leaving insert
+        // not, because a typing burst is one undo step. Leaving insert
         // mode closes the burst.
         leave_insert_mode(&mut state);
         assert_eq!(
@@ -8618,7 +8878,7 @@ mod tests {
         );
     }
 
-    // ── Semantic stale lifecycle (C001) ─────────────────────────────────
+    // ── Semantic stale lifecycle ────────────────────────────────────────
 
     fn seed_semantic(state: &mut EditorState) {
         use codegg_protocol::lsp::LspSemanticTokenDto;
@@ -8714,7 +8974,7 @@ mod tests {
         (presentation.cursor_byte, presentation.desired_column)
     }
 
-    // ── M005: goto leaves and long-word motions ───────────────────────
+    // ── Goto leaves and long-word motions ─────────────────────────────
 
     /// Every goto leaf, driven as two real keystrokes through the dispatch
     /// path. The leaf table is what resolves them, so a leaf present in the
@@ -8777,7 +9037,7 @@ mod tests {
     /// leaf neither extends a held selection the way `j`/`w` do, nor clears
     /// one.
     ///
-    /// This pins **parity with `gg`**, which is what M005 promised, rather than
+    /// This pins **parity with `gg`**, which is what promised, rather than
     /// asserting an absolute. Clearing the selection would be the
     /// Helix-faithful choice — a goto in Helix drops it — but `apply_motion`
     /// does not clear it for `gg` either, and making the new leaves clear it
@@ -8831,7 +9091,7 @@ mod tests {
             "and the swallowed key did not also resolve against the keymap"
         );
 
-        // `gd`/`gy`/`gr`/`gi` are the LSP leaves M010/M013 own. Until then they
+        // `gd`/`gy`/`gr`/`gi` are the LSP leaves own. Until then they
         // are unbound, and an unbound leaf must not look like a working key.
         for glyph in ['d', 'y', 'r', 'i'] {
             let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
@@ -8939,7 +9199,7 @@ mod tests {
         );
     }
 
-    /// Insert mode owns every printable character, so the whole M005 surface
+    /// Insert mode owns every printable character, so the whole surface
     /// must be literal text there. `W`, `B` and `E` are the risky ones: they
     /// are capitals, and Insert already claims shifted letters as text.
     #[tokio::test]
@@ -9342,33 +9602,31 @@ mod tests {
 
         // Nothing below claims these, so they must stay composer keystrokes.
         //
-        // `f`, `t`, `F` and `T` were on this list until M003 claimed them as
-        // the character-finding gestures, and `y`, `p` and `~` left it in
-        // M004, when they became Normal-mode verbs of their own rather than
-        // only a leaf of `space`. `%` left it in M008, with the rest of the
-        // selection-manipulation surface, and `m` left it in M009, when the
-        // match-mode grammar claimed it. That is the intended shape of the
-        // failure: the list asserts which keys the buffer has *not* taken, so
-        // claiming a key is supposed to require removing it here rather than
-        // quietly widening the buffer. It is a to-do list for whoever claims
-        // the next one, not a permanent record.
-        // `z` left this list when view mode claimed it: it is the prefix
-        // that scrolls the page without moving the cursor.
+        // A key leaves this list when the buffer claims it. `f`, `t`, `F` and
+        // `T` left as the character-finding gestures; `y`, `p` and `~` left
+        // when they became Normal-mode verbs of their own rather than only a
+        // leaf of `space`; `%` left with the rest of the selection-manipulation
+        // surface; and `m` left when the match-mode grammar claimed it. That is
+        // the intended shape of the failure: the list asserts which keys the
+        // buffer has *not* taken, so claiming a key is supposed to require
+        // removing it here rather than quietly widening the buffer.
         //
-        // `J` left it with the line-shape verbs (`X`, `Alt-x`, `_`, `J`,
-        // `Alt-J`, `>` and `<`), which is the same intended shape: the list
-        // is a to-do list for whoever claims the next key, not a permanent
-        // record of what the buffer must leave alone.
+        // `z` left when view mode claimed it: it is the prefix that scrolls the
+        // page without moving the cursor.
         //
-        // `c` left it in M002, with the change pair (`c`, `Alt-c`) and the
-        // no-yank delete (`Alt-d`). On the editor route `c` no longer types
-        // into the composer; that is the intended effect of binding it, and
-        // `docs/tui.md` says so.
-        // `s` and `?` left this list in M003, with the regex search verbs:
-        // `?` is the reverse search and `s` selects the regex matches inside
-        // the selections. `q` stayed unclaimed even after M008 landed macro
-        // recording, and deliberately: `q` is the two-press exit, so binding
-        // it for recording would make leaving the program depend on recording
+        // `J` left with the line-shape verbs (`X`, `Alt-x`, `_`, `J`, `Alt-J`,
+        // `>` and `<`), which is the same intended shape: the list is a to-do
+        // list for whoever claims the next key, not a permanent record of what
+        // the buffer must leave alone.
+        //
+        // `c` left with the change pair (`c`, `Alt-c`) and the no-yank delete
+        // (`Alt-d`). On the editor route `c` does not type into the composer;
+        // that is the intended effect of binding it, and `docs/tui.md` says so.
+        //
+        // `s` and `?` left with the regex search verbs: `?` is the reverse
+        // search and `s` selects the regex matches inside the selections. `q`
+        // stays unclaimed deliberately: it is the two-press exit, so binding it
+        // for recording would make leaving the program depend on recording
         // state. It is asserted here on its own rather than through a
         // one-element loop, which asserts nothing a single call does not.
         assert_eq!(
@@ -9437,7 +9695,7 @@ mod tests {
         // for the same reason from the other side — it is a live global binding
         // (Help) that must not leak into the document while typing.
         //
-        // `[` and `]` joined them in M006. They are the sharpest case on the
+        // `[` and `]` are on it too, and they are the sharpest case on the
         // list because each is *both* a Normal-mode prefix that arms a mode
         // and a character people type constantly — markdown links, JSON keys,
         // index expressions. A prefix arm that leaked into Insert would make
@@ -9466,8 +9724,8 @@ mod tests {
 
         // Non-vacuity: a sweep that inspected nothing would pass trivially, so
         // assert it actually walked the alphabet it claims to cover. The count
-        // is 26 letters * 3 encodings + 15 punctuation — `[` and `]` joined
-        // the punctuation set in M006, which is also why this number moves
+        // is 26 letters * 3 encodings + 15 punctuation — `[` and `]` are in the
+        // punctuation set too, which is also why this number moves
         // whenever a claim is added rather than when a letter is.
         assert_eq!(
             inspected, 93,
@@ -9532,8 +9790,9 @@ mod tests {
     #[tokio::test]
     async fn a_letter_the_buffer_does_not_own_falls_through_in_normal_mode() {
         let (mut state, _daemon) = opened_writer("base").await;
-        // `?` was on this list until M003 claimed it as the reverse search.
-        // `q` takes its place: macro recording is M008's, so the key is still
+        // `?` was on this list until it was claimed as the reverse search.
+        // `q` takes its place: macro recording could claim it and deliberately
+        // does not, so the key is still
         // the buffer's to give back.
         for code in [
             KeyCode::Char('q'),
@@ -9788,7 +10047,7 @@ mod tests {
 
         // `space y` is a modifier: an unmatched key is an ordinary verb.
         // The example is `space l`, not `space j`: `space j` is a **bound**
-        // leaf since M010 — it states that there is no jumplist — so it
+        // leaf — it states that there is no jumplist — so it
         // resolves instead of retrying, and the policy this test pins is
         // about the keys that are *not* leaves.
         let (mut state, _daemon) = opened_writer(&numbered_lines(8)).await;
@@ -9835,7 +10094,7 @@ mod tests {
     /// and `/` too, exactly as the baseline's `pending_command` branch did
     /// before those arms were ever reached; retrying prefixes (`space`, `[`,
     /// `]`) let the colon through. The armed prefix is visible in the status
-    /// row, so this is predictable rather than silent. See the closure record.
+    /// row, so this is predictable rather than silent.
     #[tokio::test]
     async fn a_modal_line_outranks_the_pending_prefix() {
         // Armed `g` swallows the colon, as it did before this milestone.
@@ -10095,7 +10354,7 @@ mod tests {
     /// All four find keys, driven through the real dispatch path, each
     /// crossing a line boundary.
     ///
-    /// Separate from M001's reachability table because these are two-key
+    /// Separate from the reachability table because these are two-key
     /// gestures: arming is the only thing the first key can be asked to do,
     /// and a test that asserted "the cursor moved" would pass just as happily
     /// against a scan confined to the current line — where every target here
@@ -10196,7 +10455,7 @@ mod tests {
 
     /// The two modal lines outrank a pending target.
     ///
-    /// Plan §4 makes `:` and `/` outrank everything including this, which is
+    /// Plan makes `:` and `/` outrank everything including this, which is
     /// stricter than taking the next key literally. It is also the safer
     /// reading: a colon typed after `f` in Helix is a search for a colon, and
     /// a user who mistyped the `f` would then have no way back to the command
@@ -10722,7 +10981,7 @@ mod tests {
         );
     }
 
-    // ── M004 change verbs through the dispatch path ─────────────────────
+    // ── Change verbs through the dispatch path ──────────────────────────
 
     /// Park the cursor, so a verb that acts on "the character under the
     /// cursor" acts on a known one.
@@ -10813,7 +11072,7 @@ mod tests {
         assert!(state.notice.is_some());
     }
 
-    // ── M007: the selection set ──────────────────────────────────────────
+    // ── The selection set ────────────────────────────────────────────────
 
     #[tokio::test]
     async fn a_read_only_buffer_refuses_selection_growth_but_still_moves() {
@@ -10885,7 +11144,7 @@ mod tests {
     #[tokio::test]
     async fn a_multi_selection_edit_is_undone_and_redone_as_one_step() {
         let (mut state, _daemon) = opened_writer("ab cd ef").await;
-        // No key creates a set until M008, so the model is exercised the way
+        // The gesture creates the set, not a key, so the model is exercised the way
         // the gesture will drive it: a set handed to the funnel directly.
         let snapshot = snapshot_of(&state);
         hold_two_members(&mut state, &snapshot, 0, 3);
@@ -10918,7 +11177,7 @@ mod tests {
 
     /// A fresh edit starts a branch and drops the selection set it recorded.
     ///
-    /// The redo *entry* survives as a sibling — that is M009 — but the set the
+    /// The redo *entry* survives as a sibling, but the set the
     /// reader held is not carried into the new node: it described the text the
     /// reader left, and restoring it on the next `u` would put cursors back on
     /// characters they chose for a different edit.
@@ -11093,10 +11352,17 @@ mod tests {
         park_on_app(&mut app, 0);
         apply_clipboard_text(&mut app, ClipboardVerb::PasteAfter, None);
         assert_eq!(text_on_app(&app), "abc");
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "a clipboard the system refused must still say so"
+        assert!(
+            app.editor_state.notice.as_ref().is_some_and(|notice| {
+                notice
+                    .message()
+                    .contains("Clipboard unavailable — nothing to paste")
+            }),
+            "the failed read is stated in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct paste is not toasted"
         );
 
         let (state, _daemon) = opened_writer("abc").await;
@@ -11104,10 +11370,16 @@ mod tests {
         park_on_app(&mut app, 0);
         apply_clipboard_text(&mut app, ClipboardVerb::PasteAfter, Some(String::new()));
         assert_eq!(text_on_app(&app), "abc");
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "a clipboard holding nothing is not the same failure, and says so too"
+        assert!(
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("Clipboard is empty") }),
+            "an empty clipboard is stated separately in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct paste is not toasted"
         );
     }
 
@@ -11148,7 +11420,7 @@ mod tests {
         assert_eq!(normal(&mut state, KeyCode::Char('y')), BufferKey::Consumed);
     }
 
-    // ── M007: registers ─────────────────────────────────────────────────
+    // ── Registers ───────────────────────────────────────────────────────
     //
     // Every test presses keys, because the failure this layer has already
     // produced once is a chord that compiles, reads correctly, and is shadowed
@@ -11384,8 +11656,8 @@ mod tests {
     }
 
     /// `d` yanks into the unnamed register and `p` pastes it; `Alt-d` yanks
-    /// nothing, so the register keeps what it held. That pair is M002's D1
-    /// discharged *and* M002's promise surviving the milestone that changed
+    /// nothing, so the register keeps what it held. That pair is the D1
+    /// discharged *and* the promise surviving the milestone that changed
     /// it: the delete writes a register, and still never the clipboard.
     #[tokio::test]
     async fn d_then_p_pastes_the_deletion_and_alt_d_leaves_the_register_alone() {
@@ -11503,14 +11775,15 @@ mod tests {
         apply_register_text(&mut app, ClipboardVerb::PasteAfter, RegisterName::Blackhole);
         assert_eq!(text_on_app(&app), "alpha\nbeta\n", "the paste refused");
         let reported = app
-            .messages_state
-            .toasts
-            .history()
-            .map(|toast| toast.message.clone())
-            .collect::<Vec<_>>();
+            .editor_state
+            .notice
+            .as_ref()
+            .map(|notice| notice.message());
         assert!(
-            reported.iter().any(|message| message.contains("blackhole")),
-            "and said why: {reported:?}"
+            reported
+                .as_deref()
+                .is_some_and(|message| message.contains("blackhole")),
+            "and said why in the editor notice: {reported:?}"
         );
     }
 
@@ -11530,21 +11803,21 @@ mod tests {
         );
         assert_eq!(text_on_app(&app), "abc", "nothing was inserted");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("register `q` is empty")),
-            "the refusal names the register"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("register `q` is empty") }),
+            "the refusal names the register in the editor notice"
         );
 
         apply_register_text(&mut app, ClipboardVerb::PasteBefore, RegisterName::Search);
         assert_eq!(text_on_app(&app), "abc");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("no search has been accepted")),
-            "`/` before a search says so"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("no search has been accepted") }),
+            "`/` before a search says so in the editor notice"
         );
 
         let presentation = app
@@ -11610,11 +11883,11 @@ mod tests {
         }
         assert_eq!(text_on_app(&app), "abc");
         assert!(
-            app.messages_state
-                .toasts
-                .history()
-                .any(|toast| toast.message.contains("register `a` is empty")),
-            "the route reaches the register paste and reports the refusal"
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("register `a` is empty") }),
+            "the route reaches the register paste and reports the refusal in the editor"
         );
     }
 
@@ -11691,11 +11964,11 @@ mod tests {
         cursor(&app.editor_state)
     }
 
-    // ── M008 selection manipulation, through the dispatch path ─────────
+    // ── Selection manipulation, through the dispatch path ──────────────
     //
     // Every test here presses a **key**. Calling a helper directly would pass
     // whether or not the chord is reachable, which is the discipline that let
-    // the `Ctrl+r` shadow survive M001: three tests "covered" redo and the
+    // the `Ctrl+r` shadow survive three tests that "covered" redo while the
     // key was claimed by an earlier stage.
 
     /// Press `code` with `modifiers`, in Normal mode.
@@ -12197,7 +12470,7 @@ mod tests {
         );
     }
 
-    // ── M003: regex search chords, through the real dispatch path ──────
+    // ── Regex search chords, through the real dispatch path ────────────
 
     /// `/` is a regex, and `n`/`N` walk its matches and wrap — the whole
     /// existing search interaction, re-proved on the new scanner.
@@ -12463,9 +12736,9 @@ mod tests {
     async fn the_non_mutating_set_verbs_still_work_on_a_read_only_document() {
         // A reader on a file they cannot write must still be able to move
         // around it and select in it. Refusing those would take away
-        // navigation, which is the asymmetry M007 established for `v`/`x`.
+        // navigation, which is the asymmetry established for `v`/`x`.
         let (mut state, _daemon) = opened_reader("ab\ncd\nef\n").await;
-        // `v` is refused here — that is M008's inherited rule, and it is why
+        // `v` is refused here — that is the inherited rule, and it is why
         // this test builds its set directly rather than with `v`. A read-only
         // reader still needs to be able to *have* a set; they just cannot grow
         // one by selecting.
@@ -12493,7 +12766,7 @@ mod tests {
 
     #[tokio::test]
     async fn none_of_the_eighteen_new_chords_are_captured_in_insert_mode() {
-        // Every glyph M008 claims, in both the `NONE` and `SHIFT` spellings a
+        // Every glyph claims, in both the `NONE` and `SHIFT` spellings a
         // terminal might use, must remain ordinary text.
         let glyphs = [';', ',', '%', 'C', 'S', 'K', '(', ')', '&', '-', '_', ':'];
         for ch in glyphs {
@@ -12516,13 +12789,12 @@ mod tests {
     #[tokio::test]
     async fn the_eleven_alt_chords_are_inert_in_insert_mode() {
         // `handle_insert_key`'s catch-all covers `NONE` and `SHIFT` only, so
-        // every `ALT` chord M008 adds falls outside it. Helix's Insert mode
-        // binds no `Alt-` punctuation, so inert is the faithful answer — and
-        // it has to be asserted, not assumed.
+        // every `ALT` chord falls outside it. Helix's Insert mode binds no `Alt-`
+        // punctuation, so inert is the faithful answer — and it has to be
+        // asserted, not assumed.
         //
-        // The name says eleven and the list holds eleven: the nine M008
-        // chords plus M012's `Alt-u` and `Alt-U`. (The list was nine under a
-        // name that said eight; the name follows the list.)
+        // The name says eleven and the list holds eleven: nine `Alt-` punctuation
+        // chords plus the `Alt-u` and `Alt-U`. The name follows the list.
         for code in [
             KeyCode::Char(';'),
             KeyCode::Char(':'),
@@ -12551,7 +12823,7 @@ mod tests {
         }
     }
 
-    // ── M011: insert-mode control chords ─────────────────────────────────
+    // ── Insert-mode control chords ───────────────────────────────────────
 
     /// The editor attached to an `App`, on the editor route, in insert mode.
     ///
@@ -12964,7 +13236,7 @@ mod tests {
         );
     }
 
-    /// M009 supersedes M012's truncation: the branch is kept, not destroyed.
+    /// Supersedes the truncation: the branch is kept, not destroyed.
     ///
     /// The burst that follows an undo becomes a **sibling** of the branch the
     /// reader undid past, so the abandoned text is still in the tree while the
@@ -13045,7 +13317,7 @@ mod tests {
             (KeyCode::Char('&'), KeyModifiers::SHIFT),
             (KeyCode::Char('-'), KeyModifiers::ALT),
             (KeyCode::Char('_'), KeyModifiers::ALT),
-            // M012's two history gestures. `Alt-U`'s *other* terminal
+            // The two history gestures. `Alt-U`'s *other* terminal
             // spelling — `Char('u')` with `ALT | SHIFT` — is exercised by
             // its own test, so adding it here would make this count 25.
             (KeyCode::Char('u'), KeyModifiers::ALT),
@@ -13158,7 +13430,7 @@ mod tests {
         assert_eq!(merged.mode, crate::helix_selection::SelectionMode::Line);
     }
 
-    // ── M006 unimpaired navigation, through the dispatch path ──────────────
+    // ── Unimpaired navigation, through the dispatch path ───────────────────
     //
     // Four chords, two of them edits. Every test presses keys rather than
     // calling a resolver, because the interesting failures here are all
@@ -13427,7 +13699,7 @@ mod tests {
         // The whole reason `AddNewlineBelow` is not `OpenLineBelow`: the same
         // insertion, and the difference is whether the keyboard is taken.
         //
-        // The *text* each verb produces is asserted by the M019 tests below;
+        // The *text* each verb produces is asserted by the tests below;
         // this one owns the half that is about the keyboard.
         let (mut state, _daemon) = opened_writer("one\ntwo\n").await;
         assert_eq!(
@@ -13451,7 +13723,7 @@ mod tests {
         assert_eq!(editor_text(&state), "one\n\ntwo\n");
     }
 
-    // ── M019: the open-line verbs ────────────────────────────────────
+    // ── The open-line verbs ──────────────────────────────────────────
 
     /// `o` opens a line **below** the cursor's line and hands over the
     /// keyboard.
@@ -13528,7 +13800,7 @@ mod tests {
     /// The line `o` opens is **one** undo step, and the typing that follows
     /// it is another.
     ///
-    /// The insert session is a *typing* run: M012's model is that everything
+    /// The insert session is a *typing* run: the model is that everything
     /// typed in one go in `INS` is one entry, and the `o` is not typed — it is
     /// an edit made in `NOR` that then hands the keyboard over. So `u` takes
     /// back the word, and a second `u` takes back the line `o` opened.
@@ -13657,7 +13929,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unbound_bracket_leaf_still_reaches_the_composer() {
-        // Adding leaves must not have narrowed the escape hatch M002 pinned.
+        // Adding leaves must not have narrowed the escape hatch pinned.
         for arming in ['[', ']'] {
             let (mut state, _daemon) = opened_writer("hello").await;
             press(&mut state, KeyCode::Char(arming), KeyModifiers::NONE);
@@ -13674,7 +13946,7 @@ mod tests {
     /// absent.
     ///
     /// A missing binding is invisible; an assertion about it is a tripwire. If
-    /// a later milestone lands `]d` (M013's diagnostics navigation) or `]G`
+    /// a later milestone lands `]d` (the diagnostics navigation) or `]G`
     /// (change navigation), this test fails and the reviewer has to say
     /// whether the new binding is actually reachable — which is the question
     /// amendment A1.2 and A1.3 answered by *not* landing them here.
@@ -13686,9 +13958,9 @@ mod tests {
         // navigation has no reachable data source at all. `g` remains unbound
         // for the same reason.
         //
-        // `d` was in this list until M013, which claimed `]d`/`[d` for
-        // diagnostic stepping and owns them here; the rest of this test is
-        // unchanged and still guards the three that stayed deferred.
+        // `d` is not in this list: `]d`/`[d` are claimed for diagnostic
+        // stepping and owned here; the rest of this test still guards the three
+        // that stayed deferred.
         for glyph in ['D', 'g', 'G'] {
             for leaves in [editor::OPEN_BRACKET_LEAVES, editor::CLOSE_BRACKET_LEAVES] {
                 assert!(
@@ -13880,7 +14152,7 @@ mod tests {
         }
     }
 
-    // ── M013 W4: the Helix LSP leaves ──────────────────────────────────────
+    // ── W4: the Helix LSP leaves ───────────────────────────────────────────
 
     /// The effect a prefix leaf parks on the editor's own state.
     ///
@@ -13911,10 +14183,9 @@ mod tests {
         // Each row is asserted against the operation the key is *for*, so a copy
         // and paste error between two rows is a failure rather than a surprise.
         //
-        // `space f` was a row here until M010: it was a *duplicate* of `space s`,
-        // and M010 reclaimed it for the file browser. It is no longer an LSP
-        // read at all, so the row is gone rather than retyped — M010's own test
-        // asserts the reclaim.
+        // `space f` is not a row: it was a *duplicate* of `space s`, and the file
+        // browser reclaimed it. It is not an LSP read at all, so the row is gone
+        // rather than retyped — the browser's own test asserts the reclaim.
         for (glyph, expected) in [
             ('k', EditorPendingEffect::Read(LspReadOperation::Hover)),
             (
@@ -14104,7 +14375,7 @@ mod tests {
         // skips the App route, which decides Normal-mode key bindings, the
         // F-key intercept, and the LSP panel — so a leaf table that resolved
         // perfectly in a unit test could still be dead for a user. The first
-        // M013 W4 drafts of these tests passed against `editor_buffer_key` and
+        // W4 drafts of these tests passed against `editor_buffer_key` and
         // failed here, which is exactly the gap this one closes.
         let (state, _daemon) = opened_writer("hello").await;
         let mut app = app_on_the_editor_route(state).await;
@@ -14285,7 +14556,7 @@ mod tests {
         );
     }
 
-    // ── M012: the history cursor ─────────────────────────────────────────
+    // ── The history cursor ───────────────────────────────────────────────
 
     /// Replace the character under the cursor with `ch`.
     ///
@@ -14304,7 +14575,7 @@ mod tests {
         submit_edit(state, edit);
     }
 
-    /// Driven through the **real dispatch path**, because the roadmap's §9
+    /// Driven through the **real dispatch path**, because the roadmap's
     /// records why: a helper called directly proves the helper works, not
     /// that the chord reaches it.
     #[tokio::test]
@@ -14338,7 +14609,7 @@ mod tests {
     ///
     /// A terminal that reports the shifted glyph sends `(ALT, Char('U'))`;
     /// one that reports the modifier sends `(ALT | SHIFT, Char('u'))`. A
-    /// chord live on one machine and dead on the next is the M013 failure
+    /// chord live on one machine and dead on the next is the failure
     /// mode, so the plan requires both to be driven.
     #[tokio::test]
     async fn alt_u_accepts_both_terminal_spellings_of_the_capital() {
@@ -14638,7 +14909,7 @@ mod tests {
         );
     }
 
-    // ── M009: match mode and text objects ─────────────────────────────────
+    // ── Match mode and text objects ───────────────────────────────────────
 
     /// Hold one member over `start..end`, the way a verb that grew a
     /// selection would.
@@ -14936,12 +15207,12 @@ mod tests {
         );
     }
 
-    // ── M001: line-shape verbs, through the dispatch path ─────────────
+    // ── Line-shape verbs, through the dispatch path ───────────────────
     //
     // One test per chord, each pressing the **key** rather than calling the
     // resolver. A helper-level test passes whether or not the arm is
-    // reachable, which is exactly how the `Ctrl+r` shadow survived M001 of
-    // the predecessor.
+    // reachable, which is exactly how the `Ctrl+r` shadow survived: the key
+    // was claimed by an earlier stage.
 
     #[tokio::test]
     async fn capital_x_widens_the_held_selection_through_the_dispatch_path() {
@@ -15174,7 +15445,7 @@ mod tests {
         assert_eq!(undo_depth(&state), 0, "and no history entry was pushed");
     }
 
-    // ── M002: change verbs ─────────────────────────────────────────────
+    // ── Change verbs ───────────────────────────────────────────────────
     //
     // `c` has two halves and the order between them is the milestone's
     // correctness hazard, so every case here drives the real dispatch: the
@@ -15287,10 +15558,9 @@ mod tests {
     /// so a dispatch that stopped reporting targets cannot pass this test by
     /// asserting nothing.
     ///
-    /// M007 moved `d` and `c` from "no target at all" to the unnamed register —
-    /// M002's D1 discharged — and left the `Alt` pair writing nowhere. What did
-    /// not move is the property this test exists for: neither pair reaches the
-    /// clipboard.
+    /// `d` and `c` write the unnamed register — which discharges D1 — and the
+    /// `Alt` pair writes nowhere. What does not differ is the property this test
+    /// exists for: neither pair reaches the clipboard.
     #[tokio::test]
     async fn the_delete_family_never_reports_a_clipboard_write() {
         let (mut state, _daemon) = opened_writer("ab\ncd\n").await;
@@ -15439,7 +15709,7 @@ mod tests {
         assert_eq!(app.ui_state.input_mode, crate::input::InputMode::Insert);
     }
 
-    // ── M010: the space-mode family ───────────────────────────────────
+    // ── The space-mode family ─────────────────────────────────────────
 
     /// The reason a statement leaf rendered, if any.
     fn notice_on_app(app: &App) -> Option<String> {
@@ -15711,16 +15981,16 @@ mod tests {
 
         press_space(&mut app, 'Y');
 
-        assert_eq!(
-            app.messages_state.toasts.len(),
-            1,
-            "the refusal is reported, not swallowed"
-        );
-        let toast = app.messages_state.toasts.iter().last().expect("a toast");
         assert!(
-            toast.message.contains("Nothing to yank"),
-            "the message is the one `space y` uses: {:?}",
-            toast.message
+            app.editor_state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| { notice.message().contains("Nothing to yank") }),
+            "the refusal remains visible in the editor notice"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "a direct yank is not toasted"
         );
     }
 
@@ -15731,11 +16001,10 @@ mod tests {
     /// sentences, and a reader who is told "no workspace root" in the status
     /// line is told the same thing the documentation says.
     ///
-    /// `space c` / `space C` are no longer here: M005 turned them into working
-    /// toggles, so their reason is now a per-file refusal rather than a
-    /// missing feature. `space j` left in M006 for the same reason — it opens
-    /// the jumplist picker, and a capability that works cannot keep an
-    /// apology.
+    /// `space c` / `space C` are not here: they are working toggles, so their
+    /// reason is a per-file refusal rather than a missing feature. `space j` is
+    /// not here either — it opens the jumplist picker, and a capability that
+    /// works cannot keep an apology.
     #[tokio::test]
     async fn every_substrate_less_space_leaf_states_its_reason() {
         for (glyph, expected) in [
@@ -16358,9 +16627,9 @@ mod tests {
         }
     }
 
-    // ── M015: the LSP preview leaves ───────────────────────────────────
+    // ── The LSP preview leaves ─────────────────────────────────────────
     //
-    // A preview is a **read**: it shows what would change. Since M016 it also
+    // A preview is a **read**: it shows what would change. It also
     // carries the material the apply path consumes, so a complete preview
     // opens the change review on it. Every test here drives the real dispatch
     // path, and the request-level assertions read the request the daemon was
@@ -16696,12 +16965,18 @@ mod tests {
         handle_editor_key(&mut app, key(KeyCode::Enter));
 
         assert_no_read(&mut reads).await;
-        let reported = reported(&app);
         assert!(
-            reported
-                .iter()
-                .any(|message| message.contains("needs a new name")),
-            "the refusal says what is missing, got {reported:?}"
+            reported(&app).is_empty(),
+            "the rename refusal belongs in the editor notice, not toast history"
+        );
+        assert!(
+            matches!(
+                app.editor_state.notice.as_ref(),
+                Some(crate::app::state::editor::EditorNotice::Note(message))
+                    if message.contains("needs a new name")
+            ),
+            "the editor notice says what is missing, got {:?}",
+            app.editor_state.notice
         );
     }
 
@@ -16716,13 +16991,21 @@ mod tests {
         run_editor_command(&mut app, EditorCommandName::RenamePreview, Some(over_long));
 
         assert_no_read(&mut reads).await;
-        let reported = reported(&app);
         assert!(
-            reported.iter().any(|message| message.contains(&format!(
-                "{}-byte limit",
-                codegg_protocol::lsp::MAX_LSP_NEW_NAME_BYTES
-            ))),
-            "the refusal names the bound, got {reported:?}"
+            reported(&app).is_empty(),
+            "the rename refusal belongs in the editor notice, not toast history"
+        );
+        assert!(
+            matches!(
+                app.editor_state.notice.as_ref(),
+                Some(crate::app::state::editor::EditorNotice::Note(message))
+                    if message.contains(&format!(
+                        "{}-byte limit",
+                        codegg_protocol::lsp::MAX_LSP_NEW_NAME_BYTES
+                    ))
+            ),
+            "the editor notice names the bound, got {:?}",
+            app.editor_state.notice
         );
     }
 
@@ -16748,10 +17031,10 @@ mod tests {
 
     /// `space a` asks the server what code actions it would offer.
     ///
-    /// It used to say that there was no code-action request to make. That
-    /// was true when it was written, and it stopped being true when M017
-    /// added the read — so the leaf is a read now, and the test says what
-    /// the leaf *does* rather than what it used to say.
+    /// The leaf is a read: it asks the server for code actions, so the test
+    /// says what the leaf *does* rather than what it used to say. It once said
+    /// there was no code-action request to make, and that stopped being true
+    /// when the read landed.
     #[tokio::test]
     async fn space_a_asks_for_the_code_actions_rather_than_stating_a_reason() {
         let (state, _daemon) = opened_writer("hello").await;
@@ -17002,8 +17285,8 @@ mod tests {
     ///
     /// A code action is a *choice*, so the review does not open by itself:
     /// the panel is the picker, and `Enter` acts on the selected action. The
-    /// candidate reviewed is the candidate applied — the same bridge M016
-    /// built, reached through the picker.
+    /// candidate reviewed is the candidate applied — the same bridge the preview
+    /// uses, reached through the picker.
     #[tokio::test]
     async fn a_selected_code_action_opens_the_review_on_its_own_candidate() {
         use codegg_protocol::lsp::{LspCodeActionDto, LspPreviewCandidateDto, LspPreviewPatchDto};
@@ -17123,17 +17406,27 @@ mod tests {
             !app.change_review_state.is_open(),
             "an action that cannot be applied must not open a review"
         );
-        let messages: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|toast| toast.message.clone())
-            .collect();
+        let panel_action =
+            app.editor_state
+                .lsp
+                .read_result
+                .as_ref()
+                .and_then(|result| match result.payload.as_ref() {
+                    Some(codegg::protocol::lsp::LspReadPayloadDto::CodeActions {
+                        actions, ..
+                    }) => actions.first(),
+                    _ => None,
+                });
         assert!(
-            messages.iter().any(
-                |message| message.contains("Run the test suite") && message.contains("command")
-            ),
-            "the toast must name the action and the reason, got: {messages:?}"
+            panel_action.is_some_and(|action| {
+                action.title == "Run the test suite"
+                    && crate::editor_lsp::code_action_unavailable_reason(action).is_some()
+            }),
+            "the result panel keeps the action and its unavailable reason"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "the action panel already shows this reason, so it is not repeated in a toast"
         );
     }
 
@@ -17246,7 +17539,7 @@ mod tests {
         );
     }
 
-    // ── M004: counts ─────────────────────────────────────────────────────
+    // ── Counts ───────────────────────────────────────────────────────────
 
     fn count(state: &EditorState) -> Option<usize> {
         state
@@ -17572,7 +17865,7 @@ mod tests {
         assert_eq!(count(&state), None);
     }
 
-    // ── `.` and the keystroke recorder (M008) ───────────────────────────
+    // ── `.` and the keystroke recorder ──────────────────────────────────
 
     /// Type `keys` through the route, letting the real dispatch record them.
     fn type_keys(app: &mut App, keys: &[KeyCode]) {
@@ -18003,7 +18296,7 @@ mod tests {
         );
     }
 
-    /// M005: the semantic-token read asks for a bounded window from the
+    /// The semantic-token read asks for a bounded window from the
     /// viewport top, not a full-file dump the token cap then cuts.
     #[test]
     fn a_semantic_token_request_covers_a_bounded_viewport_window() {
@@ -18025,5 +18318,448 @@ mod tests {
         // A viewport past u32 saturates instead of wrapping to start == end.
         let saturated = semantic_token_range_for_viewport(usize::MAX);
         assert!(saturated.end_line > saturated.start_line);
+    }
+
+    /// A completed agent-config delete re-reads the registry into the surface;
+    /// the live receipt caught the row still saying `disabled` with its file
+    /// gone.
+    #[test]
+    fn a_completed_agent_delete_refreshes_the_agents_rows() {
+        let root = std::env::temp_dir().join(format!("codegg-agent-reload-{}", std::process::id()));
+        let agents = root.join(".codegg/agents");
+        std::fs::create_dir_all(&agents).expect("the lane directory is creatable");
+        std::fs::write(agents.join("probe.toml"), "[agent]\nname = \"probe\"\n")
+            .expect("the agent file is writable");
+
+        let mut app = App::new_for_testing(root.to_string_lossy().into_owned());
+        // The box is the only surface now, so it is what the reload must reach.
+        // Mounted empty first, so a roster that appears proves the reload ran
+        // rather than that the rows were there all along.
+        app.open_dialog(crate::app::Dialog::Agents);
+        app.focus_manager
+            .with_dialog_mut::<crate::components::dialogs::agents::AgentsDialog, ()>(
+                crate::components::component::DialogType::Agents,
+                |dialog| dialog.set_rows(Vec::new()),
+            );
+
+        super::apply_document_deleted(
+            &mut app,
+            ".codegg/agents/probe.toml".to_string(),
+            codegg_protocol::document::DocumentScope::Workspace,
+            None,
+        );
+
+        let rows = app
+            .focus_manager
+            .with_dialog::<crate::components::dialogs::agents::AgentsDialog, _>(
+                crate::components::component::DialogType::Agents,
+                |dialog| dialog.rows().to_vec(),
+            )
+            .expect("the agents box is mounted for the reload to reach");
+        assert!(
+            rows.iter().any(|row| row.name == "probe"),
+            "the reload must carry the file the registry now sees: {:?}",
+            rows.iter().map(|row| &row.name).collect::<Vec<_>>()
+        );
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A document.v1 daemon whose create writes a real file and whose delete removes it.
+    struct FakeDocumentClient {
+        root: std::path::PathBuf,
+        requests: AsyncMutex<Vec<CoreRequest>>,
+        closed: Notify,
+        deleted: Notify,
+    }
+
+    impl FakeDocumentClient {
+        fn new(root: std::path::PathBuf) -> Arc<Self> {
+            Arc::new(Self {
+                root,
+                requests: AsyncMutex::new(Vec::new()),
+                closed: Notify::new(),
+                deleted: Notify::new(),
+            })
+        }
+
+        fn snapshot(
+            &self,
+            project_id: &str,
+            workspace_id: &str,
+            relative_path: &str,
+            text: &str,
+            scope: DocumentScope,
+        ) -> codegg_protocol::document::DocumentSnapshotDto {
+            codegg_protocol::document::DocumentSnapshotDto {
+                document_id: "doc-provisional".into(),
+                project_id: project_id.to_string(),
+                workspace_id: workspace_id.to_string(),
+                relative_path: relative_path.to_string(),
+                revision: 1,
+                text: text.to_string(),
+                dirty: false,
+                conflicted: false,
+                writer: true,
+                disk_base_digest: "digest".into(),
+                scope,
+            }
+        }
+    }
+
+    fn fixture_error(error: std::io::Error) -> codegg::error::AppError {
+        codegg::error::AppError::Other(anyhow::anyhow!("fixture file system: {error}"))
+    }
+
+    #[async_trait]
+    impl CoreClient for FakeDocumentClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            let response = match &request.payload {
+                CoreRequest::DocumentCreate {
+                    project_id,
+                    workspace_id,
+                    relative_path,
+                    initial_text,
+                    scope,
+                } => {
+                    let full = self.root.join(relative_path);
+                    if let Some(parent) = full.parent() {
+                        std::fs::create_dir_all(parent).map_err(fixture_error)?;
+                    }
+                    std::fs::write(&full, initial_text).map_err(fixture_error)?;
+                    CoreResponse::DocumentSnapshot {
+                        snapshot: self.snapshot(
+                            project_id,
+                            workspace_id,
+                            relative_path,
+                            initial_text,
+                            *scope,
+                        ),
+                        writer_lease: Some("lease-provisional".into()),
+                        lsp_degraded: false,
+                        lsp_sync: codegg_protocol::core::DocumentLspSync::Synced,
+                    }
+                }
+                CoreRequest::DocumentClose { .. } => {
+                    self.closed.notify_one();
+                    CoreResponse::Ack
+                }
+                CoreRequest::DocumentDelete {
+                    relative_path,
+                    scope,
+                    ..
+                } => {
+                    let existed = std::fs::remove_file(self.root.join(relative_path)).is_ok();
+                    self.deleted.notify_one();
+                    CoreResponse::DocumentDeleted {
+                        relative_path: relative_path.clone(),
+                        existed,
+                        scope: *scope,
+                    }
+                }
+                CoreRequest::DocumentSave { .. } => CoreResponse::DocumentSaved {
+                    revision: 2,
+                    disk_base_digest: "saved".into(),
+                    lsp_degraded: false,
+                },
+                _ => CoreResponse::Error {
+                    code: "unsupported".into(),
+                    message: "the fixture answers document lifecycle requests only".into(),
+                },
+            };
+            self.requests.lock().await.push(request.payload);
+            Ok(response)
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg_protocol::core::EventEnvelope<codegg_protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    fn app_with_a_bound_project(root: &std::path::Path) -> App {
+        let mut app = App::new_for_testing(root.display().to_string());
+        let mut tabs = ProjectTabs::new();
+        let mut tab = ProjectTabState::empty(ProjectTabId::new(), "provisional".into());
+        tab.project_id = Some("project-1".into());
+        tab.workspace_id = Some("workspace-1".into());
+        tab.workspace_root = Some(root.to_path_buf());
+        tabs.add_and_activate(tab);
+        app.project_tabs = tabs;
+        app
+    }
+
+    async fn next_matching_command<F>(app: &mut App, what: &str, predicate: F) -> TuiCommand
+    where
+        F: Fn(&TuiCommand) -> bool,
+    {
+        loop {
+            let receiver = app
+                .tui_cmd_rx
+                .as_mut()
+                .expect("the fixture installs the command channel");
+            let command = tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+                .unwrap_or_else(|| panic!("the command channel closed before {what}"));
+            if predicate(&command) {
+                return command;
+            }
+        }
+    }
+
+    async fn create_template_document(
+        root: &std::path::Path,
+        name: &str,
+        provisional: bool,
+    ) -> (App, Arc<FakeDocumentClient>, String) {
+        let path = format!(".codegg/agents/{name}.toml");
+        let fake = FakeDocumentClient::new(root.to_path_buf());
+        let mut app = app_with_a_bound_project(root);
+        app.set_core_client(fake.clone());
+        app.ensure_tui_cmd_channel();
+
+        let template = format!("[agent]\nname = \"{name}\"\n");
+        open_editor_template_in(
+            &mut app,
+            &path,
+            &template,
+            DocumentScope::Workspace,
+            provisional,
+        );
+
+        assert!(
+            app.ui_state.files.contains(&path, DocumentScope::Workspace),
+            "a created document must be registered as a file tab, or it cannot be switched to"
+        );
+        assert_eq!(
+            app.editor_state.provisional_create, provisional,
+            "the discard obligation must follow the create that asked for it"
+        );
+
+        let opened = next_matching_command(&mut app, "the create completion", |command| {
+            matches!(command, TuiCommand::EditorOpened { .. })
+        })
+        .await;
+        let TuiCommand::EditorOpened {
+            request_id,
+            generation,
+            result,
+            state,
+        } = opened
+        else {
+            unreachable!("the predicate selected an open completion")
+        };
+        assert_eq!(result, None, "the fixture accepted the create");
+        assert_eq!(
+            generation, app.editor_state.generation,
+            "the completion belongs to the document the create installed"
+        );
+        assert!(app.editor_state.request.finish(request_id));
+        app.editor_state.operation = None;
+        app.editor_state.status = EditorStatus::from_state(&state);
+        (app, fake, path)
+    }
+
+    #[tokio::test]
+    async fn closing_a_provisional_create_discards_the_file_it_wrote() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("discard-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, true).await;
+        let file = root.join(&path);
+        assert!(file.is_file(), "the create wrote the file to disk");
+        let roots = AgentRoots {
+            workspace_root: root.clone(),
+            project_root: None,
+            project_is_workspace: false,
+        };
+        assert!(
+            agent_rows_for_root(&roots)
+                .iter()
+                .any(|row| row.name == name),
+            "while the draft is open the registry lists the agent"
+        );
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+
+        let completion = next_matching_command(&mut app, "the discard completion", |command| {
+            matches!(command, TuiCommand::DocumentDeleted { .. })
+        })
+        .await;
+        let TuiCommand::DocumentDeleted {
+            path: discarded,
+            scope,
+            error,
+        } = completion
+        else {
+            unreachable!("the predicate selected a delete completion")
+        };
+        assert_eq!(discarded, path);
+        assert_eq!(scope, DocumentScope::Workspace);
+        assert_eq!(
+            error, None,
+            "the discard ran after the close round trip completed"
+        );
+        assert!(
+            !file.exists(),
+            "closing an unsaved provisional document removes the file it created"
+        );
+        assert!(
+            !agent_rows_for_root(&roots)
+                .iter()
+                .any(|row| row.name == name),
+            "the discarded agent no longer has a registry row"
+        );
+
+        let requests = fake.requests.lock().await;
+        let close_at = requests
+            .iter()
+            .position(|request| matches!(request, CoreRequest::DocumentClose { .. }))
+            .expect("the close round trip ran");
+        let delete_at = requests
+            .iter()
+            .position(|request| matches!(request, CoreRequest::DocumentDelete { .. }))
+            .expect("the discard ran");
+        assert!(
+            close_at < delete_at,
+            "the delete must follow the close, or it races the writer lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_a_provisional_create_before_closing_keeps_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("saved-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, true).await;
+
+        save_editor(&mut app);
+        let completion = next_matching_command(&mut app, "the save completion", |command| {
+            matches!(
+                command,
+                TuiCommand::EditorOperationFinished {
+                    operation: EditorOperation::Save,
+                    ..
+                }
+            )
+        })
+        .await;
+        let TuiCommand::EditorOperationFinished {
+            request_id,
+            generation,
+            operation,
+            error,
+            state,
+        } = completion
+        else {
+            unreachable!("the predicate selected a save completion")
+        };
+        assert_eq!(error, None, "the fixture accepted the save");
+        apply_editor_operation_finished(&mut app, request_id, generation, operation, error, state);
+        assert!(
+            !app.editor_state.provisional_create,
+            "a successful save makes the document permanent"
+        );
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+        tokio::time::timeout(std::time::Duration::from_secs(10), fake.closed.notified())
+            .await
+            .expect("the close round trip ran");
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fake.deleted.notified()
+            )
+            .await
+            .is_err(),
+            "a document that was saved is never discarded"
+        );
+        assert!(
+            root.join(&path).is_file(),
+            "the saved file stays on disk after a write followed by a quit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_save_that_lands_after_a_tab_switch_makes_the_parked_draft_permanent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let mut app = app_with_a_bound_project(&root);
+        let path = ".codegg/agents/parked-probe.toml";
+        let id = FileTabId::new(path, DocumentScope::Workspace);
+        app.ui_state
+            .files
+            .open_or_focus(path, DocumentScope::Workspace)
+            .expect("the tab opens");
+        let parked = EditorState {
+            generation: 41,
+            path: Some(path.to_string()),
+            scope: DocumentScope::Workspace,
+            provisional_create: true,
+            ..EditorState::default()
+        };
+        app.ui_state
+            .files
+            .get_mut(&id)
+            .expect("the tab exists")
+            .parked = Some(parked);
+        assert_ne!(
+            app.editor_state.generation, 41,
+            "the completion belongs to a document that is no longer on screen"
+        );
+
+        apply_editor_operation_finished(
+            &mut app,
+            1,
+            41,
+            EditorOperation::Save,
+            None,
+            DocumentState::Closed,
+        );
+
+        let parked = app
+            .ui_state
+            .files
+            .get(&id)
+            .and_then(|tab| tab.parked.as_ref())
+            .expect("the document is still parked");
+        assert!(
+            !parked.provisional_create,
+            "a save that wrote the file makes the draft permanent even if the reader moved on"
+        );
+    }
+
+    #[tokio::test]
+    async fn closing_a_non_provisional_create_keeps_the_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let name = format!("kept-probe-{}", std::process::id());
+        let (mut app, fake, path) = create_template_document(&root, &name, false).await;
+
+        close_file_tab(&mut app, &FileTabId::new(&path, DocumentScope::Workspace));
+        tokio::time::timeout(std::time::Duration::from_secs(10), fake.closed.notified())
+            .await
+            .expect("the close round trip ran");
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(300),
+                fake.deleted.notified()
+            )
+            .await
+            .is_err(),
+            "a create that did not ask to be provisional is never discarded"
+        );
+        assert!(
+            app.ui_state.files.is_empty(),
+            "the tab still closed even though nothing was deleted"
+        );
     }
 }

@@ -1,4 +1,4 @@
-//! Eggwork fixed-target remote execution (M001) integration tests.
+//! Eggwork fixed-target remote execution integration tests.
 //!
 //! All remote behavior runs against a scripted in-process fake implementing
 //! the public [`EggworkNodeClient`](codegg::scheduler::EggworkNodeClient)
@@ -286,7 +286,7 @@ impl EggworkNodeClient for ScriptedClient {
         handle: &ExecutionHandle,
         _workspace_id: &EggworkWorkspaceId,
     ) -> Result<codegg::scheduler::BoxEventStream, EggworkClientError> {
-        // Mirror the real node's fail-closed admission (C001): only
+        // Mirror the real node's fail-closed admission: only
         // `IsolationRequirement::None` + `NetworkRequirement::Unrestricted`
         // specs are accepted. The pre-corrective BestEffort/Disabled spec
         // is rejected here exactly as the live node rejects it, so spec
@@ -678,7 +678,7 @@ async fn in_memory_handle_round_trip_preserves_lease() {
     assert_eq!(rebuilt.lease_id.as_str(), "lease-mem-1");
 }
 
-/// C001: the lease submitted to the node must equal the persisted lease,
+/// The lease submitted to the node must equal the persisted lease,
 /// and retransmission of the same attempt must reuse it without a second
 /// submit. Under the pre-corrective two-token implementation the first
 /// assertion fails (submitted != persisted).
@@ -798,7 +798,7 @@ async fn scripted_fencing_rejects_wrong_lease() {
 /// The scripted seam mirrors the real node's fail-closed spec admission:
 /// a restricted (BestEffort/Disabled) spec is rejected with typed 409
 /// `capability_mismatch`, exactly as the live node rejects it. This pins
-/// the C001 `build_spec` posture so spec drift fails fast without a live
+/// the `build_spec` posture so spec drift fails fast without a live
 /// node — the pre-corrective BestEffort spec fails this seam.
 #[tokio::test(flavor = "current_thread")]
 async fn scripted_seam_rejects_restricted_spec_like_real_node() {
@@ -1404,7 +1404,7 @@ async fn scheduler_end_to_end_remote_only() {
         .unwrap_or(false));
 }
 
-// ── M001: explicit target boundary ─────────────────────────────────────────
+// ── Explicit target boundary ───────────────────────────────────────────────
 
 /// The host boundary and the executor share one policy: a job the
 /// boundary admits is dispatchable, and a job the boundary refuses could
@@ -1537,7 +1537,7 @@ async fn admitted_remote_target_reaches_the_eggwork_executor_once() {
     assert_eq!(client.submits.load(Ordering::SeqCst), 1);
 }
 
-/// M001: the named target survives a daemon restart. The store is
+/// The named target survives a daemon restart. The store is
 /// reopened against the same database and the target is read back from
 /// the durable `target_kind` / `target_node_id` columns, so a restarted
 /// daemon still routes the job to the remote node instead of silently
@@ -1590,7 +1590,7 @@ async fn named_target_survives_a_store_restart() {
     );
 }
 
-// ── M003: remote resource limits and typed node outcomes ──────────────────
+// ── Remote resource limits and typed node outcomes ────────────────────────
 
 /// Capability names a node advertises when it can enforce cgroup limits.
 const CAP_MEMORY: &str = "resources.cgroups-v2.memory";

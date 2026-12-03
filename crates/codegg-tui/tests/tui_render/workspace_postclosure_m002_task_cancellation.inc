@@ -1,4 +1,4 @@
-//! Team Collaboration Post-Closure M002 — Workspace task cancellation ownership.
+//! Workspace task cancellation ownership.
 //!
 //! Regression for the over-broad `leave_workspace_view` cancellation that
 //! aborted every `TuiTaskKind::Command` task when the user exited the
@@ -151,7 +151,7 @@ fn apply_rows(app: &mut codegg_tui::app::App, rows: Vec<ProjectActivitySummaryDt
 
 // ── Tests ──────────────────────────────────────────────────────────────
 
-/// Core M002 regression: leaving Workspace cancels only Workspace-owned
+/// Core regression: leaving Workspace cancels only Workspace-owned
 /// tasks. Unrelated generic `Command` tasks (team admin, chat, provider,
 /// project/session) keep running and cancellation accounting covers only
 /// the Workspace-owned tasks.

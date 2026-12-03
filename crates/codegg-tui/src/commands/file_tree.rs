@@ -1,6 +1,6 @@
-//! M006-D: file-tree commands.
+//! File-tree commands.
 //!
-//! C005 (ADR-0022, accepted): every entry point here resolves authority
+//! Every entry point here resolves authority
 //! from the active project tab through `project_execution_context()` and
 //! then issues a daemon-owned `WorkspaceDirectoryList` request. The TUI
 //! never walks its own filesystem: a same-spelled local path can describe
@@ -61,13 +61,13 @@ pub fn toggle_tree(app: &mut App) {
 
 /// Request the daemon-owned directory listing under single-flight admission.
 ///
-/// C004: at most one listing round-trip is in flight — the permit is held
+/// At most one listing round-trip is in flight — the permit is held
 /// from admission until the completion arrives. A rebuild that arrives while
 /// a request is active supersedes intent immediately (generation bump) but
 /// coalesces as the single pending latest intent; no new request issues
 /// until the active one completes.
 ///
-/// C005: the request carries the tab's canonical project/workspace binding
+/// The request carries the tab's canonical project/workspace binding
 /// and the response must echo the daemon's workspace identity before it is
 /// displayed. A slow or failed daemon round-trip cannot preempt anything;
 /// the newest request shows an explicit `Waiting` state while the prior
@@ -392,7 +392,7 @@ fn release_after_completion(app: &mut App, generation: u64, request_id: u64) {
 /// rather than rendered, which is what keeps a tree from showing a
 /// workspace the user has already left.
 ///
-/// C004: the completion also releases the single-flight permit and drives
+/// The completion also releases the single-flight permit and drives
 /// the coalesced pending request, if any. A stale completion must **not**
 /// cancel the current request (`AsyncUiRequestState::cancel` bumps the
 /// request id and would invalidate the queued latest intent); it is simply
@@ -1525,7 +1525,7 @@ mod tests {
         assert_eq!(app.task_registry.active_count(), 0, "no request may spawn");
     }
 
-    /// C005 remote-only case: the workspace root does not exist on this
+    /// Remote-only case: the workspace root does not exist on this
     /// host at all, yet the daemon listing renders. The old
     /// `local_walk_root` gate refused exactly this shape.
     #[tokio::test]
@@ -1550,7 +1550,7 @@ mod tests {
         );
     }
 
-    /// C005 decoy proof at the TUI layer: a same-spelled local directory
+    /// Decoy proof at the TUI layer: a same-spelled local directory
     /// exists with entries the daemon does not report. Only daemon-origin
     /// entries may render; the local tree is never scanned.
     #[tokio::test]
@@ -1577,7 +1577,7 @@ mod tests {
         );
     }
 
-    /// C005 scope fencing: a daemon answer for another workspace is
+    /// Scope fencing: a daemon answer for another workspace is
     /// discarded loudly, never rendered. The scripted result is keyed to
     /// `workspace-foreign` while the tab asks as `workspace-test` — the
     /// mismatch a confused-deputy daemon must never produce, and the TUI
@@ -1611,7 +1611,7 @@ mod tests {
         );
     }
 
-    /// C005 busy/unavailable transparency: advisory statuses stay visible
+    /// Busy/unavailable transparency: advisory statuses stay visible
     /// in the pane with an explicit reason, never a silent empty tree.
     #[tokio::test]
     async fn busy_and_unavailable_answer_with_visible_reasons() {
@@ -1649,7 +1649,7 @@ mod tests {
         }
     }
 
-    /// C005 old-daemon transparency: a transport failure, a daemon
+    /// Old-daemon transparency: a transport failure, a daemon
     /// `Error`, or an unexpected response variant is an explicit error
     /// with no local fallback, never an empty tree presented as complete.
     #[tokio::test]
@@ -1790,7 +1790,7 @@ mod tests {
 
         let before = app.file_tree_state.generation;
         // Hold the first round-trip: without draining, admission stays held
-        // exactly like a held blocking scan did pre-C005.
+        // exactly like a held blocking scan did older.
         for _ in 0..100 {
             rebuild(&mut app);
         }
@@ -1803,7 +1803,7 @@ mod tests {
         let _ = client;
     }
 
-    // ── C004 single-flight admission (now over daemon round-trips) ──────
+    // ── Single-flight admission (now over daemon round-trips) ───────────
 
     /// Single-flight proof over the daemon transport: one held round-trip
     /// plus 100 rebuilds yields one active waiter, one queued latest
@@ -2147,7 +2147,7 @@ mod tests {
         assert!(app.file_tree_coordinator.peak_running() <= 1);
     }
 
-    /// C006: a wire-cap empty listing (`Ready` + no nodes + truncated with
+    /// A wire-cap empty listing (`Ready` + no nodes + truncated with
     /// a reason) stays visibly truncated — never mistaken for an empty
     /// project (`Ready` + no nodes + not truncated). The daemon emits the
     /// distinction; the TUI preserves it verbatim.

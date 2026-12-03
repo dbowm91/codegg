@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_caller_supplied_padding_or_marker_is_stripped() {
-        // §10 requires the primitive to reject or strip a pre-padded title, so
+        // The primitive must reject or strip a pre-padded title, so
         // the ten unpadded `run_detail` titles cannot reintroduce the drift by
         // being pasted into a caller.
         let theme = theme();

@@ -1,4 +1,4 @@
-//! M012 hosted runtime truthfulness tests.
+//! Hosted runtime truthfulness tests.
 //!
 //! Covers closure criteria C-27 through C-29:
 //! - C-27: Production configuration and model-facing schema expose only backends reachable
@@ -63,9 +63,9 @@ async fn c29_tests_exercise_public_boundaries() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn c30_all_m012_tests_compile_and_run() {
-    // C-30: This test itself is evidence that M012 tests compile and run.
+    // C-30: This test itself is evidence that tests compile and run.
     // The property is therefore *structural*: it is proven by the other
-    // M012 tests in this suite existing and running. The body used to be
+    // Tests in this suite existing and running. The body used to be
     // a comment, which made the test a pass it had not earned.
     let tool = ToolProgramTool::new();
     assert!(
@@ -74,7 +74,7 @@ async fn c30_all_m012_tests_compile_and_run() {
     );
 }
 
-/// M013 C-37/C-38: Non-native backend policy is rejected at execution level.
+/// C-37/C-38: Non-native backend policy is rejected at execution level.
 /// This exercises the actual execute path, not just schema validation.
 #[tokio::test(flavor = "current_thread")]
 async fn c37_hosted_required_rejected_at_execution() {
@@ -103,7 +103,7 @@ async fn c37_hosted_required_rejected_at_execution() {
     );
 }
 
-/// M013 C-37/C-38: Native_only policy is accepted (does not reject).
+/// C-37/C-38: Native_only policy is accepted (does not reject).
 #[tokio::test(flavor = "current_thread")]
 async fn c37_native_only_accepted_at_execution() {
     use codegg::tool::backend::{ToolBackendKind, ToolExecutionContext};

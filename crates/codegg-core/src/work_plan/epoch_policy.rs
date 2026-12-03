@@ -1,4 +1,4 @@
-//! Deterministic fresh-context-epoch policy (long-horizon M004).
+//! Deterministic fresh-context-epoch policy.
 //!
 //! The policy decides whether the next turn should use normal compaction
 //! (canonical default) or reconstruct a fresh provider-visible context epoch

@@ -804,6 +804,7 @@ mod tests {
     fn record_for_tmp(tmp: &tempfile::TempDir) -> Arc<WorkspaceRecord> {
         Arc::new(WorkspaceRecord {
             id: WorkspaceId::new_unchecked(uuid::Uuid::new_v4().to_string()),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: tmp.path().canonicalize().unwrap(),
             display_name: "tmp".into(),
             created_at: Utc::now(),
@@ -844,6 +845,7 @@ mod tests {
         let rec_a = record_for_tmp(&tmp_a);
         let rec_b = Arc::new(WorkspaceRecord {
             id: WorkspaceId::new_unchecked(uuid::Uuid::new_v4().to_string()),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: tmp_b.path().canonicalize().unwrap(),
             display_name: "b".into(),
             created_at: Utc::now(),

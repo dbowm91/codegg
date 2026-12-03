@@ -1,8 +1,8 @@
-//! Daemon-owned, execution-scoped M004 LSP services.
+//! Daemon-owned, execution-scoped LSP services.
 //!
 //! A constrained LSP service is created for one turn and one canonical
 //! workspace. It cannot reuse the daemon's FullHost client map, and every
-//! initial launch and restart goes through the same required M004 helper.
+//! initial launch and restart goes through the same required helper.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

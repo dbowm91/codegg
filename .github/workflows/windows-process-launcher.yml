@@ -199,11 +199,10 @@ jobs:
           & $py scripts/check_test_filter_execution.py --run -- cargo test --locked -p codegg-sandbox --lib status_decoder_rejects_malformed_duplicate_and_oversized_frames -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Test-only restricted managed process integration
-        if: github.event_name != 'workflow_dispatch' || !inputs.run_bounded_successor_probes
-        run: cargo test --locked -p codegg --features windows-sandbox-test-support --test windows_sandbox_test_support -- --nocapture --test-threads=1
-
-      - name: Journaled Windows ACL lease and recovery tests
+      # One invocation, not two. This suite used to run in two identically
+      # configured steps; that pair was an always-on retry, and the second run
+      # is what a first-run failure has to surface as instead.
+      - name: Windows restricted managed process, journaled ACL lease and recovery integration
         if: github.event_name != 'workflow_dispatch' || !inputs.run_bounded_successor_probes
         run: cargo test --locked -p codegg --features windows-sandbox-test-support --test windows_sandbox_test_support -- --nocapture --test-threads=1
 

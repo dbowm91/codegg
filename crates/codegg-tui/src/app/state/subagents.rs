@@ -249,8 +249,8 @@ impl SubagentState {
 
     /// Open the tab for the given projection `task_id`, if a row carries it.
     ///
-    /// The keyboard path into a tab, used by the tasks overlay and — from M004
-    /// — the sessions panel. Both address a subject by its canonical id rather
+    /// The keyboard path into a tab, used by the tasks overlay and the
+    /// sessions panel. Both address a subject by its canonical id rather
     /// than by a row index, so they cannot open a tab for a row that has since
     /// shifted under them.
     pub fn open_task(&mut self, task_id: &str) -> bool {
@@ -368,7 +368,7 @@ mod tests {
         assert!(line.contains("explore"), "{line}");
     }
 
-    /// C005: a row whose node carried a descriptor shows it.
+    /// A row whose node carried a descriptor shows it.
     #[test]
     fn summary_line_shows_the_descriptor_when_one_arrived() {
         let line = described("running").summary_line(80);
@@ -380,7 +380,7 @@ mod tests {
         );
     }
 
-    /// C005: a node recorded before descriptors existed renders exactly what
+    /// A node recorded before descriptors existed renders exactly what
     /// it rendered before — its task description.
     #[test]
     fn summary_line_falls_back_to_the_description_without_a_descriptor() {

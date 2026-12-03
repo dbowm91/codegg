@@ -1,4 +1,4 @@
-//! M006-B: digest-keyed diagnostics tracking (ADR-0012 §1–2).
+//! Digest-keyed diagnostics tracking (ADR-0012 –2).
 //!
 //! The publisher's job is narrow and its correctness property is the whole
 //! point of the design: **publish only when the diagnostic content actually

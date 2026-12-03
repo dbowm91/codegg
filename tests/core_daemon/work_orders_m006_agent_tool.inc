@@ -1,11 +1,11 @@
-//! Project Work Orders M006 — agent WorkOrder tool and atomic batches.
+//! Agent WorkOrder tool and atomic batches.
 //!
 //! Dedicated `work_order` tool (distinct from delegated `task`), bounded
-//! single/batch creation through the canonical M001 service, atomic lane
+//! single/batch creation through the canonical service, atomic lane
 //! ordering with `start_first_now`, parent lineage, authority narrowing,
 //! fan-out/depth/repeat/total-bytes limits, invocation idempotency, and
 //! compact results. No direct execution: first-release still requires the
-//! M002 coordinator.
+//! Coordinator.
 
 use codegg::tool::work_order::{
     WorkOrderTool, MAX_AGENT_BATCH_TOTAL_BYTES, MAX_AGENT_CREATED_PER_TURN,
@@ -79,6 +79,7 @@ async fn factory_exposes_work_order_without_changing_task() {
         let id = codegg_core::workspace::WorkspaceId::new_unchecked("ws-m006".to_string());
         let record = std::sync::Arc::new(codegg_core::workspace::WorkspaceRecord {
             id,
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root.clone(),
             display_name: "m006".to_string(),
             created_at: chrono::Utc::now(),

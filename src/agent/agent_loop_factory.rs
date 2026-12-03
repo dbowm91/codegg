@@ -16,7 +16,7 @@ pub struct AgentLoopBuildInput {
     pub tool_registry: ToolRegistry,
     pub pool: Option<sqlx::SqlitePool>,
     pub session_id: String,
-    /// C002 (ADR-0060): the session's pending compaction request.
+    /// The session's pending compaction request.
     pub compaction_requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub turn_id: Option<String>,
     pub subagent_pool: Option<Arc<crate::agent::worker::SubAgentPool>>,
@@ -35,20 +35,20 @@ pub struct AgentLoopBuildInput {
     pub job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
     pub ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
-    /// M003: resolved effective approval mode for this turn. `None` means
+    /// Resolved effective approval mode for this turn. `None` means
     /// the `Interactive` default; daemon turns resolve the persisted
     /// principal preference before construction.
     pub approval_mode: Option<codegg_core::approval::ApprovalMode>,
-    /// M003: sandbox profile preference, separate from approval mode.
+    /// Sandbox profile preference, separate from approval mode.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005: principal network intent captured independently of filesystem
+    /// Principal network intent captured independently of filesystem
     /// containment. Missing means legacy unrestricted networking.
     pub network_intent: Option<codegg_core::approval::NetworkIntent>,
-    /// M010: optional inference feedback bound to the session's selected
+    /// Optional inference feedback bound to the session's selected
     /// provider connection revision.
     pub credential_observer:
         Option<crate::agent::provider_qualification::SharedProviderCredentialObserver>,
-    /// M005 corrective C005: the process admission policy for this turn's
+    /// The process admission policy for this turn's
     /// checkout scope.
     ///
     /// Built by the daemon over the daemon-resolved workspace root.
@@ -64,16 +64,21 @@ pub struct AgentLoopBuildInput {
 /// reports — the `agent_id` on tool calls, todo policy, and snapshot
 /// capture all read `state.current_agent`. Anything else would be a guess
 /// about which agent "should" be active.
+pub fn active_agent_authority(
+    agents: &[crate::agent::Agent],
+) -> crate::agent::ResolvedAgentAuthority {
+    crate::agent::file_agents::find_default_agent(agents)
+        .map(crate::agent::Agent::resolved_authority)
+        .unwrap_or_else(|| crate::agent::Agent::default().resolved_authority())
+}
+
 pub fn active_agent_rules(agents: &[crate::agent::Agent]) -> crate::permission::PermissionRuleset {
-    agents
-        .iter()
-        .find(|agent| agent.name == "build")
-        .map(crate::agent::Agent::permission_ruleset)
-        .unwrap_or_default()
+    active_agent_authority(agents).permission_ruleset
 }
 
 /// Build a fully initialized loop from the daemon-resolved turn identity.
 pub fn build_agent_loop(input: AgentLoopBuildInput) -> crate::agent::r#loop::AgentLoop {
+    let active_authority = active_agent_authority(&input.agents);
     let permission_checker = crate::permission::PermissionChecker::new(
         Some(&input.config),
         crate::permission::approval::canonical_permission_store_path(),
@@ -82,9 +87,9 @@ pub fn build_agent_loop(input: AgentLoopBuildInput) -> crate::agent::r#loop::Age
     // spoken for that tool. Wired before `with_active_mode` so an active
     // built-in mode still narrows a tool the agent allowed
     // (`merge_rulesets` lets the later ruleset win a tie).
-    .with_agent_rules(active_agent_rules(&input.agents))
+    .with_agent_authority(active_authority)
     .with_active_mode(&input.config);
-    // M005 C003: the daemon turn's checkout scope. A top-level turn holds
+    // The daemon turn's checkout scope. A top-level turn holds
     // no managed worktree, so the fence can contain the effect inside the
     // session's workspace but can never mint a checkout permit.
     let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> = Some(

@@ -1,4 +1,4 @@
-//! Shared-session controller commands (Team Collaboration Corrective M004).
+//! Shared-session controller commands.
 //!
 //! The TUI owns no control truth. Every operation performs an explicit
 //! `session_control.v1` round-trip through the daemon-owned
@@ -40,13 +40,20 @@ fn unauthorized_of(code: &str) -> bool {
     )
 }
 
+fn report_control_unavailable(app: &mut App) {
+    app.messages_state
+        .toasts
+        .warning("Session control is unavailable for this session (not found or not authorized)");
+}
+
 /// Entry point for `/control` and its subcommands. `args` is the raw
 /// text after `/control` (possibly empty for the bare lease view).
 pub(crate) fn dispatch_control_command(app: &mut App, args: &str) {
     let Some(session_id) = app.active_session_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .info("No active session — open a session tab first");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Control,
+            vec!["No active session — open a session tab first".to_string()],
+        );
         return;
     };
     let mut tokens = args.split_whitespace();
@@ -70,8 +77,9 @@ pub(crate) fn dispatch_control_command(app: &mut App, args: &str) {
         "transfer" => {
             let (recipient, revision, reason) = parse_transfer_args(args);
             let (Some(recipient), Some(revision)) = (recipient, revision) else {
-                app.messages_state.toasts.warning(
-                    "Usage: /control transfer <principal-id> <revision> [--reason <text>] (see /control for revisions)",
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec!["Usage: /control transfer <principal-id> <revision> [--reason <text>] (see /control for revisions)".to_string()],
                 );
                 return;
             };
@@ -80,39 +88,43 @@ pub(crate) fn dispatch_control_command(app: &mut App, args: &str) {
         "release" => {
             let revision = tokens.next().unwrap_or("");
             if revision.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("Usage: /control release <revision> (see /control for the revision)");
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![
+                        "Usage: /control release <revision> (see /control for the revision)"
+                            .to_string(),
+                    ],
+                );
                 return;
             }
             match revision.parse::<u64>() {
                 Ok(revision) => start_control_release(app, session_id, revision),
                 Err(_) => {
-                    app.messages_state
-                        .toasts
-                        .warning("Revision must be a non-negative integer");
+                    app.open_info_dialog(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Revision must be a non-negative integer".to_string()],
+                    );
                 }
             }
         }
         "takeover" => {
             let (revision, reason) = parse_takeover_args(args);
-            let Some(revision) = revision else {
-                app.messages_state.toasts.warning(
-                    "Usage: /control takeover <revision> <reason> (Maintainer/Owner only)",
+            let Some(revision) = revision.filter(|_| !reason.trim().is_empty()) else {
+                app.open_info_dialog(
+                    crate::components::dialogs::info::InfoType::Usage,
+                    vec![
+                        "Usage: /control takeover <revision> <reason> (Maintainer/Owner only)"
+                            .to_string(),
+                    ],
                 );
                 return;
             };
-            if reason.trim().is_empty() {
-                app.messages_state.toasts.warning(
-                    "Usage: /control takeover <revision> <reason> (Maintainer/Owner only)",
-                );
-                return;
-            }
             start_control_takeover(app, session_id, revision, reason);
         }
         _ => {
-            app.messages_state.toasts.warning(
-                "Usage: /control, /control request [message], /control transfer <principal-id> <revision> [--reason <text>], /control release <revision>, /control takeover <revision> <reason>",
+            app.open_info_dialog(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Usage: /control, /control request [message], /control transfer <principal-id> <revision> [--reason <text>], /control release <revision>, /control takeover <revision> <reason>".to_string()],
             );
         }
     }
@@ -160,7 +172,7 @@ fn start_control_get(app: &mut App, session_id: String) {
     let reconnect_epoch = epoch_of(app);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The control surface is the
+    // The daemon owns the effect. The control surface is the
     // catalog's `control` command, and the session it reads is the one
     // the caller named.
     let scope = crate::command_route::scope_for(app);
@@ -586,9 +598,7 @@ pub(crate) fn apply_control_loaded(
     }
     if let Some(error) = error {
         if unauthorized {
-            app.messages_state.toasts.warning(
-                "Session control is unavailable for this session (not found or not authorized)",
-            );
+            report_control_unavailable(app);
         } else if unsupported {
             app.messages_state.toasts.warning(
                 "Session control requires a newer daemon (session_control.v1 unsupported)",
@@ -624,9 +634,7 @@ pub(crate) fn apply_control_mutation(
     }
     if let Some(error) = error {
         if unauthorized {
-            app.messages_state.toasts.warning(
-                "Session control is unavailable for this session (not found or not authorized)",
-            );
+            report_control_unavailable(app);
         } else {
             app.messages_state.toasts.warning(&error);
         }
@@ -726,7 +734,7 @@ fn short_principal(principal: &str) -> String {
 
 pub(crate) fn dispatch_control(app: &mut App, argument: &str) {
     close_command_mode(app);
-    // M004: shared-session controller lease. Bare `/control`
+    // Shared-session controller lease. Bare `/control`
     // shows the current lease plus inert requests for the
     // active session; subcommands request/transfer/release/
     // take over explicit control. Observer mode stays

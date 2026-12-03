@@ -1,0 +1,771 @@
+#!/usr/bin/env python3
+"""Guard: every TUI toast call site must carry an explicit disposition.
+
+WHAT THIS GUARD DOES
+    It enumerates the toast-emitting call sites in crates/codegg-tui/src and
+    requires each one to be declared in docs/toast-disposition.toml. A call
+    site is .toasts.<constructor>( -- the four level constructors and add --
+    attributed to its enclosing fn and keyed by path, symbol and constructor.
+    The manifest entry carries the site's disposition, the rule it satisfies,
+    and the number of calls the entry covers.
+
+    The guard fails on an unrecorded site (a call with no entry) and on a
+    stale entry (an entry whose calls are gone), because a disposition
+    manifest that only fails on the first half rots from the second: every
+    deletion leaves a record claiming a site that no longer exists.
+
+WHAT THIS GUARD DELIBERATELY DOES NOT DO
+    It does not decide what a toast should be. It records what each site is,
+    so the workstream that removes a class of toast does so as a reviewed
+    manifest edit rather than an unreviewable diff. No entry authorizes
+    anything.
+
+    It does not scan Rust with a naive regex. A raw pattern matches lifetimes
+    as character literals and .toasts. occurrences inside string literals and
+    comments, and both errors are silent. The scanner blanks comments and
+    string/char literals first, preserving offsets, then matches the call and
+    attributes it to the enclosing function by offset.
+
+    It does not scan crates/codegg-tui/tests: integration families assert the
+    surface, they do not produce it. Unit-test code inside src is scanned and
+    must carry disposition test -- a production site may not be laundered as
+    test code, and test code may not be recorded as a product disposition.
+
+USAGE
+    python3 scripts/check_toast_disposition.py              # check the tree
+    python3 scripts/check_toast_disposition.py --report     # observed sites as TSV
+    python3 scripts/check_toast_disposition.py --self-test  # prove it bites
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import re
+import sys
+import tempfile
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST_PATH = ROOT / "docs" / "toast-disposition.toml"
+SOURCE_ROOT = ROOT / "crates" / "codegg-tui" / "src"
+SOURCE_DIR_NAME = "crates/codegg-tui/src"
+
+SCHEMA_VERSION = 1
+
+# The constructor vocabulary. This is the guard's own closed set: a manifest
+# cannot widen it, so a new toasts.announcement(...) fails even if the
+# manifest names it.
+CONSTRUCTORS = ("add", "alert", "error", "info", "success", "warn", "warning")
+
+# Disposition vocabulary. removed is the one tombstone: the site is gone, the
+# entry records what it was and which surface now carries the information.
+DISPOSITIONS = {
+    "alert": "announces an event the operator may have missed (rule 1)",
+    "result": "the verb's output, presented where it belongs (rule 2)",
+    "echo": "reports the operator's own action (rule 4)",
+    "duplicate": "repeats text the destination surface renders (rule 3)",
+    "repeated": "one of several sites emitting the same sentence",
+    "test": "test code asserting the notification surface",
+    "unclassified": "not triaged; the entry says why it could not be",
+    "removed": "deleted; count must be 0 and messages must record what went",
+}
+
+TOMBSTONE = "removed"
+TEST = "test"
+
+ENTRY_KEYS = {"path", "symbol", "constructor", "count", "disposition", "rule", "messages"}
+HEADER_KEYS = {"schema-version", "allowed-constructors"}
+
+# .toasts may wrap before the dot: rustfmt puts the level call on its own line
+# whenever the receiver expression is long, so 641 of this tree's 1142 sites
+# are multi-line. A scanner that requires one line would miss more than half
+# of them and still exit 0.
+CALL_RE = re.compile(
+    r"\.toasts\s*\.\s*(" + "|".join(sorted(CONSTRUCTORS, key=len, reverse=True)) + r")\s*\("
+)
+
+FN_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?"
+    r"(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s+([A-Za-z0-9_]+)"
+)
+
+CFG_TEST_MOD_RE = re.compile(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+[A-Za-z0-9_]+\s*\{")
+
+
+@dataclass(frozen=True)
+class Site:
+    """One observed emitting call, attributed to its enclosing function."""
+
+    path: str
+    line: int
+    symbol: str
+    constructor: str
+    message: str
+    is_test: bool
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.path, self.symbol, self.constructor)
+
+
+class ManifestError(Exception):
+    """The manifest is unreadable, or records something the vocabulary forbids."""
+
+
+# A token that must be blanked before the call pattern runs. Order matters:
+# a raw string is matched before the plain string that would stop at its first
+# inner quote, and a char literal requires its closing quote so a lifetime is
+# never mistaken for one.
+TOKEN_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*[\s\S]*?\*/"
+    r'|r(#*)"[\s\S]*?"\1'
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\[\s\S]|[^'\\])'"
+)
+
+
+def _blank_token(match: re.Match) -> str:
+    return re.sub(r"[^\n]", " ", match.group(0))
+
+
+def blank_rust(src: str) -> str:
+    """Return src with comments and string/char literals replaced by spaces.
+
+    Offsets are preserved exactly, so a match offset in the result is the same
+    offset in the original. Lifetimes are left alone: 'a is not a char
+    literal, and treating it as one is the classic way this scan goes wrong.
+    The substitution runs over tokens rather than characters: a per-character
+    loop over this crate's 250 KB of source took 1.1 s, and the guard runs in
+    verify.sh quick.
+    """
+    return TOKEN_RE.sub(_blank_token, src)
+
+
+def test_regions(stripped: str) -> list[tuple[int, int]]:
+    """Return the [start, end) offsets of every #[cfg(test)] mod body.
+
+    A single trailing test module is the common shape, but not the only one: a
+    file may carry a #[cfg(test)] mod fixtures in the middle. Treating
+    everything after the first cfg(test) as test code would launder a
+    production site that follows it.
+    """
+    regions: list[tuple[int, int]] = []
+    for m in CFG_TEST_MOD_RE.finditer(stripped):
+        open_idx = stripped.find("{", m.start(), m.end())
+        if open_idx < 0:
+            continue
+        depth = 0
+        i = open_idx
+        while i < len(stripped):
+            ch = stripped[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        regions.append((m.start(), i))
+    return regions
+
+
+def _argument_text(src: str, stripped: str, open_idx: int) -> str:
+    """Return the first argument's source text, whitespace-collapsed.
+
+    The parenthesis match runs on the blanked text, where a ')' inside a
+    string literal cannot close the call early; the slice itself comes from the
+    original source, because a message recorded as blank spaces is not a record.
+    """
+    depth = 0
+    i = open_idx
+    n = len(stripped)
+    while i < n:
+        ch = stripped[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    body = re.sub(r"\s+", " ", src[open_idx + 1 : i]).strip()
+    return body if len(body) <= 110 else body[:107] + "..."
+
+
+def scan_source(path: str, src: str) -> list[Site]:
+    """Scan one Rust file's text and return every emitting call site."""
+    stripped = blank_rust(src)
+    fn_offsets = [(m.start(), m.group(1)) for m in FN_RE.finditer(stripped)]
+    regions = test_regions(stripped)
+    newlines = [i for i, ch in enumerate(stripped) if ch == "\n"]
+    sites: list[Site] = []
+    for m in CALL_RE.finditer(stripped):
+        offset = m.start()
+        symbol = "<module>"
+        for fn_offset, name in fn_offsets:
+            if fn_offset > offset:
+                break
+            symbol = name
+        sites.append(
+            Site(
+                path=path,
+                line=bisect.bisect_left(newlines, offset) + 1,
+                symbol=symbol,
+                constructor=m.group(1),
+                message=_argument_text(src, stripped, m.end() - 1),
+                is_test=any(start <= offset < end for start, end in regions),
+            )
+        )
+    return sites
+
+
+def scan_tree(source_root: Path) -> list[Site]:
+    """Scan every .rs file under source_root, paths relative to the repo."""
+    sites: list[Site] = []
+    for path in sorted(p for p in source_root.rglob("*.rs") if p.is_file()):
+        try:
+            src = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ManifestError("cannot read {}: {}".format(path, exc)) from exc
+        rel = path.relative_to(source_root.parent.parent.parent).as_posix()
+        sites.extend(scan_source(rel, src))
+    return sites
+
+
+def load_manifest(path: Path) -> tuple[dict, list[dict]]:
+    """Parse the manifest, refusing an unknown schema version or unknown key."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ManifestError("cannot read {}: {}".format(path, exc)) from exc
+    try:
+        data = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        raise ManifestError("{} is not valid TOML: {}".format(path, exc)) from exc
+    unknown = set(data) - HEADER_KEYS - {"site"}
+    if unknown:
+        raise ManifestError(
+            "manifest has unknown top-level key(s) {}; allowed: {}".format(
+                ", ".join(sorted(unknown)), ", ".join(sorted(HEADER_KEYS | {"site"}))
+            )
+        )
+    version = data.get("schema-version")
+    if version != SCHEMA_VERSION:
+        raise ManifestError(
+            "unknown schema-version {!r}; this guard understands {} only".format(
+                version, SCHEMA_VERSION
+            )
+        )
+    allowed = data.get("allowed-constructors")
+    if not isinstance(allowed, list) or not allowed:
+        raise ManifestError("allowed-constructors must be a non-empty array")
+    for name in allowed:
+        if name not in CONSTRUCTORS:
+            raise ManifestError(
+                "allowed-constructors names {!r}, which is not in the guard's vocabulary ({}); "
+                "widening the vocabulary is a guard edit, not a manifest edit".format(
+                    name, ", ".join(CONSTRUCTORS)
+                )
+            )
+    entries = data.get("site")
+    if not isinstance(entries, list) or not entries:
+        raise ManifestError("manifest records no sites; an empty manifest enforces nothing")
+    return (
+        {"schema-version": version, "allowed-constructors": set(allowed)},
+        entries,
+    )
+
+
+def _entry_key(entry: dict, index: int) -> tuple[str, str, str]:
+    for key in ("path", "symbol", "constructor", "count", "disposition", "rule"):
+        if key not in entry:
+            raise ManifestError("site[{}] is missing {!r}".format(index, key))
+    extra = set(entry) - ENTRY_KEYS
+    if extra:
+        raise ManifestError(
+            "site[{}] has unknown key(s) {}".format(index, ", ".join(sorted(extra)))
+        )
+    path, symbol, ctor = entry["path"], entry["symbol"], entry["constructor"]
+    if not isinstance(path, str) or not isinstance(symbol, str):
+        raise ManifestError("site[{}] path and symbol must be strings".format(index))
+    if not path.startswith(SOURCE_DIR_NAME + "/"):
+        raise ManifestError(
+            "site[{}] path {!r} is outside {}/; the manifest covers this crate's source "
+            "only".format(index, path, SOURCE_DIR_NAME)
+        )
+    if ctor not in CONSTRUCTORS:
+        raise ManifestError(
+            "site[{}] constructor {!r} is not in the vocabulary ({})".format(
+                index, ctor, ", ".join(CONSTRUCTORS)
+            )
+        )
+    return (path, symbol, ctor)
+
+
+def check(header: dict, entries: list[dict], sites: list[Site]) -> list[str]:
+    """Return the failure list. Empty means the manifest matches the tree."""
+    failures: list[str] = []
+    allowed = header["allowed-constructors"]
+
+    recorded: dict[tuple[str, str, str], dict] = {}
+    for index, entry in enumerate(entries):
+        key = _entry_key(entry, index)
+        if key in recorded:
+            failures.append("duplicate entry for {}:{} {}()".format(*key))
+            continue
+        disposition = entry["disposition"]
+        if disposition not in DISPOSITIONS:
+            failures.append(
+                "site[{}] disposition {!r} is outside the vocabulary ({})".format(
+                    index, disposition, ", ".join(sorted(DISPOSITIONS))
+                )
+            )
+        rule = entry["rule"]
+        if not isinstance(rule, str) or not rule.strip():
+            failures.append(
+                "site[{}] has an empty rule; a disposition without a reason is a guess".format(
+                    index
+                )
+            )
+        count = entry["count"]
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            failures.append("site[{}] count must be a non-negative integer".format(index))
+        elif disposition == TOMBSTONE and count != 0:
+            failures.append(
+                "site[{}] is a removed tombstone but count is {}; a removed site has no "
+                "calls left".format(index, count)
+            )
+        elif disposition != TOMBSTONE and count == 0:
+            failures.append(
+                "site[{}] has count 0 but disposition {!r}; a deleted site is disposition "
+                "'removed'".format(index, disposition)
+            )
+        messages = entry.get("messages")
+        if disposition == TOMBSTONE:
+            if not isinstance(messages, list) or not messages:
+                failures.append(
+                    "site[{}] is a removed tombstone with no messages; record what was "
+                    "removed and what carries the information now".format(index)
+                )
+        elif messages is not None and not isinstance(messages, list):
+            failures.append("site[{}] messages must be an array when present".format(index))
+        recorded[key] = entry
+
+    observed: dict[tuple[str, str, str], list[Site]] = {}
+    for site in sites:
+        observed.setdefault(site.key, []).append(site)
+
+    for key in sorted(set(observed) | set(recorded)):
+        path, symbol, ctor = key
+        label = "{}:{} {}()".format(path, symbol, ctor)
+        seen = observed.get(key, [])
+        entry = recorded.get(key)
+        if entry is None:
+            failures.append(
+                "unrecorded site: {} x{} (line {}) -- record its disposition in "
+                "docs/toast-disposition.toml".format(
+                    label, len(seen), ", ".join(str(s.line) for s in seen[:6])
+                )
+            )
+            continue
+        if ctor not in allowed:
+            failures.append(
+                "constructor not allowed: {} -- the manifest's allowed-constructors is "
+                "{{{}}}".format(label, ", ".join(sorted(allowed)))
+            )
+        if entry["disposition"] == TOMBSTONE:
+            if seen:
+                failures.append(
+                    "removed site is back: {} x{} -- the tombstone says it was deleted; "
+                    "delete it again or change the disposition".format(label, len(seen))
+                )
+            continue
+        if not seen:
+            failures.append(
+                "stale entry: {} records count {} but the tree has none -- delete the entry "
+                "with the site it described".format(label, entry["count"])
+            )
+            continue
+        if len(seen) != entry["count"]:
+            failures.append(
+                "count mismatch: {} records {} but the tree has {} (line {})".format(
+                    label,
+                    entry["count"],
+                    len(seen),
+                    ", ".join(str(s.line) for s in seen[:6]),
+                )
+            )
+        all_test = all(s.is_test for s in seen)
+        if all_test and entry["disposition"] != TEST:
+            failures.append(
+                "test code recorded as {!r}: {} -- test sites carry 'test'".format(
+                    entry["disposition"], label
+                )
+            )
+        if not all_test and entry["disposition"] == TEST:
+            failures.append(
+                "production site recorded as 'test': {} -- test disposition is for "
+                "#[cfg(test)] code only".format(label)
+            )
+
+    return failures
+
+
+def report(sites: list[Site]) -> str:
+    """Return the observed surface as TSV."""
+    grouped: dict[tuple[str, str, str], list[Site]] = {}
+    for site in sites:
+        grouped.setdefault(site.key, []).append(site)
+    rows = ["path\tsymbol\tconstructor\tcount\ttest\tmessages"]
+    for key in sorted(grouped):
+        group = grouped[key]
+        rows.append(
+            "{}\t{}\t{}\t{}\t{}\t{}".format(
+                key[0],
+                key[1],
+                key[2],
+                len(group),
+                "yes" if all(s.is_test for s in group) else "no",
+                " | ".join(sorted({s.message for s in group}))[:300],
+            )
+        )
+    return "\n".join(rows)
+
+
+# --- Self-test ---------------------------------------------------------------
+
+FIXTURE_SOURCE = """\
+pub fn save(&mut self) {
+    self.toasts
+        .warning("disk is read-only");
+}
+
+pub fn tidy(&mut self) {
+    self.present();
+    self.toasts.info("tidied");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records() {
+        let mut app = App::default();
+        app.toasts.error("boom");
+    }
+}
+"""
+
+
+def _fixture_manifest(entries: list[dict], allowed: list[str] | None = None) -> str:
+    allowed = allowed or ["add", "error", "info", "success", "warning"]
+    lines = [
+        "schema-version = 1",
+        "allowed-constructors = [{}]".format(", ".join(repr(a) for a in allowed)),
+        "",
+    ]
+    for entry in entries:
+        lines.append("[[site]]")
+        for key in ("path", "symbol", "constructor", "count", "disposition", "rule"):
+            value = entry[key]
+            lines.append(
+                "{} = {!r}".format(key, value) if isinstance(value, str) else "{} = {}".format(key, value)
+            )
+        if "messages" in entry:
+            lines.append("messages = [{}]".format(", ".join(repr(m) for m in entry["messages"])))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _good_entries() -> list[dict]:
+    path = "crates/codegg-tui/src/fixture.rs"
+    return [
+        {
+            "path": path,
+            "symbol": "save",
+            "constructor": "warning",
+            "count": 1,
+            "disposition": "alert",
+            "rule": "a read-only disk is missable",
+        },
+        {
+            "path": path,
+            "symbol": "tidy",
+            "constructor": "info",
+            "count": 1,
+            "disposition": "echo",
+            "rule": "operator rule 4",
+        },
+        {
+            "path": path,
+            "symbol": "records",
+            "constructor": "error",
+            "count": 1,
+            "disposition": "test",
+            "rule": "test code asserting the surface",
+        },
+    ]
+
+
+def _run_check(tmp: Path, source: str, manifest_text: str) -> list[str]:
+    source_root = tmp / "crates" / "codegg-tui" / "src"
+    source_root.mkdir(parents=True, exist_ok=True)
+    (source_root / "fixture.rs").write_text(source, encoding="utf-8")
+    manifest_path = tmp / "toast-disposition.toml"
+    manifest_path.write_text(manifest_text, encoding="utf-8")
+    header, entries = load_manifest(manifest_path)
+    return check(header, entries, scan_tree(source_root))
+
+
+def self_test() -> int:
+    """Inject each defect and assert the guard rejects it for the stated reason."""
+    cases: list[tuple[str, str, str, str]] = []
+    with tempfile.TemporaryDirectory() as raw_tmp:
+        tmp = Path(raw_tmp)
+
+        def run(source: str, entries: list[dict], allowed: list[str] | None = None) -> str:
+            return "; ".join(_run_check(tmp, source, _fixture_manifest(entries, allowed)))
+
+        cases.append(("clean tree", "", run(FIXTURE_SOURCE, _good_entries()), ""))
+
+        cases.append(
+            (
+                "unrecorded site",
+                "unrecorded",
+                run(
+                    FIXTURE_SOURCE.replace(
+                        "self.present();",
+                        'self.present();\n    self.toasts.error("unrecorded");',
+                    ),
+                    _good_entries(),
+                ),
+                "unrecorded site",
+            )
+        )
+
+        stale = _good_entries() + [
+            {
+                "path": "crates/codegg-tui/src/fixture.rs",
+                "symbol": "gone",
+                "constructor": "warning",
+                "count": 1,
+                "disposition": "alert",
+                "rule": "no longer exists",
+            }
+        ]
+        cases.append(("stale entry", "stale", run(FIXTURE_SOURCE, stale), "stale entry"))
+
+        mismatched = [dict(e) for e in _good_entries()]
+        mismatched[0]["count"] = 2
+        cases.append(
+            ("count mismatch", "mismatch", run(FIXTURE_SOURCE, mismatched), "count mismatch")
+        )
+
+        cases.append(
+            (
+                "string literal is not a site",
+                "",
+                run(
+                    FIXTURE_SOURCE.replace(
+                        "self.present();",
+                        'self.present();\n    let _hint = ".toasts.info(nope";',
+                    ),
+                    _good_entries(),
+                ),
+                "",
+            )
+        )
+
+        # A Rust string may continue across a line with a trailing backslash.
+        # Matching the escape as "backslash + one character" cannot consume
+        # "backslash + newline", so the literal is left unbalanced and every
+        # quote after it pairs with the wrong partner -- which blanked whole
+        # sections of commands/editor.rs and reported 109 real sites as gone.
+        cases.append(
+            (
+                "line-continued string is not a site",
+                "",
+                run(
+                    FIXTURE_SOURCE.replace(
+                        "self.present();",
+                        'self.present();\n    let _long = "first \\\n        .toasts.info(nope) second";',
+                    ),
+                    _good_entries(),
+                ),
+                "",
+            )
+        )
+
+        cases.append(
+            (
+                "comment is not a site",
+                "",
+                run(
+                    FIXTURE_SOURCE.replace(
+                        "self.present();",
+                        'self.present();\n    // self.toasts.error("commented");',
+                    ),
+                    _good_entries(),
+                ),
+                "",
+            )
+        )
+
+        bad_version = _fixture_manifest(_good_entries()).replace(
+            "schema-version = 1", "schema-version = 2"
+        )
+        try:
+            _run_check(tmp, FIXTURE_SOURCE, bad_version)
+            cases.append(("unknown schema version", "unknown schema-version", "accepted", "unknown schema-version"))
+        except ManifestError as exc:
+            cases.append(("unknown schema version", "unknown schema-version", str(exc), "unknown schema-version"))
+
+        bad_disposition = [dict(e) for e in _good_entries()]
+        bad_disposition[0]["disposition"] = "probably-fine"
+        cases.append(
+            (
+                "unknown disposition",
+                "outside the vocabulary",
+                run(FIXTURE_SOURCE, bad_disposition),
+                "outside the vocabulary",
+            )
+        )
+
+        empty_rule = [dict(e) for e in _good_entries()]
+        empty_rule[0]["rule"] = "  "
+        cases.append(("empty rule", "empty rule", run(FIXTURE_SOURCE, empty_rule), "empty rule"))
+
+        cases.append(
+            (
+                "constructor not allowed",
+                "not allowed",
+                run(FIXTURE_SOURCE, _good_entries(), allowed=["add", "error", "warning"]),
+                "not allowed",
+            )
+        )
+
+        resurrected = [dict(e) for e in _good_entries()]
+        resurrected.append(
+            {
+                "path": "crates/codegg-tui/src/fixture.rs",
+                "symbol": "tidy",
+                "constructor": "warning",
+                "count": 0,
+                "disposition": "removed",
+                "rule": "deleted in the notification-surface workstream",
+                "messages": ["the tidy finished"],
+            }
+        )
+        cases.append(
+            (
+                "removed site is back",
+                "removed site is back",
+                run(
+                    FIXTURE_SOURCE.replace(
+                        'self.toasts.info("tidied");',
+                        'self.toasts.warning("the tidy finished");',
+                    ),
+                    resurrected,
+                ),
+                "removed site is back",
+            )
+        )
+
+        tombstone = [dict(e) for e in _good_entries() if e["symbol"] != "tidy"]
+        tombstone.append(
+            {
+                "path": "crates/codegg-tui/src/fixture.rs",
+                "symbol": "tidy",
+                "constructor": "info",
+                "count": 0,
+                "disposition": "removed",
+                "rule": "deleted; the buffer shows the result",
+                "messages": ["tidied"],
+            }
+        )
+        cases.append(
+            (
+                "tombstone accepted",
+                "",
+                run(
+                    FIXTURE_SOURCE.replace('    self.toasts.info("tidied");\n', ""),
+                    tombstone,
+                ),
+                "",
+            )
+        )
+
+        laundered = [dict(e) for e in _good_entries()]
+        laundered[1]["disposition"] = "test"
+        cases.append(
+            (
+                "production site as test",
+                "production site recorded as 'test'",
+                run(FIXTURE_SOURCE, laundered),
+                "production site recorded as 'test'",
+            )
+        )
+
+    failed = 0
+    for name, _expectation, output, needle in cases:
+        ok = needle in output if needle else output == ""
+        if not ok:
+            failed += 1
+            print(
+                "toast-disposition self-test failed: {}: expected {!r}, got {!r}".format(
+                    name, needle, output
+                )
+            )
+    if failed:
+        return 1
+    print("toast-disposition self-test ok ({} cases)".format(len(cases)))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="toast-disposition guard")
+    parser.add_argument("--self-test", action="store_true", help="inject defects and prove it bites")
+    parser.add_argument("--report", action="store_true", help="print the observed surface as TSV")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    try:
+        header, entries = load_manifest(MANIFEST_PATH)
+        sites = scan_tree(SOURCE_ROOT)
+    except ManifestError as exc:
+        print("toast-disposition: {}".format(exc), file=sys.stderr)
+        return 1
+
+    if args.report:
+        print(report(sites))
+        return 0
+
+    failures = check(header, entries, sites)
+    if failures:
+        for failure in failures:
+            print("toast-disposition: {}".format(failure), file=sys.stderr)
+        print(
+            "toast-disposition: {} problem(s); {} observed site(s), {} recorded entr(ies)".format(
+                len(failures), len(sites), len(entries)
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        "toast-disposition ok: {} site(s) across {} file(s), {} entr(ies)".format(
+            len(sites), len({s.path for s in sites}), len(entries)
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -203,7 +203,7 @@ async fn managed_process_owner_applies_authenticated_offline_network_intent() {
     ));
 }
 
-/// M004/M005 negative owner proof: on a host where user namespaces are
+/// Negative owner proof: on a host where user namespaces are
 /// restricted, a *required* process tier must refuse **before** the target
 /// execs. This is the managed-process owner half of the restricted-userns
 /// qualification; the PTY and LSP owners carry their own proofs.
@@ -415,7 +415,7 @@ async fn offline_network_blocks_host_network_and_inherited_socket_access() {
         "the host fixture must actually change the answer for an identical query"
     );
 
-    // Keep a host-connected TCP socket open across the launch. M004's
+    // Keep a host-connected TCP socket open across the launch. The
     // close-range handoff must remove this bridge before the helper execs.
     let inherited_stream = std::net::TcpStream::connect(tcp4_addr).expect("inherited host socket");
     let mut inherited_peer = tcp4.accept().expect("accept inherited host socket").0;
@@ -547,7 +547,7 @@ else:
     drop((tcp4, tcp6, inherited_stream));
 }
 
-/// C002: the delegated Tool Program child route's accepted ceiling reaches the
+/// The delegated Tool Program child route's accepted ceiling reaches the
 /// process owner, and the owner enforces it on a qualified Linux host.
 ///
 /// The payload is built by the production delegated-child builder, so the axes
@@ -624,7 +624,7 @@ async fn delegated_tool_program_child_carries_the_offline_ceiling_to_the_owner()
     // The launcher the executor builds for a constrained payload.
     let marker = workspace.path().join("delegated-child-marker");
     // The probe's parameters are interpolated into the program text, the way
-    // the sibling M005 probe does it. `python3 -c CODE args...` puts `-c` at
+    // the sibling probe does it. `python3 -c CODE args...` puts `-c` at
     // `sys.argv[0]`, so positional arguments would start at index 1 and an
     // off-by-one there would silently probe the wrong endpoint.
     let probe = format!(
@@ -3121,7 +3121,7 @@ async fn process_tier_runs_workspace_check_and_managed_process_tests() {
                 "--lib",
                 "managed_process",
                 // Protected-mount tests require probing and starting the host
-                // Bubblewrap binary. The M004 child intentionally cannot see
+                // Bubblewrap binary. The child intentionally cannot see
                 // that host launch dependency; the hosted workflow runs those
                 // regressions separately on the host after this probe.
                 "--",
@@ -3201,7 +3201,7 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// C007: the production private-index publisher, end to end, on a qualified
+/// The production private-index publisher, end to end, on a qualified
 /// Linux host.
 ///
 /// The publisher stages into a private gitdir through the contained staging

@@ -1,10 +1,10 @@
-//! C003 full idle lifecycle and integration qualification.
+//! Full idle lifecycle and integration qualification.
 //!
 //! Single-unit verification of the promised flow: background work and external
 //! GitHub watch run independent of the model; completion is persistently
 //! observable while idle; an explicitly authorized single continuation starts
 //! without an unrelated user turn. Uses the existing SQLite daemon path, the
-//! spawned C001 idle driver, and the C002 coordinator with a fake executor —
+//! spawned idle driver, and the coordinator with a fake executor —
 //! no new runner/framework, no live network, no paid inference.
 //!
 //! The strict lifecycle test never calls `observe_once`,
@@ -30,7 +30,7 @@ use codegg::scheduler::job_notifications::{JobCompletionDisposition, JobNotifica
 use super::common;
 
 // ---------------------------------------------------------------------------
-// Loopback fixture (shared C001/C002 shape)
+// Loopback fixture
 // ---------------------------------------------------------------------------
 
 struct MockGitHub {
@@ -288,7 +288,7 @@ async fn full_idle_lifecycle_notify_only_and_granted_resume() {
         .await;
     // The fixture run 2 concludes `failure`, which is a resumable status when
     // explicitly granted (failed-build retry is opt-in, never inferred).
-    // Strict C003 requires the granted turn to actually dispatch here.
+    // The grant is strict: the granted turn must actually dispatch here.
     assert_eq!(
         out,
         DispatchOutcome::Dispatched,

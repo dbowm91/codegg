@@ -1,4 +1,4 @@
-//! M003 — Operation-scoped LSP read adapter for Tool Programs.
+//! Operation-scoped LSP read adapter for Tool Programs.
 //!
 //! The multiplexed `lsp` tool mixes bounded reads (`diagnostics`,
 //! `documentSymbol`, `workspaceSymbol`, `hover`, `goToDefinition`,
@@ -36,7 +36,7 @@
 //! cache DISABLED and documents that a fresh rerun may observe
 //! different results. Ledger replay still serves the recorded
 //! execution-time result (`Idempotent` in the replay sense, exactly
-//! like the M002 `repo_search` seam). Provenance is inherited from
+//! like the `repo_search` seam). Provenance is inherited from
 //! the canonical tool (`native` / `egglsp` / `LocalUntrusted`).
 
 use std::path::PathBuf;
@@ -298,9 +298,9 @@ impl Tool for LspReadTool {
         false
     }
 
-    /// M003 programmatic read contract.
+    /// Programmatic read contract.
     ///
-    /// Admission rationale (M001 matrix + M003 operation scoping):
+    /// Admission rationale:
     /// explicit `ProgrammaticOnly` caller policy (the multiplexed
     /// `lsp` tool stays `DirectOnly`); read-side effect (`ReadOnly`);
     /// declared output schema; bounded I/O (canonical per-operation

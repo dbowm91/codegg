@@ -1,23 +1,23 @@
-//! Causal frontier M005 structural qualification: bounded active disclosure.
+//! Causal frontier structural qualification: bounded active disclosure.
 //!
 //! Three arms, all deterministic and hermetic:
 //!
-//! 1. Freeze integrity: the checked-in M005 freeze record matches live
+//! 1. Freeze integrity: the checked-in freeze record matches live
 //!    constants, the live contract catalog, the live palette, the frozen
 //!    benchmark bytes, and the preregistered dev/qualification split.
-//! 2. Fresh-holdout qualification: all 284 post-M004-freeze scenarios in
+//! 2. Fresh-holdout qualification: all 284 scenarios in
 //!    `assets/tool-advisor/causal-frontier-m005-holdout.json` run through
 //!    the real `evaluate_active` over resolved surfaces with exact-size
 //!    fixture schemas. Graded: exact oracle promotion match, authority,
 //!    premature non-exposure, uncontracted discovery, current-step
 //!    preservation, per-case bounds, median promotion, p95 latency.
-//! 3. Frozen M001 qualification arm: the 56-case M001 qualification
-//!    partition through the M005 bound (uniform small schemas, so this arm
+//! 3. Frozen qualification arm: the 56-case qualification
+//!    partition through the bound (uniform small schemas, so this arm
 //!    grades the count bound and invariant carry-over, not byte pressure).
 //! 4. Live production path: real `AgentLoop::build_tool_definitions` with
 //!    mode=active and no host state abstains byte-identically to off.
 //!
-//! Live model trajectories (§5 of the plan) are unavailable in this
+//! Live model trajectories are unavailable in this
 //! environment (no operator provider credentials); disposition B is
 //! recorded in the closure, not silent skipping.
 
@@ -109,14 +109,14 @@ fn omission_reason(name: &str) -> ToolOmissionReason {
 }
 
 /// Lower median of an ascending list (index `(n-1)/2`), matching the frozen
-/// M002 tie-breaking convention.
+/// Tie-breaking convention.
 fn lower_median_ascending(sorted: &[usize]) -> usize {
     assert!(!sorted.is_empty());
     sorted[(sorted.len() - 1) / 2]
 }
 
 /// Nearest-rank percentile of ascending samples (rank `ceil(p*n)`,
-/// 1-indexed), matching the frozen M002 latency convention.
+/// 1-indexed), matching the frozen latency convention.
 fn nearest_rank_percentile(sorted: &[f64], rank: f64) -> f64 {
     assert!(!sorted.is_empty());
     let index = (f64::ceil(rank * sorted.len() as f64) as usize).max(1) - 1;
@@ -136,7 +136,7 @@ const BUDGET_SAMPLES: usize = 15;
 /// computation takes when it is *not* descheduled, which is what a budget on
 /// a pure in-memory computation should be checked against.
 ///
-/// The budget constant is unchanged — it is pinned by the M005 freeze record
+/// The budget constant is unchanged — it is pinned by the freeze record
 /// and asserted against `pure_active_eval_p95_ms_max` in arm 1.
 fn warm_min_millis(mut run: impl FnMut() -> f64) -> f64 {
     let _ = run();
@@ -191,7 +191,7 @@ fn m005_freeze_record_matches_live_contracts() {
         freeze["structural_gates"]["pure_active_eval_p95_ms_max"],
         CAUSAL_ACTIVE_P95_BUDGET_MS
     );
-    // Frozen benchmark bytes are untouched since M001 preregistration.
+    // Frozen benchmark bytes are untouched since preregistration.
     let benchmark = workspace_asset("causal-frontier-v1.jsonl");
     let digest = sha256_hex(benchmark.as_bytes());
     assert_eq!(
@@ -200,7 +200,7 @@ fn m005_freeze_record_matches_live_contracts() {
             .as_str()
             .expect("benchmark fp")
     );
-    // The M005 holdout records the same frozen catalog/ontology/bounds.
+    // The holdout records the same frozen catalog/ontology/bounds.
     let holdout: serde_json::Value =
         serde_json::from_str(&workspace_asset("causal-frontier-m005-holdout.json"))
             .expect("holdout parses");
@@ -678,7 +678,7 @@ fn m005_holdout_structural_gates() {
     );
 }
 
-// ─── Arm 3: frozen M001 qualification partition through the M005 bound ────
+// ─── Arm 3: frozen qualification partition through the bound ────
 
 #[test]
 fn m005_m001_qualification_partition_bounds_hold() {
@@ -874,6 +874,7 @@ mod live_request_preparation_active {
     fn agents() -> Vec<Agent> {
         vec![Agent {
             git_read_only: false,
+            capability: codegg::agent::AgentCapability::Full,
             name: "build".to_string(),
             role: None,
             description: "Test agent".to_string(),
@@ -888,6 +889,9 @@ mod live_request_preparation_active {
             system_prompt: None,
             permissions: std::collections::HashMap::new(),
             hidden: false,
+            selectable: true,
+            subagent: false,
+            default: false,
             thinking_budget: None,
             reasoning_effort: None,
             fallback_model: None,

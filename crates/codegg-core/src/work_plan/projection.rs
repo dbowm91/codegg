@@ -1,4 +1,4 @@
-//! Bounded WorkPlan projection for model context (long-horizon M003).
+//! Bounded WorkPlan projection for model context.
 //!
 //! The projection defaults to the current/actionable slice and supports
 //! bounded pagination/lookup for larger plans. Completed history is never

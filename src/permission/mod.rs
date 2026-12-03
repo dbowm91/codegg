@@ -14,6 +14,7 @@ pub mod approval;
 pub mod modes;
 pub mod reviewer;
 
+use crate::agent::{AgentCapability, ResolvedAgentAuthority};
 use crate::config::schema::{AgentConfig, Config, PermissionRule};
 use crate::error::PermissionError;
 use crate::tool::ToolCategory;
@@ -51,7 +52,7 @@ fn compute_signature(
     if let Some(p) = path {
         mac.update(p.as_bytes());
     }
-    // M007: the capability scope is part of the signed material so a
+    // The capability scope is part of the signed material so a
     // stored narrow grant cannot be tampered into a broader one by
     // dropping the scope. Unscoped (legacy-shaped) decisions sign the
     // empty scope.
@@ -75,7 +76,7 @@ fn verify_signature(decision: &PersistentDecision, key: &[u8; 32]) -> bool {
     if expected == decision.signature {
         return true;
     }
-    // Pre-M007 signed decisions carry no scope material. Unscoped rows
+    // Decisions signed before capability scopes carry no scope material. Unscoped rows
     // keep verifying against the legacy shape so existing persisted
     // broad grants remain readable; scoped rows never fall back.
     if decision.scope.is_none() {
@@ -175,10 +176,11 @@ pub fn tool_category_for_name(name: &str) -> ToolCategory {
         | "memory_get"
         | "context_read"
         | "extension_search"
+        | "todoread"
         | "present" => ToolCategory::ReadOnly,
         "extension_install_request" => ToolCategory::SafeMutating,
         // Safe-mutating (in-app state only)
-        "todowrite" | "todoread" | "question" | "invalid" => ToolCategory::SafeMutating,
+        "todowrite" | "question" | "invalid" => ToolCategory::SafeMutating,
         // Shell
         "bash" | "terminal" | "test" | "python_script" | "job" | "ci_watch" => {
             ToolCategory::ShellExec
@@ -416,11 +418,11 @@ impl Default for PermissionRuleset {
 pub struct PersistentDecision {
     pub tool: String,
     pub path: Option<String>,
-    /// M007 additive capability scope (for example `cmd:cargo` or
+    /// Additive capability scope (for example `cmd:cargo` or
     /// `git:commit`). `None` is the legacy broad shape: it matches every
     /// command family for the tool/path. `Some` narrows the grant to one
     /// deterministic command family; it never matches a request with a
-    /// different scope. Missing in pre-M007 JSON (`#[serde(default)]`),
+    /// different scope. Missing in older JSON (`#[serde(default)]`),
     /// so legacy persisted decisions stay readable.
     #[serde(default)]
     pub scope: Option<String>,
@@ -764,7 +766,7 @@ impl PermissionStore {
         self.add_decision_scoped(tool, path, None, level, session_id)
     }
 
-    /// Record a capability-scoped decision (M007).
+    /// Record a capability-scoped decision.
     ///
     /// `Some(scope)` narrows the grant to one deterministic command
     /// family; `None` is the legacy broad shape. A scoped row coexists
@@ -815,11 +817,11 @@ impl PermissionStore {
         self.get_decision_scoped(tool, path, None, session_id)
     }
 
-    /// Scoped lookup (M007): exact-scope rows first (session, then
+    /// Scoped lookup: exact-scope rows first (session, then
     /// global), then legacy broad rows (session, then global) when the
     /// request carries a scope. A scoped row never matches a different
     /// scope; a broad row (scope `None`) still matches every scope, so
-    /// pre-M007 grants keep working.
+    /// older grants keep working.
     pub fn get_decision_scoped(
         &self,
         tool: &str,
@@ -1035,6 +1037,7 @@ pub struct PermissionChecker {
     config_rules: PermissionRuleset,
     session_rules: PermissionRuleset,
     agent_rules: PermissionRuleset,
+    agent_capability: AgentCapability,
     store: Arc<RwLock<PermissionStore>>,
     compiled_globs: Vec<(globset::GlobMatcher, PermissionLevel)>,
     canonicalized_config_tool_rules: Vec<CanonicalizedToolRule>,
@@ -1064,6 +1067,7 @@ impl PermissionChecker {
             config_rules,
             session_rules: PermissionRuleset::default(),
             agent_rules: PermissionRuleset::default(),
+            agent_capability: AgentCapability::Full,
             store: Arc::new(RwLock::new(store)),
             compiled_globs,
             canonicalized_config_tool_rules,
@@ -1091,6 +1095,18 @@ impl PermissionChecker {
         self
     }
 
+    pub fn with_agent_authority(mut self, authority: ResolvedAgentAuthority) -> Self {
+        self.agent_capability = authority.capability;
+        self.agent_rules = authority.permission_ruleset;
+        self.compiled_globs = compile_path_rules(&self.effective_path_rules());
+        self.canonicalized_agent_tool_rules = canonicalize_tool_rules(&self.agent_rules.tool_rules);
+        self
+    }
+
+    pub fn agent_capability(&self) -> AgentCapability {
+        self.agent_capability
+    }
+
     /// Apply any built-in mode declared in `config.mode` as agent-level
     /// rules. This wires built-in modes (review/debug/docs) into the main
     /// agent's permission checker. A built-in mode is activated by having
@@ -1101,8 +1117,6 @@ impl PermissionChecker {
         if let Some(mode_map) = &config.mode {
             for (mode_name, mode_cfg) in mode_map {
                 if let Some(mode_def) = modes::get_builtin_mode(mode_name) {
-                    // Apply the user customization (if any) on top of the
-                    // built-in definition.
                     let customized =
                         modes::ModeDefinition::from_config(mode_cfg, Some(&mode_def.to_ruleset()));
                     let rules = customized.to_ruleset();
@@ -1119,7 +1133,7 @@ impl PermissionChecker {
     /// Configure for exec mode (CI/CD) where no TUI is available to respond
     /// to permission requests. All destructive tools are auto-allowed.
     ///
-    /// M007 compatibility note: this is the legacy permissive headless
+    /// Compatibility note: this is the legacy permissive headless
     /// path, retained so existing CI keeps working. New headless callers
     /// should prefer the explicit `ApprovalMode`/`SandboxProfile` contract
     /// (`AgentLoop::set_approval_mode`/`set_sandbox_profile`, or the
@@ -1411,7 +1425,6 @@ impl PermissionChecker {
         Some(message)
     }
 
-    /// True when the target resolves under one of the authorized roots.
     fn is_under_any_root(&self, requested: &Path, allowed_roots: &[&Path]) -> bool {
         allowed_roots.iter().any(|root| {
             let Ok(candidate) = crate::tool::util::validate_target_path(requested, root) else {
@@ -1510,6 +1523,17 @@ impl PermissionChecker {
         args: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
+        // A `verify` agent executes only what the read-only classifier places. This runs
+        // before every approval, persistent-decision and policy path, so the answer is a
+        // refusal rather than an `ask`: a convergence verifier has no human attached, and
+        // an `ask` would park on an answer that never arrives.
+        if self.agent_capability == AgentCapability::Verify
+            && matches!(tool, "bash" | "terminal")
+            && !args.is_some_and(verify_classifies_command_read_only)
+        {
+            return PermissionResult::Deny;
+        }
+
         if self.effective_policy_denies(tool, path, args).await
             || (self.legacy_exec_mode && self.configured_policy_denies(tool, path, args).await)
         {
@@ -1675,7 +1699,7 @@ impl PermissionChecker {
         self.always_allow_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-allow decision (M007). `scope`
+    /// Record a capability-scoped always-allow decision. `scope`
     /// comes from [`decision_scope_for_tool_call`] at the persist seam;
     /// `None` keeps the legacy broad shape.
     pub async fn always_allow_scoped(
@@ -1709,7 +1733,7 @@ impl PermissionChecker {
         self.always_deny_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-deny decision (M007). See
+    /// Record a capability-scoped always-deny decision. See
     /// [`Self::always_allow_scoped`].
     pub async fn always_deny_scoped(
         &self,
@@ -2359,6 +2383,48 @@ fn build_config_ruleset(
     }
 }
 
+/// Whether a `verify` agent's shell command stays inside the read-only family set.
+///
+/// Classification has to be sound before it is permissive: `matches_bash_command`
+/// globs the whole string, so `cat*` would otherwise match `cat x; rm -rf y`. A
+/// command is therefore refused when any character could hide a second command or a
+/// write (substitution, control operators, redirection, escapes), and otherwise every
+/// top-level segment must independently name a read-only family.
+///
+/// This is deliberately stricter than "a redirect to a tracked path is refused":
+/// every redirection is refused, because resolving which path a redirect targets is a
+/// second classifier and ADR-0069 rule 3 forbids one.
+pub fn verify_classifies_command_read_only(command: &str) -> bool {
+    fn opaque(text: &str) -> bool {
+        text.chars().any(|c| {
+            matches!(
+                c,
+                '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\\' | '\n'
+            )
+        })
+    }
+
+    let families = default_bash_allow_patterns();
+    let segments =
+        split_top_level_segments(command).unwrap_or_else(|| vec![command.trim().to_string()]);
+    if segments.is_empty() {
+        return false;
+    }
+    segments.iter().all(|segment| {
+        let segment = segment.trim();
+        if segment.is_empty() || opaque(segment) {
+            return false;
+        }
+        families.iter().any(|pattern| {
+            if pattern == segment {
+                return true;
+            }
+            Glob::new(pattern)
+                .map(|glob| glob.compile_matcher().is_match(segment))
+                .unwrap_or(false)
+        })
+    })
+}
 /// Default bash commands that are read-only and non-destructive.
 /// These are auto-allowed without user confirmation.
 pub fn default_bash_allow_patterns() -> Vec<String> {
@@ -2729,6 +2795,9 @@ impl DoomLoopDetector {
         format!("{}:{:x}", tool_name, hasher.finish())
     }
 
+    /// Injective canonical form (quoted keys) for a doom-loop key; deliberately
+    /// not the shared context helper, which cannot tell a key containing the
+    /// entry separators from two entries.
     fn canonicalize_json(value: &serde_json::Value) -> String {
         match value {
             serde_json::Value::Object(map) => {
@@ -2752,6 +2821,62 @@ impl DoomLoopDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_verify_classifier_allows_each_read_only_family() {
+        // Each family's own representative must classify, so adding a family to the
+        // list cannot leave the verifier unable to run it.
+        for pattern in default_bash_allow_patterns() {
+            let command = pattern.trim_end_matches('*');
+            assert!(
+                verify_classifies_command_read_only(command),
+                "family `{pattern}` must classify read-only, got a refusal for `{command}`"
+            );
+        }
+    }
+
+    #[test]
+    fn the_verify_classifier_refuses_mutation_and_opaque_commands() {
+        for command in [
+            "rm -rf /",
+            "cargo test && rm -rf /",
+            "cat Cargo.toml; rm -rf src",
+            "cat $(rm -rf src)",
+            "cargo test > tracked.txt",
+            "ls `rm -rf /`",
+            // ADR-0069 rule 7: a script body is not statically enumerable.
+            "bash scripts/verify.sh",
+        ] {
+            assert!(
+                !verify_classifies_command_read_only(command),
+                "`{command}` must be refused under the verify capability"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_verify_agent_is_refused_an_unclassified_command_rather_than_asked() {
+        let authority = ResolvedAgentAuthority {
+            selectable: true,
+            subagent: false,
+            default: false,
+            capability: AgentCapability::Verify,
+            permission_ruleset: PermissionRuleset::default(),
+        };
+        let checker = PermissionChecker::new(None, None).with_agent_authority(authority);
+
+        let refused = checker.check_bash(None, Some("rm -rf /"), None).await;
+        assert!(
+            matches!(refused, PermissionResult::Deny),
+            "an unclassifiable command must deny, never park on an ask: got {refused:?}"
+        );
+
+        let classified = checker.check_bash(None, Some("cargo test"), None).await;
+        assert!(
+            !matches!(classified, PermissionResult::Deny),
+            "a classified family must not be refused by the capability gate, got {classified:?}"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn read_only_tools_short_circuit_to_allow() {
@@ -2895,7 +3020,7 @@ mod tests {
         }
     }
 
-    /// M005: the redirect offer exists so the model can be answered before the
+    /// The redirect offer exists so the model can be answered before the
     /// human is asked. It is issued once per (session, tool, target): the
     /// second identical attempt is the model insisting, and it reaches the
     /// human.
@@ -2953,7 +3078,7 @@ mod tests {
             .is_some());
     }
 
-    /// M005: the offer replaces the *implicit default* `Ask` only. An
+    /// The offer replaces the *implicit default* `Ask` only. An
     /// operator decision keeps its authority and the human is asked directly.
     #[tokio::test]
     async fn temp_root_redirect_offer_requires_the_implicit_default() {
@@ -3027,7 +3152,7 @@ mod tests {
             .is_none());
     }
 
-    /// M005: the offer covers exactly one shape — a structured write of a
+    /// The offer covers exactly one shape — a structured write of a
     /// recognized host temp root that is outside every authorized root.
     #[tokio::test]
     async fn temp_root_redirect_offer_only_covers_an_unauthorized_temp_root() {
@@ -3280,8 +3405,17 @@ mod tests {
         }
     }
     #[test]
+    fn todo_read_is_read_only_and_write_remains_safe_mutating() {
+        assert_eq!(tool_category_for_name("todoread"), ToolCategory::ReadOnly);
+        assert_eq!(
+            tool_category_for_name("todowrite"),
+            ToolCategory::SafeMutating
+        );
+    }
+
+    #[test]
     fn codesearch_alias_matches_canonical_category() {
-        // M001 compatibility parity: retained `codesearch` must map to the
+        // Compatibility parity: retained `codesearch` must map to the
         // same effective category as canonical `repo_search`, and the other
         // read-only evidence tools must agree.
         let alias = tool_category_for_name("codesearch");
@@ -3656,7 +3790,7 @@ mod tests {
     #[test]
     fn legacy_signed_broad_decisions_verify_under_new_scheme() {
         let key = [7u8; 32];
-        // Simulate a pre-M007 signed row: legacy signature, no scope.
+        // Simulate a row signed before capability scopes: legacy signature, no scope.
         let legacy_sig = compute_legacy_signature("bash", None, &PermissionLevel::Allow, 42, &key);
         let legacy = PersistentDecision {
             tool: "bash".to_string(),

@@ -33,10 +33,10 @@ mod tests {
     use std::time::Duration;
 
     fn read_http_request(stream: &mut TcpStream) {
-        // C001: bounded WouldBlock-aware header reader. The redirect
+        // Bounded WouldBlock-aware header reader. The redirect
         // listener is nonblocking, so the accepted stream can report
         // `WouldBlock` when the client has connected but not yet written
-        // (the transient M001-closure flake). Retry transient readiness
+        // (the transient flake). Retry transient readiness
         // within a local deadline; fail loudly on terminal I/O or expiry.
         // Production Eggfetch I/O and socket modes are untouched.
         let deadline = Duration::from_secs(2);
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn read_http_request_tolerates_transient_wouldblock() {
-        // C001: Hold the client write until the nonblocking read observes WouldBlock.
+        // Hold the client write until the nonblocking read observes WouldBlock.
         use std::sync::mpsc::channel;
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind WouldBlock fixture");
         let address = listener.local_addr().expect("fixture address");

@@ -21,7 +21,7 @@ pub(crate) fn start_project_init_draft(app: &mut App) {
     };
     let client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The draft preview is the
+    // The daemon owns the effect. The draft preview is the
     // catalog's `project_init` command, and the scope names the project
     // and the workspace the preview is taken in — the ones the caller
     // resolved, not the ones the attached session happens to carry.

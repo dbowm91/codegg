@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **95**
-- Migrations: **95**
-- Tables: **122**
-- Indexes: **223**
+- Layout version: **100**
+- Migrations: **100**
+- Tables: **124**
+- Indexes: **225**
 
 ## Migrations
 
@@ -117,6 +117,11 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v93 | none |
 | v94 | 1 table, 1 index |
 | v95 | 1 table, 1 index |
+| v96 | 1 index |
+| v97 | 1 index |
+| v98 | 1 table |
+| v99 | none |
+| v100 | 1 table |
 
 ## Tables
 
@@ -1677,6 +1682,24 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_personal_auth_token_principal` | v52 |
 | `idx_personal_auth_token_revoked` | v52 |
 
+### `plan_corpus_binding`
+
+- Owner: `src/plan_corpus_repository_binding.rs`
+- Introduced: v98
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `corpus_root` | TEXT | NOT NULL | 0 | - |
+| `created_at` | INTEGER | NOT NULL | 0 | - |
+| `head_commit` | TEXT | NULL | 0 | - |
+| `last_observed_digest` | TEXT | NULL | 0 | - |
+| `project_identity` | TEXT | NULL | 1 | - |
+| `repository_identity` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes: none
+
 ### `principal`
 
 - Owner: `crates/codegg-core/src/team.rs`
@@ -2620,7 +2643,11 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
 | Column | Type | Nullable | Primary key | Notes |
 | --- | --- | --- | --- | --- |
+| `blocker` | TEXT | NULL | 0 | - |
 | `content` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 0 | - |
+| `plan_digest` | TEXT | NULL | 0 | - |
+| `plan_ref_json` | TEXT | NULL | 0 | - |
 | `position` | INTEGER | NOT NULL | 2 | - |
 | `priority` | TEXT | NOT NULL | 0 | - |
 | `session_id` | TEXT | NOT NULL | 1 | - |
@@ -2632,6 +2659,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
 | Index | Introduced |
 | --- | --- |
+| `idx_todo_session_id` | v97 |
 | `todo_session_idx` | v1 |
 
 ### `tool_program`
@@ -3100,7 +3128,9 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- | --- | --- | --- |
 | `canonical_root` | TEXT | NOT NULL | 0 | - |
 | `display_name` | TEXT | NOT NULL | 0 | - |
+| `host_ref` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 1 | - |
+| `target_kind` | TEXT | NOT NULL | 0 | - |
 | `time_archived` | INTEGER | NULL | 0 | - |
 | `time_created` | INTEGER | NOT NULL | 0 | - |
 | `time_last_opened` | INTEGER | NOT NULL | 0 | - |
@@ -3110,6 +3140,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | Index | Introduced |
 | --- | --- |
 | `idx_workspace_archived` | v22 |
+| `idx_workspace_target_root_unique` | v96 |
 
 ### `workspace_project_binding`
 
@@ -3152,8 +3183,10 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `created_at` | INTEGER | NOT NULL | 0 | - |
 | `group_id` | TEXT | NOT NULL | 0 | - |
 | `idempotency_key` | TEXT | NOT NULL | 0 | - |
+| `instruction_ref_json` | TEXT | NULL | 0 | - |
 | `lease_expires_at` | INTEGER | NULL | 0 | - |
 | `lease_generation` | INTEGER | NOT NULL | 0 | - |
+| `note` | TEXT | NULL | 0 | - |
 | `owner_id` | TEXT | NOT NULL | 0 | - |
 | `owner_kind` | TEXT | NOT NULL | 0 | - |
 | `project_id` | TEXT | NOT NULL | 0 | - |
@@ -3237,6 +3270,23 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- |
 | `idx_worktree_active_lease` | v39 |
 | `idx_worktree_lease_owner` | v39 |
+
+### `worktree_preference`
+
+- Owner: `crates/codegg-core/src/storage/worktree_preference.rs`
+- Introduced: v100
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `key` | TEXT | NOT NULL | 3 | - |
+| `project_id` | TEXT | NOT NULL | 1 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+| `value` | TEXT | NOT NULL | 0 | - |
+| `worktree_id` | TEXT | NOT NULL | 2 | - |
+
+- Indexes: none
 
 ### `worktree_read_only_lease`
 

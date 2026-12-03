@@ -1,7 +1,7 @@
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{List, ListItem, Paragraph};
 use ratatui::Frame;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use super::super::component::{Component, DialogType};
 use super::super::section::Section;
 use crate::app::TuiMsg;
 use crate::command::{Command, CommandRegistry};
+use crate::components::hint_line::HintLine;
 use crossterm::event::KeyEvent;
 
 #[derive(Clone)]
@@ -120,18 +121,15 @@ impl CommandPalette {
             return;
         }
 
-        // Rows reserved by each block's own borders. The list uses
-        // `Borders::ALL` (top + bottom) and the hint bar uses `Borders::TOP`,
-        // so those rows must be added *on top of* the interior rows we intend
-        // to display. Previously `list_height = max_h + 1` handed the border
-        // only one row, leaving `max_h - 1` usable rows: at a single exact
-        // match (`max_h == 1`) that is zero rows, so the one command the user
-        // had just fully typed was clipped away and the popup looked empty.
-        // The hint bar had the same off-by-one and rendered no text at all.
+        // Rows reserved by the list's own border. The verbs are the border's
+        // bottom title now, so they cost no row of their own. Previously
+        // `list_height = max_h + 1` handed the border only one row, leaving
+        // `max_h - 1` usable rows: at a single exact match (`max_h == 1`) that
+        // is zero rows, so the one command the user had just fully typed was
+        // clipped away and the popup looked empty. The hint bar had the same
+        // off-by-one and rendered no text at all.
         const LIST_BORDER_ROWS: u16 = 2;
-        const HINT_BORDER_ROWS: u16 = 1;
-        const HINT_INTERIOR_ROWS: u16 = 1;
-        const CHROME_ROWS: u16 = LIST_BORDER_ROWS + HINT_BORDER_ROWS + HINT_INTERIOR_ROWS;
+        const CHROME_ROWS: u16 = LIST_BORDER_ROWS;
         const MIN_POPUP_WIDTH: u16 = 3;
 
         let compl_w = 50.min(prompt_area.width.saturating_sub(2));
@@ -157,8 +155,7 @@ impl CommandPalette {
 
         let max_h = max_item_rows.min(self.filtered.len() as u16);
         let list_height = max_h + LIST_BORDER_ROWS;
-        let hints_height = HINT_BORDER_ROWS + HINT_INTERIOR_ROWS;
-        let compl_h = list_height + hints_height;
+        let compl_h = list_height;
 
         let compl_area = Rect {
             x: prompt_area.x + 1,
@@ -174,12 +171,6 @@ impl CommandPalette {
             y: compl_area.y,
             width: compl_area.width,
             height: list_height,
-        };
-        let hints_area = Rect {
-            x: compl_area.x,
-            y: compl_area.y + list_height,
-            width: compl_area.width,
-            height: hints_height,
         };
 
         let items: Vec<ListItem> = self
@@ -255,30 +246,13 @@ impl CommandPalette {
             })
             .collect();
 
-        let inner = Section::plain(theme).draw(list_area, frame.buffer_mut());
+        let hint =
+            HintLine::from_items(&[("↑↓", "navigate"), ("Enter", "select"), ("Esc", "cancel")]);
+        let budget = usize::from(list_area.width.saturating_sub(4)).max(1);
+        let inner = Section::plain(theme)
+            .hint(&hint.render(budget))
+            .draw(list_area, frame.buffer_mut());
         frame.render_widget(List::new(items), inner);
-
-        let hint_style = Style::default().fg(theme.muted);
-        let hint_text = Line::from(vec![
-            Span::styled(" \u{2191}\u{2193} ", hint_style),
-            Span::styled("navigate", hint_style),
-            Span::styled(" \u{00B7} ", hint_style),
-            Span::styled("Enter ", hint_style),
-            Span::styled("select", hint_style),
-            Span::styled(" \u{00B7} ", hint_style),
-            Span::styled("Esc ", hint_style),
-            Span::styled("cancel", hint_style),
-        ]);
-        let hints_block = Block::default()
-            .borders(Borders::TOP)
-            .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.background));
-        frame.render_widget(
-            Paragraph::new(hint_text)
-                .block(hints_block)
-                .alignment(Alignment::Center),
-            hints_area,
-        );
     }
 }
 
@@ -407,5 +381,65 @@ mod tests {
 
         palette.cursor_up();
         assert_eq!(palette.cursor, 0);
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The screen's rows, with the popup painted above `prompt_area` exactly
+    /// as the composer does: the prompt is on the screen, so the popup's rows
+    /// are the ones above it and the screen has to hold both.
+    fn popup_rows(
+        palette: &mut CommandPalette,
+        screen: Rect,
+        prompt_area: Rect,
+        theme: &Arc<Theme>,
+    ) -> Vec<String> {
+        let mut terminal =
+            Terminal::new(TestBackend::new(screen.width, screen.height)).expect("test terminal");
+        terminal
+            .draw(|frame| palette.render(frame, prompt_area, theme))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        (0..screen.height)
+            .map(|y| (0..screen.width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_palette_verbs_ride_the_list_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut palette = CommandPalette::new();
+        palette.set_query("");
+        // The composer sits on the bottom rows and the popup grows upward
+        // from it, so the popup's own rows are the band above the prompt.
+        let screen = Rect::new(0, 0, 60, 20);
+        let prompt_area = Rect::new(0, 16, 60, 4);
+        let rows = popup_rows(&mut palette, screen, prompt_area, &theme);
+
+        let above = &rows[..prompt_area.y as usize];
+        let hint_row = above
+            .iter()
+            .rposition(|row| !row.trim().is_empty())
+            .expect("the popup paints above the prompt");
+        let row = &above[hint_row];
+        assert!(
+            row.contains("Esc cancel"),
+            "the palette's verbs must be on the list box's bottom edge: {row:?}"
+        );
+        assert!(
+            row.trim_start().starts_with('└') && row.trim_end().ends_with('┘'),
+            "the hint row must be the list box's bottom edge: {row:?}"
+        );
+        assert!(
+            above[..hint_row]
+                .iter()
+                .all(|row| !row.contains("Esc cancel")),
+            "a list row still carries the verbs: {rows:#?}"
+        );
+        assert!(rows.len() == 20, "the measurement's own screen is 20 rows");
     }
 }

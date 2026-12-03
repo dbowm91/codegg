@@ -1,4 +1,4 @@
-//! Team Collaboration Corrective M002 — project/channel chat access policy.
+//! Project/channel chat access policy.
 //!
 //! Boundary proof for ADR-0006: role defaults stay the compatibility
 //! baseline (Viewer denied, Contributor+ allowed); a revisioned

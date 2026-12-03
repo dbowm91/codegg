@@ -260,7 +260,7 @@ pub struct JobScheduler {
     job_kind_counts: Arc<AsyncMutex<BTreeMap<String, usize>>>,
     /// Total running count.
     running_total: Arc<AtomicU64>,
-    /// M005 corrective C005: the daemon's process admission authority.
+    /// The daemon's process admission authority.
     ///
     /// Set by the daemon. `None` means the daemon has no durable
     /// reservation authority, so no checkout is ever reserved and the
@@ -292,13 +292,13 @@ pub struct JobScheduler {
     /// for queued cancellation and generation recovery so a run cannot
     /// remain live after its authoritative job has become terminal.
     agent_runs: Arc<AsyncMutex<Option<Arc<dyn AgentRunStore>>>>,
-    /// Identity / audit live-execution M001: shared bounded audit
-    /// emitter injected by the daemon boundary. M001 threads the seam
-    /// only; M003 emits `job_complete` through it at the durable
+    /// Shared bounded audit
+    /// emitter injected by the daemon boundary. The seam is threaded
+    /// here; `job_complete` is emitted through it at the durable
     /// terminal attempt transition. `None` in standalone/test mode.
     audit_emitter:
         Arc<AsyncMutex<Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter>>>,
-    /// Async-background-jobs M001: durable generic job terminal notices.
+    /// Durable generic job terminal notices.
     /// Installed by the daemon boundary; `None` in standalone/test mode.
     /// When present, every durable terminal transition attempts one
     /// idempotent notice for explicitly subscribed background jobs only.
@@ -363,7 +363,7 @@ impl JobScheduler {
     }
 
     /// Install the daemon-owned bounded audit emitter after construction.
-    /// M003 consumes this at the durable terminal attempt transition.
+    /// Consumes this at the durable terminal attempt transition.
     /// The emitter shares one bounded policy with the daemon seam; the
     /// scheduler never owns the audit store directly.
     pub async fn set_audit_emitter(
@@ -390,7 +390,7 @@ impl JobScheduler {
 
     /// Synchronous install for daemon construction (which runs before the
     /// scheduler loop is spawned). A failed `try_lock` is a wiring error.
-    /// M005 corrective C005: install the daemon's process admission
+    /// Install the daemon's process admission
     /// authority.
     ///
     /// The scheduler hands the authority to every executor's execution
@@ -654,7 +654,7 @@ impl JobScheduler {
         // three instances under the same ExecutorKind silently discarded
         // the latter two in the old construction path.
         registry.register(Arc::new(ManagedArgvExecutor::new("managed_argv")))?;
-        // M002: scheduler-owned admission for WorkOrder initial turns.
+        // Scheduler-owned admission for WorkOrder initial turns.
         // The coordinator submits through JobSubmissionService; this
         // executor records admission without constructing an AgentLoop.
         registry.register(Arc::new(AgentTurnExecutor))?;
@@ -1328,13 +1328,13 @@ impl JobScheduler {
                 attempt_id: attempt.attempt_id.clone(),
             }),
             resources: permit,
-            // M005 corrective C005: the final executor's authority.
+            // The final executor's authority.
             process_admission: self.process_admission.read().clone(),
         };
 
         // Capture at the scheduler-owned workspace boundary, before any
         // executor side effects. The attempt store is the provenance authority.
-        // C001: one application-level helper captures the native v2 revision
+        // One application-level helper captures the native v2 revision
         // plus the best-effort Eggplan-compatible dirty digest.
         let (captured_subject, capture_reason) =
             crate::execution_subject_capture::capture_attempt_revision(
@@ -1418,7 +1418,7 @@ impl JobScheduler {
         })
         .await;
 
-        // M007: the coarse, scheduler-owned status the group projection
+        // The coarse, scheduler-owned status the group projection
         // publishes. Emitted after admission — the point at which the
         // job holds its permit and is about to execute.
         self.emit_event(SchedulerEvent::JobStatus {
@@ -1518,7 +1518,7 @@ impl JobScheduler {
                     }
                 };
                 let subject_end = if matches!(&subject_target_for_task, ExecutionTarget::Local) {
-                    // C001: seal through the same v2 helper so an Eggplan-digest
+                    // Seal through the same v2 helper so an Eggplan-digest
                     // change between start and seal surfaces as Drifted.
                     crate::execution_subject_capture::capture_attempt_revision(
                         &subject_root_for_task,
@@ -1621,7 +1621,7 @@ impl JobScheduler {
                 }
                 // The permit is dropped when ctx is consumed
                 // above; we no longer hold it here.
-                // Persist terminal state. M003 owns the `job_complete`
+                // Persist terminal state. The `job_complete`
                 // live audit event at this durable terminal transition:
                 // emit only after the terminal state is durably accepted
                 // so the event describes a real transition. Replayed
@@ -1629,7 +1629,7 @@ impl JobScheduler {
                 // duplicate terminal rows are produced.
                 match persist_completion(&store, &attempt_id, &completion).await {
                     Ok(terminal_job) => {
-                        // M007: the terminal phase, published only after
+                        // The terminal phase, published only after
                         // the terminal state is durably accepted — the
                         // event must describe a real transition.
                         {
@@ -1651,7 +1651,7 @@ impl JobScheduler {
                                     .await;
                             }
                         }
-                        // M007: the coarse group-visible status. It
+                        // The coarse group-visible status. It
                         // carries only the job identity, the typed kind
                         // and the phase — never the command line, the
                         // environment, the logs, the cache contents or
@@ -1681,7 +1681,7 @@ impl JobScheduler {
                             )
                             .await;
                         }
-                        // M001: one idempotent terminal notice for explicitly
+                        // One idempotent terminal notice for explicitly
                         // subscribed background jobs only. Best-effort: never
                         // fails the job; recovery covers missed inserts.
                         if let Some(service) = job_notifications_for_task.as_ref() {
@@ -1719,7 +1719,7 @@ impl JobScheduler {
                         stats.total_failures.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                // M012-F04/C-13: Cancel active descendants when the
+                // Cancel active descendants when the
                 // parent attempt terminates (timeout, failure, cancel,
                 // interrupt). This ensures children are cleaned up
                 // independently of executor-future liveness.
@@ -2002,7 +2002,7 @@ impl JobScheduler {
     ) -> Result<(), JobSchedulerError> {
         // The job remains in JobStore; mark the attempt as failed.
         // We use begin_attempt to create the attempt if needed.
-        // M003 owns the `job_complete` event at this durable terminal
+        // The `job_complete` event covers this durable terminal
         // transition as well (validation failure is a bounded terminal
         // outcome); emit only after the terminal state is accepted.
         let attempt = self
@@ -2103,7 +2103,7 @@ impl JobScheduler {
                     )
                     .await;
             }
-            // M003: queued `request_cancel` terminalizes the job without an
+            // Queued `request_cancel` terminalizes the job without an
             // attempt. Emit the single `job_complete` terminal (outcome
             // `cancelled`) only for this new terminal transition; running
             // cancels (`Requested`) terminalize later via the executor
@@ -2130,7 +2130,7 @@ impl JobScheduler {
                     .await;
                 }
             }
-            // M001: queued cancellation before attempt is a final terminal
+            // Queued cancellation before attempt is a final terminal
             // for subscribed background jobs (cancellation-before-start).
             if let Ok(Some(terminal_job)) = self.store.get_job(job_id).await {
                 self.notify_job_terminal(&terminal_job, reason, None).await;
@@ -2162,7 +2162,7 @@ impl JobScheduler {
             }
         }
         drop(running);
-        // M012-F04/C-13: Cancel active descendants independently of
+        // Cancel active descendants independently of
         // the executor future. This ensures children are cleaned up
         // even when the executor has already exited or the future is
         // dropped.
@@ -2314,7 +2314,7 @@ fn build_permit_dimensions(job: &JobRecord) -> PermitDimensions {
         io_weight: job.resource_request.io_weight,
         network_slots: job.resource_request.network_slots,
         exclusivity_keys: job.resource_request.exclusivity_keys.clone(),
-        // M007: the keyed quota scopes travel with the job, so a job
+        // The keyed quota scopes travel with the job, so a job
         // that was admitted under a scope releases exactly that scope.
         keyed_quotas: job.resource_request.keyed_quotas.clone(),
         // A remotely targeted job is reserved against its node, not

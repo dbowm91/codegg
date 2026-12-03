@@ -326,20 +326,11 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
         }
     }
 
-    // Surface the plan in a toast so the user can see what was
-    // restored. The restore is re-driven as catalog and project
-    // details arrive, so this fires only on the first apply that
-    // actually opened a tab; later passes would otherwise repeat
-    // the same message once per round-trip.
+    // Gate later restore replay once this plan has opened a tab. The tab list
+    // is the visible surface, so a success toast would only repeat it.
     let restored_count = plan.entries.iter().filter(|e| e.opens_tab()).count();
     if restored_count > 0 && !app.manifest_restore_announced {
         app.manifest_restore_announced = true;
-        let msg = format!(
-            "Restored {} tab{} from previous session",
-            restored_count,
-            if restored_count == 1 { "" } else { "s" }
-        );
-        app.messages_state.toasts.info(&msg);
     }
 }
 

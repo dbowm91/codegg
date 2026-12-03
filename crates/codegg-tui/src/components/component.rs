@@ -70,13 +70,21 @@ pub enum DialogType {
     Control,
     TeamTokenSecret,
     ProjectPicker,
+    /// `/worktree`: the current project's worktrees, for switching.
+    WorktreePicker,
     TaskSchedule,
     TaskView,
     TriggerSecret,
     WorkspaceDashboard,
     PolicySelector,
-    /// M004: the session's waiting prompts (`/queue`).
+    /// The session's waiting prompts (`/queue`).
     Queue,
+    /// `/statusline`: the footer's element picker; see `components/dialogs/status_line.rs`.
+    StatusLine,
+    /// `/agents`: the management surface. A distinct token from `Agent`, which
+    /// is the `/agents show` text report: only this one docks into the Agents
+    /// panel, and a report adopted as the management list would be a lie.
+    Agents,
     None,
 }
 
@@ -91,7 +99,8 @@ impl From<DialogType> for Dialog {
         match dialog_type {
             DialogType::Share => Dialog::Share,
             DialogType::Model => Dialog::Model,
-            DialogType::Agent => Dialog::Agent,
+            DialogType::WorktreePicker => Dialog::WorktreePicker,
+            DialogType::Agent => Dialog::AgentsInfo,
             DialogType::Session => Dialog::Session,
             DialogType::Help => Dialog::Help(
                 // A bare dialog *type* carries no route, so it gets the one
@@ -145,6 +154,8 @@ impl From<DialogType> for Dialog {
             DialogType::WorkspaceDashboard => Dialog::WorkspaceDashboard,
             DialogType::PolicySelector => Dialog::PolicySelector,
             DialogType::Queue => Dialog::Queue,
+            DialogType::StatusLine => Dialog::StatusLine,
+            DialogType::Agents => Dialog::Agents,
             DialogType::None => Dialog::None,
             DialogType::PanelManager => Dialog::PanelManager,
         }
@@ -156,7 +167,10 @@ impl From<Dialog> for DialogType {
         match dialog {
             Dialog::None => DialogType::None,
             Dialog::Model => DialogType::Model,
-            Dialog::Agent => DialogType::Agent,
+            Dialog::WorktreePicker => DialogType::WorktreePicker,
+            // The agents text report (`/agents show`, `--all`, ...) is an info box;
+            // `DialogType::Agent` stays the token it docks under (D5).
+            Dialog::AgentsInfo => DialogType::Agent,
             Dialog::Session => DialogType::Session,
             Dialog::Help(_) => DialogType::Help,
             Dialog::Tree => DialogType::Tree,
@@ -206,6 +220,8 @@ impl From<Dialog> for DialogType {
             Dialog::WorkspaceDashboard => DialogType::WorkspaceDashboard,
             Dialog::PolicySelector => DialogType::PolicySelector,
             Dialog::Queue => DialogType::Queue,
+            Dialog::StatusLine => DialogType::StatusLine,
+            Dialog::Agents => DialogType::Agents,
         }
     }
 }
@@ -288,15 +304,12 @@ pub trait Component: Send + Any + AsAny {
     fn is_modal(&self) -> bool {
         self.dialog_type().is_modal()
     }
-    /// Hit test a mouse click at the given row relative to the dialog's Rect (including borders).
-    /// `rel_y` = 0 corresponds to the top border of the dialog.
-    /// Returns the item index if the row corresponds to a selectable item, or None.
-    /// Default implementation disables mouse selection for complex dialogs.
+    /// Hit test a click at `rel_y` (0 = the dialog's top border); returns the
+    /// item index or `None`, and the default disables mouse selection.
     fn hit_test(&self, _rel_y: usize) -> Option<usize> {
         None
     }
-    /// Set the selected item index. Used to sync state from mouse clicks.
-    /// Default implementation does nothing.
+    /// Set the selected index, e.g. to sync a mouse click; the default does nothing.
     fn set_selected(&mut self, _idx: usize) {}
     fn focus_next(&mut self) {}
     fn focus_prev(&mut self) {}
@@ -361,7 +374,7 @@ mod tests {
         let cases = [
             (DialogType::Share, Dialog::Share),
             (DialogType::Model, Dialog::Model),
-            (DialogType::Agent, Dialog::Agent),
+            (DialogType::Agent, Dialog::AgentsInfo),
             (DialogType::Session, Dialog::Session),
             (
                 DialogType::Help,
@@ -410,6 +423,7 @@ mod tests {
             (DialogType::WorkspaceDashboard, Dialog::WorkspaceDashboard),
             (DialogType::PolicySelector, Dialog::PolicySelector),
             (DialogType::Queue, Dialog::Queue),
+            (DialogType::StatusLine, Dialog::StatusLine),
             (DialogType::None, Dialog::None),
         ];
 

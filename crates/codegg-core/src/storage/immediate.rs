@@ -1,6 +1,6 @@
 //! A write transaction that takes SQLite's write lock **at `BEGIN`**.
 //!
-//! # C002 — why this exists
+//! # Why this exists
 //!
 //! A deferred `BEGIN` takes no lock at all. The first `SELECT` in such a
 //! transaction holds a shared read lock, and the first `UPDATE` has to

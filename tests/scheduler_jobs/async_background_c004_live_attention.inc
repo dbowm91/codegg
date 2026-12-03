@@ -1,4 +1,4 @@
-//! C004 production idle-delivery qualification (delivery slice).
+//! Production idle-delivery qualification (delivery slice).
 //!
 //! Proves, against a real `CoreDaemon`, that a durable terminal commit
 //! (machine job or CI-watch-shaped notice) reaches an owner-scoped live
@@ -20,7 +20,7 @@
 //! - Autonomous provider resume stays blocked: owning the continuation
 //!   store never starts a turn; grants alone dispatch nothing.
 //!
-//! Strictly forbidden in this file (per C004 §5): `maybe_dispatch`,
+//! Strictly forbidden in this file: `maybe_dispatch`,
 //! `CoreRequest::TurnSubmit`, `ci_watch.status`, user-message injection,
 //! `observe_once`, `advance_due_watches`, or `pending_for_session` as a
 //! substitute for live/replay proof. `pending_for_session` is never
@@ -504,7 +504,7 @@ async fn continuation_store_owned_but_idle_resume_stays_blocked() {
     );
 }
 
-/// Crash-gap healing (ADR-0031 §Decision.5): a terminal committed
+/// Crash-gap healing (ADR-0031 Decision.5): a terminal committed
 /// without any forwarder (crash between the notice commit and the hint
 /// publish) gains its persisted live hint from startup reconciliation —
 /// exactly once, with no turn, and a second reconciliation is a no-op.

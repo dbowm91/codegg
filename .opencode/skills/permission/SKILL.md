@@ -56,15 +56,14 @@ layers still apply on top and can only narrow further.
 
 ## Key Invariants
 
-- **The registries are synchronous.** `PermissionRegistry::register`
-  (`crates/codegg-core/src/bus/mod.rs:146`), `respond` (`:174`), and
-  `QuestionRegistry::register` (`:361`) / `answer_question` (`:389`) are plain
+- **The registries are synchronous.** `PermissionRegistry::register` (`crates/codegg-core/src/bus/mod.rs`), `respond`, and
+  `QuestionRegistry::register` / `answer_question` are plain
   `fn`, not `async`. They hand out `oneshot::Sender`s.
 - **Register before publishing.** Register the responder FIRST, then publish
   the `Pending` event. Publishing first leaves a window where the human answers
   before anyone is listening and the answer is dropped.
-- **Prefer the scoped variants.** `respond_scoped` (`:185`) and
-  `answer_question_scoped` (`:398`) key on `(session_id, id)`. Use them
+- **Prefer the scoped variants.** `respond_scoped` and
+  `answer_question_scoped` key on `(session_id, id)`. Use them
   whenever a session identity is available so a stale answer cannot land in a
   different session.
 - **Approval and sandbox are orthogonal axes.** `ApprovalMode` controls who
@@ -125,21 +124,19 @@ layers still apply on top and can only narrow further.
 ## The Automatic Reviewer
 
 `ApprovalMode::Automatic` routes through
-`resolve_automatic_escalation` (`src/permission/reviewer.rs:992`). It has
+`resolve_automatic_escalation` (`src/permission/reviewer.rs`). It has
 **two** entry paths, both handled by the same helper:
 
 1. the `Escalate` verdict path directly, from the `Automatic` arm of the
-   mode match (`src/agent/tool_batch.rs:897-913`), and
-2. the general policy `Ask` path via `resolve_general_ask_via_human`
-   (`src/agent/tool_batch.rs:960`), whose own `Automatic` arm calls the same
-   helper at `:976-981`.
+   mode match (`src/agent/tool_batch.rs`), and
+2. the general policy `Ask` path via `resolve_general_ask_via_human` (`src/agent/tool_batch.rs`), whose own `Automatic` arm calls the same
+   helper at .
 
 The helper never accepts `Allow`/`Deny` as an input
-(`src/permission/reviewer.rs:983`) — it either returns a bounded
+(`src/permission/reviewer.rs`) — it either returns a bounded
 allow/deny decision of its own or falls back to the human.
 
-Its bounds are all explicit builder methods on `ReviewerConfig`
-(`src/permission/reviewer.rs:103-137`): `with_model`,
+Its bounds are all explicit builder methods on `ReviewerConfig` (`src/permission/reviewer.rs`): `with_model`,
 `with_max_investigation_calls`, `with_deadline_ms`, `with_max_output_chars`,
 `with_headless_deny`, `with_max_equivalent_denials`. Each clamps rather than
 trusting the caller — e.g. `with_deadline_ms` clamps to
@@ -147,8 +144,8 @@ trusting the caller — e.g. `with_deadline_ms` clamps to
 `with_max_equivalent_denials` to 1–10. A blank/over-long/NUL-bearing
 `with_model` input silently disables `preferred_model` rather than erroring.
 The reviewer runs in isolation: it never re-decides a deterministic hard
-`Deny`, and `is_reviewer_tool_allowed` (`:71`) restricts it to
-`REVIEWER_ALLOWED_TOOLS` (`:53`).
+`Deny`, and `is_reviewer_tool_allowed` restricts it to
+`REVIEWER_ALLOWED_TOOLS`.
 
 ## Guards
 
@@ -199,49 +196,4 @@ New `#[tokio::test]`s default to `current_thread`; use
 
 ## Source verification
 
-Re-verified 2026-10-06 against `src/permission/{mod,modes,reviewer,approval}.rs`,
-`crates/codegg-core/src/approval.rs`,
-`crates/codegg-core/src/work_order/model.rs`,
-`crates/codegg-core/src/bus/mod.rs`, `src/agent/tool_batch.rs:405-450,496-531`,
-and `scripts/verify.sh` + `.github/workflows/ci.yml`. The synchronous
-registry signatures and every pinned line number re-confirmed. Corrected the
-reviewer builder range (`:103-137`, not `:103-167`), added the per-builder
-clamps and the `REVIEWER_ALLOWED_TOOLS` allowlist, recorded that only
-`check_sandbox_contract.py` runs in `verify.sh quick`, and added the
-`approval_reviewer` / sandbox integration test targets. Claims without a
-traceable source were removed rather than guessed.
-
-Fifth pass (2026-10-23): re-verified against
-`src/permission/{mod,modes,reviewer,approval}.rs`,
-`crates/codegg-core/src/approval.rs`,
-`crates/codegg-core/src/work_order/model.rs`,
-`crates/codegg-core/src/bus/mod.rs`, `src/agent/tool_batch.rs`,
-`tests/security_permission/approval_reviewer.inc`, `scripts/verify.sh`, and
-`.github/workflows/ci.yml`. Confirmed unchanged: `ApprovalMode`
-(`crates/codegg-core/src/approval.rs:28`), `SandboxRequest`
-(`crates/codegg-core/src/work_order/model.rs:373`), the `review`/`debug`/
-`docs` built-in modes (`src/permission/modes.rs:110,152,193`), the reviewer
-builder range `ReviewerConfig::with_model` … `with_max_equivalent_denials`
-(`src/permission/reviewer.rs:103-137`), `is_reviewer_tool_allowed` (`:71`),
-`REVIEWER_ALLOWED_TOOLS` (`:53`), `resolve_automatic_escalation` (`:992`),
-and the "9 tests" count in `approval_reviewer.inc`.
-
-Corrected: every `crates/codegg-core/src/bus/mod.rs` registry line reference
-had drifted by 45–100 lines — `register` `:104` → `:149`, `respond` `:132` →
-`:177`, `respond_scoped` `:143` → `:188`, `QuestionRegistry::register` `:268`
-→ `:364`, `answer_question` `:296` → `:392`, `answer_question_scoped` `:305`
-→ `:401`. The three `src/agent/tool_batch.rs` references were wrong by
-hundreds of lines — the `Escalate`/`Automatic` arm is at `:897-913`, not
-`:450`; `resolve_general_ask_via_human` is at `:960`, not `:496`; and its
-`Automatic` arm calls the helper at `:976-981`, not `:516`. The three
-integration-test commands named targets that do not exist; the members live
-in the `security_permission` family, so `cargo test --test <member>` selected
-zero tests and exited 0.
-
-Corrected 2026-10-27: the registry entries moved three lines up
-(`:149` → `:146`, `:177` → `:174`, `:188` → `:185`, `:364` → `:361`,
-`:392` → `:389`, `:401` → `:398`); the `tool_batch.rs`
-`Escalate`/`Automatic` arms are now at `:926-1040`,
-`resolve_general_ask_via_human` at `:1100` (called at `:1012`), and
-`resolve_automatic_escalation` at `src/permission/reviewer.rs:987`.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

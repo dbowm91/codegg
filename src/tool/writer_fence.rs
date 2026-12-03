@@ -1,4 +1,4 @@
-//! The M005 C003 checkout writer fence — the tool-facing contract.
+//! The checkout writer fence — the tool-facing contract.
 //!
 //! # What this layer is for
 //!
@@ -97,7 +97,6 @@ pub struct CheckoutWriterScope {
 }
 
 impl CheckoutWriterScope {
-    /// A scope rooted at a plain workspace, with no managed checkout.
     pub fn workspace(root: PathBuf) -> Self {
         Self {
             worktree_id: String::new(),
@@ -150,7 +149,6 @@ impl WriterFenceError {
 // Requests and outcomes
 // ---------------------------------------------------------------------------
 
-/// One effect's request to the fence.
 #[derive(Debug, Clone)]
 pub struct WriterFenceRequest {
     /// The class of effect about to happen.
@@ -235,7 +233,6 @@ impl std::fmt::Debug for WriterFencePermit {
 // no behavior change. Same convention as `crate::core::CoreClient`.
 #[allow(clippy::double_must_use)]
 pub trait WriterFencePermitSettler: Send {
-    /// Release or park the permit according to the evidence.
     async fn settle(self: Box<Self>, outcome: WriterFenceOutcome) -> Result<(), WriterFenceError>;
 }
 
@@ -250,7 +247,6 @@ pub trait WriterFencePermitSettler: Send {
 // no behavior change. Same convention as `crate::core::CoreClient`.
 #[allow(clippy::double_must_use)]
 pub trait CheckoutWriterFence: Send + Sync + std::fmt::Debug {
-    /// The scope this fence governs.
     fn scope(&self) -> &CheckoutWriterScope;
 
     /// Authorize one effect, and take the checkout's permit when the
@@ -272,10 +268,8 @@ pub trait CheckoutWriterFence: Send + Sync + std::fmt::Debug {
 // Tool-side helpers
 // ---------------------------------------------------------------------------
 
-/// Consult the fence carried by an execution context, if any.
-///
 /// A context with no fence is a legacy or test path with no resolved scope;
-/// it performs no containment and mints no permit, which is the pre-M005
+/// it performs no containment and mints no permit, which is the older
 /// behavior.
 pub async fn acquire_writer_permit(
     ctx: Option<&ToolExecutionContext>,
@@ -309,8 +303,6 @@ pub async fn acquire_writer_permit(
     })
 }
 
-/// A stable key for one fence acquisition.
-///
 /// The tool name and the target paths say *what* is written; the invocation
 /// key separates two calls that write the same path, so a retried call does
 /// not collide with the attempt it retries.
@@ -353,7 +345,6 @@ pub fn writer_fence_key(
     )
 }
 
-/// How much of the tool name the readable part of a fence key carries.
 const MAX_FENCE_KEY_LABEL_CHARS: usize = 32;
 
 /// Settle the writer-fence permit for an effect that has already run.
@@ -377,8 +368,6 @@ pub async fn settle_writer_fence(
     }
 }
 
-/// Settle a permit, mapping a settlement failure to a tool error.
-///
 /// A failure to settle is reported, never swallowed: the permit stays
 /// parked, and the caller is told.
 pub async fn settle_writer_permit(
@@ -413,7 +402,7 @@ pub fn resolve_within_scope(
         root.join(target)
     };
 
-    let candidate = canonicalize_existing_prefix(&absolute);
+    let candidate = codegg_core::checkout_reservation::canonicalize_existing_prefix(&absolute);
 
     if is_under(&candidate, &root) {
         return Ok(candidate);
@@ -438,43 +427,10 @@ fn canonical_root(root: &Path) -> PathBuf {
     root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
 }
 
-/// Whether a resolved path is the root itself or lives under it.
 fn is_under(candidate: &Path, root: &Path) -> bool {
     candidate == root || candidate.starts_with(root)
 }
 
-/// Canonicalize the longest existing prefix of a path, keeping the
-/// non-existent tail intact.
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
-    let mut prefix = path.to_path_buf();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        match prefix.canonicalize() {
-            Ok(canonical) => {
-                let mut resolved = canonical;
-                for part in tail.iter().rev() {
-                    resolved.push(part);
-                }
-                return resolved;
-            }
-            Err(_) => {
-                let Some(name) = prefix.file_name().map(|name| name.to_os_string()) else {
-                    return path.to_path_buf();
-                };
-                tail.push(name);
-                let Some(parent) = prefix.parent().map(Path::to_path_buf) else {
-                    return path.to_path_buf();
-                };
-                if parent == prefix {
-                    return path.to_path_buf();
-                }
-                prefix = parent;
-            }
-        }
-    }
-}
-
-/// The shared handle type the execution context carries.
 pub type SharedWriterFence = Arc<dyn CheckoutWriterFence>;
 
 // ---------------------------------------------------------------------------
@@ -486,8 +442,8 @@ pub type SharedWriterFence = Arc<dyn CheckoutWriterFence>;
 /// A daemon turn that was not given a managed worktree still has a scope:
 /// the session's workspace root. Such a turn can be *contained* — an effect
 /// that resolves outside the workspace is refused — but it can never mint a
-/// permit, because it holds no checkout lease. That is the whole of C003's
-/// behavior for the default profile: no new acquisition, no durable write,
+/// permit, because it holds no checkout lease. That is the whole behavior
+/// for the default profile: no new acquisition, no durable write,
 /// and the model can no longer reach a checkout the run does not own.
 #[derive(Debug)]
 pub struct WorkspaceWriterFence {
@@ -532,8 +488,6 @@ pub fn contain_targets(
     Ok(())
 }
 
-/// The roots the daemon granted this execution beyond the checkout.
-///
 /// The private scratch root and the shared scratch roots come from the
 /// execution's authorization context, which only the daemon builds. The
 /// session scratch directory is the fallback for a local execution with no
@@ -559,7 +513,6 @@ pub fn granted_roots(ctx: &ToolExecutionContext) -> Vec<PathBuf> {
 // The factory
 // ---------------------------------------------------------------------------
 
-/// What the daemon needs in order to resolve a run's checkout scope.
 #[derive(Debug, Clone)]
 pub struct WriterScopeRequest {
     /// The scheduler-owned run, when the call comes from a delegated run.
@@ -576,8 +529,6 @@ pub struct WriterScopeRequest {
     pub cancellation: Option<tokio_util::sync::CancellationToken>,
 }
 
-/// Builds the fence for one run's checkout.
-///
 /// The daemon implements this; the agent and scheduler layers only carry
 /// the trait object. The factory is where the authoritative scope is
 /// resolved — from the run record and the worktree lease, never from a
@@ -588,7 +539,6 @@ pub struct WriterScopeRequest {
 // no behavior change. Same convention as `crate::core::CoreClient`.
 #[allow(clippy::double_must_use)]
 pub trait WriterFenceFactory: Send + Sync {
-    /// Resolve the fence for one run.
     async fn fence_for(
         &self,
         request: WriterScopeRequest,

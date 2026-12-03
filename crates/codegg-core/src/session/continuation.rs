@@ -1,4 +1,4 @@
-//! Durable continuation checkpoints and context-epoch foundation (M001).
+//! Durable continuation checkpoints and context-epoch foundation.
 //!
 //! A continuation checkpoint is a bounded, typed projection of task state
 //! sufficient to resume work after a context rollover. It is distinct from:
@@ -47,7 +47,7 @@ use crate::error::StorageError;
 pub const CONTINUATION_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
 /// Conservative bound for the serialized payload envelope. Documented and
-/// enforced before SQLite insertion; not user-configurable in M001.
+/// enforced before SQLite insertion; not user-configurable.
 pub const CONTINUATION_CHECKPOINT_MAX_PAYLOAD_BYTES: usize = 128 * 1024;
 
 /// Bound for human-readable abort/degraded diagnostics stored in SQLite.
@@ -124,8 +124,8 @@ impl std::fmt::Display for ContinuationCheckpointStatus {
 
 /// Versioned envelope for the checkpoint body.
 ///
-/// M001 establishes the envelope and bounded serialization contract without
-/// owning all M002 semantic fields. The body is an explicit JSON object
+/// Establishes the envelope and bounded serialization contract without
+/// owning all semantic fields. The body is an explicit JSON object
 /// assembled by typed callers; the store never scrapes transcripts, tool
 /// arguments, or provider state into it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,7 +578,7 @@ impl ContinuationCheckpointStore {
     }
 
     /// Prepares an immutable `Prepared` candidate with a caller-allocated
-    /// checkpoint identity (M004 evidence ordering).
+    /// checkpoint identity.
     ///
     /// The caller allocates the UUID before evidence materialization so
     /// `ctx://evidence/{session}/{checkpoint}/{evidence}` handles can be

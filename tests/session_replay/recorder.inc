@@ -7,8 +7,7 @@
 //! no network, and nothing in the routine sweep records anything.
 //!
 //! The live workflow — a real provider, a key, a human — is documented in
-//! `architecture/testing.md`; the closure record states that it was not
-//! executed here.
+//! `architecture/testing.md`; it was not executed here.
 
 use std::sync::Arc;
 

@@ -26,7 +26,7 @@ invariants that are easy to violate.
 | Compaction | `src/context/compaction.rs` (owner), `src/agent/compaction.rs` (compat re-export), `context_runtime.rs`, `context_frame.rs` | Canonical `ContextTracker`/budget engine; turn-lifecycle `compact_if_needed`; post-compaction `ContextFrame` snapshot |
 | Delegated runs | `src/agent/worker.rs`, `run_control.rs`, `run_integration.rs`, `convergence.rs` | `SubAgentPool`/`SubAgentSpawner`, run control (owner/ancestor lineage, `wait` bounded long-poll), convergence tracking |
 | Assets | `src/agent/asset_snapshot*.rs`, `asset_context.rs`, `asset_refresh.rs`, `instructions.rs`, `bootstrap.rs`, `definition.rs`, `registry.rs`, `file_agents.rs` | Immutable `ProjectAssetSnapshot`, explicit `AssetContext`, single-flight `AssetRefreshCoordinator`, bounded repository-init drafts, instruction fragments, agent resolution |
-| Built-ins | `assets/agents/*.toml` + `assets/prompts/` → `src/agent/builtins/generated.rs` | Generated built-in agents; never edit `generated.rs` directly. Derive the current set from the assets/generator rather than pinning a count here. |
+| Built-ins | `assets/agents/*.toml` + `assets/prompts/` → `src/agent/builtins/generated.rs` | Generated built-in agents; never edit `generated.rs` directly. Derive the current set from the scripts/generate_builtin_agents.py rather than pinning a count here. |
 
 ## Hard Rules
 
@@ -69,7 +69,7 @@ instructions into the candidate. See `architecture/agent.md`.
 6. **`PermissionRegistry`/`QuestionRegistry` are sync.** Register the
    responder BEFORE publishing the Pending event.
 7. **Run control remains the only sibling control authority.** The legacy
-   `src/agent/team.rs` inbox is removed; the `task` tool's board/claim/release/
+   the team inbox is removed; the `task` tool's board/claim/release/
    handoff-request actions expose bounded same-group coordination facts and
    advisory intent only. They cannot message, cancel, interrupt, or reassign
    another run. Read-only `status`/bounded `wait` on a root child are owned by
@@ -97,24 +97,23 @@ instructions into the candidate. See `architecture/agent.md`.
 ## Orientation Facts
 
 - **A turn is one `AgentLoop` instance.** `DefaultTurnRuntime::run_turn`
-  builds a fresh loop per turn (`src/agent/turn_runtime.rs:953`, via
+  builds a fresh loop per turn (`src/agent/turn_runtime.rs` (`run_turn`), via
   `crate::agent::agent_loop_factory::build_agent_loop` at
-  `src/agent/agent_loop_factory.rs:74`), so
+  `src/agent/agent_loop_factory.rs` (`build_agent_loop`)), so
   per-loop state — `AgentLoopState`, `ContextCacheStats`, `context_ledger`,
   `ExecutionLimits` — is per-turn and never spans turns.
-- **Turn phases are typed and in-memory only.** `TurnPhase`
-  (`src/agent/coordinator.rs:141`) has six variants — `Admission`,
+- **Turn phases are typed and in-memory only.** `TurnPhase` (`src/agent/coordinator.rs`) has six variants — `Admission`,
   `ContextPreparation`, `ProviderInvocation`, `ToolExecution`, `Recovery`,
   `Completion`. `TurnLifecycle` is a sequencing aid; durable state belongs to
   run-control/RunStore/scheduler.
 - **Provider retry is bounded before visible output.** `MAX_ATTEMPTS = 3`
-  (`provider_turn.rs:65`) under one UUID-scoped attempt chain; backoff is
+  (`src/agent/provider_turn.rs`) under one UUID-scoped attempt chain; backoff is
   1s/2s/4s capped at 30s. After a `TextDelta`/`ReasoningDelta`/
   `ToolCallStarted` the turn aborts rather than replaying, so an abandoned
   tool-call start never executes.
 - **Group ops are bounded.** `MAX_GROUP_MEMBERS = 16` and
   `MAX_GROUP_WAIT_MS = 30_000`
-  (`crates/codegg-core/src/agent_run_group.rs:20-22`); `wait`/`wait_group`
+  (`crates/codegg-core/src/agent_run_group.rs`); `wait`/`wait_group`
   clamp `timeout_ms` to 30,000 and a timeout means *still running*.
 
 ## Static Guards
@@ -152,91 +151,4 @@ no target, selects zero tests, and still exits 0. The correct form is
 
 ## Source verification
 
-Verified 2026-10-06 against `src/agent/mod.rs`, `src/agent/loop.rs`,
-`src/agent/turn_runtime.rs`, `src/agent/coordinator.rs`,
-`src/agent/{request_preparation,tool_surface,prompt,provider_turn,processor,semantic_router,router}.rs`,
-`src/agent/{tool_batch,tool_inspect}.rs`,
-`src/agent/{compaction,context_runtime,context_frame}.rs`,
-`src/agent/{worker,run_control,run_integration,convergence}.rs`,
-`src/agent/{asset_snapshot,asset_snapshot_builder,asset_context,asset_refresh,instructions,definition,registry,file_agents}.rs`,
-`src/context/compaction.rs`, `src/agent/task_tool_runtime.rs`,
-`src/tool/task.rs`, `src/tool/broker.rs`, `assets/agents/*.toml`,
-`assets/prompts/`, and `scripts/generate_builtin_agents.py`,
-`scripts/check_daemon_cwd_usage.py`, `scripts/check_scheduler_bypass.py`.
-Corrected the hard rule that pinned the `task` tool action set to seven
-ops; the schema enum in `src/tool/task.rs:799` has sixteen
-(`spawn`, `converge`, `convergence_status`, `convergence_decide`,
-`convergence_cancel`, `spawn_many`, `create_group`, `status`, `get`,
-`message`, `interrupt`, `wait`, `cancel`, `status_group`, `wait_group`,
-`cancel_group`), so the list was replaced with a pointer to the source.
-Confirmed accurate as written: every `src/agent/*` path in the ownership
-map, `AgentLoop::run`/`run_inner`, `DefaultTurnRuntime::run_turn`,
-`AgentLoopServices`/`TurnLifecycle`, `ResolvedToolSurface`,
-`PromptCompiler`, `ProviderTurnAdapter`, `EventProcessor`,
-`SemanticRouter`, `ModelRouter`, `ToolBatchExecutor`,
-`ToolTimeoutConfig`, the compat re-export in `src/agent/compaction.rs`,
-`compact_if_needed` in `src/agent/context_runtime.rs`, `ContextFrame`,
-`SubAgentPool`/`SubAgentSpawner`, the bounded `RunControlService::wait`,
-`ProjectAssetSnapshot`, `AssetContext`, `AssetRefreshCoordinator`, the
-absence of `src/agent/team.rs`, the sync registry entry points, and all
-three guard scripts plus all four `cargo test` targets. Claims without a
-traceable source were removed rather than guessed.
-
-Second pass (2026-10-06): re-verified the same surface and added the
-`## Orientation Facts` section (per-turn `AgentLoop` lifetime, 6
-`TurnPhase` variants, `MAX_ATTEMPTS`/backoff bounds, group caps), each
-anchored to source. Narrowed the `check_daemon_cwd_usage.py` guard
-description to the actual `PROTECTED_GLOBS` list. The sync-registry claim
-was re-checked against `crates/codegg-core/src/bus/mod.rs:104-305`, where
-`register`/`respond`/`answer_question` are plain `fn` (not `async fn`). No stale claims
-were found in this file's existing content.
-
-Third pass (2026-10-23): re-verified against `src/agent/turn_runtime.rs`,
-`src/agent/agent_loop_factory.rs`, `src/agent/coordinator.rs`,
-`src/agent/provider_turn.rs`, `src/agent/progress_recovery.rs`,
-`crates/codegg-core/src/agent_run_group.rs`, `crates/codegg-core/src/bus/mod.rs`,
-`src/tool/task.rs`, `scripts/generate_builtin_agents.py`,
-`scripts/check_daemon_cwd_usage.py`, `scripts/check_scheduler_bypass.py`, and
-the `agent_loop` / `tool_programs` test families.
-
-Confirmed unchanged: `MAX_GROUP_MEMBERS = 16` and `MAX_GROUP_WAIT_MS = 30_000`
-(`crates/codegg-core/src/agent_run_group.rs:20-22`); the six `TurnPhase`
-variants; the `MAX_ATTEMPTS = 3` bound with 1s/2s/4s backoff capped at 30s;
-the absence of `src/agent/team.rs`; the sync (non-`async`) registry entry
-points; and the `check_daemon_cwd_usage.py` `PROTECTED_GLOBS` description —
-it guards `src/core/**` plus `src/agent/turn_runtime.rs` and
-`src/agent/worker.rs`, not all of `src/agent/`.
-
-Corrected: the per-turn loop construction was cited at
-`src/agent/turn_runtime.rs:725`, then `:953`; the
-`crate::agent::agent_loop_factory::build_agent_loop` call is now at
-`src/agent/turn_runtime.rs:1092`, and the factory
-itself is at `src/agent/agent_loop_factory.rs:74`; `TurnPhase` at
-`src/agent/coordinator.rs:110` (actually `:146`); `MAX_ATTEMPTS` at
-`provider_turn.rs:64` (actually `:65`); and the sync-registry range
-`crates/codegg-core/src/bus/mod.rs:104-305` (the entry points are now at
-`:146`, `:174`, `:361`, `:389` — plus the `_scoped` variants at `:185`,
-`:398`).
-
-Corrected a stale enumeration: the `task` tool's action set was recorded as
-"sixteen" at `src/tool/task.rs:799`. There is no Rust enum at that line — the
-action set is the JSON schema `enum` array at `src/tool/task.rs:1848`
-(was `:1278`), and it now has **twenty-three** entries (`scratch_create`,
-`scratch_revoke`, `spawn`, `converge`, `convergence_status`,
-`convergence_decide`, `convergence_cancel`, `spawn_many`, `create_group`,
-`status`, `get`, `message`, `interrupt`, `wait`, `cancel`, `continue`,
-`status_group`, `wait_group`, `cancel_group`, `board`, `claim`,
-`release_claim`, `request_handoff`): the previous twenty-two plus `continue`,
-which starts one new attempt of a failed durable child run under the same
-authority. The body's hard rule — that `board`,
-`claim`, `release_claim`, and `request_handoff` expose bounded same-group
-coordination facts and advisory intent only — was re-verified against
-`src/tool/task.rs:539,656,713,754`; `request_handoff` returns "ownership is
-unchanged", so it records intent rather than reassigning. The body still
-points at the source rather than pinning a list, so no body change was needed
-beyond this note.
-
-The three integration-test commands named targets that do not exist; the
-members live in the `agent_loop` and `tool_programs` families, so
-`cargo test --test <member>` selected zero tests and exited 0.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

@@ -1,4 +1,4 @@
-//! C004 — the model-facing job status is a projection, not a terminality
+//! The model-facing job status is a projection, not a terminality
 //! predicate.
 //!
 //! The status a model reads for a job used to be "running" for every state in

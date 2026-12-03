@@ -1,6 +1,6 @@
 //! Snapshot capture and security-review trigger evaluation.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): durable edit-snapshot
+//! Physical decomposition of [`super::r#loop`]: durable edit-snapshot
 //! capture (full and incremental), file-change event draining, and the
 //! heuristic security-review dispatch. Snapshot ownership stays with the
 //! snapshot manager; security-review work dispatches through the scheduler
@@ -179,13 +179,13 @@ impl AgentLoop {
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: self.workspace_locks.clone(),
-            // M005: security-review fallback inherits the parent ceiling;
+            // Security-review fallback inherits the parent ceiling;
             // the worker narrows to the child profile.
             parent_sandbox_profile: None,
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,
-            // M005 corrective C009: this fallback path binds no actor, so the
+            // This fallback path binds no actor, so the
             // child's write stays unattributed.
             execution_audit: None,
         };

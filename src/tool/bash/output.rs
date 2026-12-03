@@ -162,7 +162,7 @@ impl BashTool {
         use chrono::Utc;
         use codegg_core::run_store::*;
 
-        // W001: both explicit inputs are legitimate; the daemon's process
+        // Both explicit inputs are legitimate; the daemon's process
         // directory never was. With neither, there is no run to persist
         // against and the caller returns early.
         let Some(cwd) = canonical_workdir

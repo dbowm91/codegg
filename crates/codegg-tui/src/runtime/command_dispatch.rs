@@ -73,13 +73,11 @@ use super::super::commands::shell::{
 use super::super::commands::tasks::{
     apply_notification_sent, apply_subagent_spawn_finished, apply_task_operation_finished,
     apply_tasks_listed, handle_file_diff_stats_ready, handle_open_diff_dialog,
-    handle_spawn_subagent, start_delete_task, start_list_tasks, start_send_notification,
-    start_task_schedule,
+    handle_spawn_subagent, start_list_tasks, start_send_notification, start_task_schedule,
 };
 #[allow(unused_imports)]
 use super::super::commands::test::{apply_test_run_finished, start_test_run};
 
-use crate::components::toast::Toast;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 
 pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
@@ -90,6 +88,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ProjectInitDraftFinished { draft, error } => {
             if let Some(error) = error {
                 app.messages_state.toasts.error(&error);
+                record_completion_message(app, &error);
             } else if let Some(draft) = draft {
                 let mut lines = vec![
                     format!(
@@ -146,8 +145,11 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             if let Some(error) = error {
                 app.messages_state.toasts.error(&error);
+                record_completion_message(app, &error);
             } else {
-                app.messages_state.toasts.success("AGENTS.md published; refreshing project instructions for future turns (active turns remain pinned)");
+                let message = "AGENTS.md published; refreshing project instructions for future turns (active turns remain pinned)";
+                app.messages_state.toasts.success(message);
+                record_completion_message(app, message);
                 start_project_init_refresh(app, project_id, workspace_id);
             }
         }
@@ -161,6 +163,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::PermissionResponseFinished { error } => {
             if let Some(error) = error {
                 app.messages_state.toasts.error(&error);
+                record_completion_message(app, &error);
             }
         }
         TuiCommand::LspPreviewApplyFinished {
@@ -190,15 +193,18 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         ));
                     }
                     app.messages_state.toasts.info(&message);
+                    record_completion_message(app, &message);
                 }
-                (_, Some(error)) => app
-                    .messages_state
-                    .toasts
-                    .info(&format!("LSP preview apply blocked: {error}")),
-                _ => app
-                    .messages_state
-                    .toasts
-                    .info("LSP preview apply did not return a result"),
+                (_, Some(error)) => {
+                    let message = format!("LSP preview apply blocked: {error}");
+                    app.messages_state.toasts.info(&message);
+                    record_completion_message(app, &message);
+                }
+                _ => {
+                    let message = "LSP preview apply did not return a result";
+                    app.messages_state.toasts.info(message);
+                    record_completion_message(app, message);
+                }
             }
         }
         TuiCommand::DeleteSession { session_id } => {
@@ -244,18 +250,27 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::LspWorkflowRequested { form, argument } => {
             crate::commands::diagnostics::request_lsp_workflow(app, form, argument)
         }
-        TuiCommand::LspStatusDetailLoaded { detail } => match detail {
-            Some(text) => app.messages_state.toasts.info(&text),
-            None => app.messages_state.toasts.info("No LSP server connected"),
-        },
+        TuiCommand::LspStatusDetailLoaded { detail } => {
+            let text = detail.unwrap_or_else(|| "No LSP server connected".to_string());
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Context,
+                text.split('\n').map(str::to_owned).collect(),
+            );
+        }
         TuiCommand::NodeTelemetryRequested => {
             crate::commands::diagnostics::request_node_telemetry(app);
         }
         TuiCommand::NodeTelemetryLoaded { nodes, error } => match error {
-            Some(error) => app.messages_state.toasts.warning(&error),
+            Some(error) => {
+                app.messages_state.toasts.warning(&error);
+                record_completion_message(app, &error);
+            }
             None => {
                 let text = crate::commands::diagnostics::format_node_telemetry(&nodes);
-                app.messages_state.toasts.info(&text);
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Stats,
+                    text.split('\n').map(str::to_owned).collect(),
+                );
             }
         },
         TuiCommand::ShareSession { session_id } => {
@@ -685,7 +700,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             // Liveness hint only: flag for a bounded re-fetch when the
             // project is not already loading. No task per hint.
-            // M005: Workspace selection owns the target while active.
+            // Workspace selection owns the target while active.
             if app.chat.note_hint(&project_id) {
                 let is_target =
                     app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -724,7 +739,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             // Action liveness hint: flag for a bounded action re-fetch
             // when the project is the chat target; otherwise mark resync.
-            // M005: Workspace selection owns the target while active.
+            // Workspace selection owns the target while active.
             if app.chat.note_hint(&project_id) {
                 let is_target =
                     app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -768,12 +783,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::UpdateModels(models) => {
             app.set_models(models);
-            app.messages_state
-                .toasts
-                .add(Toast::success("Models list updated"));
-        }
-        TuiCommand::DeleteTask { id } => {
-            start_delete_task(app, id);
         }
         TuiCommand::TaskSchedule {
             interval_secs,
@@ -885,6 +894,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::OpenRunDetailError { error } => {
             app.messages_state.toasts.error(&error);
+            record_completion_message(app, &error);
         }
         TuiCommand::OpenJobDetailLoaded {
             request_id,
@@ -904,6 +914,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             }
             if let Some(notice) = notice {
                 app.messages_state.toasts.info(&notice);
+                record_completion_message(app, &notice);
             }
             let mut dialog = crate::components::dialogs::job_detail::JobDetailDialog::loaded(
                 job_id, job, attempts,
@@ -1104,6 +1115,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::DoctorResult { summary, is_error } => {
             apply_doctor_result(app, summary, is_error);
         }
+        TuiCommand::AdvisorStatusLoaded { message, is_error } => {
+            super::super::commands::diagnostics::apply_advisor_status(app, message, is_error);
+        }
         TuiCommand::ShareSessionFinished {
             session_id,
             session,
@@ -1182,16 +1196,18 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             }
             match result {
                 Ok(result) => {
-                    app.messages_state.toasts.success(&format!(
+                    let message = format!(
                         "Eggpool connected on {} ({} models)",
                         result.connection.endpoint,
                         result.models.len()
-                    ));
+                    );
+                    app.messages_state.toasts.success(&message);
+                    record_completion_message(app, &message);
                     app.dialog_state.connect_dialog = None;
                     app.close_dialog();
                 }
                 Err(error) => {
-                    apply_connect_error(app, &operation_id, &error, "Eggpool");
+                    apply_connect_error(app, &error);
                 }
             }
         }
@@ -1245,23 +1261,23 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             }
             match result {
                 Ok(result) => {
-                    // M010: state catalog reachability and credential
+                    // State catalog reachability and credential
                     // verification as the separate facts they are. A single
                     // "connected" message implied the credential had been
                     // validated, which catalog discovery never establishes for
                     // most providers.
-                    app.messages_state.toasts.success(
-                        &crate::components::dialogs::connect::connect_success_message(
-                            &display_name,
-                            &result.connection.endpoint,
-                            result.models.len(),
-                            result
-                                .connection
-                                .health
-                                .as_ref()
-                                .and_then(|health| health.credential_status.as_deref()),
-                        ),
+                    let message = crate::components::dialogs::connect::connect_success_message(
+                        &display_name,
+                        &result.connection.endpoint,
+                        result.models.len(),
+                        result
+                            .connection
+                            .health
+                            .as_ref()
+                            .and_then(|health| health.credential_status.as_deref()),
                     );
+                    app.messages_state.toasts.success(&message);
+                    record_completion_message(app, &message);
                     let _ = provider_id;
                     app.dialog_state.connect_dialog = None;
                     app.close_dialog();
@@ -1278,7 +1294,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     }
                 }
                 Err(error) => {
-                    apply_connect_error(app, &operation_id, &error, &display_name);
+                    apply_connect_error(app, &error);
                 }
             }
         }
@@ -1297,9 +1313,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             }
             match result {
                 Ok(result) => {
-                    app.messages_state
-                        .toasts
-                        .success(&format!("Provider credential rotation {}", result.state));
+                    let message = format!("Provider credential rotation {}", result.state);
+                    app.messages_state.toasts.success(&message);
+                    record_completion_message(app, &message);
                     app.dialog_state.connect_dialog = None;
                     app.close_dialog();
                     if let Some(tx) = app.tui_cmd_tx.clone() {
@@ -1312,9 +1328,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     }
                 }
                 Err(error) => {
-                    app.messages_state
-                        .toasts
-                        .error(&format!("Provider credential rotation failed: {error}"));
                     // Clearing the secret is required — the failed attempt's
                     // credential must not stay in memory — but it used to
                     // leave the dialog on `EnterApiKey` with an empty masked
@@ -1402,11 +1415,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             error,
         } => {
             if let Some(error) = error {
-                app.messages_state.toasts.error(&format!(
-                    "Provider connection {connection_id} {action:?} failed: {error}"
-                ));
+                let message =
+                    format!("Provider connection {connection_id} {action:?} failed: {error}");
+                app.messages_state.toasts.error(&message);
+                record_completion_message(app, &message);
             } else if let Some(message) = message {
                 app.messages_state.toasts.info(&message);
+                record_completion_message(app, &message);
             }
             if app.dialog_state.connection_selection_dialog.is_some() {
                 let session_id = app
@@ -1551,18 +1566,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             session,
             agent,
             model,
-            template_name,
             error,
         } => {
-            apply_template_session_created(
-                app,
-                request_id,
-                session,
-                agent,
-                model,
-                template_name,
-                error,
-            );
+            apply_template_session_created(app, request_id, session, agent, model, error);
         }
         TuiCommand::NewSessionCreated {
             request_id,
@@ -2091,6 +2097,20 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, project_id, project, error,
             );
         }
+        TuiCommand::WorktreeRowsLoaded {
+            request_id,
+            rows,
+            error,
+        } => {
+            super::super::commands::worktree_picker::apply_rows(app, request_id, rows, error);
+        }
+        TuiCommand::WorktreeCleanupFinished {
+            request_id,
+            label,
+            error,
+        } => {
+            super::super::commands::worktree_picker::apply_cleanup(app, request_id, &label, error);
+        }
         TuiCommand::WorkspaceWorktreesLoaded {
             request_id: _,
             workspace_id,
@@ -2215,7 +2235,10 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 .retain(|run_id, _| retained.contains(run_id));
         }
         TuiCommand::RemoteShellRunCancelResult { message } => {
-            app.messages_state.toasts.info(&message);
+            if message != "Cancellation requested" {
+                app.messages_state.toasts.error(&message);
+                record_completion_message(app, &message);
+            }
         }
         TuiCommand::TestRun { scope, args } => {
             start_test_run(app, scope, args);
@@ -2696,14 +2719,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ProjectLifecycleFinished {
             picker_request_id,
             project_id,
-            restored,
             error,
         } => {
             super::super::commands::project_picker::apply_project_lifecycle_finished(
                 app,
                 picker_request_id,
                 project_id,
-                restored,
                 error,
             );
         }
@@ -2857,7 +2878,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let core_client = app.core_client.clone();
             let sid = session_id.clone();
             let wid = workspace_id.clone();
-            // M007-D: the daemon owns the effect. The command named the
+            // The daemon owns the effect. The command named the
             // session and the workspace, so the scope carries those two
             // rather than the app's attached session.
             let mut scope = crate::command_route::scope_for(app);
@@ -2872,12 +2893,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         error: Some("Core unavailable".into()),
                     });
                 };
-                // M007-D: the undo is executed as the catalog's
+                // The undo is executed as the catalog's
                 // `edit_undo` command; the response the presentation reads
                 // is the one the daemon produced.
                 let req = codegg::core::new_request(
                     format!("edit-undo-{}", uuid::Uuid::new_v4()),
-                    crate::command_route::command_execute(scope, "edit_undo", "", ""),
+                    crate::command_route::command_execute(scope, "edit", "undo", ""),
                 );
                 match crate::command_route::unwrap_inner_result(core_client.request(req).await) {
                     Ok(CoreResponse::EditCheckpointUndoResult { result }) => {
@@ -2914,7 +2935,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let core_client = app.core_client.clone();
             let sid = session_id.clone();
             let wid = workspace_id.clone();
-            // M007-D: the daemon owns the effect. The command named the
+            // The daemon owns the effect. The command named the
             // session and the workspace, so the scope carries those two
             // rather than the app's attached session.
             let mut scope = crate::command_route::scope_for(app);
@@ -2929,11 +2950,11 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         error: Some("Core unavailable".into()),
                     });
                 };
-                // M007-D: the reapply is executed as the catalog's
+                // The reapply is executed as the catalog's
                 // `edit_reapply` command.
                 let req = codegg::core::new_request(
                     format!("edit-reapply-{}", uuid::Uuid::new_v4()),
-                    crate::command_route::command_execute(scope, "edit_reapply", "", ""),
+                    crate::command_route::command_execute(scope, "edit", "reapply", ""),
                 );
                 match crate::command_route::unwrap_inner_result(core_client.request(req).await) {
                     Ok(CoreResponse::EditCheckpointReapplyResult { result }) => {
@@ -3079,8 +3100,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let sid = session_id.clone();
             let wid = workspace_id.clone();
             let tx = app.tui_cmd_tx.clone();
-            // M007-D: the daemon owns the effect. The checkpoint listing
-            // is the catalog's `edit_checkpoints` command, and the scope
+            // The daemon owns the effect. The checkpoint listing
+            // is the catalog's `/edit checkpoints` form, and the scope
             // names the workspace and the session it reads.
             let scope = crate::command_route::scope_for(app);
             let scope = codegg::protocol::core::CommandCatalogScopeDto {
@@ -3099,8 +3120,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 match crate::command_route::send_command(
                     &core_client,
                     scope,
-                    "edit_checkpoints",
-                    "",
+                    "edit",
+                    "checkpoints",
                     "",
                 )
                 .await
@@ -3139,22 +3160,10 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             if let Some(err) = error {
                 app.messages_state.toasts.error(&err);
+                record_completion_message(app, &err);
             } else if let Some(res) = result {
                 match res {
-                    codegg::protocol::dto::EditRestoreResultDto::Applied {
-                        checkpoint_id,
-                        restored_paths,
-                        direction,
-                        ..
-                    } => {
-                        let msg = format!(
-                            "{} applied for {} ({} paths)",
-                            direction,
-                            &checkpoint_id[..8.min(checkpoint_id.len())],
-                            restored_paths.len()
-                        );
-                        app.messages_state.toasts.success(&msg);
-                    }
+                    codegg::protocol::dto::EditRestoreResultDto::Applied { .. } => {}
                     codegg::protocol::dto::EditRestoreResultDto::Conflict {
                         stale_paths, ..
                     } => {
@@ -3175,21 +3184,22 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                             format!("Undo blocked: stale paths: {}", paths)
                         };
                         app.messages_state.toasts.warning(&msg);
+                        record_completion_message(app, &msg);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::NotFound { checkpoint_id } => {
-                        app.messages_state
-                            .toasts
-                            .warning(&format!("No checkpoint found: {}", checkpoint_id));
+                        let message = format!("No checkpoint found: {}", checkpoint_id);
+                        app.messages_state.toasts.warning(&message);
+                        record_completion_message(app, &message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::WrongWorkspace { .. } => {
-                        app.messages_state
-                            .toasts
-                            .error("Checkpoint belongs to another workspace");
+                        let message = "Checkpoint belongs to another workspace";
+                        app.messages_state.toasts.error(message);
+                        record_completion_message(app, message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::WrongSession { .. } => {
-                        app.messages_state
-                            .toasts
-                            .error("Checkpoint belongs to another session");
+                        let message = "Checkpoint belongs to another session";
+                        app.messages_state.toasts.error(message);
+                        record_completion_message(app, message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::PathValidationFailed {
                         invalid_paths,
@@ -3202,9 +3212,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                             .map(|s| s.as_str())
                             .collect::<Vec<_>>()
                             .join("; ");
-                        app.messages_state
-                            .toasts
-                            .error(&format!("Path validation failed: {} ({})", reason, detail));
+                        let message = format!("Path validation failed: {} ({})", reason, detail);
+                        app.messages_state.toasts.error(&message);
+                        record_completion_message(app, &message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::PartialFailure {
                         applied_paths,
@@ -3212,19 +3222,21 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         error,
                         ..
                     } => {
-                        app.messages_state.toasts.error(&format!(
+                        let message = format!(
                             "Partial failure: {} applied, {} failed: {} (applied: {}, failed: {})",
                             applied_paths.len(),
                             failed_paths.len(),
                             error,
                             applied_paths.join(", "),
                             failed_paths.join(", ")
-                        ));
+                        );
+                        app.messages_state.toasts.error(&message);
+                        record_completion_message(app, &message);
                     }
                     other => {
-                        app.messages_state
-                            .toasts
-                            .info(&format!("Undo result: {:?}", other));
+                        let message = format!("Undo result: {:?}", other);
+                        app.messages_state.toasts.info(&message);
+                        record_completion_message(app, &message);
                     }
                 }
             }
@@ -3236,22 +3248,10 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             if let Some(err) = error {
                 app.messages_state.toasts.error(&err);
+                record_completion_message(app, &err);
             } else if let Some(res) = result {
                 match res {
-                    codegg::protocol::dto::EditRestoreResultDto::Applied {
-                        checkpoint_id,
-                        restored_paths,
-                        direction,
-                        ..
-                    } => {
-                        let msg = format!(
-                            "{} applied for {} ({} paths)",
-                            direction,
-                            &checkpoint_id[..8.min(checkpoint_id.len())],
-                            restored_paths.len()
-                        );
-                        app.messages_state.toasts.success(&msg);
-                    }
+                    codegg::protocol::dto::EditRestoreResultDto::Applied { .. } => {}
                     codegg::protocol::dto::EditRestoreResultDto::Conflict {
                         stale_paths, ..
                     } => {
@@ -3261,19 +3261,19 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                             .map(|s| s.as_str())
                             .collect::<Vec<_>>()
                             .join(", ");
-                        app.messages_state
-                            .toasts
-                            .warning(&format!("Reapply blocked: stale paths: {}", paths));
+                        let message = format!("Reapply blocked: stale paths: {}", paths);
+                        app.messages_state.toasts.warning(&message);
+                        record_completion_message(app, &message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::NotFound { checkpoint_id } => {
-                        app.messages_state
-                            .toasts
-                            .warning(&format!("No checkpoint to reapply: {}", checkpoint_id));
+                        let message = format!("No checkpoint to reapply: {}", checkpoint_id);
+                        app.messages_state.toasts.warning(&message);
+                        record_completion_message(app, &message);
                     }
                     other => {
-                        app.messages_state
-                            .toasts
-                            .info(&format!("Reapply result: {:?}", other));
+                        let message = format!("Reapply result: {:?}", other);
+                        app.messages_state.toasts.info(&message);
+                        record_completion_message(app, &message);
                     }
                 }
             }
@@ -3285,12 +3285,14 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             if let Some(err) = error {
                 app.messages_state.toasts.error(&err);
+                record_completion_message(app, &err);
             } else if checkpoints.is_empty() {
-                app.messages_state
-                    .toasts
-                    .info("No checkpoints for this session");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Logs,
+                    vec!["No checkpoints for this session".to_owned()],
+                );
             } else {
-                let lines: Vec<String> = checkpoints
+                let mut lines: Vec<String> = checkpoints
                     .iter()
                     .take(10)
                     .map(|cp| {
@@ -3309,24 +3311,38 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 } else {
                     String::new()
                 };
-                let mut msg = lines.join("\n");
                 if !footer.is_empty() {
-                    msg.push_str(&format!("\n{footer}"));
+                    lines.push(footer);
                 }
-                app.messages_state.toasts.info(&msg);
+                app.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
             }
         }
+    }
+}
+
+/// Record an asynchronous completion in the transcript so it remains
+/// available after its alert toast expires.
+fn record_completion_message(app: &mut App, message: &str) {
+    use crate::components::messages::{MessageRole, MsgPart, UIMessage};
+
+    let was_at_bottom = app.messages_state.messages.is_at_bottom();
+    app.messages_state.messages.messages.push(UIMessage {
+        role: MessageRole::Assistant,
+        parts: vec![MsgPart::Text {
+            content: message.to_owned(),
+        }],
+        timestamp: Some(chrono::Local::now().timestamp()),
+        is_plan_mode: None,
+    });
+    if was_at_bottom {
+        app.messages_state.messages.scroll_to_bottom();
     }
 }
 
 /// Shared secret-safe error path for `/connect` provisioning completions.
 /// Clears the in-flight operation, forgets any typed secret on both the
 /// stored and live dialog copies, and surfaces a bounded daemon error.
-fn apply_connect_error(app: &mut App, operation_id: &str, error: &str, display_name: &str) {
-    let _ = operation_id;
-    app.messages_state
-        .toasts
-        .error(&format!("{display_name} connection failed: {error}"));
+fn apply_connect_error(app: &mut App, error: &str) {
     if let Some(dialog) = app.dialog_state.connect_dialog.as_mut() {
         dialog.operation_id = None;
         dialog.clear_secret();

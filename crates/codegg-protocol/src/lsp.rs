@@ -1,4 +1,4 @@
-//! Protocol DTOs for LSP mutation application and the M006-B read surface.
+//! Protocol DTOs for LSP mutation application and the read surface.
 //!
 //! The mutation half (`LspPreviewApply*`) is the ADR-0008 write path and is
 //! unchanged. The read half below is ADR-0012: a bounded, authorized way for
@@ -314,7 +314,7 @@ impl LspPreviewCandidateDto {
 }
 
 // ---------------------------------------------------------------------------
-// M006-B read surface
+// Read surface
 // ---------------------------------------------------------------------------
 
 /// The read operations ADR-0012 exposes.
@@ -427,7 +427,7 @@ impl LspReadOperation {
 
 /// Why a read could not be answered.
 ///
-/// `NotReady` is not an error. ADR-0012 §3 requires that a read against a
+/// `NotReady` is not an error. ADR-0012 requires that a read against a
 /// cold server report this rather than launch a server, and requires it to be
 /// distinguishable from an empty result.
 ///
@@ -1167,7 +1167,7 @@ pub struct LspDiagnosticsResultDto {
 ///
 /// This exists as its own request rather than a flag on `ProjectionSubscribe`
 /// because the generic subscribe is gated at `Opaque + project.observe`, which
-/// cannot express the `file.read` that ADR-0012 §4 requires for
+/// cannot express the `file.read` that ADR-0012 requires for
 /// content-bearing reads. Diagnostics carry source messages, code, and
 /// snippets, so reusing the generic gate would disclose them to a principal
 /// that may only observe.
@@ -1214,7 +1214,7 @@ pub struct LspDiagnosticsProjectionDto {
 }
 
 // ---------------------------------------------------------------------------
-// M003 completion read surface (ADR-0021, Option B)
+// Completion read surface (ADR-0021, Option B)
 // ---------------------------------------------------------------------------
 
 /// Maximum candidates returned for one completion read.
@@ -1381,7 +1381,7 @@ pub struct LspCompletionCandidateDto {
     /// LSP item kind as a stable lowercase name (`"function"`, …).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Server filter text for the M004 local filter, truncated like a label.
+    /// Server filter text for the local filter, truncated like a label.
     #[serde(default)]
     pub filter_text: Option<String>,
     /// Server sort text, truncated like a label.
@@ -1716,7 +1716,7 @@ mod tests {
         assert!(result.payload.is_none());
     }
 
-    // ---- M003 completion read surface ----
+    // ---- Completion read surface ----
 
     fn completion_request() -> LspCompletionRequestDto {
         LspCompletionRequestDto {
@@ -1951,7 +1951,7 @@ mod tests {
         assert_eq!(result.payload, None);
     }
 
-    // ── M013 W3: the read operations the editor could not reach ──────
+    // ── W3: the read operations the editor could not reach ───────────
 
     #[test]
     fn a_format_preview_names_a_file_but_takes_no_position() {

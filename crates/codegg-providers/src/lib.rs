@@ -66,7 +66,7 @@ pub use inline::{
     InlineProviderError, ProviderHeader, ProviderHeaders,
 };
 pub use opencode_go::{qualify_models, unresolved_models, OpenCodeGoProvider};
-// C001 capture seam. Only compiled under `cfg(test)` or the opt-in
+// Capture seam. Only compiled under `cfg(test)` or the opt-in
 // `capture-test-support` feature; absent from the shipped binary.
 #[cfg(any(test, feature = "capture-test-support"))]
 pub use opencode_go::PROVIDER_ID as OPENCODE_GO_PROVIDER_ID;

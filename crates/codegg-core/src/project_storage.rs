@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::identity::{ProjectId, RepositoryId, WorkspaceId};
 use crate::repository_lineage::{inspect_repository_lineage, RepositoryLineageEvidence};
-use crate::workspace::WorkspaceRecord;
+use crate::workspace::{RemoteHostRef, TargetRoot, WorkspaceRecord, WorkspaceTarget};
 
 pub const MAX_DISPLAY_NAME_LENGTH: usize = 256;
 pub const MAX_LINEAGE_VALUE_LENGTH: usize = 512;
@@ -352,6 +352,22 @@ impl ProjectStorage {
         row.map(workspace_binding_from_row).transpose()
     }
 
+    pub async fn resolve_worktree_scope(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<(String, String)>, ProjectStorageError> {
+        let Some(binding) = self.workspace_binding(workspace_id).await? else {
+            return Ok(None);
+        };
+        if binding.status != BindingStatus::Resolved {
+            return Ok(None);
+        }
+        Ok(Some((
+            binding.project_id.into_string(),
+            binding.worktree_id.unwrap_or_default(),
+        )))
+    }
+
     pub async fn session_binding(
         &self,
         session_id: &str,
@@ -403,7 +419,37 @@ impl ProjectStorage {
             .ok_or_else(|| ProjectStorageError::NotFound(format!("session {session_id}")))
     }
 
-    /// M006: resolve a project's primary repository and the workspace it
+    /// The project a checkout belongs to.
+    ///
+    /// The inverse of [`Self::project_repository`], and the answer a worktree
+    /// list needs: a managed worktree records the workspace its launch started
+    /// *from*, never the checkout's own, so its rows cannot be selected by the
+    /// workspace a caller is standing in. The project is the identity that does
+    /// not move when the caller switches checkout.
+    ///
+    /// `None` when the workspace has no resolved binding: a checkout the catalog
+    /// does not know belongs to no project, which is an empty list rather than
+    /// every project's worktrees.
+    pub async fn project_for_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<ProjectId>, ProjectStorageError> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM workspace_project_binding \
+             WHERE workspace_id = ? AND status = 'resolved' \
+             ORDER BY time_created ASC, workspace_id ASC LIMIT 1",
+        )
+        .bind(workspace_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let Some(project_id) = row else {
+            return Ok(None);
+        };
+        Ok(ProjectId::parse(&project_id).ok())
+    }
+
+    /// Resolve a project's primary repository and the workspace it
     /// is bound to.
     ///
     /// The repository identity is not a field of the project record: it
@@ -444,7 +490,7 @@ impl ProjectStorage {
         Ok(Some((workspace_id, repository_id, root)))
     }
 
-    /// M006: record which managed checkout a workspace belongs to.
+    /// Record which managed checkout a workspace belongs to.
     ///
     /// The `workspace_project_binding.worktree_id` column existed but was
     /// never written: every binder stored `NULL`, and the upsert omitted
@@ -481,7 +527,7 @@ impl ProjectStorage {
         Ok(())
     }
 
-    /// M006: bind a managed checkout's workspace to the project that owns
+    /// Bind a managed checkout's workspace to the project that owns
     /// the checkout's repository.
     ///
     /// The catalog's auto-provisioning rule gives every previously unseen
@@ -556,7 +602,7 @@ impl ProjectStorage {
         // may bind a workspace the registry has not persisted yet. Keep the
         // row present so the binding is never an orphan.
         sqlx::query(
-            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, 'local', '', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         )
         .bind(workspace.id.as_str())
         .bind(workspace.canonical_root.to_string_lossy().as_ref())
@@ -603,6 +649,11 @@ impl ProjectStorage {
         evidence: &RepositoryLineageEvidence,
         source: &str,
     ) -> Result<WorkspaceReconciliation, ProjectStorageError> {
+        if !workspace.target.is_local() {
+            return Err(ProjectStorageError::InvalidValue(
+                "remote workspace reconciliation is unavailable".to_string(),
+            ));
+        }
         for attempt in 0..3 {
             match self
                 .reconcile_workspace_once(workspace, evidence, source)
@@ -630,7 +681,7 @@ impl ProjectStorage {
         let source = bounded_text(source, MAX_LINEAGE_VALUE_LENGTH, "binding source")?;
 
         sqlx::query(
-            "INSERT INTO workspace (id, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO workspace (id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived) VALUES (?, 'local', '', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         )
         .bind(workspace.id.as_str())
         .bind(workspace.canonical_root.to_string_lossy().as_ref())
@@ -718,6 +769,11 @@ impl ProjectStorage {
         workspace: &WorkspaceRecord,
         source: &str,
     ) -> Result<WorkspaceReconciliation, ProjectStorageError> {
+        if !workspace.target.is_local() {
+            return Err(ProjectStorageError::InvalidValue(
+                "remote workspace reconciliation is unavailable".to_string(),
+            ));
+        }
         let evidence = inspect_repository_lineage(&workspace.canonical_root)
             .map_err(|error| ProjectStorageError::InvalidValue(error.to_string()))?;
         self.reconcile_workspace(workspace, &evidence, source).await
@@ -878,7 +934,7 @@ impl ProjectStorage {
     ) -> Result<WorkspaceInspection, ProjectStorageError> {
         let binding = self.workspace_binding(workspace_id).await?;
         let workspace = sqlx::query(
-            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
+            "SELECT id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
         )
         .bind(workspace_id.as_str())
         .fetch_optional(&self.pool)
@@ -1403,9 +1459,37 @@ fn diagnostic_from_row(
 fn workspace_from_row(
     row: sqlx::sqlite::SqliteRow,
 ) -> Result<WorkspaceRecord, ProjectStorageError> {
+    let target_kind: String = row.get("target_kind");
+    let host_ref: String = row.get("host_ref");
+    let root: String = row.get("canonical_root");
+    let target = match target_kind.as_str() {
+        "local" if host_ref.is_empty() => WorkspaceTarget::Local,
+        "local" => {
+            return Err(ProjectStorageError::InvalidValue(
+                "local workspace has a non-empty host reference".to_string(),
+            ));
+        }
+        "ssh" => WorkspaceTarget::Ssh {
+            host: RemoteHostRef::parse(&host_ref).map_err(identity_error)?,
+            root: TargetRoot::new(root.clone()).map_err(|_| {
+                ProjectStorageError::InvalidValue("invalid remote target root".to_string())
+            })?,
+        },
+        _ => {
+            return Err(ProjectStorageError::InvalidValue(
+                "invalid workspace target kind".to_string(),
+            ));
+        }
+    };
+    let canonical_root = if target.is_local() {
+        PathBuf::from(root)
+    } else {
+        PathBuf::new()
+    };
     Ok(WorkspaceRecord {
         id: WorkspaceId::parse(row.get::<String, _>("id").as_str()).map_err(identity_error)?,
-        canonical_root: PathBuf::from(row.get::<String, _>("canonical_root")),
+        target,
+        canonical_root,
         display_name: row.get("display_name"),
         created_at: timestamp(row.get("time_created"), "workspace.time_created")?,
         last_opened_at: timestamp(row.get("time_last_opened"), "workspace.time_last_opened")?,
@@ -1476,6 +1560,7 @@ mod tests {
         let now = Utc::now();
         WorkspaceRecord {
             id: WorkspaceId::new(),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: name.to_string(),
             created_at: now,
@@ -1719,5 +1804,48 @@ mod tests {
         assert!(diagnostics
             .iter()
             .all(|item| !item.message.contains("secret")));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolve_worktree_scope_uses_binding_and_primary_checkout_key() {
+        let storage = ProjectStorage::new(pool().await);
+        let primary_root = tempdir().unwrap();
+        let checkout_root = tempdir().unwrap();
+        let primary = workspace(primary_root.path(), "Primary");
+        let evidence =
+            crate::repository_lineage::classify_remote_urls(["https://example.test/org/repo"]);
+        let primary_binding = storage
+            .reconcile_workspace(&primary, &evidence, "test")
+            .await
+            .unwrap()
+            .binding;
+        let project_id = primary_binding.project_id.to_string();
+        assert_eq!(
+            storage.resolve_worktree_scope(&primary.id).await.unwrap(),
+            Some((project_id.clone(), String::new()))
+        );
+
+        let checkout = workspace(checkout_root.path(), "Managed checkout");
+        let worktree_id = crate::identity::WorktreeId::new();
+        storage
+            .bind_checkout_workspace(
+                &checkout,
+                &primary_binding.project_id,
+                primary_binding.repository_id.as_ref().unwrap(),
+                &worktree_id,
+                "test",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.resolve_worktree_scope(&checkout.id).await.unwrap(),
+            Some((project_id, worktree_id.to_string()))
+        );
+
+        let unbound = WorkspaceId::new();
+        assert_eq!(
+            storage.resolve_worktree_scope(&unbound).await.unwrap(),
+            None
+        );
     }
 }

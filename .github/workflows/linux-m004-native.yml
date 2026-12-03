@@ -151,14 +151,14 @@ jobs:
       CARGO_BUILD_JOBS: 4
       CODEGG_RUN_M004_BWRAP_NATIVE: '1'
       CODEGG_RUN_C009_BWRAP_NATIVE: '1'
-      # The "Protected mount and Git regressions" step runs the
-      # `protected_mount_` filter, which also selects the two protected-mount
-      # regressions gated on the C006 native qualification — the real managed
-      # process handoff and the PTY first hop. Without this gate those two
-      # tests skipped here, and one of them skipped *silently*, so the step
-      # reported a green run that had qualified only 9 of its 11 selected
-      # tests. This job installs Bubblewrap and enables user namespaces, the
-      # same setup the C006 job has, so the gate's preconditions hold.
+      # The C006/C009 gates stay even though the "Protected mount and Git
+      # regressions" step that motivated them moved out on 2026-12-01 (C006's
+      # own lane runs those three commands under the same gates). Tests inside
+      # this job's other steps are gated on them too, and a selected test whose
+      # gate is missing self-skips — one of them silently — so a step can
+      # otherwise report green over fewer tests than its filter selected. This
+      # job installs Bubblewrap and enables user namespaces, the same setup the
+      # C006 job has, so the gates' preconditions hold.
       CODEGG_RUN_C006_BWRAP_NATIVE: '1'
       CODEGG_RUN_M004_CARGO_NATIVE: '1'
       CODEGG_RUN_M004_PTY_NATIVE: '1'
@@ -252,11 +252,17 @@ jobs:
       - name: M004 daemon-owned constrained LSP duplex and procfs qualification
         run: python3 scripts/check_test_filter_execution.py --run -- cargo test --locked -p codegg --lib lsp::m004::tests::constrained_lsp_process_is_owned_by_m004_scope --features lsp-test-support -- --test-threads=1 --nocapture
 
-      - name: Protected mount and Git regressions
-        run: |
-          python3 scripts/check_test_filter_execution.py --run -- cargo test --locked -p codegg --lib protected_mount_ -- --nocapture
-          python3 scripts/check_test_filter_execution.py --run -- cargo test --locked -p codegg-sandbox --lib protected_mount_refuses_bare_repository_as_workspace -- --nocapture
-          python3 scripts/check_test_filter_execution.py --run -- cargo test -p egggit --locked trusted_git -- --test-threads=1
+      # The "Protected mount and Git regressions" step that used to sit here ran
+      # three commands — `protected_mount_` in codegg, the bare-repository
+      # guard in codegg-sandbox, and `trusted_git` in egggit — under
+      # CODEGG_RUN_C006_BWRAP_NATIVE/CODEGG_RUN_C009_BWRAP_NATIVE. It was
+      # removed on 2026-12-01 because `linux-c006-native.yml` runs exactly
+      # those three commands under exactly those gates in its
+      # "ManagedProcessService protected-mount qualification" and "Trusted Git
+      # repository-config qualification" steps, and that lane was green
+      # (46534026556, 359 s) on the same head. Running them twice per push
+      # bought no coverage. The env gates above stay: other tests in this job's
+      # suites are gated on them too.
 
   restricted-userns-fails-closed:
     if: ${{ github.event_name != 'workflow_dispatch' || github.ref_name != 'planning/linux-sandbox-next-admission-and-adr-cleanup' }}

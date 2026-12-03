@@ -1,4 +1,4 @@
-//! M003 — the delegated run's **live transcript follow**.
+//! The delegated run's **live transcript follow**.
 //!
 //! The tab used to be a boundary read: it showed whatever the session
 //! projection carried when it opened, and it never changed again. This
@@ -860,7 +860,7 @@ mod tests {
 
     const RUN_ID: &str = "run-follow-1";
 
-    /// A fake M002 page provider.
+    /// A fake page provider.
     ///
     /// It serves the pages it was given and records every read it was asked
     /// for, so a test can assert **how many** reads a hint caused and **from
@@ -1496,7 +1496,7 @@ mod tests {
         }
     }
 
-    /// C001 L1: a transcript longer than one pass's page budget is caught
+    /// L1: a transcript longer than one pass's page budget is caught
     /// up in full — with no new hint, no retry and no refocus.
     ///
     /// The old tree stopped after four pages: the cursor sat at 256 of 384
@@ -1819,7 +1819,7 @@ mod tests {
         );
     }
 
-    /// C002-C: the whole chain, composed.
+    /// The whole chain, composed.
     ///
     /// The daemon's producer publishes a body-free advisory through the
     /// daemon's canonical event log; the projection adapter turns it into
@@ -2025,7 +2025,7 @@ mod tests {
         );
     }
 
-    /// C002-C: a reconnect crosses the epoch, and the tab reads the run's
+    /// A reconnect crosses the epoch, and the tab reads the run's
     /// transcript again.
     ///
     /// The rows a tab fetched were authorized under the **old** transport

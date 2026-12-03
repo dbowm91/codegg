@@ -495,8 +495,7 @@ impl HelpDialog {
         let chunks = Layout::vertical([
             Constraint::Length(3), // title
             Constraint::Length(3), // filter
-            Constraint::Min(1),    // content
-            Constraint::Length(3), // footer
+            Constraint::Min(1),    // content, whose bottom edge carries the verbs
         ])
         .split(area);
 
@@ -569,24 +568,12 @@ impl HelpDialog {
             .map(|line| Line::from(Span::styled(line, Style::default().fg(theme.foreground))))
             .collect();
 
-        let content_inner = Section::plain(theme).draw(chunks[2], buf);
-        Widget::render(Paragraph::new(visible_lines), content_inner, buf);
-
-        let mut scrollbar_state = ScrollbarState::new(total_lines).position(self.scroll);
-        StatefulWidget::render(
-            Scrollbar::default()
-                .orientation(ScrollbarOrientation::VerticalRight)
-                .style(Style::default().fg(theme.primary)),
-            chunks[2],
-            buf,
-            &mut scrollbar_state,
-        );
-
-        // ── Footer ──────────────────────────────────────────────────────
+        // The verbs are chrome, so the content box's bottom edge carries them
+        // instead of a fourth box that existed only to hold one row of text.
         // Mode-specific, because the keys that differ are exactly the ones a
-        // user reaches for and then finds do nothing.
-        // One row, one producer, and the exit leads: the footer is clipped by
-        // the box's width, and `Esc` is the key that changes the mode.
+        // user reaches for and then finds do nothing. One row, one producer,
+        // and the exit leads: the edge is clipped by the box's width, and `Esc`
+        // is the key that changes the mode.
         let mut hint = HintLine::new();
         match (self.mode, filtering) {
             (InputMode::Insert, true) => {
@@ -617,15 +604,20 @@ impl HelpDialog {
                     .push("q", "close");
             }
         }
-        let footer_text = hint.render(0);
-        let footer_inner = Section::plain(theme).draw(chunks[3], buf);
-        Widget::render(
-            Paragraph::new(Line::from(Span::styled(
-                footer_text,
-                Style::default().fg(theme.secondary),
-            ))),
-            footer_inner,
+        let budget = usize::from(chunks[2].width.saturating_sub(4)).max(1);
+        let content_inner = Section::plain(theme)
+            .hint(&hint.render(budget))
+            .draw(chunks[2], buf);
+        Widget::render(Paragraph::new(visible_lines), content_inner, buf);
+
+        let mut scrollbar_state = ScrollbarState::new(total_lines).position(self.scroll);
+        StatefulWidget::render(
+            Scrollbar::default()
+                .orientation(ScrollbarOrientation::VerticalRight)
+                .style(Style::default().fg(theme.primary)),
+            chunks[2],
             buf,
+            &mut scrollbar_state,
         );
     }
 }
@@ -1124,5 +1116,82 @@ mod tests {
         let d = HelpDialog::new(Arc::new(Theme::dark()), lines);
         assert!(d.rows.is_empty());
         assert_eq!(d.result_count(), 20);
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut HelpDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_help_verbs_ride_the_content_boxs_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Insert);
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("PgUp/PgDn page"),
+            "the help verbs must be on the bottom edge: {last:?}"
+        );
+        // The content box's own scrollbar paints its arrow over the
+        // bottom-right corner, so the edge is identified by its left corner
+        // rather than by a corner this box shares with a thumb.
+        assert!(
+            last.starts_with('└') && (last.ends_with('┘') || last.ends_with('▼')),
+            "the hint row must be the content box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("PgUp/PgDn page")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        // Normal mode advertises a different row, on the same edge. This
+        // width's budget drops whole verbs from the end — `Shift+L dock` and
+        // `q close` do not fit here — so the row is checked for the mode's
+        // leading vocabulary rather than for its whole list. Dropping a verb
+        // is the designed behaviour; clipping one mid-key is not.
+        let mut normal = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Normal);
+        let normal_rows = frame_rows(&mut normal, rect, &theme);
+        let last = normal_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc clear filter") && last.contains("i insert"),
+            "the Normal-mode verbs must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            !last.contains("Esc normal"),
+            "the Normal-mode edge still teaches the Insert-mode key: {last:?}"
+        );
+        assert!(
+            normal_rows[..normal_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc clear filter")),
+            "a Normal-mode body row still carries the verbs: {normal_rows:#?}"
+        );
     }
 }

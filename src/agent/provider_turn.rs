@@ -1,11 +1,11 @@
-//! Provider-turn normalization and attempt safety (M001).
+//! Provider-turn normalization and attempt safety.
 //!
 //! Each logical turn has a UUID-scoped chain; retries publish new attempt IDs.
 //! Only transient failures retry, with bounded cancellation-aware backoff.
 //! Once visible output starts, the adapter emits supersession and returns a
 //! typed interruption rather than replaying an ambiguous stream. It reuses
 //! the selected provider and request; fallback switching is not a production
-//! turn-path behavior (C003).
+//! turn-path behavior.
 
 use super::r#loop::AgentLoop;
 use crate::agent::provider_qualification::InferenceCredentialOutcome;
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// chat events. The turn driver does not need to know wire compatibility
 /// details; it consumes the canonical event stream.
 ///
-/// M002: the retry loop consumes the caller's [`RetryContext`] rather than
+/// The retry loop consumes the caller's [`RetryContext`] rather than
 /// an independent budget. Provider caps remain lower ceilings; a caller chain
 /// with fewer remaining attempts narrows this loop, and nested layers can
 /// never replenish it.
@@ -104,7 +104,7 @@ async fn stream_with_retry(
     retry: Option<RetryContext>,
 ) -> Result<Vec<ChatEvent>, AppError> {
     let result = stream_with_retry_inner(loop_, request, retry).await;
-    // M010: the terminal outcome of a real inference request is the first and
+    // The terminal outcome of a real inference request is the first and
     // only genuinely authenticated signal a connection produces for providers
     // whose catalog discovery cannot validate a credential. Reporting is
     // derived from the typed error class, revision-scoped on the writer side,
@@ -178,7 +178,7 @@ async fn stream_with_retry_inner(
     let mut attempt_request = request.clone();
     let mut deferred_schema_downgraded = false;
 
-    // M002: bind to the caller chain when present; otherwise fall back to
+    // Bind to the caller chain when present; otherwise fall back to
     // the provider-local ceiling. The effective bound is always the
     // minimum, so a parent budget can only narrow this loop.
     let mut chain = retry.unwrap_or_else(RetryContext::for_provider_turn);
@@ -355,7 +355,7 @@ async fn stream_with_retry_inner(
                     ))));
                 }
 
-                // M002: consume the shared chain for every failed attempt,
+                // Consume the shared chain for every failed attempt,
                 // including the terminal one, so nested layers observe the
                 // same bound. Cancellation/deadline wins over backoff.
                 chain.consume_one();
@@ -1198,6 +1198,18 @@ mod tests {
     }
 
     #[test]
+    fn backoff_cap_saturates_at_the_shift_cap_boundary() {
+        assert_eq!(backoff_cap(4, None), Duration::from_secs(16));
+        assert_eq!(backoff_cap(5, None), MAX_RETRY_DELAY);
+        assert_eq!(backoff_cap(6, None), MAX_RETRY_DELAY);
+        assert_eq!(backoff_cap(usize::MAX, None), MAX_RETRY_DELAY);
+        assert_eq!(
+            backoff_cap(usize::MAX, Some(Duration::from_secs(600))),
+            MAX_RETRY_DELAY
+        );
+    }
+
+    #[test]
     fn full_jitter_stays_within_bounds() {
         let cap = Duration::from_secs(4);
         for _ in 0..500 {
@@ -1370,6 +1382,7 @@ mod tests {
         let profile =
             crate::model_profile::ModelProfileResolver::new(&config).resolve("test-model");
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Primary,
             agent: &agent,
             model_profile: &profile,
             config: &config,

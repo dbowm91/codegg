@@ -1,4 +1,4 @@
-//! M001 — explicit target job and schedule boundary.
+//! Explicit target job and schedule boundary.
 //!
 //! Boundary proof for the plan: a client may name a configured Eggwork
 //! node for a job or a schedule, and the daemon admits that target only

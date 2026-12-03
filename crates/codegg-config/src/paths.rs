@@ -488,6 +488,9 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         if let Some(ref theme) = config.theme {
             merged.theme = Some(theme.clone());
         }
+        if let Some(ref statusline) = config.statusline {
+            merged.statusline = Some(statusline.clone());
+        }
 
         // Every remaining `Config` field is merged here. A field with no arm
         // below is silently discarded for every layer, so `scripts/
@@ -496,14 +499,19 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         // Two precedence shapes are used:
         //   * `merge()` — the section's top-level fields combine, so a later
         //     layer can override one key without restating the rest.
-        //   * whole-value replace — reserved for sections whose fields are all
-        //     non-`Option` (serde defaults bake in the absent case), where
-        //     field-by-field combination cannot distinguish "unset" from
-        //     "set to the default".
+        //   * whole-value replace — used for sections whose fields are all
+        //     non-`Option`, and for atomic display selections that must not be
+        //     combined across layers.
         if let Some(ref v) = config.approval_reviewer {
             match &mut merged.approval_reviewer {
                 Some(existing) => existing.merge(v),
                 None => merged.approval_reviewer = Some(v.clone()),
+            }
+        }
+        if let Some(ref v) = config.advisor {
+            match &mut merged.advisor {
+                Some(existing) => existing.merge(v),
+                None => merged.advisor = Some(v.clone()),
             }
         }
         if let Some(ref v) = config.daemon {
@@ -1180,6 +1188,7 @@ mod tests {
     fn test_merge_configs_preserves_single_layer_sections() {
         let raw = r#"{
             "approval_reviewer": { "model": "fixture/reviewer" },
+            "advisor": { "model": "fixture/advisor", "deadline_ms": 120000 },
             "daemon": { "enabled": true },
             "scheduler": { "enabled": true },
             "tool_deferral": { "defer_loading": true },
@@ -1206,6 +1215,10 @@ mod tests {
                 .as_ref()
                 .and_then(|c| c.model.as_deref()),
             Some("fixture/reviewer")
+        );
+        assert_eq!(
+            merged.advisor.as_ref().and_then(|c| c.model.as_deref()),
+            Some("fixture/advisor")
         );
         assert_eq!(merged.daemon.as_ref().and_then(|c| c.enabled), Some(true));
         assert_eq!(
@@ -1393,7 +1406,29 @@ mod tests {
         );
     }
 
-    /// C007: a config file written before `ProviderConfig.chunk_timeout` was
+    #[test]
+    fn test_merge_configs_replaces_statusline_whole() {
+        let lower = Config {
+            statusline: Some(crate::schema::StatusLineConfig {
+                segments: Some(vec!["agent".to_string(), "tokens".to_string()]),
+            }),
+            ..Default::default()
+        };
+        let higher = Config {
+            statusline: Some(crate::schema::StatusLineConfig { segments: None }),
+            ..Default::default()
+        };
+
+        let merged = merge_configs(&[lower, higher]);
+
+        assert_eq!(
+            merged.statusline.expect("statusline section").segments,
+            None,
+            "a present higher-priority statusline section replaces the selection wholesale"
+        );
+    }
+
+    /// A config file written before `ProviderConfig.chunk_timeout` was
     /// retired must keep working. The key becomes inert, not an error: the
     /// file still parses, and it produces the same effective configuration as
     /// a file that never carried the key.

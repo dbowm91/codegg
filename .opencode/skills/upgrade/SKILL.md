@@ -94,25 +94,4 @@ from `AGENTS.md`; release/install scripts must remain green.
 
 ## Source verification
 
-Verified 2026-10-23 against `src/upgrade/mod.rs`, `src/upgrade/managed.rs`,
-`src/install.rs`, `Cargo.toml`, `scripts/release/lib-release.sh`,
-`scripts/release/package-binary.sh`, and `tests/config_provider/upgrade.inc`.
-Confirmed: `VersionInfo` (`src/upgrade/mod.rs:44`), `check_for_updates()`
-(`:64`), `upgrade()` (`:101`), and `describe_manual_fresh_install()` (`:124`)
-all live in `src/upgrade/mod.rs`; the four supported target triples
-(`src/upgrade/managed.rs:25-30`); the pinned eggsearch version `0.4.4` and
-commit `32f48bb57a43274d763c7f9ba919eab84d125edc`
-(`src/install.rs:22,24`); the shared Eggup revision
-`66813b3b94de3a9b2f270e0000dc339ef6f0b478` for both `eggup-core` and
-`eggup-acquisition` (`Cargo.toml:117-118`); the release bundle members
-`codegg`, `codegg-sandbox-helper`, `codegg-eggsearch`
-(`scripts/release/lib-release.sh:17`); the release API URL
-(`src/upgrade/mod.rs:68`); and the `CODEGG_VERSION` pin
-(`tests/config_provider/upgrade.inc:58`).
-
-Corrected: `describe_manual_fresh_install()` was described as living in
-`src/upgrade/managed.rs`; it lives in `src/upgrade/mod.rs`. The "10-second
-Eggfetch profile" is a 10-second **connect** timeout with a 30-second total
-timeout (`src/upgrade/managed.rs:156`); the wording was left as-is because the
-profile is named in `architecture/upgrade.md`, which is authoritative for it.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

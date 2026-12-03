@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! The C004 shared-checkout fixture.
+//! The shared-checkout fixture.
 //!
 //! One reserved checkout: a managed worktree leased by a run that belongs
 //! to a live agent-run group with a second member. The construction is
@@ -336,7 +336,7 @@ impl ReservedCheckout {
 
     /// Assert the response is the typed **unresolved-target** refusal.
     ///
-    /// M005 corrective C008 (implementation review): a refusal that carries
+    /// A refusal that carries
     /// a lookup failure is not an observed reservation. It gets its own code
     /// and its own recovery text, because a caller whose workspace cannot be
     /// resolved has no group to wait for — telling it to "retry after that

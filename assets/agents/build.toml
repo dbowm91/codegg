@@ -1,8 +1,12 @@
 [agent]
 name = "build"
 role = "executor"
-description = "Default agent with full permissions"
+capability = "full"
+description = "Default session agent"
 mode = "Primary"
+selectable = false
+subagent = false
+default = true
 
 [agent.permissions]
 # Dispatching a job, task, or subagent is part of this agent's own scope, not

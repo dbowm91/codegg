@@ -1,4 +1,4 @@
-//! M015 fail-closed notification persistence and independent-instance recovery.
+//! Fail-closed notification persistence and independent-instance recovery.
 
 use super::common;
 

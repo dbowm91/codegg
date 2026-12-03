@@ -1,4 +1,4 @@
-//! Canonical model-visible tool disclosure classification (M002).
+//! Canonical model-visible tool disclosure classification.
 //!
 //! This module is the single authoritative source for *prompt disclosure*:
 //! which registered tools are advertised immediately on an ordinary coding
@@ -62,10 +62,10 @@ pub fn disclosure_for(name: &str) -> ToolDisclosure {
     match name {
         // Internal catch-all: never a model-called tool.
         "invalid" => ToolDisclosure::Hidden,
-        // M003 operation-scoped program adapters: hidden program-only
+        // Operation-scoped program adapters: hidden program-only
         // reads delegating canonical Git/LSP owners. Registered and
         // broker-callable by programs, never model-visible and never
-        // returned by `tool_search`. `codesearch` is the M001 compat alias
+        // returned by `tool_search`. `codesearch` is the compat alias
         // over canonical `repo_search`: still registered and callable for
         // compat, but hidden from default listings so agents pick one.
         "git_read" | "lsp_read" | "codesearch" => ToolDisclosure::Hidden,
@@ -105,8 +105,8 @@ pub fn disclosure_for(name: &str) -> ToolDisclosure {
         // Deferred by default; immediate for the specialist roles below.
         // (Currently all profile-specific tools are also in the Deferred
         // match above; this arm documents the role-override contract for
-        // future tools that need it. Kept for M002 interface stability
-        // and M005 construction-seam consumption.)
+        // future tools that need it. Kept for interface stability
+        // and construction-seam consumption.)
         _ if is_profile_specific_name(name) => ToolDisclosure::ProfileSpecific,
         _ => ToolDisclosure::Core,
     }
@@ -202,7 +202,7 @@ pub const CORE_PALETTE: &[&str] = &[
 
 /// Curated exposure for frontier/reasoning profiles.
 ///
-/// Subset of [`CORE_PALETTE`] preserving the pre-M002 curated shape but
+/// Subset of [`CORE_PALETTE`] preserving the older curated shape but
 /// advertising the canonical `repo_search` instead of the `codesearch`
 /// alias. The alias remains registered and discoverable.
 pub const CURATED_PALETTE: &[&str] = &[
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn codesearch_alias_is_hidden_but_not_core() {
-        // M001 compat alias: registered and callable, never advertised.
+        // Compat alias: registered and callable, never advertised.
         assert_eq!(disclosure_for("codesearch"), ToolDisclosure::Hidden);
         assert!(is_hidden("codesearch"));
         assert!(!is_deferred_by_default("codesearch"));

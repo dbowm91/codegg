@@ -1,6 +1,6 @@
-//! M004: selected-model / runtime-preference convergence.
+//! Selected-model / runtime-preference convergence.
 //!
-//! Focused coverage for plan §10 at the narrowest meaningful scope:
+//! Focused coverage for plan at the narrowest meaningful scope:
 //! preference resolution states, explicit precedence, removed
 //! model/disabled connection, ModelSelect adapter resolution, runtime
 //! projection helpers, restart durability, CAS contention, and

@@ -211,7 +211,7 @@ impl Tool for RepoMapTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist map variant is deferred; discover via `tool_search`.
+    /// Specialist map variant is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

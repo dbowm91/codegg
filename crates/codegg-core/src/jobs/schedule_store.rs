@@ -1191,7 +1191,7 @@ mod tests {
         assert!(c2.is_empty());
     }
 
-    /// M001: a template that targets a remote node materializes a job
+    /// A template that targets a remote node materializes a job
     /// with the same target. The template is the only place the target
     /// lives, so the materialization path must carry it unchanged.
     #[tokio::test(flavor = "current_thread")]
@@ -1241,12 +1241,12 @@ mod tests {
         assert_eq!(job.schedule_id.as_ref(), Some(&record.schedule_id));
     }
 
-    /// M001: a template persisted before explicit targeting existed has
+    /// A template persisted before explicit targeting existed has
     /// no `target` key and must decode as the local executor.
     #[test]
     fn template_without_target_key_decodes_as_local() {
         // A real persisted template with the `target` key removed is
-        // exactly what a pre-M001 schedule row holds.
+        // exactly what a older schedule row holds.
         let mut encoded = serde_json::to_value(test_template("build")).expect("template encodes");
         let object = encoded.as_object_mut().expect("template is an object");
         assert!(
@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(template.target_node_id(), None);
     }
 
-    /// M001: a template that names a remote node round-trips through the
+    /// A template that names a remote node round-trips through the
     /// persisted JSON form, so a restarted daemon keeps the target.
     #[test]
     fn template_with_remote_target_round_trips() {
@@ -1273,7 +1273,7 @@ mod tests {
         assert_eq!(decoded.target_node_id(), Some("builder"));
     }
 
-    /// M001: a one-shot schedule that targets a remote node materializes
+    /// A one-shot schedule that targets a remote node materializes
     /// exactly one job, and that job keeps the remote target. The
     /// occurrence key `(schedule_id, scheduled_for)` is what keeps a
     /// replay from producing a second job.

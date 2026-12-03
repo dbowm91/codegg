@@ -1,4 +1,4 @@
-//! M001 Goal progress / verified-wait / no-progress qualification.
+//! Goal progress / verified-wait / no-progress qualification.
 //!
 //! Deterministic, store-backed coverage for the continuation contract without
 //! a live provider or a new CI lane. The autonomous loop itself is exercised
@@ -77,6 +77,8 @@ fn todo_state_with(pending: u32, completed: u32) -> codegg_core::task_state::Tod
             status: TodoStatus::Pending,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     for i in 0..completed {
@@ -86,6 +88,8 @@ fn todo_state_with(pending: u32, completed: u32) -> codegg_core::task_state::Tod
             status: TodoStatus::Completed,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     let mut state = codegg_core::task_state::TodoState::new();

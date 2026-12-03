@@ -1174,10 +1174,10 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // M006: the comparison against a plain re-derivation
+    // The comparison against a plain re-derivation
     // -------------------------------------------------------------------
     //
-    // M006 changed the wrap's **cost** and nothing else, so its evidence was an
+    // The change was to the wrap's **cost** and nothing else, so its evidence was an
     // equality against a copy of the algorithm as it was before the change. The
     // copy below is still deliberately the expensive one — a span lookup that
     // rescans from index 0 and a chunker that re-measures every fragment — so it

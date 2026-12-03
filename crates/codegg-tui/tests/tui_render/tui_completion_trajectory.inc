@@ -1,4 +1,4 @@
-//! M004 trajectory: completion presentation and qualification.
+//! Trajectory: completion presentation and qualification.
 //!
 //! End-to-end through `App::on_key` with a scripted core client (canned
 //! `LspCompletionResult` answers) and a scripted document transport, proving
@@ -461,8 +461,8 @@ async fn trigger_sends_a_bound_request_and_opens_loading() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ready_answer_applies_one_undo_unit_with_redo() {
     // Normal mode. With the popup open, `Enter` accepts the candidate in
-    // Normal mode and inserts a newline in Insert mode — the M011 contract
-    // (the plan's §6.3). Acceptance lives in Normal mode, so this
+    // Normal mode and inserts a newline in Insert mode — the contract
+    // (the plan's). Acceptance lives in Normal mode, so this
     // trajectory runs there;
     // `enter_is_a_newline_in_insert_mode_and_never_applies_the_candidate`
     // pins the other half.
@@ -638,7 +638,7 @@ async fn stale_scope_and_generation_answers_drop() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identity_mismatch_is_an_error_not_a_suggestion() {
     // Normal mode: `Enter` is the accept key, and it accepts only in Normal
-    // mode (the M011 contract).
+    // mode.
     let mut wrong = LspCompletionResultDto::ready(
         "doc-OTHER".to_string(),
         0,
@@ -724,7 +724,7 @@ async fn colon_is_text_in_insert_mode() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn not_ready_and_error_states_refuse_with_words() {
     // Normal mode: `Enter` is the accept key, and it accepts only in Normal
-    // mode (the M011 contract).
+    // mode.
     let not_ready = LspCompletionResultDto::not_ready("doc-1".to_string());
     let Harness {
         mut app,
@@ -836,7 +836,7 @@ async fn hundred_plus_one_candidates_truncate_defensively() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_writer_lease_refuses_without_side_effects() {
     // Normal mode: `Enter` is the accept key, and it accepts only in Normal
-    // mode (the M011 contract).
+    // mode.
     let candidates = vec![applicable("println!", (1, 4), (1, 8), "println!")];
     let Harness {
         mut app,
@@ -1082,8 +1082,8 @@ async fn emoji_cursor_binds_and_applies_exactly() {
     // the server replaces "b", columns 3..4.
     //
     // Normal mode: the accept is `Enter`, and `Enter` accepts only in
-    // Normal mode — in Insert mode it is a newline (the M011 contract, the
-    // plan's §6.3). The column binding under test is the same either way.
+    // Normal mode — in Insert mode it is a newline (the contract, the
+    // plan's). The column binding under test is the same either way.
     let text = "a😀b\n";
     let candidates = vec![applicable("B", (0, 3), (0, 4), "B")];
     let Harness {
@@ -1111,7 +1111,7 @@ async fn emoji_cursor_binds_and_applies_exactly() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enter_is_a_newline_in_insert_mode_and_never_applies_the_candidate() {
-    // The other half of the M011 contract (the plan's §6.3): with the popup
+    // The other half of the contract (the plan's): with the popup
     // open, `Enter` is a newline in Insert mode and the candidate is never
     // applied. The acceptance trajectories above run in Normal mode because
     // that is where acceptance lives; this one proves the Insert-mode half
@@ -1192,7 +1192,7 @@ async fn f8_with_an_open_popup_supersedes_with_a_fresh_request() {
 }
 
 // ---------------------------------------------------------------------------
-// M004. Debounced Insert requests reuse the explicit completion path
+// Debounced Insert requests reuse the explicit completion path
 // ---------------------------------------------------------------------------
 
 fn service_due_completion(app: &mut App) -> bool {
@@ -1438,7 +1438,7 @@ async fn completion_request_without_bound_scope_sends_nothing() {
 }
 
 // ---------------------------------------------------------------------------
-// C003. Trigger budget, typed wire statuses, and reconnect fencing
+// Trigger budget, typed wire statuses, and reconnect fencing
 // ---------------------------------------------------------------------------
 
 /// Tolerant core fake for the reconnect test: scripted completion answers,

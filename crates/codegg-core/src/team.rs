@@ -1,8 +1,7 @@
 //! Canonical principal, project-membership, role, and capability domain.
 //!
-//! Identity, authorization, and audit M001 owns the durable team domain that
-//! later transport authentication (M002) and daemon authorization (M003) bind
-//! to. This module is intentionally infrastructure: it stores who belongs to
+//! This module owns the durable team domain that transport authentication and
+//! daemon authorization bind to. It is intentionally infrastructure: it stores who belongs to
 //! which project and what each role may do, but it does not authenticate
 //! network callers and does not enforce request-time authorization.
 //!
@@ -22,14 +21,14 @@
 //!   a revision bump, and every mutation requires the current revision.
 //! - Records contain no credential secret, token, or key material.
 //!
-//! ## Transport contract (M002, implemented in `crate::transport_auth`)
+//! ## Transport contract (implemented in `crate::transport_auth`)
 //!
-//! M002 authentication adapters resolve transport evidence to a canonical
+//! Authentication adapters resolve transport evidence to a canonical
 //! [`PrincipalId`] plus authentication context and carry that immutable
 //! principal through client/request context. Request DTOs remain locators and
 //! MUST NOT name a principal, role, or capability. The daemon transport
 //! constructs the request authority context; [`CapabilitySet`] values defined
-//! here are the data that the M003 authorization service will evaluate. The
+//! here are the data that the authorization service will evaluate. The
 //! legacy global bearer remains a bootstrap/compatibility seam owned by the
 //! transport layer (maps to `LocalOwner`, never to distinct identities); see
 //! [`crate::transport_auth`] and [`adapt_principal_to_projection_id`].
@@ -287,7 +286,7 @@ pub enum Capability {
     NodeTarget,
     #[serde(rename = "lsp.control")]
     LspControl,
-    /// M007-G (ADR-0057): the narrow authority to change a plugin's
+    /// The narrow authority to change a plugin's
     /// activation state, install a plugin, or remove one. It is minted
     /// separately from `command.execute`: a role that may run commands is
     /// not thereby allowed to install code.
@@ -976,7 +975,7 @@ pub fn role_capability_rows() -> Vec<(ProjectRole, Capability, bool)> {
 ///
 /// [`crate::projection_replay`] still carries its own opaque
 /// `ProjectionPrincipalId` wrapper with synthetic `"local-user"` and
-/// `"internal-test"` values. Until M003 converges that seam, `LocalOwner`
+/// `"internal-test"` values. Until converges that seam, `LocalOwner`
 /// maps to `"local-user"` and every other principal maps to its canonical
 /// [`PrincipalId`] string. The mapping is one-way and diagnostic-only: it
 /// MUST NOT be parsed back into authority.
@@ -992,8 +991,8 @@ pub fn adapt_principal_to_projection_id(principal: &PrincipalRecord) -> String {
 ///
 /// `"local-user"`, `"internal-test"`, and `"authenticated-remote"` are
 /// transport/projection placeholders. They MUST NOT be accepted where a
-/// canonical principal is required; M002 replaces them with bound canonical
-/// principals.
+/// canonical principal is required; transport authentication replaces them
+/// with bound canonical principals.
 pub fn is_compatibility_projection(value: &str) -> bool {
     matches!(
         value,

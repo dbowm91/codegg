@@ -1,4 +1,4 @@
-//! The slash-command argument contract (C003).
+//! The slash-command argument contract.
 //!
 //! A slash command's argument is extracted **once**, where the typed line is
 //! resolved to a registry entry. A handler receives the argument and nothing
@@ -57,15 +57,32 @@ fn search_receives_the_argument_without_the_command_name() {
     );
 }
 
+/// `/Edit` is a parent whose verbs take the argument, so the
+/// checkpoint id has to survive both extractions — the command spelling and
+/// the verb — and reach the handler alone.
 #[test]
-fn task_del_receives_the_id_without_the_command_name() {
+fn edit_undo_receives_the_checkpoint_id_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
     app.ensure_tui_cmd_channel();
-    dispatch_typed(&mut app, "/task-del 5");
+    app.session_state.session = Some(codegg::session::Session {
+        id: "fixture-session".into(),
+        project_id: "fixture-project".into(),
+        workspace_id: Some("fixture-workspace".into()),
+        directory: "/tmp".into(),
+        ..Default::default()
+    });
+    if let Some(tab) = app.project_tabs.active_mut() {
+        tab.workspace_id = Some("fixture-workspace".into());
+        tab.session_id = Some("fixture-session".into());
+    }
+    dispatch_typed(&mut app, "/edit undo checkpoint-7");
     let command = take_command(&mut app);
     assert!(
-        matches!(&command, TuiCommand::DeleteTask { id } if id == "5"),
-        "the delete must carry the id, not the typed line: {command:?}"
+        matches!(
+            &command,
+            TuiCommand::EditUndo { checkpoint_id, .. } if checkpoint_id == "checkpoint-7"
+        ),
+        "the undo must carry the checkpoint id, not the typed line: {command:?}"
     );
 }
 
@@ -175,7 +192,7 @@ fn loop_receives_the_interval_without_the_command_name() {
     );
 }
 
-/// M007-H (D4): the review reads its candidate from the daemon, so an
+/// The review reads its candidate from the daemon, so an
 /// empty id is refused with the usage and a real id reaches the daemon path.
 #[test]
 fn review_change_without_an_id_reports_the_usage() {
@@ -222,9 +239,21 @@ fn review_change_alias_receives_the_same_id() {
 fn theme_alias_receives_the_subcommand() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch_typed(&mut app, "/theme list");
-    let messages = toast_messages(&app);
+    // The list is a report, not an echo of the press: it opens the usage
+    // dialog, which stays readable, instead of a three-second box.
+    assert_eq!(
+        app.ui_state.dialog,
+        crate::app::Dialog::Usage,
+        "/theme list output belongs in the persistent usage dialog"
+    );
+    let listed = app
+        .focus_manager
+        .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+            dialog.content_lines().join("\n")
+        })
+        .expect("the theme list should be mounted in an InfoDialog");
     assert!(
-        messages.iter().any(|m| m.contains("Themes:")),
-        "the alias must resolve to the same command and lose its own token: {messages:?}"
+        listed.contains("Themes:"),
+        "the alias must resolve to the same command and lose its own token, got: {listed:?}"
     );
 }

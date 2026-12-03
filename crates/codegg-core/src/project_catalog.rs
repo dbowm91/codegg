@@ -381,7 +381,7 @@ pub struct RegisterLocalProject {
 // DTO support
 // ---------------------------------------------------------------------------
 
-/// Project summary for closure-record evidence (NOT used in production).
+/// Project summary for test evidence (NOT used in production).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectSummary {
     pub id: ProjectId,
@@ -564,7 +564,7 @@ impl ProjectCatalog {
 
         // Validate workspace exists
         let workspace_row = sqlx::query(
-            "SELECT id, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
+            "SELECT id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE id = ?",
         )
         .bind(workspace_id.as_str())
         .fetch_optional(&self.pool)
@@ -576,6 +576,13 @@ impl ProjectCatalog {
             )
         })?;
 
+        let target_kind: String = workspace_row.get("target_kind");
+        let host_ref: String = workspace_row.get("host_ref");
+        if target_kind != "local" || !host_ref.is_empty() {
+            return Err(CatalogError::InvalidValue(
+                "local registration requires a local workspace target".to_string(),
+            ));
+        }
         let canonical_root: String = workspace_row.get("canonical_root");
 
         // Probe lineage before deciding anything, but DO NOT create the
@@ -1994,6 +2001,7 @@ mod tests {
         let now = Utc::now();
         WorkspaceRecord {
             id: WorkspaceId::new(),
+            target: crate::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: root
                 .file_name()

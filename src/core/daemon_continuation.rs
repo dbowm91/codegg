@@ -1,4 +1,4 @@
-//! C005 (ADR-0031, accepted): authenticated idle-continuation grants and
+//! Authenticated idle-continuation grants and
 //! the daemon-internal delegated turn admission.
 //!
 //! Grant *management* is ordinary principal-authorized project mutation:
@@ -8,7 +8,7 @@
 //! handler additionally captures immutable [`OriginAttribution`] under
 //! scope `continuation_grant`; a grant row without that row is
 //! non-autonomous and can never admit a turn, which is what keeps every
-//! legacy C002/C004 row notify-only.
+//! legacy row notify-only.
 //!
 //! Dispatch is NOT a wire operation. [`CoreDaemon::submit_idle_continuation_turn`]
 //! is the single daemon-internal delegated admission entry: it revalidates
@@ -43,7 +43,7 @@ fn continuation_unavailable() -> CoreResponse {
     }
 }
 
-/// C005 grant-creation input. Bundled so the handler keeps a narrow
+/// Grant-creation input. Bundled so the handler keeps a narrow
 /// signature; the struct carries locators and bounds only — there is no
 /// identity field to spoof, and every identity the grant stores is still
 /// resolved server-side below.
@@ -84,7 +84,7 @@ fn grant_to_dto(grant: &ContinuationGrant) -> ContinuationGrantDto {
 }
 
 impl CoreDaemon {
-    /// C005 grant creation: approve one bounded idle continuation.
+    /// Grant creation: approve one bounded idle continuation.
     ///
     /// The gate already enforced `agent.invoke` on the owning session's
     /// project. Everything identity is re-resolved here server-side from
@@ -250,7 +250,7 @@ impl CoreDaemon {
         })
     }
 
-    /// C005 grant revocation. Scoped to the owning session: a foreign
+    /// Grant revocation. Scoped to the owning session: a foreign
     /// session reads as not-found (privacy-safe, no existence oracle).
     /// Idempotent: revoking an already terminal grant succeeds.
     pub(crate) async fn handle_continuation_grant_revoke(
@@ -280,7 +280,7 @@ impl CoreDaemon {
         }
     }
 
-    /// C005 grant inspection. Unknown or foreign-session grants read as
+    /// Grant inspection. Unknown or foreign-session grants read as
     /// absent (privacy-safe, same shape as the job surfaces). DB-fresh so
     /// a revocation committed elsewhere is visible immediately.
     pub(crate) async fn handle_continuation_grant_status(
@@ -298,7 +298,7 @@ impl CoreDaemon {
         Ok(CoreResponse::ContinuationGrantStatus { grant })
     }
 
-    /// C005 fanout wake: evaluate exactly one delegated dispatch for a
+    /// Fanout wake: evaluate exactly one delegated dispatch for a
     /// committed terminal notice.
     ///
     /// Permitted caller 1 of [`Self::submit_idle_continuation_turn`]
@@ -345,7 +345,7 @@ impl CoreDaemon {
         Box::pin(self.submit_idle_continuation_turn(notice, &grant)).await
     }
 
-    /// C005 restart twin: bounded re-evaluation of recent terminals that
+    /// Restart twin: bounded re-evaluation of recent terminals that
     /// may have missed their wake (crash between commit and fanout).
     ///
     /// Permitted caller 2 of [`Self::submit_idle_continuation_turn`].
@@ -393,7 +393,7 @@ impl CoreDaemon {
         dispatched
     }
 
-    /// C005 delegated admission: admit exactly one owner turn for a
+    /// Delegated admission: admit exactly one owner turn for a
     /// committed terminal through the canonical `TurnSubmit` path.
     ///
     /// Daemon-internal: no `CoreRequest` variant, no transport route, no
@@ -669,7 +669,7 @@ impl CoreDaemon {
             chain.job_id = Some(notice.job_id.clone());
             (owner, provenance, chain)
         };
-        // Provider reasoning control M002: a delegated idle-continuation
+        // A delegated idle-continuation
         // entry carries no per-turn override, so the daemon-owned
         // selection applies here. Resolving it at this site (rather than
         // hard-coding `None`) keeps the persisted selection live for the

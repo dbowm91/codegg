@@ -1,4 +1,4 @@
-//! Project Work Orders M004 — global Workspace dashboard projection.
+//! Global Workspace dashboard projection.
 //!
 //! Daemon-boundary proof for the plan: one bounded enumeration-style
 //! aggregate over authorized projects with coarse counts and a closed
@@ -34,6 +34,7 @@ async fn test_workspace_at(pool: &sqlx::SqlitePool, root: &str) -> WorkspaceId {
     let now = chrono::Utc::now();
     let workspace = WorkspaceRecord {
         id: WorkspaceId::new(),
+        target: codegg_core::workspace::WorkspaceTarget::Local,
         canonical_root: std::path::PathBuf::from(root),
         display_name: "Dashboard test workspace".to_string(),
         created_at: now,
@@ -124,7 +125,7 @@ async fn call(daemon: &CoreDaemon, client: &str, request: CoreRequest) -> CoreRe
     .unwrap()
 }
 
-/// Create one waiting work order behind a long delay gate so the M002
+/// Create one waiting work order behind a long delay gate so the
 /// coordinator never materializes it during the test. Returns the
 /// durable template DTO.
 async fn create_delayed(
@@ -216,9 +217,9 @@ async fn owner_sees_bounded_redacted_rows_with_counts() {
     assert_eq!(row_a.display_name, "Alpha");
     assert_eq!(row_a.lifecycle, "active");
     assert!(row_a.counts_visible);
-    // M001 lifecycle truth: a delayed template is durable future work
+    // Lifecycle truth: a delayed template is durable future work
     // (`future_work_order_count`); `waiting_work_order_count` counts
-    // release-pending occurrence instances (none until the M002
+    // release-pending occurrence instances (none until the
     // coordinator records them via `create_occurrence`).
     assert_eq!(row_a.waiting_work_order_count, 0);
     assert_eq!(row_a.future_work_order_count, 1);
@@ -276,7 +277,7 @@ async fn member_sees_only_their_project() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn viewer_sees_counts_explicit_decision() {
-    // Explicit §6 decision: the role matrix grants Viewers
+    // Explicit decision: the role matrix grants Viewers
     // `session.read`, so Viewers see task/session *counts* (never
     // content). Presence-only zeroing (`counts_visible == false`) is
     // reserved for future least-privilege grants and is unit-pinned in
@@ -380,8 +381,8 @@ async fn attention_failed_and_permission_badges() {
     let template_a = create_delayed(&daemon, "local-daemon", project_a.as_str()).await;
     let template_b = create_delayed(&daemon, "local-daemon", project_a.as_str()).await;
 
-    // Record release-pending occurrence instances through the M001
-    // primitive (the M002 coordinator owns claim transitions; the
+    // Record release-pending occurrence instances through the
+    // primitive (the coordinator owns claim transitions; the
     // fixture then drives the rows into coordinator-written states).
     let work_order_a =
         codegg_core::identity::WorkOrderId::parse(&template_a.work_order_id).unwrap();

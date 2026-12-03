@@ -129,7 +129,7 @@ Provider usage is recorded into `ContextCacheStats` exactly once per successful 
 ## Configuration
 
 `context_packer` gates the observation layer. Defaults shown are the
-`unwrap_or` fallbacks in `src/agent/context_runtime.rs:64-113`; all are inert
+`unwrap_or` fallbacks in `src/agent/context_runtime.rs` (`compute_context_pack_result`); all are inert
 unless `enabled` is `true`.
 
 ```json
@@ -145,7 +145,7 @@ unless `enabled` is `true`.
 }
 ```
 
-`stable_prefix` is declared in `ContextPackerConfig` (`schema.rs:991`) but is
+`stable_prefix` is declared in `ContextPackerConfig` (`crates/codegg-config/src/schema.rs`) but is
 **not read anywhere** — the stable prefix is always computed from block cache
 class, not gated on this flag.
 
@@ -186,81 +186,4 @@ cargo test -p codegg --test command_git -- context_projection_adversarial
 
 ## Source verification
 
-Verified 2026-10-06 against `src/context/` (20 modules) and
-`crates/codegg-config/src/schema.rs`. Corrected the module table, which was
-missing `continuation.rs`, `evidence.rs`, `epoch.rs`, and `rollover.rs`.
-Claims without a traceable source were removed rather than guessed.
-
-Second pass (2026-10-06) against all 20 `src/context/*.rs` files,
-`src/agent/context_runtime.rs`, `crates/codegg-config/src/schema.rs`, and
-`src/agent/loop.rs`/`turn_runtime.rs`:
-- Module count `21` → `20` (`ls src/context/*.rs`).
-- Tombstone format was invented: it claimed `reason=volatile_tail_compaction`.
-  The real literals are `reason=older volatile tail compacted by context
-  policy` and a `(no recovery handle)` variant (`volatile_tail.rs:251-265`).
-- Behavior section claimed compaction only touches tool results "with
-  `source_handle` containing `ctx://`". `source_handle` is a `ContextBlock`
-  field, not a message field; the actual gate is `has_recovery_handle`
-  matching `ctx://` in message content (`volatile_tail.rs:72-78`), and
-  machine-generated control instructions are eligible when
-  `compact_tool_results_only=false` (`volatile_tail.rs:165-176`).
-- "Cache stats are session-local" was wrong: `ContextCacheStats` is owned by
-  `AgentLoopServices` (`coordinator.rs:89`) and `AgentLoop` is built per turn
-  (`turn_runtime.rs:953`), so observations never span turns.
-- "OpenAI and Anthropic do" report cached tokens was unsourced; replaced with
-  the verifiable `Option` + clamp contract (`usage_normalize.rs:26-42`).
-- "Observation mode only" was ambiguous next to the tool-palette mutation
-  path; scoped it to `observe_context_pack`.
-- Added the `context_packer.stable_prefix` dead-flag fact: declared at
-  `schema.rs:991`, zero readers repo-wide.
-- Verified accurate: all 20 module paths, the `ContextHandle` builder set,
-  `build_tool`/`build_evidence` signatures, all 8 `[context_policy]`
-  tool-palette defaults and all 7 volatile-tail defaults
-  (`schema.rs:1025-1080`), `always_include_tools` default
-  (`[context_read, tool_search, todowrite]`), the 5 `ContextPackObservationPhase`
-  variants, both production `project_tool_output` call sites (`loop.rs:1989`,
-  `follow_up.rs:737`), `read_tool` defaults (`offset` 0, `max_bytes` 20000,
-  `read_tool.rs:45-75`), the `bounded_artifact_handles` 32 cap
-  (`context_frame.rs:7`), and the diagnostic log field names at
-  `context_runtime.rs:162`.
-
-Verified 2026-10-23 against the 20 `src/context/*.rs` modules,
-`src/agent/context_runtime.rs`, `src/agent/context_frame.rs`,
-`src/agent/coordinator.rs`, `src/agent/turn_runtime.rs`,
-`src/agent/agent_loop_factory.rs`, `src/agent/loop.rs`,
-`src/agent/follow_up.rs`, `src/context/read_tool.rs`,
-`src/context/volatile_tail.rs`, `src/context/usage_normalize.rs`,
-`crates/codegg-config/src/schema.rs`, and the `agent_loop` / `command_git`
-test families.
-
-Confirmed unchanged: 20 modules under `src/context/`; the packer defaults'
-`unwrap_or` fallbacks (`src/agent/context_runtime.rs:64-113`); the
-`stable_prefix` dead-flag fact (declared in `ContextPackerConfig`, no reader
-repo-wide); the `has_recovery_handle` `ctx://` gate
-(`src/context/volatile_tail.rs:72-78`); the machine-generated control
-instruction eligibility under `compact_tool_results_only=false`
-(`src/context/volatile_tail.rs:165-176`); the two volatile-tail tombstone
-variants (`:251-265`); `normalize_from_finish` and its `Option` + clamp
-contract (`src/context/usage_normalize.rs:26-42`); the `read_tool` defaults
-`offset` 0 / `max_bytes` 20000 (`src/context/read_tool.rs:45-75`);
-`MAX_CONTINUATION_ARTIFACT_HANDLES = 32` (`src/agent/context_frame.rs:7`);
-and the diagnostic log field names (`src/agent/context_runtime.rs:162`).
-
-Corrected: `stable_prefix` was cited at `crates/codegg-config/src/schema.rs:645`
-— the field is at `:991` inside `ContextPackerConfig` (the cited line is an
-unrelated doc comment). `ContextPolicyConfig` and its `always_include_tools`
-default were cited as `schema.rs:715-768`; the struct is at `:1025` and the
-accessor at `:1076`, so the range is now `:1025-1080`. `ContextCacheStats` on
-`AgentLoopServices` was cited at `src/agent/coordinator.rs:77` (actually
-`:89`); the per-turn `AgentLoop` construction at `src/agent/turn_runtime.rs:725`
-(actually `:953`, now `:1092` — see the agent skill).
-
-Corrected a count: "all 8 `project_tool_output` call sites" was wrong — the
-production call sites are **two**: `src/agent/loop.rs:2326` and
-`src/agent/follow_up.rs:742` (the other 54 mentions are the function's own
-tests and its definition). The two cited line numbers were also stale
-(`loop.rs:1819` → `:1989` → `:2326`, `follow_up.rs:341` → `:737` → `:742`).
-
-Added the missing `## See Also` section, naming the authoritative
-`architecture/cache-aware-context.md` alongside the related context,
-compaction, and agent docs.
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

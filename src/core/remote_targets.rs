@@ -1,4 +1,4 @@
-//! M001: daemon-owned admission policy for explicit remote job targets.
+//! Daemon-owned admission policy for explicit remote job targets.
 //!
 //! A job or schedule that names an Eggwork node crosses a trust
 //! boundary: the work leaves the local machine and runs on a host the

@@ -13,7 +13,7 @@ use codegg_core::workspace::ExecutionContext;
 /// The daemon-issued connection identity used when a durable origin
 /// attribution is restored into a principal.
 ///
-/// M005 corrective C009. The attribution row carries the principal, kind,
+/// The attribution row carries the principal, kind,
 /// auth method, and transport class; it does not carry the connection that
 /// owned the binding, because the restored principal outlives that
 /// connection. A fixed daemon-owned id records that the restoration was
@@ -23,7 +23,7 @@ pub const RESTORED_ORIGIN_CLIENT_ID: &str = "codegg-daemon-origin";
 /// Restore the transport-bound principal recorded in a durable origin
 /// attribution.
 ///
-/// M005 corrective C009. The attribution row was written by the daemon at
+/// The attribution row was written by the daemon at
 /// the request admission boundary with [`codegg_core::authorization::OriginAttribution::from_authority`],
 /// from the transport-bound principal and its authorization decision. This
 /// is therefore lossless restoration of already-admitted durable
@@ -45,7 +45,7 @@ pub fn principal_from_origin_attribution(
 /// Read the durable origin attribution for a scope and restore it as a
 /// trusted execution-audit context.
 ///
-/// M005 corrective C009. The daemon writes the transport-bound principal and
+/// The daemon writes the transport-bound principal and
 /// its authorization decision into the durable origin-attribution store at
 /// the admission boundary. This reads that row back and rebuilds the trusted
 /// context from it — lossless restoration of already-admitted attribution,
@@ -127,7 +127,7 @@ pub struct SessionToolContext {
     pub lsp_service: Option<Arc<crate::lsp::service::LspService>>,
     /// Daemon-owned canonical document state used to serialize preview apply.
     pub document_service: Option<Arc<crate::document_service::DocumentService>>,
-    /// Explicit runtime-owned search/MCP context (M005). When `Some`,
+    /// Explicit runtime-owned search/MCP context. When `Some`,
     /// search/evidence wrappers execute against this context instead of
     /// any process-global slot. Turn construction bootstraps this
     /// before building the registry; when `None`, the registry falls
@@ -140,7 +140,7 @@ pub struct SessionToolContext {
     pub research_provider: Option<Arc<dyn crate::provider::Provider>>,
     /// Model id paired with [`Self::research_provider`].
     pub research_model: Option<String>,
-    /// M005 execution-reliability: resolved sandbox profile for this
+    /// Execution-reliability: resolved sandbox profile for this
     /// session/turn. `None` means the `WorkspaceWrite` default. Daemon
     /// turn construction threads the persisted principal preference here;
     /// child construction narrows it against the parent ceiling.
@@ -148,7 +148,7 @@ pub struct SessionToolContext {
     pub memory_store: Option<Arc<codegg_core::memory::MemoryStore>>,
     pub project_identity: Option<String>,
     pub extension_catalog: Option<Arc<crate::plugin::marketplace::MarketplaceService>>,
-    /// M005 corrective C005: the process admission policy for this session's
+    /// The process admission policy for this session's
     /// checkout scope.
     ///
     /// `None` leaves the session on the ordinary profile, where processes
@@ -184,6 +184,36 @@ pub fn build_session_tool_registry(
     execution: Arc<ExecutionContext>,
     session_context: SessionToolContext,
 ) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
+    build_session_tool_registry_with_run_store_root(
+        config,
+        pool,
+        session_id,
+        task_tool_runtime,
+        task_state_policy,
+        parent_model,
+        execution,
+        session_context,
+        None,
+    )
+}
+
+/// Build the canonical session registry with an explicit optional run-store root.
+/// The execution node uses its own disposable scratch directory; ordinary sessions
+/// retain the workspace-local default above.
+// Keep this established public wiring signature explicit; bundling its resolved inputs would
+// churn the API and callers for this lint alone.
+#[allow(clippy::too_many_arguments)]
+pub fn build_session_tool_registry_with_run_store_root(
+    config: &Config,
+    pool: Option<SqlitePool>,
+    session_id: &str,
+    task_tool_runtime: Option<&crate::agent::task_tool_runtime::TaskToolRuntime>,
+    task_state_policy: TaskStatePolicy,
+    parent_model: Option<String>,
+    execution: Arc<ExecutionContext>,
+    session_context: SessionToolContext,
+    run_store_root: Option<std::path::PathBuf>,
+) -> (ToolRegistry, Arc<dyn ContextArtifactStore>) {
     let SessionToolContext {
         working_directory,
         submission,
@@ -206,7 +236,7 @@ pub fn build_session_tool_registry(
         research_model,
         sandbox_profile,
         memory_store,
-        project_identity: _,
+        project_identity,
         extension_catalog,
         process_admission,
     } = session_context;
@@ -227,7 +257,7 @@ pub fn build_session_tool_registry(
 
     let integrated = integrated_config::resolve_integrated_config(config);
 
-    // Explicit search/MCP runtime context (M005): prefer the
+    // Explicit search/MCP runtime context: prefer the
     // bootstrapped context threaded through `SessionToolContext`,
     // otherwise derive an isolated config-only context (no shared
     // service). Neither path reads the deprecated process-global slots.
@@ -239,12 +269,13 @@ pub fn build_session_tool_registry(
 
     // Bind run-store access to the execution workspace, never process-global cwd.
     let run_store: Option<Arc<dyn codegg_core::run_store::RunStore>> = {
-        let root = execution.workspace_root.join(".codegg").join("runs");
+        let root =
+            run_store_root.unwrap_or_else(|| execution.workspace_root.join(".codegg").join("runs"));
         let store = codegg_core::run_store::FsRunStore::new(root);
         Some(Arc::new(store) as Arc<dyn codegg_core::run_store::RunStore>)
     };
 
-    // C007: build the private index publication backend. The journal lives
+    // Build the private index publication backend. The journal lives
     // in the **daemon's** session pool, which is the same pool the startup
     // reconciler reads, so a publication recorded by a turn is resolvable by
     // the next daemon start.
@@ -325,19 +356,23 @@ pub fn build_session_tool_registry(
             )
             .with_session_id(session_id),
         ),
+        project_identity,
         extension_catalog,
-        // M005 corrective C005: carry the process admission policy into the
+        // Carry the process admission policy into the
         // registry so the broker's final dispatch and every tool's
         // pre-spawn check see the same authority.
         process_admission: process_admission.clone(),
     });
+    // This refusing stub is installed only on the owning session registry.
+    // Delegated loops build an independent narrowed registry and cannot advertise it.
+    tool_registry.register(crate::advisor::AdvisorTool);
 
     if let (Some(pool), Some(session_id), Some(root)) = (
         pool.clone(),
         Some(session_id.to_owned()),
         Some(execution.workspace_root.clone()),
     ) {
-        // M007-I (work package B): the proposal tool writes the promotion
+        // The proposal tool writes the promotion
         // record into the daemon's own store, keyed on the canonical
         // workspace. The rooted tool replaces the unrooted registration the
         // base registry carries, so the tool can never record a proposal
@@ -348,7 +383,7 @@ pub fn build_session_tool_registry(
             execution.workspace_root.clone(),
             crate::core::daemon_skills::default_habit_root(),
         ));
-        // M003 (harness practice adoption): `present` verifies a declared
+        // `Present` verifies a declared
         // deliverable against the turn's durable edit checkpoint before the
         // declaration is recorded. It is registered here, in the daemon's
         // per-turn registry, and deliberately NOT in
@@ -376,7 +411,7 @@ pub fn build_session_tool_registry(
         );
     }
 
-    // M005: register the model-facing checked LSP apply adapter only when
+    // Register the model-facing checked LSP apply adapter only when
     // every daemon-owned dependency is present. The adapter shares the same
     // service and preview handle as `lsp`; it never reconstructs a preview
     // from model input or routes through a synthetic CoreRequest.
@@ -412,6 +447,7 @@ pub fn build_session_tool_registry(
             Some(session_id.to_string()),
             Vec::new(),
         )
+        .with_spawnable_agents(runtime.spawnable_agent_names())
         .with_parent_model(parent_model.clone())
         .with_default_working_directory(working_directory.clone())
         .with_orchestration_config(config.orchestration.clone())
@@ -468,7 +504,7 @@ pub fn build_session_tool_registry(
         tool_registry.register(task_tool);
     }
 
-    // Register the agent WorkOrder tool (M006) when durability + project
+    // Register the agent WorkOrder tool when durability + project
     // scope are available. Distinct from TaskTool delegation: this creates
     // durable future sessions through the canonical WorkOrderService, never
     // live child runs. The bound project/session/turn/effective-model are

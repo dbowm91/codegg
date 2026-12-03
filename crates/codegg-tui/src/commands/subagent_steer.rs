@@ -1,11 +1,11 @@
-//! C007: hand the composer an addressed reply to the turn that owns a subagent.
+//! Hand the composer an addressed reply to the turn that owns a subagent.
 //!
 //! # What this sends, and to whom
 //!
 //! One request: the daemon's `subagent_send` command, which builds the
 //! [`codegg::protocol::core::CoreRequest::TurnSteer`] carrying the **parent
 //! session's** `turn_id` — never a subagent's `task_id` and never its
-//! `run_id`. M007-H moved the
+//! `run_id`. The request lives
 //! request behind the daemon's command executor, so the frontend names the
 //! command and the text and the daemon resolves the turn.
 //! `TurnSteer` is keyed on a *session turn* (`daemon_turns.rs`: the runtime is
@@ -42,7 +42,7 @@ use codegg::protocol::core::CoreResponse;
 ///
 /// Returns `false` when nothing could be armed, having already said why in the
 /// composer badge terms the user can act on. This is the arming half of the
-/// `/subagent-send` command; binding no new key is deliberate (C007 §5), so the
+/// `/subagent-send` command; binding no new key is deliberate, so the
 /// gesture is a command the user is already typing rather than a chord they have
 /// to learn.
 pub fn arm_addressee(app: &mut App, task_id: &str) -> bool {
@@ -92,17 +92,13 @@ pub fn arm_addressee_from_focused_tab(app: &mut App) -> bool {
     true
 }
 
-/// Arm the composer and say so.
+/// Arm the composer for its next prompt.
 ///
 /// One place, because the sentence is the contract: it names the **parent** as
 /// the recipient, and a second copy would be a second thing to keep honest when
 /// ADR-0041's failure modes are exactly the ones this wording exists to avoid.
 fn adopt(app: &mut App, addressee: SubagentAddressee) {
-    let name = addressee.label().to_string();
     app.prompt_state.subagent_addressee = Some(addressee);
-    app.messages_state.toasts.info(&format!(
-        "Your next prompt goes to the agent running this turn, addressed to {name}."
-    ));
 }
 
 /// `/subagent-send [off | <name or task id>]`.
@@ -187,11 +183,7 @@ fn find_row(app: &App, value: &str) -> AddresseeMatch {
 /// badge is visible, but "undo it" must not require knowing which chord clears
 /// it.
 pub fn disarm_addressee(app: &mut App) {
-    if app.prompt_state.subagent_addressee.take().is_some() {
-        app.messages_state
-            .toasts
-            .info("Subagent addressee cleared — your next prompt starts a normal turn.");
-    }
+    app.prompt_state.subagent_addressee = None;
 }
 
 /// Hand one addressed reply to the controlling parent turn.
@@ -231,7 +223,7 @@ pub fn start_subagent_reply(app: &mut App, body: String) {
 
     let request_id = app.prompt_state.subagent_steer_request.begin();
     let text = addressee.addressed_text(&body);
-    // M007-H: the daemon owns the steer. The scope names the attached
+    // The daemon owns the steer. The scope names the attached
     // session, and the daemon resolves the turn it steers — the frontend
     // reads no turn id of its own, so a turn that ended between the arm and
     // the Enter is the daemon's answer to give, not the TUI's guess.

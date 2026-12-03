@@ -7,7 +7,8 @@ use std::cmp::Ordering;
 use std::sync::OnceLock;
 
 use crate::command_catalog::{
-    the_catalog, CommandCapability, CommandCatalog, CommandDescriptor, CommandForm, CommandKind,
+    the_catalog, ArgumentSource, CommandCapability, CommandCatalog, CommandDescriptor, CommandForm,
+    CommandKind,
 };
 
 /// One node in the catalog's command/form path projection.
@@ -29,6 +30,9 @@ pub struct Node {
     pub argument_hint: &'static str,
     /// Whether an exact form requires an argument.
     pub argument_required: bool,
+    /// The declared source of an exact form's argument values, when the
+    /// catalog names one instead of the values themselves (ADR-0077).
+    pub argument_source: Option<ArgumentSource>,
     /// The next path level.
     pub children: Vec<Node>,
     declared_form: bool,
@@ -55,6 +59,9 @@ pub enum Resolution {
         capability: Option<CommandCapability>,
         argument_hint: &'static str,
         argument_required: bool,
+        /// The declared source of this form's argument values, when the
+        /// catalog names one.
+        argument_source: Option<ArgumentSource>,
     },
     /// The input ends at or partially types a path level. Level is zero for
     /// top-level commands, one for their first form segment, and so on.
@@ -118,6 +125,7 @@ fn build_tree(catalog: &CommandCatalog) -> Vec<Node> {
             capability: default_form.and_then(|form| form.capability),
             argument_hint: default_form.map_or("", |form| form.argument_hint),
             argument_required: default_form.is_some_and(|form| form.argument_required),
+            argument_source: default_form.and_then(|form| form.argument_source),
             children: Vec::new(),
             declared_form: default_form.is_some(),
         };
@@ -153,6 +161,7 @@ fn insert_form_path(root: &mut Node, command: &CommandDescriptor, form: &Command
                 capability: None,
                 argument_hint: "",
                 argument_required: false,
+                argument_source: None,
                 children: Vec::new(),
                 declared_form: false,
             });
@@ -166,6 +175,7 @@ fn insert_form_path(root: &mut Node, command: &CommandDescriptor, form: &Command
             current.capability = form.capability;
             current.argument_hint = form.argument_hint;
             current.argument_required = form.argument_required;
+            current.argument_source = form.argument_source;
             current.declared_form = true;
         }
     }
@@ -328,7 +338,18 @@ fn resolve_in(catalog: &CommandCatalog, roots: &[Node], input: &str) -> Resoluti
                 level: depth + 1,
             };
         }
-        if current.declared_form && (current.children.is_empty() || current.argument_required) {
+        // A declared form takes the rest of the line as its argument when it
+        // requires one, when it has no child for the token to be, **and when
+        // it declares where its values come from**. That last arm is what
+        // makes `/worktree <name>` reach the form once the form has a `new`
+        // child of its own: a worktree name is never a catalog path segment,
+        // so without it the name would resolve to `Unknown` and the form
+        // would be reachable only while it had no children at all.
+        if current.declared_form
+            && (current.children.is_empty()
+                || current.argument_required
+                || current.argument_source.is_some())
+        {
             return exact(current, input[token.start..].trim().to_owned());
         }
         return Resolution::Unknown;
@@ -362,6 +383,7 @@ fn exact(node: &Node, argument: String) -> Resolution {
         capability: node.capability,
         argument_hint: node.argument_hint,
         argument_required: node.argument_required,
+        argument_source: node.argument_source,
     }
 }
 
@@ -378,6 +400,7 @@ mod tests {
             argument_required: false,
             summary: "Preview",
             capability: None,
+            argument_source: None,
         },
         CommandForm {
             form: "preview apply",
@@ -386,6 +409,7 @@ mod tests {
             argument_required: true,
             summary: "Apply preview",
             capability: Some(CommandCapability::CommandExecute),
+            argument_source: None,
         },
         CommandForm {
             form: "alpha",
@@ -435,7 +459,14 @@ mod tests {
             .map(|command| command.name)
             .collect::<Vec<_>>();
         assert_eq!(candidate_names, catalog_names);
-        assert_eq!(top_level().len(), 88);
+        // 88 in main's hierarchy plus the two commands that line added
+        // (`/advisor`, `/toast`), less the `/models-refresh` identity folded
+        // into `/models refresh` (90 before the fold); the catalog then retired
+        // ten command identities (sixteen spellings) and added the two parents
+        // `/edit` and `/tool`, and later added `/statusline` (89 - 10 + 3); the
+        // count is the catalog's, so it moves with the catalog rather than
+        // being a second source of truth.
+        assert_eq!(top_level().len(), 82);
 
         for command in the_catalog().commands {
             assert_eq!(
@@ -535,10 +566,10 @@ mod tests {
     #[test]
     fn resolver_handles_exact_prefix_unknown_and_arguments() {
         assert!(matches!(
-            resolve("/agent"),
+            resolve("/edit undo"),
             Resolution::Exact {
-                command_id: "agent_select",
-                form: "",
+                command_id: "edit",
+                form: "undo",
                 ..
             }
         ));
@@ -557,14 +588,65 @@ mod tests {
         assert!(matches!(resolve("/not-a-command"), Resolution::Unknown));
         assert!(matches!(resolve("/agents not-a-form"), Resolution::Unknown));
         assert!(matches!(
-            resolve("/agent foo"),
-            Resolution::Exact { command_id: "agent_select", form: "", argument, .. }
-                if argument == "foo"
+            resolve("/tool backends"),
+            Resolution::Exact {
+                command_id: "tool",
+                form: "backends",
+                ..
+            }
         ));
         assert!(matches!(
             resolve("/agents "),
             Resolution::Prefix { candidates, level: 1 } if !candidates.is_empty()
         ));
+    }
+
+    /// Each retired spelling reaches no command. The eight that are not
+    /// a prefix of a surviving name are `Unknown`; `/agent` and `/task` are
+    /// proper prefixes of `/agents` and `/tasks`, so they narrow to the
+    /// surviving parent and dispatch nothing — no catalog identity answers
+    /// either one.
+    #[test]
+    fn the_ten_retired_spellings_reach_no_command() {
+        for spelling in [
+            "/tests",
+            "/thinking",
+            "/toggle-thinking",
+            "/task-del",
+            "/task-view",
+            "/edit-undo",
+            "/edit-reapply",
+            "/edit-checkpoints",
+            "/checkpoints",
+            "/history",
+            "/tool-backends",
+            "/tools",
+            "/backends",
+            "/tool-contracts",
+        ] {
+            assert!(
+                matches!(resolve(spelling), Resolution::Unknown),
+                "{spelling} is retired"
+            );
+        }
+
+        for (spelling, survivor, command_id) in [
+            ("/agent", "/agents", "agents"),
+            ("/task", "/tasks", "tasks"),
+        ] {
+            let Resolution::Prefix { candidates, level } = resolve(spelling) else {
+                panic!("{spelling} is a prefix of {survivor}, not an unknown command");
+            };
+            assert_eq!(level, 0, "{spelling} narrows at the top level");
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|node| node.command_id)
+                    .collect::<Vec<_>>(),
+                vec![command_id],
+                "{spelling} names no identity of its own; it only narrows to {survivor}"
+            );
+        }
     }
 
     #[test]
@@ -595,6 +677,122 @@ mod tests {
         assert!(matches!(
             resolve_in(&FIXTURE_CATALOG, &tree, "/fixture unknown"),
             Resolution::Unknown
+        ));
+    }
+
+    /// `/worktree` declares where its argument values come from, so a name
+    /// that is not a catalog path still reaches the form, and the bare
+    /// spelling still resolves to the form itself (ADR-0077).
+    #[test]
+    fn the_worktree_form_resolves_bare_and_by_name() {
+        assert!(matches!(
+            resolve("/worktree"),
+            Resolution::Exact {
+                command_id: "worktree",
+                form: "",
+                argument,
+                argument_required: false,
+                argument_source: Some(ArgumentSource::WorktreeNames),
+                ..
+            } if argument.is_empty()
+        ));
+        assert!(matches!(
+            resolve("/worktree feature-x"),
+            Resolution::Exact {
+                command_id: "worktree",
+                form: "",
+                argument,
+                ..
+            } if argument == "feature-x"
+        ));
+        // The `new` form is a path segment: it wins over a name, and it takes
+        // the rest of the line as the name the user chose.
+        assert!(matches!(
+            resolve("/worktree new"),
+            Resolution::Exact { form: "new", argument, .. } if argument.is_empty()
+        ));
+        assert!(matches!(
+            resolve("/worktree new mine"),
+            Resolution::Exact { form: "new", argument, .. } if argument == "mine"
+        ));
+        // A name that merely begins with the subcommand is still a name.
+        assert!(matches!(
+            resolve("/worktree new-feature"),
+            Resolution::Exact { form: "", argument, .. } if argument == "new-feature"
+        ));
+        // And the listing the user types into has the subcommand as its row.
+        assert_eq!(
+            children_of("worktree", "")
+                .iter()
+                .map(|node| node.segment)
+                .collect::<Vec<_>>(),
+            vec!["new"]
+        );
+    }
+
+    /// A declared source outlives the form gaining a child of its own.
+    ///
+    /// `/worktree` gains a `new` child in the next milestone. Without the
+    /// source arm in the resolver, that single child makes every worktree
+    /// name answer `Unknown`, because a name is never a path segment and the
+    /// only remaining arm required the form to have no children at all.
+    #[test]
+    fn a_declared_source_keeps_its_names_reachable_beside_a_declared_child() {
+        static FORMS: &[CommandForm] = &[
+            CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "<name>",
+                summary: "Switch to a worktree",
+                argument_source: Some(ArgumentSource::WorktreeNames),
+                ..CommandForm::DEFAULT
+            },
+            CommandForm {
+                form: "new",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "<name>",
+                summary: "Create a worktree",
+                ..CommandForm::DEFAULT
+            },
+        ];
+        let commands: &'static [CommandDescriptor] = Box::leak(Box::new([CommandDescriptor {
+            forms: FORMS,
+            ..FIXTURE_COMMANDS[0]
+        }]));
+        let catalog: &'static CommandCatalog = Box::leak(Box::new(CommandCatalog {
+            version: 1,
+            commands,
+        }));
+        let tree = build_tree(catalog);
+
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture"),
+            Resolution::Exact { form: "", argument, .. } if argument.is_empty()
+        ));
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture new"),
+            Resolution::Exact { form: "new", argument, .. } if argument.is_empty()
+        ));
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture new mine"),
+            Resolution::Exact { form: "new", argument, .. } if argument == "mine"
+        ));
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture feature-x"),
+            Resolution::Exact { form: "", argument, .. } if argument == "feature-x"
+        ));
+        // A name that is not a prefix of the child is still a name.
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture night"),
+            Resolution::Exact { form: "", argument, .. } if argument == "night"
+        ));
+        // A genuine prefix is a `Prefix`, and the frontend's exact-name rule
+        // is what keeps a worktree called `n` selectable: the resolver cannot
+        // know which of the two the user meant, so it must not guess.
+        assert!(matches!(
+            resolve_in(catalog, &tree, "/fixture n"),
+            Resolution::Prefix { candidates, level: 1 }
+                if candidates.len() == 1 && candidates[0].segment == "new"
         ));
     }
 

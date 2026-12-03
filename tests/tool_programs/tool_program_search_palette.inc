@@ -1,4 +1,4 @@
-//! M002 — External repository-search programmatic read seam.
+//! External repository-search programmatic read seam.
 //!
 //! Eligibility, promotion evidence, daemon-owned runtime threading, brokered
 //! program execution, backend/policy negatives, bounds, provenance,
@@ -225,7 +225,7 @@ fn agent_ctx(workspace: &Path) -> BrokerInvocationContext {
     }
 }
 
-/// M001 matrix for deterministic local reads: explicit programmatic
+/// Matrix for deterministic local reads: explicit programmatic
 /// policy, read-side effect, output schema, cache enabled, no retry.
 fn is_eligible_local(contract: &ToolContract) -> bool {
     contract.caller_policy == ToolCallerPolicy::DirectOrProgrammatic
@@ -238,7 +238,7 @@ fn is_eligible_local(contract: &ToolContract) -> bool {
         && contract.retry_policy.max_retries == 0
 }
 
-/// M002 extension for explicitly nondeterministic external reads: same
+/// Extension for explicitly nondeterministic external reads: same
 /// admission shape, but the program-call cache is DISABLED so repeated
 /// identical queries re-execute instead of implying determinism.
 fn is_eligible_external(contract: &ToolContract) -> bool {
@@ -295,7 +295,7 @@ fn candidate_census_only_repo_search_admitted_among_external_reads() {
     let dir = tempfile::tempdir().unwrap();
     let calls = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let registry = search_registry(dir.path(), search_runtime_with_mock(calls));
-    // (tool, disposition reason — documents why M002 does not promote it)
+    // (tool, disposition reason — documents why it is not promoted)
     let deferred: &[(&str, &str)] = &[
         ("write", "mutation: NonIdempotent file write"),
         ("edit", "mutation: file edit"),

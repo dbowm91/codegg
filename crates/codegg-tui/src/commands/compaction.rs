@@ -1,6 +1,6 @@
 //! The `/compact` command: the frontend asks, the daemon compacts.
 //!
-//! C002 (ADR-0060): the daemon owns compaction. The command **asks** the
+//! The daemon owns compaction. The command **asks** the
 //! daemon to compact and reports the daemon's answer — a refusal included.
 //! The frontend never claims a compaction it did not cause.
 //!
@@ -16,9 +16,8 @@ use codegg::protocol::core::CoreResponse;
 /// Ask the daemon to compact this session's context.
 pub(crate) fn handle_compact_session(app: &mut App) {
     if app.session_state.session.is_none() {
-        app.messages_state
-            .toasts
-            .info("No session is attached, so there is nothing to compact.");
+        // No session means no compaction request can be issued; the empty session state is visible already.
+
         return;
     }
     let Some(core_client) = app.core_client.clone() else {

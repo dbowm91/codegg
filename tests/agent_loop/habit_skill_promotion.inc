@@ -1,4 +1,4 @@
-//! M007-I (work package B): the daemon-owned promotion workflow.
+//! The daemon-owned promotion workflow.
 //!
 //! The durable record moved to the daemon's session storage, keyed on the
 //! canonical `WorkspaceId`. These tests therefore exercise the **store**

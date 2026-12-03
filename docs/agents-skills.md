@@ -35,6 +35,9 @@ description = "Audits documentation for drift against the code it describes."
 mode = "subagent"
 color = "cyan"
 hidden = false
+selectable = false
+subagent = true
+default = false
 
 [agent.permissions]
 read = "allow"
@@ -62,8 +65,66 @@ the description as a capability statement rather than a label.
 
 Recognized `[agent]` keys: `name`, `role`, `description`, `mode`, `model`,
 `fallback_model`, `variant`, `temperature`, `top_p`, `prompt`, `prompt_file`,
-`color`, `steps`, `hidden`, `disable`, `permissions`, `runtime_kind`,
-`extends`.
+`color`, `steps`, `hidden`, `selectable`, `subagent`, `default`, `disable`,
+`permissions`, `runtime_kind`, and `extends`.
+
+The roster axes are independent: `selectable` controls user selection,
+`subagent` controls model spawning through `task`, and `default` chooses the
+initial session agent. `hidden` only affects browsing; it does not change
+selection or spawn authority. For a new definition, an omitted `selectable` or
+`subagent` axis is projected from `mode` (`primary` = selectable only,
+`subagent` = spawnable only, `all` = both). An `extends` overlay inherits an
+axis it omits; however, a legacy overlay that sets `mode` but omits both roster
+axes keeps M001's compatibility projection from that mode. An explicit axis,
+including `false`, overrides that axis; if one axis is explicit, the other
+omitted axis inherits. A file that declares `default = true` must resolve to a
+selectable agent, and only one agent may declare a default. Invalid axis types,
+invalid defaults, and
+duplicate defaults exclude the offending file with a diagnostic that names it;
+valid sibling files still load. The built-in `build` remains a non-selectable
+session default.
+
+### Axis examples
+
+Switchable only (`.codegg/agents/project-editor.toml`):
+
+```toml
+[agent]
+name = "project-editor"
+description = "Edits project documentation."
+selectable = true
+subagent = false
+default = false
+```
+
+Spawnable only (`.codegg/agents/project-reviewer.toml`):
+
+```toml
+[agent]
+name = "project-reviewer"
+description = "Reviews project changes."
+mode = "subagent"
+selectable = false
+subagent = true
+default = false
+```
+
+Both (`.codegg/agents/project-helper.toml`):
+
+```toml
+[agent]
+name = "project-helper"
+description = "Can be selected or spawned."
+mode = "all"
+selectable = true
+subagent = true
+default = false
+```
+
+`default = true` is unique across the resolved roster and requires
+`selectable = true` in an authored file. If a user or project agent is to become
+the default while the built-in `build` default is active, that built-in must be
+overridden with `default = false`.
 
 Permission values are `allow`, `deny`, or `ask`. Other values are treated as
 `ask`. To make an agent read-only, explicitly deny every write or execution

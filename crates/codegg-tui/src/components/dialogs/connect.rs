@@ -2,7 +2,7 @@ use crossterm::event::KeyEvent;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Widget, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use std::sync::Arc;
 
 use super::super::component::{Component, DialogType};
@@ -12,9 +12,8 @@ use crate::components::hint_line::HintLine;
 use crate::theme::Theme;
 use codegg_protocol::provider::{EggpoolTlsPolicy, ProviderCredentialKind, ProviderSetupEntryDto};
 
-/// Auth modes a provider can support. The first pass keeps all providers
-/// in `ApiKey` mode; `OAuthDevice` and `ExternalCommand` are reserved for
-/// future, officially-supported flows.
+/// Auth modes a provider can support. `OAuthDevice` and `ExternalCommand`
+/// are reserved for future, officially-supported flows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderAuthMode {
     ApiKey,
@@ -43,12 +42,9 @@ pub struct ProviderInfo {
     /// Accepted credential kinds from the setup catalog
     /// (`api_key` and/or `bearer`).
     pub credential_kinds: Vec<String>,
-    /// Whether the catalog requires an endpoint for this provider.
     pub requires_endpoint: bool,
     /// Non-secret default endpoint/origin when the catalog pins one.
     pub default_endpoint: Option<String>,
-    /// Whether the catalog marks this provider as onboardable with the
-    /// current safe form. Non-connectable rows render disabled.
     pub connectable: bool,
 }
 
@@ -109,7 +105,6 @@ impl ProviderInfo {
         }
     }
 
-    /// Whether the row is selectable in `/connect`.
     pub fn is_selectable(&self) -> bool {
         self.connectable
     }
@@ -134,7 +129,6 @@ impl ProviderInfo {
 }
 
 impl ProviderInfo {
-    /// Build a provider that supports the API-key flow.
     pub fn api_key(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -157,7 +151,6 @@ impl ProviderInfo {
         }
     }
 
-    /// Build a provider that does not require auth (e.g. local).
     pub fn no_auth(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -179,7 +172,6 @@ impl ProviderInfo {
         }
     }
 
-    /// True if the provider's auth modes include API-key entry.
     pub fn supports_api_key(&self) -> bool {
         self.auth_modes
             .iter()
@@ -295,9 +287,6 @@ impl ConnectDialog {
         }
     }
 
-    /// Loading-state dialog for `/connect`. The provider list stays empty
-    /// until the daemon-owned setup catalog populates it; there is no
-    /// Eggpool-only fallback.
     pub fn new_loading(theme: Arc<Theme>) -> Self {
         let mut dialog = Self::new(Vec::new(), theme);
         dialog.loading = true;
@@ -534,7 +523,6 @@ impl ConnectDialog {
         if !entry.needs_credential_choice() {
             return;
         }
-        // Two options only; direction just toggles.
         let _ = forward;
         self.credential_kind = match self.credential_kind {
             ProviderCredentialKind::ApiKey => ProviderCredentialKind::Bearer,
@@ -798,369 +786,30 @@ impl ConnectDialog {
     }
 }
 
-impl Widget for &ConnectDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
+impl ConnectDialog {
+    /// The verbs this step advertises, as the one row the frame paints.
+    ///
+    /// Chrome, not a body row: the border owns it, so no step can paint it over
+    /// the form and no clipped body line can swallow it. The two steps that
+    /// only wait for the daemon keep the exit alone.
+    fn step_hint(&self) -> HintLine {
         match self.step {
-            ConnectStep::SelectProvider => {
-                let inner_area = Section::new("Connect to Provider", &self.theme)
-                    .focused(true)
-                    .draw(area, buf);
-
-                if self.loading {
-                    let loading = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            "Loading providers from daemon…",
-                            Style::default().fg(self.theme.foreground),
-                        )),
-                    ])
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                    loading.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
-                    return;
-                }
-
-                if let Some(error) = self.load_error.as_ref() {
-                    let failed = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            format!("Failed to load providers: {error}"),
-                            Style::default().fg(self.theme.error),
-                        )),
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            "Press Esc and retry /connect.",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                    failed.render(inner_area, buf);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(self.theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    footer.render(area, buf);
-                    return;
-                }
-
-                let mut list_items: Vec<ListItem> = Vec::new();
-                for (i, provider) in self.providers.iter().enumerate() {
-                    let is_selected = i == self.selected;
-                    let style = if is_selected {
-                        Style::default()
-                            .fg(self.theme.background)
-                            .bg(self.theme.primary)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(self.theme.foreground)
-                    };
-
-                    let name = if provider.is_selectable() {
-                        provider.name.clone()
-                    } else {
-                        format!("{} (not supported)", provider.name)
-                    };
-                    let mut lines = vec![Line::from(Span::styled(name, style))];
-
-                    if !provider.description.is_empty() {
-                        lines.push(Line::from(Span::styled(
-                            &provider.description,
-                            Style::default().fg(self.theme.muted),
-                        )));
-                    }
-
-                    let api_key_status = if !provider.is_selectable() {
-                        "Not yet supported in /connect".to_string()
-                    } else if provider.credential_kinds.iter().any(|k| k == "bearer")
-                        && provider.credential_kinds.iter().any(|k| k == "api_key")
-                    {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("Credential: API key or bearer (or {env_var})")
-                        } else {
-                            "Credential: API key or bearer".to_string()
-                        }
-                    } else if provider.requires_api_key {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("API Key: {} environment variable", env_var)
-                        } else {
-                            "API Key: Required".to_string()
-                        }
-                    } else {
-                        "API Key: Not required".to_string()
-                    };
-
-                    lines.push(Line::from(Span::styled(
-                        api_key_status,
-                        Style::default().fg(self.theme.muted),
-                    )));
-
-                    list_items.push(ListItem::new(lines));
-                }
-
-                let list = List::new(list_items);
-                list.render(inner_area, buf);
-
-                let mut footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
-                // `Enter` with no selectable provider sets `error_message` and
-                // returns, and this branch used to be the one render path that
-                // never read it: the press left the frame identical, so a key
-                // whose effect exists looked broken. The string is the one
-                // `advance_from_provider_selection` already stores; only the
-                // paint is new.
-                if let Some(error) = self.error_message.as_ref() {
-                    footer_text.push(Line::from(Span::styled(
-                        format!(" Error: {error} "),
-                        Style::default().fg(self.theme.error),
-                    )));
-                }
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
-            }
-            ConnectStep::EnterEndpoint
-            | ConnectStep::SelectCredentialKind
-            | ConnectStep::EnterHost
-            | ConnectStep::EnterPort
-            | ConnectStep::SelectTls
-            | ConnectStep::EnterApiKey
-            | ConnectStep::EnterDisplayName
-            | ConnectStep::SelectScope
-            | ConnectStep::Review => {
-                let Some(provider) = self.providers.get(self.selected) else {
-                    let inner_area = Section::new("Connect", &self.theme)
-                        .focused(true)
-                        .draw(area, buf);
-                    let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
-                        .alignment(Alignment::Center)
-                        .wrap(Wrap { trim: true });
-                    msg.render(inner_area, buf);
-                    return;
-                };
-
-                let title = format!("Connect to {}", provider.name);
-                let inner_area = Section::verbatim(&title, &self.theme)
-                    .focused(true)
-                    .draw(area, buf);
-
-                let mut lines = vec![];
-
-                let (label, value) = match self.step {
-                    ConnectStep::EnterHost => {
-                        ("Eggpool host or HTTP(S) origin:", self.form_input.as_str())
-                    }
-                    ConnectStep::EnterPort => ("Port (default 11300):", self.form_input.as_str()),
-                    ConnectStep::EnterEndpoint => {
-                        let label = if provider.requires_endpoint {
-                            "Endpoint (required, full base URL):"
-                        } else {
-                            "Endpoint override (optional, blank for default):"
-                        };
-                        (label, self.form_input.as_str())
-                    }
-                    ConnectStep::SelectCredentialKind => {
-                        ("Credential kind: choose with ↑/↓, press Enter", "")
-                    }
-                    ConnectStep::EnterApiKey => {
-                        let label = match self.credential_kind {
-                            ProviderCredentialKind::Bearer => "Bearer token (masked):",
-                            ProviderCredentialKind::ApiKey => "API key (masked):",
-                        };
-                        (label, self.api_key_input.as_str())
-                    }
-                    ConnectStep::EnterDisplayName => {
-                        ("Display name (optional):", self.form_input.as_str())
-                    }
-                    ConnectStep::SelectTls => {
-                        ("TLS policy: choose with ↑/↓, press Enter to continue", "")
-                    }
-                    ConnectStep::SelectScope => (
-                        "Scope: Personal (project scope requires explicit context)",
-                        "",
-                    ),
-                    ConnectStep::Review => ("Review and press Enter to connect:", ""),
-                    ConnectStep::SelectProvider => ("Select a provider:", ""),
-                };
-
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    label.to_string(),
-                    Style::default().fg(self.theme.foreground),
-                )));
-
-                if let Some(env_var) = &provider.env_var_name {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(Span::styled(
-                        format!("Or set {} environment variable", env_var),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                }
-
-                if self.step == ConnectStep::EnterEndpoint {
-                    if let Some(default) = provider.default_endpoint.as_ref() {
-                        if !default.is_empty() {
-                            lines.push(Line::from(""));
-                            lines.push(Line::from(Span::styled(
-                                format!("Default: {default}"),
-                                Style::default().fg(self.theme.muted),
-                            )));
-                        }
-                    }
-                }
-
-                if self.step == ConnectStep::Review {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(Span::styled(
-                        format!("Provider: {}", provider.name),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                    match provider.form_kind() {
-                        ConnectFormKind::EggpoolProxy => {
-                            lines.push(Line::from(Span::styled(
-                                format!("Host: {} Port: {}", self.host, self.port),
-                                Style::default().fg(self.theme.muted),
-                            )));
-                        }
-                        ConnectFormKind::RequiredEndpoint | ConnectFormKind::OptionalOverride => {
-                            let endpoint = if self.endpoint.trim().is_empty() {
-                                provider.default_endpoint.clone().unwrap_or_default()
-                            } else {
-                                self.endpoint.clone()
-                            };
-                            if !endpoint.is_empty() {
-                                lines.push(Line::from(Span::styled(
-                                    format!("Endpoint: {endpoint}"),
-                                    Style::default().fg(self.theme.muted),
-                                )));
-                            }
-                        }
-                        ConnectFormKind::Fixed => {}
-                    }
-                    lines.push(Line::from(Span::styled(
-                        format!("Credential: {}", self.credential_kind_label()),
-                        Style::default().fg(self.theme.muted),
-                    )));
-                    if !self.display_name.trim().is_empty() {
-                        lines.push(Line::from(Span::styled(
-                            format!("Display name: {}", self.display_name.trim()),
-                            Style::default().fg(self.theme.muted),
-                        )));
-                    }
-                }
-
-                lines.push(Line::from(""));
-
-                let input_text = if matches!(
-                    self.step,
-                    ConnectStep::SelectTls
-                        | ConnectStep::SelectCredentialKind
-                        | ConnectStep::SelectScope
-                        | ConnectStep::Review
-                ) {
-                    format!(
-                        "> {}",
-                        match self.step {
-                            ConnectStep::SelectTls => match self.tls_policy {
-                                EggpoolTlsPolicy::Required => "Required TLS; press Enter",
-                                EggpoolTlsPolicy::Optional => "Optional TLS; press Enter",
-                                EggpoolTlsPolicy::Disabled => "TLS disabled; press Enter",
-                            },
-                            ConnectStep::SelectCredentialKind => match self.credential_kind {
-                                ProviderCredentialKind::ApiKey => "API key; press Enter",
-                                ProviderCredentialKind::Bearer => "Bearer token; press Enter",
-                            },
-                            ConnectStep::SelectScope => "Personal; press Enter",
-                            ConnectStep::Review => "submit",
-                            _ => "continue",
-                        }
-                    )
-                } else if value.is_empty() {
-                    format!("> {}_", " ".repeat(60))
-                } else {
-                    // Never display the secret in plaintext. Render a fixed
-                    // mask while typing, plus a non-secret length hint.
-                    if self.step == ConnectStep::EnterApiKey {
-                        let mask = codegg::auth::mask_secret(value);
-                        let length_hint = format!(" ({} chars)", value.chars().count());
-                        format!("> {}{}{}", mask, length_hint, " ".repeat(8))
-                    } else {
-                        format!("> {}_", value)
-                    }
-                };
-
-                lines.push(Line::from(Span::styled(
-                    input_text,
-                    Style::default().fg(self.theme.foreground),
-                )));
-
-                lines.push(Line::from(""));
-
-                if let Some(ref error) = self.error_message {
-                    lines.push(Line::from(Span::styled(
-                        format!("Error: {}", error),
-                        Style::default().fg(self.theme.error),
-                    )));
-                }
-
-                let paragraph = Paragraph::new(lines)
-                    .alignment(Alignment::Left)
-                    .wrap(Wrap { trim: true });
-                paragraph.render(inner_area, buf);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(self.theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                footer.render(area, buf);
-            }
+            ConnectStep::SelectProvider => HintLine::from_items(&[
+                ("Esc", "close"),
+                ("j/k/↑/↓", "select"),
+                ("Enter", "choose"),
+            ]),
+            _ => HintLine::from_items(&[
+                ("Esc", "back"),
+                ("Enter", "continue"),
+                ("Backspace", "delete"),
+            ]),
         }
     }
 }
 
 impl Component for ConnectDialog {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        // While the setup catalog loads, only Esc dismisses. The list stays
-        // empty; there is no Eggpool-only fallback to interact with.
         if self.loading && !matches!(key.code, crossterm::event::KeyCode::Esc) {
             return None;
         }
@@ -1330,18 +979,12 @@ impl Component for ConnectDialog {
     }
 
     fn render(&mut self, frame: &mut ratatui::Frame, area: Rect, theme: &Arc<Theme>) {
-        use ratatui::layout::{Constraint, Layout};
-
         match self.step {
             ConnectStep::SelectProvider => {
-                let chunks = Layout::default()
-                    .direction(ratatui::layout::Direction::Vertical)
-                    .constraints([Constraint::Min(0), Constraint::Length(3)])
-                    .split(area);
-
                 let inner_area = Section::new("Connect to Provider", theme)
                     .focused(true)
-                    .draw(chunks[0], frame.buffer_mut());
+                    .hint(&self.step_hint().render(0))
+                    .draw(area, frame.buffer_mut());
 
                 if self.loading {
                     let loading = Paragraph::new(vec![
@@ -1354,16 +997,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(loading, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
@@ -1383,16 +1016,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                     frame.render_widget(failed, inner_area);
-                    let footer = Paragraph::new(vec![
-                        Line::from(""),
-                        Line::from(Span::styled(
-                            " Esc close ",
-                            Style::default().fg(theme.muted),
-                        )),
-                    ])
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                    frame.render_widget(footer, chunks[1]);
                     return;
                 }
 
@@ -1450,26 +1073,17 @@ impl Component for ConnectDialog {
                     list_items.push(ListItem::new(lines));
                 }
 
+                // A refused `Enter` has no other visible effect, so its reason is
+                // a row of the list rather than a line the frame never draws.
+                if let Some(error) = self.error_message.as_ref() {
+                    list_items.push(ListItem::new(Line::from(Span::styled(
+                        format!(" Error: {error} "),
+                        Style::default().fg(theme.error),
+                    ))));
+                }
+
                 let list = List::new(list_items);
                 frame.render_stateful_widget(list, inner_area, &mut self.list_state);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "close"),
-                            ("j/k/↑/↓", "select"),
-                            ("Enter", "choose"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                frame.render_widget(footer, chunks[1]);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -1483,6 +1097,7 @@ impl Component for ConnectDialog {
                 let Some(provider) = self.providers.get(self.selected) else {
                     Section::new("Connect", theme)
                         .focused(true)
+                        .hint(&self.step_hint().render(0))
                         .draw(area, frame.buffer_mut());
                     let msg = Paragraph::new("Selected provider is invalid. Press Esc to go back.")
                         .alignment(Alignment::Center)
@@ -1494,6 +1109,7 @@ impl Component for ConnectDialog {
                 let title = format!("Connect to {}", provider.name);
                 let inner_area = Section::verbatim(&title, theme)
                     .focused(true)
+                    .hint(&self.step_hint().render(0))
                     .draw(area, frame.buffer_mut());
 
                 let mut lines = vec![];
@@ -1565,6 +1181,14 @@ impl Component for ConnectDialog {
                 }
 
                 if self.step == ConnectStep::Review {
+                    if self.rotation_target.is_some() && self.operation_id.is_some() {
+                        // Same state as the buffer renderer above: the wait
+                        // for the daemon is carried by the dialog, not a toast.
+                        lines.push(Line::from(Span::styled(
+                            format!("Rotating {} credential (probe in progress)…", provider.name),
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
                     lines.push(Line::from(""));
                     lines.push(Line::from(Span::styled(
                         format!("Provider: {}", provider.name),
@@ -1662,25 +1286,6 @@ impl Component for ConnectDialog {
                     .alignment(Alignment::Left)
                     .wrap(Wrap { trim: true });
                 frame.render_widget(paragraph, inner_area);
-
-                let footer_text = vec![
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        HintLine::from_items(&[
-                            ("Esc", "back"),
-                            ("Enter", "continue"),
-                            ("Backspace", "delete"),
-                        ])
-                        .render(0),
-                        Style::default().fg(theme.muted),
-                    )),
-                ];
-
-                let footer = Paragraph::new(footer_text)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true });
-                let footer_area = Rect::new(area.x, area.y + area.height - 2, area.width, 2);
-                frame.render_widget(footer, footer_area);
             }
         }
     }
@@ -1693,7 +1298,7 @@ impl Component for ConnectDialog {
 /// Build the operator-visible completion message for a freshly provisioned
 /// provider connection.
 ///
-/// M010: a single unqualified "connected" message asserts credential validity
+/// A single unqualified "connected" message asserts credential validity
 /// that catalog discovery never established. The message therefore states
 /// which of the two independent facts actually holds — the catalog is usable,
 /// and whether an *authenticated* operation accepted the credential. For most
@@ -1869,7 +1474,6 @@ mod connect_restoration_tests {
         let mut dialog = dialog_with(&dtos);
         assert!(dialog.advance_from_provider_selection());
         assert_eq!(dialog.step, ConnectStep::EnterEndpoint);
-        // Empty endpoint is rejected for required providers.
         assert!(!dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::EnterEndpoint);
         dialog.form_input = "https://models.example/v1".to_string();
@@ -1904,7 +1508,6 @@ mod connect_restoration_tests {
         dialog.commit_form_input();
         assert_eq!(dialog.host, "127.0.0.1");
         assert_eq!(dialog.port, "11300");
-        // Back from host returns to provider selection.
         dialog.step = ConnectStep::EnterHost;
         assert!(dialog.back_step());
         assert_eq!(dialog.step, ConnectStep::SelectProvider);
@@ -1930,13 +1533,13 @@ mod connect_restoration_tests {
     fn enter_with_no_provider_paints_why_it_did_nothing() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use ratatui::backend::TestBackend;
-        use ratatui::widgets::Widget;
         use ratatui::Terminal;
 
-        fn frame_text(dialog: &ConnectDialog) -> String {
+        fn frame_text(dialog: &mut ConnectDialog) -> String {
+            let theme = Arc::clone(&dialog.theme);
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
             terminal
-                .draw(|frame| dialog.render(frame.area(), frame.buffer_mut()))
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
                 .expect("draw connect dialog");
             terminal
                 .backend()
@@ -1948,8 +1551,8 @@ mod connect_restoration_tests {
         }
 
         let theme = Arc::new(Theme::dark());
-        let mut dialog = ConnectDialog::new(Vec::new(), theme);
-        let before = frame_text(&dialog);
+        let mut dialog = ConnectDialog::new(Vec::new(), Arc::clone(&theme));
+        let before = frame_text(&mut dialog);
         assert!(
             !before.contains("Select a provider"),
             "nothing has been refused yet, so nothing should be explained: {before}"
@@ -1960,7 +1563,7 @@ mod connect_restoration_tests {
             None
         );
         assert_eq!(dialog.error_message.as_deref(), Some("Select a provider"));
-        let after = frame_text(&dialog);
+        let after = frame_text(&mut dialog);
         assert!(
             after.contains("Select a provider"),
             "the refused press changed nothing a user can see: {after}"
@@ -1983,7 +1586,6 @@ mod connect_restoration_tests {
             dialog.insert_char(ch);
         }
         assert_eq!(dialog.get_api_key(), secret);
-        // Focus/render clones never receive the plaintext.
         let clone = dialog.clone();
         assert!(clone.api_key_input.is_empty());
         // Rendered output masks the secret and never contains it.
@@ -1991,8 +1593,8 @@ mod connect_restoration_tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|frame| {
-                use ratatui::widgets::Widget;
-                (&dialog).render(frame.area(), frame.buffer_mut());
+                let theme = Arc::clone(&dialog.theme);
+                dialog.render(frame, frame.area(), &theme);
             })
             .expect("draw connect dialog");
         let content: String = terminal
@@ -2006,7 +1608,6 @@ mod connect_restoration_tests {
             !content.contains(secret),
             "rendered dialog must not contain the secret"
         );
-        // Cancellation forgets the secret.
         dialog.clear_secret();
         assert!(dialog.get_api_key().is_empty());
     }
@@ -2026,7 +1627,6 @@ mod connect_restoration_tests {
         assert_eq!(dialog.hit_test_provider_row(7), Some(2));
         assert_eq!(dialog.hit_test_provider_row(0), None);
         assert_eq!(dialog.hit_test_provider_row(100), None);
-        // Component-trait path agrees.
         assert_eq!(Component::hit_test(&dialog, 4), Some(1));
     }
 
@@ -2043,5 +1643,70 @@ mod connect_restoration_tests {
         // provisioning TLS flow.
         assert!(!dialog.back_step());
         assert!(dialog.get_api_key().is_empty());
+    }
+}
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn frame_rows(dialog: &mut ConnectDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_connect_step_carries_its_verbs_on_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConnectDialog::new(Vec::new(), Arc::clone(&theme));
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let rows = frame_rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter choose"),
+            "the provider step's verbs must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter choose")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
+
+        dialog.step = ConnectStep::EnterDisplayName;
+        let form_rows = frame_rows(&mut dialog, rect, &theme);
+        let last = form_rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Backspace delete"),
+            "the form step's verbs must reach the bottom edge: {last:?}"
+        );
+        assert!(
+            form_rows[..form_rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Backspace delete")),
+            "a form body row still carries the verbs: {form_rows:#?}"
+        );
     }
 }

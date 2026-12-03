@@ -37,7 +37,7 @@ impl EggsearchSource {
         Self { runtime: None }
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005).
+    /// Attach an explicit runtime-owned search/MCP context.
     pub fn with_search_runtime(
         mut self,
         runtime: crate::search_backend::SearchRuntimeContext,

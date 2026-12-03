@@ -281,14 +281,27 @@ mod shell_dispatch_tests {
             .collect()
     }
 
+    fn get_shell_list_dialog_text(app: &App) -> String {
+        assert_eq!(
+            app.ui_state.dialog,
+            crate::Dialog::ShellShow,
+            "shell list opens the persistent ShellShow dialog"
+        );
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("shell list should be mounted in FocusManager")
+    }
+
     #[test]
-    fn shell_list_empty_shows_toast() {
+    fn shell_list_empty_opens_info_dialog() {
         let mut app = app_with_published_runs(Vec::new());
         handle_shell_list(&mut app);
-        let toasts = get_toasts(&app);
+        let text = get_shell_list_dialog_text(&app);
         assert!(
-            toasts.iter().any(|t| t.contains("No shell commands")),
-            "should show empty message, got: {toasts:?}"
+            text.contains("No shell commands in history"),
+            "should show the empty history message, got: {text}"
         );
     }
 
@@ -299,8 +312,7 @@ mod shell_dispatch_tests {
             published_run("run-2", "cargo test", "exited", Some(1)),
         ]);
         handle_shell_list(&mut app);
-        let toasts = get_toasts(&app);
-        let text = toasts.join("\n");
+        let text = get_shell_list_dialog_text(&app);
         assert!(
             text.contains("echo hello"),
             "should list command, got: {text}"
@@ -784,10 +796,18 @@ mod shell_dispatch_tests {
             !app.shell_handles.contains_key(&1),
             "handle should be removed"
         );
-        let toasts = get_toasts(&app);
+        let entry = app
+            .shell_store
+            .get(cmd_id)
+            .expect("killed command remains in history");
+        assert_eq!(
+            entry.status,
+            codegg::shell::types::ShellStatus::Killed,
+            "successful /shell-kill is reflected in the persistent run state"
+        );
         assert!(
-            toasts.iter().any(|t| t.contains("Killed")),
-            "should show kill confirmation, got: {toasts:?}"
+            get_toasts(&app).is_empty(),
+            "a direct successful /shell-kill action must not produce a transient toast"
         );
     }
 
@@ -814,8 +834,7 @@ mod shell_dispatch_tests {
             published_run("run-2", "cmd2", "running", None),
         ]);
         handle_shell_list(&mut app);
-        let toasts = get_toasts(&app);
-        let text = toasts.join("\n");
+        let text = get_shell_list_dialog_text(&app);
         assert!(
             text.contains("done"),
             "should show done status, got: {text}"
@@ -833,8 +852,7 @@ mod shell_dispatch_tests {
             published_run("run-2", "failing", "exited", Some(101)),
         ]);
         handle_shell_list(&mut app);
-        let toasts = get_toasts(&app);
-        let text = toasts.join("\n");
+        let text = get_shell_list_dialog_text(&app);
         assert!(
             text.contains("exit=0"),
             "should show exit=0 for passing cmd, got: {text}"
@@ -1518,6 +1536,10 @@ mod async_cmd_tests {
             !toasts.iter().any(|t| t.contains("deleted")),
             "stale mutation result should not show toast"
         );
+        assert!(
+            app.dialog_state.session_mutation_request.is_loading(),
+            "a stale completion must not settle the newer mutation request"
+        );
 
         // Apply with current id2 -- should succeed
         apply_session_mutation_finished(
@@ -1529,15 +1551,9 @@ mod async_cmd_tests {
             false,
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("deleted")),
-            "current mutation result should show toast"
+            !app.dialog_state.session_mutation_request.is_loading(),
+            "the current mutation completion settles its request without a success toast"
         );
     }
 
@@ -1756,15 +1772,9 @@ mod async_cmd_tests {
             Some("43".to_string()),
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("Task deleted")),
-            "current delete success should surface, got {toasts:?}"
+            !app.dialog_state.task_delete_request.is_loading(),
+            "the current delete completion settles its request without a success toast"
         );
     }
 
@@ -1813,15 +1823,7 @@ mod async_cmd_tests {
         // Stale success with id_a should NOT navigate to a session route.
         let mut session_a = empty_session_dto();
         session_a.id = "session-a".into();
-        apply_template_session_created(
-            &mut app,
-            id_a,
-            Some(session_a),
-            None,
-            None,
-            "tpl-a".to_string(),
-            None,
-        );
+        apply_template_session_created(&mut app, id_a, Some(session_a), None, None, None);
         // Stale guard: route stays at Home, no toast, request still loading.
         assert_eq!(
             app.ui_state.routes.current(),
@@ -1840,18 +1842,11 @@ mod async_cmd_tests {
         );
         assert!(app.dialog_state.template_create_request.is_loading());
 
-        // Current success with id_b should navigate and toast.
+        // Current success with id_b is answered by the tab it opens. The
+        // template it came from used to be repeated in a toast as well.
         let mut session_b = empty_session_dto();
         session_b.id = "session-b".into();
-        apply_template_session_created(
-            &mut app,
-            id_b,
-            Some(session_b),
-            None,
-            None,
-            "tpl-b".to_string(),
-            None,
-        );
+        apply_template_session_created(&mut app, id_b, Some(session_b), None, None, None);
         assert!(!app.dialog_state.template_create_request.is_loading());
         let toasts: Vec<String> = app
             .messages_state
@@ -1860,8 +1855,8 @@ mod async_cmd_tests {
             .map(|t| t.message.clone())
             .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("tpl-b")),
-            "current template create should toast, got {toasts:?}"
+            toasts.iter().all(|t| !t.contains("tpl-b")),
+            "a completed template create must not announce the template it used, got {toasts:?}"
         );
     }
 
@@ -1878,7 +1873,6 @@ mod async_cmd_tests {
             None,
             None,
             None,
-            "tpl-a".to_string(),
             Some("stale template err".into()),
         );
         let toasts: Vec<String> = app
@@ -1895,15 +1889,7 @@ mod async_cmd_tests {
         // Current success with id_b clears loading.
         let mut session_b = empty_session_dto();
         session_b.id = "session-b".into();
-        apply_template_session_created(
-            &mut app,
-            id_b,
-            Some(session_b),
-            None,
-            None,
-            "tpl-b".to_string(),
-            None,
-        );
+        apply_template_session_created(&mut app, id_b, Some(session_b), None, None, None);
         assert!(!app.dialog_state.template_create_request.is_loading());
     }
 
@@ -2000,15 +1986,12 @@ mod async_cmd_tests {
             SessionStatus::Error,
             "a failed turn must not stay pinned on Working"
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("provider stream")),
-            "the failure message must be visible, got {toasts:?}"
+            app.session_state
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("provider stream")),
+            "the failure message must remain visible in the latched turn error"
         );
     }
 
@@ -2044,15 +2027,12 @@ mod async_cmd_tests {
             SessionStatus::Error,
             "a stalled turn must not stay pinned on Working"
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("stalled")),
-            "the stall must be visible, got {toasts:?}"
+            app.session_state
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("stalled")),
+            "the stall must remain visible in the latched turn error"
         );
         // The watchdog disarms so it cannot re-fire on every tick.
         assert!(!app.check_turn_stall());
@@ -2809,15 +2789,15 @@ mod async_cmd_tests {
         });
 
         assert_eq!(app.session_state.session_status, SessionStatus::Error);
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
         assert!(
-            toasts.iter().any(|t| t.contains("ambiguous_provider")),
-            "the error code must be visible, got {toasts:?}"
+            app.session_state
+                .last_error
+                .as_deref()
+                .is_some_and(|error| {
+                    error.contains("ambiguous_provider")
+                        && error.contains("Multiple connections match")
+                }),
+            "the core error code and message must remain visible in the latched turn error"
         );
     }
 

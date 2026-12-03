@@ -522,14 +522,14 @@ pub struct ManagedProcessRequest {
     /// process is launched from an agent tool call. This remains local
     /// plumbing and is not projected into child environment variables.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// M005 C005: the process admission policy for the launching execution.
+    /// The process admission policy for the launching execution.
     ///
     /// The policy is resolved by the daemon from durable records and names
     /// the **execution's** checkout scope, never the request's working
     /// directory. `None` means the launch is not under the restricted
     /// shared-checkout profile.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// M005 C005: the capability this launch would create.
+    /// The capability this launch would create.
     ///
     /// Recorded in the refusal so a denial names what was refused. Defaults
     /// to a plain command.
@@ -684,7 +684,7 @@ pub enum ManagedProcessError {
     OutputReaderTask(String),
     #[error("managed process sandbox failed: {0}")]
     SandboxFailed(String),
-    /// M005 C005: the restricted shared-checkout profile refused this
+    /// The restricted shared-checkout profile refused this
     /// launch before the process existed.
     ///
     /// The message carries the capability that was refused and the
@@ -752,7 +752,7 @@ pub(crate) struct LiveSandboxChild {
     pub status_task: tokio::task::JoinHandle<Result<(), String>>,
 }
 
-/// Standard-stream wiring for an M004 interactive child. The PTY owner uses
+/// Standard-stream wiring for an interactive child. The PTY owner uses
 /// `terminal`; protocol owners such as LSP use `pipes` and never acquire a
 /// controlling terminal.
 #[cfg(target_os = "linux")]
@@ -789,7 +789,7 @@ impl SandboxInteractiveIo {
 }
 
 /// Spawn a long-lived interactive child through the canonical helper owner.
-/// This is Linux/M004-only and always requires the full process-isolation
+/// This is Linux-only and always requires the full process-isolation
 /// composition; callers cannot request a degraded launch through this API.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
@@ -1042,7 +1042,7 @@ async fn run_inner(
         return Err(ManagedProcessError::CancelledBeforeSpawn);
     }
 
-    // M005 C005: the restricted shared-checkout profile refuses a process
+    // The restricted shared-checkout profile refuses a process
     // launch before the process exists.
     //
     // The check sits here, *above* `prepare_launch_argv`, on purpose: below
@@ -1360,7 +1360,7 @@ async fn run_windows_test_restricted_inner(
     use std::os::windows::ffi::OsStrExt;
 
     // The AppContainer cannot reach runner-user TEMP without changing the
-    // user's profile ACLs. C014 uses this reserved test-only path to request
+    // user's profile ACLs. This reserved test-only path requests
     // a fresh projection under the package profile's own local TEMP instead.
     let profile_temp_projection = Path::new(r"C:\__codegg_test_profile_temp__");
 
@@ -1377,7 +1377,7 @@ async fn run_windows_test_restricted_inner(
         sandbox,
         provenance,
         execution_authorization: _execution_authorization,
-        // M005 corrective C005: the restricted profile's own fields. This
+        // The restricted profile's own fields. This
         // launcher is the test-only AppContainer path, so it has no
         // admission authority of its own and never reads them.
         process_admission: _process_admission,
@@ -1614,8 +1614,8 @@ async fn run_windows_test_restricted_inner(
     }
     let launch_cwd = if cwd == profile_temp_projection {
         // Keep the shell's startup directory on the already-readable OS
-        // runtime. C014 addresses the granted projection by its explicit
-        // path; C016 separately qualifies a staged projection as cwd.
+        // runtime. The launch addresses the granted projection by its
+        // explicit path; it separately qualifies a staged projection as cwd.
         std::env::var_os("SystemRoot")
             .map(PathBuf::from)
             .expect("SystemRoot is set")
@@ -2838,7 +2838,7 @@ fn mount_view_enforcement(
 ///
 /// The claim is deliberately narrow. It is about the network namespace the
 /// child was placed in. It says nothing about transports that do not use the
-/// network, and M004's seccomp filter denies the child from creating or
+/// network, and the seccomp filter denies the child from creating or
 /// joining a namespace of its own, so the child cannot widen it.
 #[cfg(any(target_os = "linux", test))]
 fn obtained_network_enforcement(
@@ -3312,7 +3312,7 @@ mod tests {
     }
 
     /// Build an authorization context whose snapshot carries the requested
-    /// profile and network intent. The M005 owner reads the intent from this
+    /// profile and network intent. The owner reads the intent from this
     /// snapshot, so the profile and the intent have to travel together.
     fn authorization(
         profile: codegg_core::approval::SandboxProfile,

@@ -314,7 +314,7 @@ impl Tool for ReviewTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: LLM synthesis review is deferred; discover via `tool_search`.
+    /// LLM synthesis review is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

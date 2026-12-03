@@ -102,7 +102,46 @@ marking a record ready. Refresh and restart reconciliation use structured
 `egggit` status and operation-state reads. Missing, dirty, conflicted,
 unknown, or unregistered worktrees become attention/orphan states. Cleanup
 refreshes immediately before removal, checks the expected generation and
-managed-root/symlink boundary, and never uses `--force`.
+managed-root/symlink boundary, and never uses `--force`. It also refuses
+while any open session still **stands on the checkout**.
+That check is not redundant with the lease: a lease is held by a *running*
+agent run, and an idle session deliberately holds none, so without it the
+directory a session's working directory points at stays removable and the
+session's next turn starts somewhere that no longer exists. Missing or
+unreadable session authority is a refusal, never a pass — "we could not find
+out" is not "nobody is there". The rule reaches every client because it sits
+in the service rather than in a handler, and it needs no wire field because
+it asks about the checkout rather than about the caller.
+
+**The identity is the checkout's path (2026-12-01).** A managed checkout's record carries
+the workspace its launch *started from* (`src/core/session_launch.rs:564`), never the
+checkout's own, so no rule about "this checkout" can key on
+`managed_worktree.workspace_id`: it reads the source's sessions against every row.
+`plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`
+measured exactly that — four launch-created checkouts, seven open sessions standing on
+them, `open_sessions = 0` for all four — because the field is a record of where the
+launch came from rather than of what was created. Three rules therefore key on what
+cannot drift:
+
+- **The gate** asks by `managed_worktree.path`. An open session counts when its
+  `directory` is that path, or when its workspace is rooted there
+  (`workspace.canonical_root`, the fact a launch registers with the checkout). Both
+  spellings are written from the record's own path at launch — `session_launch.rs`
+  sets `directory: worktree.path` — so the comparison is exact, not approximate. Either
+  arm matching refuses.
+- **The frontend's before-send refusal** compares the session's `active_workspace_root()`
+  with the row's path, canonicalizing the pair only to refuse a checkout the session
+  does stand on; an unresolvable pair falls back to inequality, and the daemon's own
+  checks remain the authority.
+- **The list** keys on the **project**, never the path, because a list must show every
+  checkout of the project: `ManagedWorktreeList` still carries a workspace, and the
+  daemon resolves it to that workspace's project and answers with the project's
+  checkouts. A path filter would return the single row the caller stands in. A workspace
+  with no resolved binding belongs to no project, which is an empty list rather than
+  every project's checkouts.
+
+Against the receipt store the same predicate reads 4/1/1/1 where it read 0/0/0/0, and the
+box lists the project's rows from inside any of the four checkouts where it listed none.
 
 SQLite-backed daemons start a bounded reconciliation task. An active durable
 run remains leased until its run record is terminal; a terminal run is

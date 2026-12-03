@@ -1,6 +1,6 @@
 //! File-based agent loading (global and project agent files).
 //!
-//! Physical decomposition of [`super`](crate::agent) module root (M003):
+//! Physical decomposition of [`super`](crate::agent)Physical decomposition of [`super`](crate::agent) module root:
 //! markdown/TOML agent-file parsing, overlay flags, structured permission
 //! specs, prompt-file resolution, and the file-agent lookup helpers.
 //! Resolution layering stays owned by [`super::definition`] and
@@ -55,6 +55,60 @@ pub fn load_agents_from_dir(dir: &Path) -> Result<Vec<FileAgent>, AgentError> {
     }
 
     Ok(agents)
+}
+
+/// Result of loading a directory while retaining diagnostics for malformed files.
+#[derive(Debug, Default)]
+pub struct FileAgentDirectory {
+    pub agents: Vec<FileAgent>,
+    pub diagnostics: Vec<registry::AgentDiagnostic>,
+}
+
+/// Load every supported agent file independently so one malformed document
+/// cannot hide valid siblings from the registry.
+pub fn load_agents_from_dir_with_diagnostics(
+    dir: &Path,
+    source: registry::AgentSourceKind,
+) -> Result<FileAgentDirectory, AgentError> {
+    let mut loaded = FileAgentDirectory::default();
+    if !dir.is_dir() {
+        return Ok(loaded);
+    }
+
+    let mut paths = std::fs::read_dir(dir)
+        .map_err(|e| AgentError::Invalid(e.to_string()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AgentError::Invalid(e.to_string()))?;
+    paths.sort();
+
+    for path in paths {
+        let result = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("md") => load_agent_from_file(&path),
+            Some("toml") => load_agent_from_toml(&path),
+            _ => continue,
+        };
+        match result {
+            Ok(Some(agent)) => loaded.agents.push(agent),
+            Ok(None) => {}
+            Err(error) => {
+                let name = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "unnamed".to_string());
+                loaded.diagnostics.push(
+                    registry::AgentDiagnostic::new(
+                        registry::AgentDiagnosticSeverity::Error,
+                        name,
+                        format!("agent file '{}' rejected: {error}", path.display()),
+                    )
+                    .with_source(source.clone()),
+                );
+            }
+        }
+    }
+
+    Ok(loaded)
 }
 
 pub fn load_agent_from_file(path: &Path) -> Result<Option<FileAgent>, AgentError> {
@@ -287,6 +341,9 @@ struct TomlAgentFile {
     color: Option<String>,
     steps: Option<u32>,
     hidden: Option<bool>,
+    selectable: Option<bool>,
+    subagent: Option<bool>,
+    default: Option<bool>,
     runtime_kind: Option<String>,
     // Flat format: `[permission]` section — simple string values only
     permission: Option<HashMap<String, String>>,
@@ -314,6 +371,9 @@ struct TomlAgentInner {
     color: Option<String>,
     steps: Option<u32>,
     hidden: Option<bool>,
+    selectable: Option<bool>,
+    subagent: Option<bool>,
+    default: Option<bool>,
     disable: Option<bool>,
     permissions: Option<HashMap<String, String>>,
     runtime_kind: Option<String>,
@@ -365,6 +425,9 @@ impl TomlAgentFile {
                 color: inner.color,
                 steps: inner.steps,
                 hidden: inner.hidden,
+                selectable: inner.selectable,
+                subagent: inner.subagent,
+                default: inner.default,
                 disable: inner.disable,
                 permission,
                 tools: None,
@@ -389,6 +452,9 @@ impl TomlAgentFile {
                 color: self.color,
                 steps: self.steps,
                 hidden: self.hidden,
+                selectable: self.selectable,
+                subagent: self.subagent,
+                default: self.default,
                 disable: self.disable,
                 permission,
                 tools: None,
@@ -415,8 +481,31 @@ impl TomlAgentFile {
     }
 }
 
+fn validate_agent_axis_types(raw: &toml::Value) -> Result<(), AgentError> {
+    for table in raw
+        .as_table()
+        .into_iter()
+        .chain(raw.get("agent").and_then(toml::Value::as_table))
+    {
+        for axis in ["selectable", "subagent", "default"] {
+            if table
+                .get(axis)
+                .is_some_and(|value| value.as_bool().is_none())
+            {
+                return Err(AgentError::Invalid(format!(
+                    "agent axis '{axis}' must be a boolean"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn load_agent_from_toml(path: &Path) -> Result<Option<FileAgent>, AgentError> {
     let content = std::fs::read_to_string(path).map_err(|e| AgentError::Invalid(e.to_string()))?;
+    let raw: toml::Value =
+        toml::from_str(&content).map_err(|e| AgentError::Invalid(e.to_string()))?;
+    validate_agent_axis_types(&raw)?;
 
     let toml_file: TomlAgentFile =
         toml::from_str(&content).map_err(|e| AgentError::Invalid(e.to_string()))?;
@@ -424,8 +513,6 @@ pub fn load_agent_from_toml(path: &Path) -> Result<Option<FileAgent>, AgentError
     // Check for unknown top-level TOML keys
     let mut file_diags = Vec::new();
     {
-        let raw: toml::Value =
-            toml::from_str(&content).map_err(|e| AgentError::Invalid(e.to_string()))?;
         if let Some(table) = raw.as_table() {
             let known_toml_keys = [
                 "schema_version",
@@ -448,6 +535,9 @@ pub fn load_agent_from_toml(path: &Path) -> Result<Option<FileAgent>, AgentError
                 "color",
                 "steps",
                 "hidden",
+                "selectable",
+                "subagent",
+                "default",
                 "runtime_kind",
                 "permission",
                 "bash_permission",
@@ -639,8 +729,9 @@ pub fn load_agent_from_toml(path: &Path) -> Result<Option<FileAgent>, AgentError
 pub fn find_default_agent(agents: &[Agent]) -> Option<&Agent> {
     agents
         .iter()
-        .find(|a| a.name == "build")
-        .or_else(|| agents.iter().find(|a| !a.hidden))
+        .filter(|agent| agent.resolved_axes().2)
+        .min_by(|left, right| left.name.cmp(&right.name))
+        .or_else(|| agents.iter().find(|agent| agent.resolved_axes().0))
         .or_else(|| agents.first())
 }
 
@@ -655,7 +746,7 @@ pub fn list_visible_agents(agents: &[Agent]) -> Vec<&Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::definition::{Agent, AgentMode};
+    use crate::agent::definition::{Agent, AgentCapability, AgentMode};
     use crate::permission;
     use std::collections::HashMap;
 
@@ -913,6 +1004,33 @@ description = "No name in file"
         assert!(result.is_err());
     }
 
+    #[test]
+    fn test_invalid_axis_type_is_diagnosed_without_hiding_valid_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("bad-axis.toml"),
+            "name = \"bad-axis\"\nselectable = \"yes\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("good-agent.toml"),
+            "name = \"good-agent\"\nselectable = true\n",
+        )
+        .unwrap();
+
+        let loaded = load_agents_from_dir_with_diagnostics(
+            tmp.path(),
+            registry::AgentSourceKind::ProjectFile,
+        )
+        .unwrap();
+        assert_eq!(loaded.agents.len(), 1);
+        assert_eq!(loaded.agents[0].agent.name, "good-agent");
+        assert_eq!(loaded.diagnostics.len(), 1);
+        assert!(loaded.diagnostics[0].message.contains("bad-axis.toml"));
+        assert!(loaded.diagnostics[0].message.contains("selectable"));
+        assert!(loaded.diagnostics[0].message.contains("boolean"));
+    }
+
     // --- Markdown body-as-prompt tests ---
 
     #[test]
@@ -1062,10 +1180,14 @@ description = "Global TOML agent"
     fn test_overlay_merge_preserves_base_fields() {
         let base = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "security-review".to_string(),
             role: Some("reviewer".to_string()),
             description: "Built-in security reviewer".to_string(),
             mode: AgentMode::Subagent,
+            selectable: false,
+            subagent: true,
+            default: false,
             mode_name: None,
             model: Some("tier.frontier".to_string()),
             variant: None,
@@ -1088,10 +1210,14 @@ description = "Global TOML agent"
         // Overlay only changes temperature
         let overlay = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "security-review".to_string(),
             role: None,
             description: String::new(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: None,
             variant: None,
@@ -1127,10 +1253,14 @@ description = "Global TOML agent"
     fn test_overlay_merge_permissions_per_tool() {
         let base = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Base".to_string(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: None,
             variant: None,
@@ -1153,10 +1283,14 @@ description = "Global TOML agent"
         // Overlay changes bash to ask
         let overlay = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: String::new(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: None,
             variant: None,
@@ -1182,10 +1316,14 @@ description = "Global TOML agent"
     fn test_overlay_replace_discards_base() {
         let base = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: Some("base-role".to_string()),
             description: "Base description".to_string(),
             mode: AgentMode::Subagent,
+            selectable: false,
+            subagent: true,
+            default: false,
             mode_name: None,
             model: Some("old-model".to_string()),
             variant: None,
@@ -1204,10 +1342,14 @@ description = "Global TOML agent"
 
         let overlay = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Overlay description".to_string(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: Some("new-model".to_string()),
             variant: None,
@@ -1335,10 +1477,14 @@ deny = [".git/**", "target/**"]
     fn test_structured_bash_to_ruleset_conversion() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: None,
             variant: None,
@@ -1395,10 +1541,14 @@ deny = [".git/**", "target/**"]
     fn test_structured_path_to_ruleset_conversion() {
         let agent = Agent {
             git_read_only: false,
+            capability: AgentCapability::Full,
             name: "test".to_string(),
             role: None,
             description: "Test".to_string(),
             mode: AgentMode::Primary,
+            selectable: true,
+            subagent: false,
+            default: false,
             mode_name: None,
             model: None,
             variant: None,
@@ -1520,6 +1670,32 @@ deny = [".git/**", "target/**"]
                 );
             }
         }
+    }
+
+    /// the session default follows the declared `default` axis, not the
+    /// name `build`. A roster whose default is called something else resolves to
+    /// it, which is the required property.
+    ///
+    /// A roster with no declared default keeps the fallback chain rather than
+    /// being refused; only the named-literal defect is tested here.
+    #[test]
+    fn default_agent_is_the_declared_default_not_the_name_build() {
+        let named_build = Agent {
+            name: "build".to_string(),
+            selectable: true,
+            ..Agent::default()
+        };
+        let declared = Agent {
+            name: "zeta".to_string(),
+            default: true,
+            ..Agent::default()
+        };
+        let agents = [named_build, declared];
+        let resolved = find_default_agent(&agents).expect("a declared default resolves");
+        assert_eq!(
+            resolved.name, "zeta",
+            "the declared default wins over an agent that merely carries the name `build`"
+        );
     }
 
     // Phase 4: Safety envelope integration tests for custom agents

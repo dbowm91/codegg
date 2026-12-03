@@ -1,4 +1,4 @@
-//! Async-background-jobs M003: safe continuation, inbox, visibility.
+//! Safe continuation, inbox, and visibility.
 //!
 //! - Live parent gets one safe-boundary notice without duplicate provider
 //!   entry; ended turn spends no tokens but keeps one durable visible

@@ -1,7 +1,7 @@
-//! Transport authentication and principal binding (M002).
+//! Transport authentication and principal binding.
 //!
-//! M001 owns the durable principal/membership domain in [`crate::team`].
-//! This module owns the M002 transport seam: resolving transport evidence to
+//! The durable principal/membership domain lives in [`crate::team`].
+//! This module owns the transport seam: resolving transport evidence to
 //! a canonical [`AuthenticatedPrincipal`], carrying that immutable principal
 //! through client/request context, and managing personal-token lifecycle.
 //!
@@ -56,7 +56,7 @@ pub enum AuthMethod {
     /// Compatibility/bootstrap only; always maps to `LocalOwner` and MUST
     /// NOT be presented as a distinct team identity.
     BootstrapGlobalBearer,
-    /// **M003 (ADR-0038, Option B):** the queue-delivery classification.
+    /// **ADR-0038, Option B:** the queue-delivery classification.
     ///
     /// A statement about **how the daemon submitted a turn**, not about what
     /// authenticated the user who queued the prompt. A delivery has no
@@ -106,7 +106,7 @@ impl AuthMethod {
 pub enum TransportClass {
     Local,
     AuthenticatedRemote,
-    /// **M003 (ADR-0038, Option B):** see [`AuthMethod::QueueDelivery`].
+    /// **ADR-0038, Option B:** see [`AuthMethod::QueueDelivery`].
     ///
     /// Deliberately not `InternalTest` and not `Local`. A delivery is not a test
     /// harness, and it is not the local interactive owner either: it resolves a
@@ -229,7 +229,7 @@ impl AuthenticatedPrincipal {
 
     /// Reconstruct a principal from durable first-write-wins attribution.
     ///
-    /// Identity / audit M003: the scheduler terminal `job_complete` hook
+    /// The scheduler terminal `job_complete` hook
     /// rebuilds the bound principal from the stored `OriginAttribution`
     /// row (which itself was built via `OriginAttribution::from_authority`
     /// at the admission boundary). This is lossless restoration of already-
@@ -302,7 +302,7 @@ impl AuthenticatedPrincipal {
     }
 
     /// Projection-layer principal string for this binding. `LocalOwner`
-    /// maps to the `"local-user"` compatibility value via the M001 adapter;
+    /// maps to the `"local-user"` compatibility value via the adapter;
     /// every other principal maps to its canonical id. The legacy
     /// `"authenticated-remote"` synthetic is never produced here.
     pub fn projection_principal_string(&self) -> String {
@@ -334,7 +334,7 @@ impl AuthenticatedPrincipal {
             TransportClass::InternalTest => {
                 crate::projection_replay::context::ProjectionTransportClass::InternalTest
             }
-            // M003: a delivery principal is a real named principal, so it takes
+            // A delivery principal is a real named principal, so it takes
             // the identity-resolving branch. Mapping it to `Local` would
             // substitute `local()` for the owner's actual id, which is exactly
             // the lockout ADR-0038 exists to prevent. This arm is unreachable
@@ -850,7 +850,7 @@ pub fn redact_presented_token(presented: &str) -> String {
 
 /// `true` when `principal_id` belongs to `project_id`'s membership scope is
 /// intentionally NOT decided here. Authentication (who) stays separate from
-/// M003 authorization (may do what); this module never evaluates project
+/// Authorization (may do what); this module never evaluates project
 /// capabilities. The helper exists so reviewers can grep for the seam.
 pub fn authentication_is_not_authorization(_project: &ProjectId, _principal: &PrincipalId) -> bool {
     false

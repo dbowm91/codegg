@@ -1,4 +1,4 @@
-//! M012 notification delivery and SQLite CAS tests.
+//! Notification delivery and SQLite CAS tests.
 //!
 //! Covers closure criteria C-07 through C-11:
 //! - C-07: SQLite compare-and-set is the authority for claim, acknowledge, suppress, failure.

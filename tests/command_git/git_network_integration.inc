@@ -316,7 +316,7 @@ async fn config_unset_clears_allowlisted_key() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn fetch_without_contained_remote_backend_returns_typed_unavailable() {
-    // C002 reconciliation (Linux C003 owns the positive path): remote Git
+    // Reconciliation: remote Git
     // requires a contained backend with mediated transport and scoped
     // credentials. A local bare path remote is NOT a safety grant —
     // repository-controlled remote helpers, URL rewrites, and credential
@@ -388,7 +388,7 @@ async fn fetch_without_contained_remote_backend_returns_typed_unavailable() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn push_without_contained_remote_backend_returns_typed_unavailable() {
-    // C002 reconciliation: see the fetch fixture above for the ownership
+    // Reconciliation: see the fetch fixture above for the ownership
     // rationale. Replaces `push_to_local_bare_remote_succeeds`.
     if !git_available() {
         eprintln!("git not available — skipping");
@@ -464,7 +464,7 @@ async fn push_force_is_marked_destructive() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn pull_without_contained_remote_backend_returns_typed_unavailable() {
-    // C002 reconciliation: see the fetch fixture above for the ownership
+    // Reconciliation: see the fetch fixture above for the ownership
     // rationale. Replaces `pull_from_local_bare_remote_succeeds`.
     if !git_available() {
         eprintln!("git not available — skipping");
@@ -528,7 +528,7 @@ async fn pull_without_contained_remote_backend_returns_typed_unavailable() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn reset_hard_without_destructive_capability_returns_typed_denial() {
-    // C001 corrective (ADR-0028): a temporary directory is containment, not
+    // Corrective (ADR-0028): a temporary directory is containment, not
     // authorization. `reset --hard` discards committed state and has no
     // dry-run mode, so it requires an explicit `DestructiveRepositoryChange`
     // capability; the no-grant executor must return the typed policy refusal
@@ -581,7 +581,7 @@ async fn reset_hard_without_destructive_capability_returns_typed_denial() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn reset_soft_without_destructive_capability_returns_typed_denial() {
-    // C001 corrective: `reset --soft` keeps the worktree but still moves
+    // `Reset --soft` keeps the worktree but still moves
     // HEAD and rewrites the index, so it gates on the same explicit
     // `DestructiveRepositoryChange` capability. Replaces the stale
     // `reset_soft_keeps_working_tree` positive expectation.
@@ -654,7 +654,7 @@ async fn clean_preview_lists_untracked_files() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn clean_without_destructive_capability_returns_typed_denial() {
-    // C001 corrective (ADR-0028): a temporary directory is containment, not
+    // Corrective (ADR-0028): a temporary directory is containment, not
     // authorization. Real `git clean` requires an explicit
     // `DestructiveRepositoryChange` capability; the no-grant executor must
     // return the typed policy refusal before any child is launched, leaving

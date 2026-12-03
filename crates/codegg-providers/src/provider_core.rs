@@ -1567,10 +1567,10 @@ mod tests {
     }
 
     fn read_http_request(stream: &mut TcpStream) {
-        // C001: bounded WouldBlock-aware header reader. The redirect
+        // Bounded WouldBlock-aware header reader. The redirect
         // listener is nonblocking, so the accepted stream can report
         // `WouldBlock` when the client has connected but not yet written
-        // (the transient M001-closure flake). Retry transient readiness
+        // (the transient flake). Retry transient readiness
         // within a local deadline; fail loudly on terminal I/O or expiry.
         // Production Eggfetch I/O and socket modes are untouched.
         let deadline = Duration::from_secs(2);
@@ -1667,10 +1667,10 @@ mod tests {
 
     #[test]
     fn read_http_request_tolerates_transient_wouldblock() {
-        // C001 regression: prove the hardened reader survives the transient
+        // Regression: prove the hardened reader survives the transient
         // not-ready condition that panicked the old
-        // `stream.read(...).expect("read HTTP request")` helper (M001
-        // closure). Coordination (not chance): the client withholds bytes
+        // `stream.read(...).expect("read HTTP request")` helper. Coordination
+        // (not chance): the client withholds bytes
         // until the server has proven `WouldBlock` on the accepted
         // nonblocking stream, so the old helper would panic here.
         use std::sync::mpsc::channel;
@@ -1713,7 +1713,7 @@ mod tests {
 
     #[tokio::test]
     async fn absolute_total_deadline_terminates_healthy_stream() {
-        // M001 WP3 qualification: Eggfetch 0.2.0 `Timeout.total` is one
+        // WP3 qualification: Eggfetch 0.2.0 `Timeout.total` is one
         // absolute deadline through response-body EOF, including
         // `bytes_stream()`. A server that keeps emitting chunks inside the
         // read/idle bound must still observe `TimeoutPhase::Total` once the
@@ -1813,7 +1813,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_streaming_client_permits_long_active_stream() {
-        // M001 WP4/WP5: the corrected shared client carries no absolute
+        // WP4/WP5: the corrected shared client carries no absolute
         // total, so a healthy stream that keeps emitting inside idle bounds
         // must complete past the short WP3 total interval (250ms). The
         // fixture streams ~600ms of 30ms-spaced chunks; under the legacy
@@ -1883,7 +1883,7 @@ mod tests {
 
     #[test]
     fn non_streaming_timeout_carries_sixty_second_total() {
-        // M001 WP4: bounded metadata operations retain an explicit finite
+        // WP4: bounded metadata operations retain an explicit finite
         // total. The helper carries only `total`; connect/pool inherit from
         // the shared client via per-field merge.
         let timeout = non_streaming_timeout();
@@ -1901,7 +1901,7 @@ mod tests {
 
     #[test]
     fn provider_timeout_is_transient_before_visible_output() {
-        // M001 WP5: a transport timeout before visible output stays
+        // WP5: a transport timeout before visible output stays
         // eligible only for bounded CodeGG retry (Transient), never
         // permanent. Post-visible no-replay is owned by
         // `src/agent/provider_turn.rs` (visible-output gate, covered by
@@ -2765,7 +2765,7 @@ mod tests {
         }
     }
 
-    // ---- M010: auth capability matrix and stored bearer closure ----
+    // ---- Auth capability matrix and stored bearer closure ----
 
     #[test]
     fn capability_matrix_covers_every_registration_branch() {

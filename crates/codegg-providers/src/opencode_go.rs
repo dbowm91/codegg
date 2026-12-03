@@ -120,7 +120,7 @@ impl SseFrameProgress {
 #[cfg(test)]
 const CHUNK_TIMEOUT: Option<Duration> = None;
 
-/// Provider-owned session-affinity header established by M008/M009.
+/// Provider-owned session-affinity header.
 const SESSION_HEADER: &str = "x-opencode-session";
 
 /// Stable id of the single OpenCode Go connection identity.
@@ -145,7 +145,7 @@ pub struct OpenCodeGoProvider {
     capture_base: Option<String>,
 }
 
-// C001: the capture seam this file exposes.
+// The capture seam this file exposes.
 //
 // The shared profile fixes the OpenCode Go origin, so a cross-layer trajectory
 // test that resolves a *durable* connection through the real factory cannot
@@ -198,7 +198,7 @@ impl OpenCodeGoProvider {
     ///
     /// Test-only (`cfg(test)` or the opt-in `capture-test-support` feature) and
     /// unreachable from provider configuration, so the shared profile remains
-    /// the single owner of endpoint facts. See the C001 note on this module.
+    /// the single owner of endpoint facts. See the note on this module.
     #[cfg(any(test, feature = "capture-test-support"))]
     pub fn with_capture_base(mut self, base: &str) -> Self {
         self.capture_base = Some(base.trim_end_matches('/').to_string());
@@ -298,7 +298,7 @@ impl OpenCodeGoProvider {
 
         // Reserved headers are transport-owned. A profile-supplied static
         // header may never collide with the credential, session, or content
-        // headers (M008 rule).
+        // headers.
         let mut reserved = vec![auth_name.clone(), self.session_header.clone()];
         reserved.push(HeaderName::from_static("content-type"));
 
@@ -374,7 +374,7 @@ impl OpenCodeGoProvider {
 ///
 /// These are all **local, pre-network** failures. They deliberately do not use
 /// `ProviderError::Auth`: an unresolved wire mapping is a metadata problem, not
-/// a credential problem, and mislabeling it would corrupt the M010 credential
+/// a credential problem, and mislabeling it would corrupt the credential
 /// qualification axis that real 401/403 inference feedback owns.
 fn profile_error(error: ProfileError) -> ProviderError {
     match &error {
@@ -466,7 +466,7 @@ impl Provider for OpenCodeGoProvider {
             let status = response.status();
             let body_text = response.text().await.unwrap_or_default();
             // Preserve the numeric status so the typed taxonomy — and therefore
-            // M010's credential axis — sees real 401/403 as auth failures.
+            // The credential axis — sees real 401/403 as auth failures.
             return Err(ProviderError::from_http_status(
                 status.as_u16(),
                 format!("API error: {body_text}"),
@@ -1186,7 +1186,7 @@ mod capture_tests {
                 .await,
             "unresolved model must fail",
         );
-        // A metadata failure is never an authentication failure: M010's
+        // A metadata failure is never an authentication failure: the
         // credential axis is owned by real inference feedback.
         assert_eq!(error.error_class(), "model_not_found");
         assert_ne!(error.error_class(), "auth");
@@ -1408,7 +1408,7 @@ mod capture_tests {
     }
 }
 
-/// Catalog qualification tests (M011 WP-D).
+/// Catalog qualification tests.
 #[cfg(test)]
 mod catalog_tests {
     use super::*;

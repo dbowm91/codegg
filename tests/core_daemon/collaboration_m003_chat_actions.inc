@@ -1,4 +1,4 @@
-//! Project Collaboration M003 — separately authorized structured chat actions.
+//! Separately authorized structured chat actions.
 //!
 //! Boundary proof for the plan: explicit typed message-associated actions
 //! for agent tasks/review requests/job submits/references through the

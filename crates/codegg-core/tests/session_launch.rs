@@ -1,4 +1,4 @@
-//! M006 qualification: the durable session-launch saga.
+//! Qualification: the durable session-launch saga.
 //!
 //! These tests exercise the **store**, which is the saga's authority: the
 //! idempotency contract, the stage machine, and the restart

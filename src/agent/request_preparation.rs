@@ -1,6 +1,6 @@
 //! Per-turn request preparation: policy, routing, and tool definitions.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): agent/model-profile
+//! Physical decomposition of [`super::r#loop`]: agent/model-profile
 //! application, automatic model routing, research-hint injection, context
 //! frame assembly, persisted-todo loading, and model-facing tool-definition
 //! assembly. Broker, permission, and disclosure authority are unchanged.
@@ -400,10 +400,10 @@ impl AgentLoop {
         .serialize()
     }
 
-    /// M004 observe-mode switch: default-off experimental config surface
+    /// Observe-mode switch: default-off experimental config surface
     /// (`[tool_advisor.causal_frontier] mode = "off" | "observe"`).
     /// Config omission is behaviorally identical to current main. There is
-    /// no active/promote mode in M004.
+    /// no active/promote mode.
     fn causal_frontier_mode(&self) -> crate::tool_advisor::causal_observe::CausalFrontierMode {
         crate::tool_advisor::causal_observe::CausalFrontierMode::parse(
             self.services
@@ -627,7 +627,7 @@ impl AgentLoop {
             frame.artifact_handles = ledger_frame.artifact_handles;
         }
 
-        // Authoritative goal precedence (M002 §6.2): an active durable Goal
+        // Authoritative goal precedence: an active durable Goal
         // outranks the immutable session-origin prompt for the current
         // objective. Origin provenance is retained separately by the
         // continuation assembler; this compatibility frame keeps the
@@ -917,7 +917,117 @@ impl AgentLoop {
         (prompt, tool)
     }
 
+    async fn advisor_preference_scope(
+        &self,
+    ) -> Result<crate::advisor::AdvisorScope, crate::advisor::AdvisorError> {
+        let Some(pool) = self.services.todo_pool.clone() else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        if self.session_id.is_empty() {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        }
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+        let binding = storage
+            .session_binding(&self.session_id)
+            .await
+            .map_err(|error| {
+                crate::advisor::AdvisorError::PreferenceUnavailable(error.to_string())
+            })?;
+        let Some(workspace_id) = binding
+            .filter(|binding| {
+                binding.status == codegg_core::project_storage::BindingStatus::Resolved
+            })
+            .and_then(|binding| binding.workspace_id)
+        else {
+            return Ok(crate::advisor::AdvisorScope::Config);
+        };
+        match storage.resolve_worktree_scope(&workspace_id).await {
+            Ok(Some((project_id, worktree_id))) => Ok(crate::advisor::AdvisorScope::Checkout {
+                project_id,
+                worktree_id,
+            }),
+            Ok(None) => Ok(crate::advisor::AdvisorScope::Config),
+            Err(error) => Err(crate::advisor::AdvisorError::PreferenceUnavailable(
+                error.to_string(),
+            )),
+        }
+    }
+
+    async fn resolve_advisor_effective(
+        &self,
+    ) -> Result<Option<crate::advisor::ResolvedAdvisor>, crate::advisor::AdvisorError> {
+        let config = self.services.config.advisor.clone();
+        let registry = std::sync::Arc::clone(&self.services.provider_registry);
+        let turn_provider_id = self.services.provider.id().to_owned();
+        let session_id =
+            (!self.session_id.is_empty()).then(|| std::sync::Arc::from(self.session_id.as_str()));
+        let scope = self.advisor_preference_scope().await?;
+        let preferences = match (self.services.todo_pool.clone(), scope.checkout()) {
+            (Some(pool), Some(_)) => {
+                crate::advisor::read_preferences(
+                    &codegg_core::storage::WorktreePreferences::new(pool),
+                    &scope,
+                )
+                .await?
+            }
+            _ => crate::advisor::AdvisorPreferences::default(),
+        };
+        crate::advisor::resolve_effective(
+            config.as_ref(),
+            &preferences,
+            &registry,
+            &turn_provider_id,
+            session_id,
+        )
+        .await
+    }
+
+    async fn advisor_tool_available(&mut self) -> bool {
+        if self
+            .services
+            .tool_registry
+            .get(crate::advisor::ADVISOR_TOOL_NAME)
+            .is_none()
+        {
+            return false;
+        }
+        if self.advisor_resolution.is_none() {
+            self.advisor_resolution = Some(self.resolve_advisor_effective().await);
+            if let Some(Err(error)) = self.advisor_resolution.as_ref() {
+                crate::bus::global::GlobalEventBus::publish(AppEvent::Error {
+                    session_id: (!self.session_id.is_empty()).then(|| self.session_id.clone()),
+                    message: error.to_string(),
+                });
+            }
+        }
+        matches!(self.advisor_resolution, Some(Ok(Some(_))))
+    }
+
+    pub(super) fn advisor_batch_context(
+        &self,
+        messages: &[Message],
+    ) -> Option<crate::advisor::AdvisorBatchContext> {
+        self.services
+            .tool_registry
+            .get(crate::advisor::ADVISOR_TOOL_NAME)?;
+        let advisor = match self.advisor_resolution.as_ref()? {
+            Ok(Some(advisor)) => advisor.clone(),
+            Ok(None) | Err(_) => return None,
+        };
+        let context_window = advisor.context_window;
+        Some(crate::advisor::AdvisorBatchContext::new(
+            advisor,
+            crate::advisor::project_messages(
+                messages,
+                self.original_user_prompt.as_deref(),
+                context_window,
+            ),
+            std::sync::Arc::clone(&self.advisor_turn_state),
+        ))
+    }
+
     pub(super) async fn build_tool_definitions(&mut self) -> Vec<crate::provider::ToolDefinition> {
+        let advisor_available = self.advisor_tool_available().await;
         let model = self
             .services
             .agents
@@ -938,7 +1048,7 @@ impl AgentLoop {
         // egglsp/eggsentry MCP adapters) are hidden by default while
         // user-configured third-party MCP servers stay visible.
         // The search config comes from the loop-owned explicit runtime
-        // context (M005), never a process-global slot.
+        // context, never a process-global slot.
         let search_cfg = self.services.search_runtime.config().clone();
         let tool_backends = self.services.tool_registry.tool_backends();
         let expose_raw_search = search_cfg.expose_raw_mcp_tools();
@@ -1053,7 +1163,7 @@ impl AgentLoop {
                     let hook_result = plugin_svc.dispatch_tool_definition(input).await;
                     if let Some(tools) = hook_result.output.get("tools").and_then(|v| v.as_array())
                     {
-                        return tools
+                        let mut definitions: Vec<_> = tools
                             .iter()
                             .filter_map(|t| {
                                 Some(crate::provider::ToolDefinition {
@@ -1064,10 +1174,13 @@ impl AgentLoop {
                                 })
                             })
                             .collect();
+                        append_advisor_definition(&mut definitions, advisor_available);
+                        return definitions;
                     }
                 }
 
                 definitions.extend(self.services.deferred_tool_definitions.iter().cloned());
+                append_advisor_definition(&mut definitions, advisor_available);
                 return definitions;
             }
         }
@@ -1154,7 +1267,7 @@ impl AgentLoop {
         );
         let all_definitions = surface.definitions();
 
-        // M004 observe-only causal frontier: inspect the immutable resolved
+        // Observe-only causal frontier: inspect the immutable resolved
         // surface plus bounded host-owned state and record diagnostics. This
         // takes `&surface` and returns no definitions: provider definitions
         // and `defer_loading` bits below are byte-for-byte identical with
@@ -1220,7 +1333,7 @@ impl AgentLoop {
         )
         .await;
 
-        // M005 bounded active causal disclosure (opt-in): union at most two
+        // Bounded active causal disclosure (opt-in): union at most two
         // causally admissible deferred tools, within a 16 KiB promoted
         // schema budget, into the advisor promotion set. Required, core, and
         // contextual immediacy are untouched: causal names only exempt
@@ -1306,7 +1419,7 @@ impl AgentLoop {
             let mut deferred_tools = Vec::new();
 
             // Specialist roles receive their role-appropriate deferred tools
-            // immediately (M002 profile-specific disclosure). This never
+            // immediately. This never
             // widens authority: deny/plan/disable/backend/ceiling filtering
             // already ran in the resolved surface above.
             let agent_name = self.state.current_agent.clone();
@@ -1399,6 +1512,7 @@ impl AgentLoop {
 
         let mut result = definitions;
         result.extend(self.services.deferred_tool_definitions.iter().cloned());
+        append_advisor_definition(&mut result, advisor_available);
 
         if let Some(ref plugin_svc) = self.plugin_service {
             let input = serde_json::json!({
@@ -1407,7 +1521,7 @@ impl AgentLoop {
             });
             let hook_result = plugin_svc.dispatch_tool_definition(input).await;
             if let Some(tools) = hook_result.output.get("tools").and_then(|v| v.as_array()) {
-                return tools
+                let mut definitions: Vec<_> = tools
                     .iter()
                     .filter_map(|t| {
                         Some(crate::provider::ToolDefinition {
@@ -1418,10 +1532,25 @@ impl AgentLoop {
                         })
                     })
                     .collect();
+                append_advisor_definition(&mut definitions, advisor_available);
+                return definitions;
             }
         }
 
         result
+    }
+}
+
+fn append_advisor_definition(
+    definitions: &mut Vec<crate::provider::ToolDefinition>,
+    available: bool,
+) {
+    if available
+        && !definitions
+            .iter()
+            .any(|definition| definition.name == crate::advisor::ADVISOR_TOOL_NAME)
+    {
+        definitions.push(crate::advisor::tool_definition());
     }
 }
 

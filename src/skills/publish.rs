@@ -6,7 +6,7 @@
 //! the closed [`SkillTargetScope`] enum and never accepted as filesystem
 //! paths.
 //!
-//! M007-I moved the publication into the daemon. The service is therefore
+//! Publication happens in the daemon. The service is therefore
 //! **store-free**: the caller owns the durable record and hands the service
 //! the exact proposal revision it approved. The service performs the
 //! filesystem effects and returns the proposal the record must become; the

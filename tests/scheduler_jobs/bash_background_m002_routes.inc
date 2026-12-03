@@ -1,4 +1,4 @@
-//! Async-background-jobs M002: background Bash / build / lint / format.
+//! Background Bash / build / lint / format.
 //!
 //! - Foreground/default output, error shape, timeout precedence preserved.
 //! - Background returns a durable `JobHandle` promptly for scheduler-backed
@@ -6,7 +6,7 @@
 //!   on completion without model polling.
 //! - Direct-only routes (native tool, git, rejected) fail closed in
 //!   background without spawning; no fallback, no reparse, no downgrade.
-//! - M009 identity: same invocation reuses the job, different payload
+//! - identity: same invocation reuses the job, different payload
 //!   conflicts, independent identical commands stay distinct.
 //! - `wait` timeout is observation only, never job failure.
 

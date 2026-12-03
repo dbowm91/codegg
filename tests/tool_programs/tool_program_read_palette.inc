@@ -1,4 +1,4 @@
-//! Integration tests for the read-only programmable tool palette (M006).
+//! Integration tests for the read-only programmable tool palette.
 //!
 //! Validates that read-only tools are correctly exposed through the
 //! broker with DirectOrProgrammatic policy, that manifest resolution

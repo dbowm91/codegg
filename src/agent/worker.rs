@@ -136,21 +136,21 @@ pub struct SubAgentRequest {
     pub workspace_id: Option<codegg_core::workspace::WorkspaceId>,
     /// Shared with the owning turn when the child runs in the same workspace.
     pub workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
-    /// M005: parent turn sandbox ceiling (`None` = pre-M005 default
+    /// Parent turn sandbox ceiling (`None` = older default
     /// `WorkspaceWrite`). The child effective profile is narrowed against
     /// this and can never broaden it.
     pub parent_sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005: explicitly requested child profile (`None` = inherit parent).
+    /// Explicitly requested child profile (`None` = inherit parent).
     /// A request for `FullHost` under a constrained parent fails closed.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005 corrective C005: the parent's process admission policy.
+    /// The parent's process admission policy.
     ///
     /// A nested subagent **inherits the narrow profile**: it can never be
     /// handed a wider authority than the execution that delegated to it.
     /// The child builds its own scope over its own workspace root, but the
     /// authority it consults is the same one.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// M005 corrective C006: the writer fence for this child's checkout.
+    /// The writer fence for this child's checkout.
     ///
     /// The daemon resolves it from the child's own durable run record, so a
     /// child placed on a shared checkout takes that checkout's writer permit
@@ -158,7 +158,7 @@ pub struct SubAgentRequest {
     /// profile it always had. When it is absent the child falls back to
     /// containment over its workspace root.
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// M005 corrective C009: the dispatching turn's transport-bound actor,
+    /// The dispatching turn's transport-bound actor,
     /// carried so the child's own writes are attributed to it.
     ///
     /// A delegated child has no daemon-owned turn of its own, so it cannot
@@ -491,7 +491,7 @@ pub struct SubAgentPool {
     /// happens to own. Held on the pool because the pool is the one
     /// thing both the spawn site and the completion paths can reach.
     name_registry: Arc<crate::agent::subagent_names::SubagentNameRegistry>,
-    /// M002: the post-commit publisher a delegated child uses to announce
+    /// The post-commit publisher a delegated child uses to announce
     /// that its run's committed transcript advanced.
     ///
     /// It is installed **after** the pool is built, by the daemon that owns
@@ -777,6 +777,7 @@ impl SubAgentPool {
                                 scheduler_cancel,
                                 db_pool,
                                 subagent_pool,
+                                scheduled,
                             ).await;
 
                             if response_tx.send(result).is_err() {
@@ -797,6 +798,18 @@ impl SubAgentPool {
         tokio::spawn(async move {
             workers.lock().await.push(handle);
         });
+    }
+
+    pub fn spawnable_agent_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.resolved_axes().1)
+            .map(|agent| agent.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn spawner(&self) -> SubAgentSpawner {
@@ -849,6 +862,13 @@ impl SubAgentPool {
             if tool == "git" && agent.git_read_only {
                 return false;
             }
+            // A `verify` agent's `bash` is bounded by the read-only command
+            // classifier and it holds no writer, so it cannot change the checkout --
+            // the same reasoning as the `git_read_only` exemption above, one level up.
+            // `terminal` stays in scope: no classifier bounds it.
+            if tool == "bash" && agent.capability == crate::agent::AgentCapability::Verify {
+                return false;
+            }
             !denied_tools.iter().any(|denied| denied == tool)
                 && !agent
                     .permissions
@@ -886,11 +906,11 @@ impl SubAgentPool {
     }
 
     /// Install the post-commit publisher a delegated child uses to announce
-    /// that its run's committed transcript advanced (M002).
+    /// that its run's committed transcript advanced.
     ///
     /// The daemon that owns this pool installs it once the daemon's event
     /// log exists. A pool with no publisher installed records transcripts
-    /// exactly as it did before M002.
+    /// exactly as it does with no publisher installed.
     pub fn set_transcript_publisher(
         &self,
         publisher: Arc<dyn crate::agent::transcript_publisher::TranscriptAdvancePublisher>,
@@ -1174,6 +1194,46 @@ impl SubAgentSpawner {
             .await
     }
 
+    /// Enqueue an ordinary pool child and cancel its worker when the owning
+    /// specialized coordinator is cancelled. These evidence children remain
+    /// subject to the pool semaphore and descendant limits.
+    pub async fn send_and_wait_cancellable(
+        &self,
+        request: SubAgentRequest,
+        cancellation: CancellationToken,
+    ) -> Result<SubAgentResult, String> {
+        let task_id = request.task_id;
+        let response_rx = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err("Task cancelled".into()),
+            response = self.enqueue_request_with_mode(request, cancellation.clone(), false) => response?,
+        };
+        let mut response_rx = response_rx;
+        let response = tokio::select! {
+            biased;
+            response = &mut response_rx => response,
+            _ = cancellation.cancelled() => {
+                match tokio::time::timeout(
+                    SUBAGENT_TIMEOUT_CANCELLATION_GRACE,
+                    &mut response_rx,
+                )
+                .await
+                {
+                    Ok(response) => response,
+                    Err(_) => return Err("cancelled while waiting for subagent".into()),
+                }
+            }
+        };
+        let result = response.map_err(|error| format!("worker response error: {error}"))?;
+        Self::handle_response(
+            task_id,
+            Ok(result.clone()),
+            Arc::clone(&self.pool.task_store),
+        )
+        .await;
+        Ok(result)
+    }
+
     async fn send_and_wait_with_mode(
         &self,
         request: SubAgentRequest,
@@ -1401,6 +1461,7 @@ async fn run_subagent_task_with_cancel(
     scheduler_cancel: CancellationToken,
     pool: Option<SqlitePool>,
     subagent_pool: Arc<SubAgentPool>,
+    scheduled: bool,
 ) -> SubAgentResult {
     let task_id = request.task_id;
     let child_instance_id = request.child_instance_id.clone();
@@ -1459,10 +1520,12 @@ async fn run_subagent_task_with_cancel(
     // The notes below land on the run's own transcript, not on a session.
     let transcript_store = delegated_transcript_store(pool.as_ref(), request.run_id.as_ref());
     let transcript_run_id = request.run_id.clone();
+    let specialized_cancellation = CancellationToken::new();
 
     let result = tokio::select! {
         biased;
         _ = scheduler_cancel.cancelled() => {
+            specialized_cancellation.cancel();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(), task_id, agent: request.agent.clone(),
                 child_instance_id: child_instance_id.clone(),
@@ -1478,6 +1541,7 @@ async fn run_subagent_task_with_cancel(
             SubAgentResult::failure(task_id, "Task cancelled".to_string())
         }
         _ = cancel_token.cancelled() => {
+            specialized_cancellation.cancel();
             let msg = "Task cancelled during shutdown".to_string();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(),
@@ -1497,6 +1561,7 @@ async fn run_subagent_task_with_cancel(
             SubAgentResult::failure(task_id, "Task cancelled".to_string())
         }
         _ = lineage_token.cancelled() => {
+            specialized_cancellation.cancel();
             GlobalEventBus::publish(AppEvent::SubagentFailed {
                 session_id: session_id.clone(), task_id, agent: request.agent.clone(),
                 child_instance_id: child_instance_id.clone(),
@@ -1513,7 +1578,21 @@ async fn run_subagent_task_with_cancel(
         }
         result = async {
             let (child_cancel_tx, child_cancel_rx) = tokio::sync::watch::channel(false);
-            let execution = execute_agent_task(
+            // The delegated task's future is boxed, and that is a stack
+            // decision rather than a style one. This async fn is the whole
+            // agent loop, so in an **unoptimized** build its generator's poll
+            // frame is roughly 158 KB — rustc keeps a yielded local in a stack
+            // slot and copies it into the generator state. The worker's stack
+            // is 2 MiB (libtest's thread, and tokio's worker and blocking
+            // threads alike), and the delegated chain from the worker loop down
+            // to the transcript redaction is long enough that the unboxed
+            // frame tipped it over: the delegated transcript test aborted with
+            // a stack overflow.
+            //
+            // Boxing moves the state to the heap and leaves the poll frame
+            // small, so the chain fits on a stock 2 MiB thread. The task's
+            // behaviour is unchanged — a boxed future is polled identically.
+            let execution = Box::pin(execute_agent_task(
                 &request,
                 &session_id,
                 agents,
@@ -1524,7 +1603,9 @@ async fn run_subagent_task_with_cancel(
                 subagent_pool,
                 child_cancel_tx.clone(),
                 child_cancel_rx,
-            );
+                scheduled,
+                specialized_cancellation.clone(),
+            ));
             let configured_timeout = config
                 .subagent
                 .as_ref()
@@ -1612,6 +1693,8 @@ async fn execute_agent_task(
     subagent_pool: Arc<SubAgentPool>,
     child_cancel_tx: tokio::sync::watch::Sender<bool>,
     child_cancel_rx: tokio::sync::watch::Receiver<bool>,
+    scheduler_admitted: bool,
+    specialized_cancellation: CancellationToken,
 ) -> Result<
     (
         String,
@@ -1660,6 +1743,45 @@ async fn execute_agent_task(
         profile.runtime_kind,
         profile.resolved_model,
     );
+
+    let specialized_prepared = if matches!(
+        profile.runtime_kind,
+        crate::agent::AgentRuntimeKind::Research | crate::agent::AgentRuntimeKind::SecurityReview
+    ) {
+        let mut cancellation_rx = child_cancel_rx.clone();
+        let preparation = crate::agent::specialized_runtime::prepare_delegated(
+            profile.runtime_kind.clone(),
+            scheduler_admitted,
+            &request.prompt,
+            usage_session_id,
+            request.workspace_root.as_deref(),
+            Some(&subagent_pool),
+            &profile.resolved_model,
+            specialized_cancellation.clone(),
+        );
+        tokio::pin!(preparation);
+        let prepared = tokio::select! {
+            biased;
+            _ = async {
+                loop {
+                    if *cancellation_rx.borrow() {
+                        return;
+                    }
+                    if cancellation_rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+            } => {
+                specialized_cancellation.cancel();
+                return Err("specialized preparation cancelled before provider entry".into());
+            }
+            result = &mut preparation => result
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?,
+        };
+        prepared
+    } else {
+        None
+    };
 
     // Provider identity is resolved exactly as the parent turn resolves it
     // (`turn_runtime.rs`): one helper owns the runtime `<provider>/<model>`
@@ -1731,7 +1853,7 @@ async fn execute_agent_task(
         .clone_box();
 
     // Bootstraps the search backend (eggsearch by default) before the
-    // agent loop starts, returning an explicit runtime context (M005).
+    // agent loop starts, returning an explicit runtime context.
     // The bootstrap is idempotent: if the parent process has already
     // populated the shared daemon `McpService`, this reuses the
     // existing service without spawning a new eggsearch connection. If
@@ -1741,9 +1863,9 @@ async fn execute_agent_task(
     let (search_runtime, _report) =
         crate::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
 
-    // M005: child sandbox ceiling is the intersection/no-broader-than
+    // Child sandbox ceiling is the intersection/no-broader-than
     // parent plus child worktree ownership. `None` parent means the
-    // pre-M005 default (WorkspaceWrite, never FullHost). A requested
+    // older default (WorkspaceWrite, never FullHost). A requested
     // FullHost under a constrained parent fails closed here, before any
     // child loop or tool registry exists. The child's writable sandbox
     // root is its own workspace_root: for isolated worktree children that
@@ -1770,6 +1892,44 @@ async fn execute_agent_task(
         .map_err(|e| format!("read-only child sandbox narrowing failed: {e}"))?;
     }
 
+    let security_bundle = specialized_prepared
+        .as_ref()
+        .and_then(|prepared| match prepared {
+            crate::agent::specialized_runtime::PreparedSpecializedRuntime::Security { bundle } => {
+                Some(bundle)
+            }
+            crate::agent::specialized_runtime::PreparedSpecializedRuntime::Research { .. } => None,
+        });
+    let lsp_context_input = security_bundle.map(|bundle| {
+        crate::agent::turn_runtime::security_review_lsp_context_input(
+            crate::agent::turn_runtime::LspAgentContextInput::default(),
+            bundle,
+        )
+    });
+    let m004_lsp_scope =
+        if security_bundle.is_some() && effective_child.requires_filesystem_containment() {
+            request.workspace_root.clone().and_then(|root| {
+                crate::agent::turn_runtime::create_m004_lsp_service_scope(
+                    effective_child,
+                    codegg_core::approval::NetworkIntent::default(),
+                    root,
+                    config.lsp.clone().unwrap_or_default(),
+                    None,
+                )
+            })
+        } else {
+            None
+        };
+    // Receive or refuse: the service a turn hands its tools is the daemon's, or
+    // a containment-scoped one this turn owns. Building one here would start
+    // language servers from a child turn with no admission, no live-process
+    // budget and no contained profile, which is exactly the fallback
+    // `scripts/check_lsp_service_identity.py` rejects. `create_m004_lsp_service_scope`
+    // answers `Some` only under filesystem containment, so an unconstrained
+    // profile gets `None` here and the LSP tools report themselves unavailable
+    // instead of running unadmitted.
+    let lsp_service = m004_lsp_scope.as_ref().map(|scope| scope.service());
+
     let mut tool_registry = ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
         workspace_root: request.workspace_root.clone(),
         working_directory: request.workspace_root.as_ref().and_then(|root| {
@@ -1793,7 +1953,8 @@ async fn execute_agent_task(
         lsp_cache_config: crate::tool::convert_lsp_cache_config(&config.lsp_semantic_cache),
         search_runtime: Some(search_runtime.clone()),
         sandbox_profile: Some(effective_child),
-        // M005 corrective C005: a nested subagent inherits the parent's
+        lsp_service: lsp_service.clone(),
+        // A nested subagent inherits the parent's
         // process admission policy. The child can never be handed a wider
         // profile than the execution that delegated to it.
         process_admission: request.process_admission.clone(),
@@ -1880,6 +2041,7 @@ async fn execute_agent_task(
             Some(request.parent_id.clone().unwrap_or_default()),
             inherited_denied,
         )
+        .with_spawnable_agents(subagent_pool.spawnable_agent_names())
         .with_depth(request.depth)
         .with_parent_model(Some(profile.resolved_model.clone()))
         .with_workspace_root(request.workspace_root.clone())
@@ -1940,31 +2102,43 @@ async fn execute_agent_task(
         tool_registry.register(task_tool);
     }
 
-    let mut agent_rules = crate::permission::PermissionRuleset::default();
+    let mut agent_authority = profile.agent.resolved_authority();
     if !request.allowed_paths.is_empty() {
         for path in &request.allowed_paths {
             // Allow the path itself and everything under it
-            agent_rules.path_rules.push(crate::permission::PathRule {
-                pattern: path.clone(),
-                level: crate::permission::PermissionLevel::Allow,
-            });
+            agent_authority
+                .permission_ruleset
+                .path_rules
+                .push(crate::permission::PathRule {
+                    pattern: path.clone(),
+                    level: crate::permission::PermissionLevel::Allow,
+                });
             if !path.ends_with('/') {
-                agent_rules.path_rules.push(crate::permission::PathRule {
-                    pattern: format!("{}/{}", path, "**"),
-                    level: crate::permission::PermissionLevel::Allow,
-                });
+                agent_authority
+                    .permission_ruleset
+                    .path_rules
+                    .push(crate::permission::PathRule {
+                        pattern: format!("{}/{}", path, "**"),
+                        level: crate::permission::PermissionLevel::Allow,
+                    });
             } else {
-                agent_rules.path_rules.push(crate::permission::PathRule {
-                    pattern: format!("{}{}", path, "**"),
-                    level: crate::permission::PermissionLevel::Allow,
-                });
+                agent_authority
+                    .permission_ruleset
+                    .path_rules
+                    .push(crate::permission::PathRule {
+                        pattern: format!("{}{}", path, "**"),
+                        level: crate::permission::PermissionLevel::Allow,
+                    });
             }
         }
         // Deny everything else if specific paths are allowed
-        agent_rules.path_rules.push(crate::permission::PathRule {
-            pattern: "**".to_string(),
-            level: crate::permission::PermissionLevel::Deny,
-        });
+        agent_authority
+            .permission_ruleset
+            .path_rules
+            .push(crate::permission::PathRule {
+                pattern: "**".to_string(),
+                level: crate::permission::PermissionLevel::Deny,
+            });
     }
 
     let denied: std::collections::BTreeSet<String> = request.denied_tools.iter().cloned().collect();
@@ -1982,7 +2156,7 @@ async fn execute_agent_task(
         &tool_registry,
         &denied,
         &disabled,
-        agent_name == "plan",
+        profile.agent.is_planner(),
         None,
         &wire_to_canonical,
     )
@@ -1994,13 +2168,13 @@ async fn execute_agent_task(
         .collect();
     available_tools.sort();
 
-    // M003: subagents receive an ephemeral (non-durable) decision store.
+    // Subagents receive an ephemeral (non-durable) decision store.
     // They must not get an independent global store; the parent ceiling
     // remains authoritative and subagent `Always` choices stay in-memory.
     // Subagent loops also default to `Interactive` so they never exceed a
     // parent Yolo/Automatic ceiling without explicit narrowing.
     let permission_checker =
-        PermissionChecker::new(Some(&config), None).with_agent_rules(agent_rules);
+        PermissionChecker::new(Some(&config), None).with_agent_authority(agent_authority);
 
     // The subagent loop receives the MCP handle from the explicit
     // runtime context bootstrapped above (no second bootstrap, no
@@ -2017,17 +2191,17 @@ async fn execute_agent_task(
         .workspace_root
         .clone()
         .ok_or_else(|| "subagent execution requires an explicit workspace root".to_string())?;
-    // M005 C003: a delegated run executes inside the managed checkout the
+    // A delegated run executes inside the managed checkout the
     // scheduler leased for it, so that checkout is the scope its native
     // writers are contained to.
     //
-    // M005 corrective C006: when the daemon resolved a writer fence for this
+    // When the daemon resolved a writer fence for this
     // run, that fence is authoritative — it is the one that knows whether the
     // checkout is shared and takes the writer permit when it is. The
     // containment-only fence below is the fallback for a run that holds no
     // managed checkout.
     //
-    // M005 corrective C009: that fallback is now CONDITIONAL. The
+    // That fallback is now CONDITIONAL. The
     // containment-only fence can never take the writer permit, so using it
     // for a run that holds a managed checkout lets a nested child write
     // into the shared checkout while a group sibling holds the permit. A
@@ -2062,11 +2236,11 @@ async fn execute_agent_task(
         workspace_root.clone(),
         subagent_session_id,
         writer_fence,
-        // M005 corrective C005: the inherited process admission policy.
+        // The inherited process admission policy.
         request.process_admission.clone(),
     );
     agent_loop.set_usage_session_id(usage_session_id);
-    // M005 corrective C009: the child's writes run on behalf of the actor
+    // The child's writes run on behalf of the actor
     // that admitted the dispatching turn. The child has no turn of its own,
     // so the dispatch site's attribution is what resolves its writer.
     agent_loop.set_inherited_execution_audit(request.execution_audit.clone());
@@ -2077,7 +2251,7 @@ async fn execute_agent_task(
     // opens the child's transcript mid-run sees what the child has already
     // done, and a child that dies mid-turn leaves the observations it had
     // already made.
-    // M002: the delegated child's runtime obtains the post-commit
+    // The delegated child's runtime obtains the post-commit
     // publisher from the runtime it was dispatched through — the subagent
     // pool the daemon owns and installed it on. There is no process-wide
     // registry, no TUI dependency, and no lookup at write time: a pool
@@ -2163,9 +2337,9 @@ async fn execute_agent_task(
         agent_loop.set_workspace_id(workspace_id);
     }
     agent_loop.set_workspace_path_policy(
-        codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root),
+        codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
     );
-    // M005: child loop carries the narrowed sandbox ceiling; approval
+    // Child loop carries the narrowed sandbox ceiling; approval
     // stays Interactive (never broader than the parent without explicit
     // narrowing through the snapshot ceiling).
     agent_loop.set_sandbox_profile(effective_child);
@@ -2227,7 +2401,7 @@ async fn execute_agent_task(
         None
     };
 
-    if agent_name == "plan" {
+    if profile.agent.is_planner() {
         agent_loop.enter_plan_mode(Some(request.description.clone()));
     }
 
@@ -2257,7 +2431,7 @@ async fn execute_agent_task(
     let model_profile = crate::model_profile::ModelProfileResolver::new(&config)
         .resolve_for_provider(Some(&provider_name), &model_name);
     let available_agents = agents.as_ref().clone();
-    let runtime_blocks = agent_loop
+    let mut runtime_blocks = agent_loop
         .scratch_scope
         .as_ref()
         .map(|scope| {
@@ -2268,15 +2442,35 @@ async fn execute_agent_task(
             )]
         })
         .unwrap_or_default();
+    if let Some(prepared) = specialized_prepared.as_ref() {
+        runtime_blocks.extend(crate::agent::specialized_runtime::prompt_blocks(prepared));
+    }
+    if let (Some(service), Some(input)) = (lsp_service.as_ref(), lsp_context_input) {
+        if let Some(context) = crate::agent::turn_runtime::assemble_lsp_context_for_turn(
+            service,
+            Some(input),
+            &model_profile.family,
+            workspace_root.clone(),
+        )
+        .await
+        {
+            runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
+                crate::agent::prompt::PromptBlockKind::LspContext,
+                "lsp:security-review-context",
+                &context,
+            ));
+        }
+    }
     let compiled_prompt =
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Delegated,
             agent: &safe_agent,
             model_profile: &model_profile,
             config: &config,
             tools: &available_tools,
             skills: &[],
             agents: &available_agents,
-            is_plan_mode: agent_name == "plan",
+            is_plan_mode: profile.agent.is_planner(),
             snapshot: None,
             pin: None,
             execution: None,
@@ -2395,7 +2589,7 @@ async fn execute_agent_task(
             );
         }
     }
-    // M002: the run is over, so the advisory that was coalesced away must
+    // The run is over, so the advisory that was coalesced away must
     // not be left waiting for an append that will never come. The flush
     // publishes the run's final committed watermark.
     if let (Some(publisher), Some(run_id)) =
@@ -2436,8 +2630,20 @@ async fn execute_agent_task(
     // batch reconstruction after the fact could only ever describe a child
     // that had already finished.
 
-    let report = serde_json::from_str::<SubAgentReport>(&output).ok();
-    let (validation, artifacts) = extract_validation_evidence(agent_loop.executed_tool_outcomes());
+    let mut report = serde_json::from_str::<SubAgentReport>(&output).ok();
+    let (mut validation, mut artifacts) =
+        extract_validation_evidence(agent_loop.executed_tool_outcomes());
+    if specialized_cancellation.is_cancelled() || *child_cancel_rx.borrow() {
+        return Err("delegated run cancelled before specialized finalization".into());
+    }
+    if let Some(prepared) = specialized_prepared.as_ref() {
+        let terminal = crate::agent::r#loop::AgentLoop::terminal_output(&events);
+        let finalized = crate::agent::specialized_runtime::finalize(prepared, &terminal)?;
+        output = finalized.result;
+        report = finalized.report.or(report);
+        validation.extend(finalized.validation);
+        artifacts.extend(finalized.artifacts);
+    }
 
     Ok((output, report, validation, artifacts))
 }
@@ -2496,7 +2702,7 @@ fn extract_validation_evidence(
     (validation, artifacts)
 }
 
-/// M005 corrective C009: does this request's workspace root belong to a
+/// Does this request's workspace root belong to a
 /// managed checkout?
 ///
 /// The durable run record is the authority. A run bound to a worktree
@@ -2891,6 +3097,7 @@ mod admission_tests {
     fn git_allow_without_read_only_still_counts_as_write() {
         let mut agent = Agent {
             git_read_only: false,
+            capability: crate::agent::AgentCapability::Full,
             name: "build".into(),
             description: "writer".into(),
             mode: crate::agent::definition::AgentMode::Primary,
@@ -3015,6 +3222,7 @@ mod admission_tests {
     async fn a_git_write_agent_still_requires_isolation() {
         let mut build = Agent {
             git_read_only: false,
+            capability: crate::agent::AgentCapability::Full,
             name: "build".into(),
             description: "writer".into(),
             mode: crate::agent::definition::AgentMode::Primary,
@@ -3037,7 +3245,7 @@ mod admission_tests {
     }
 }
 
-/// M005 corrective C009: the containment-only fence is never substituted for a
+/// The containment-only fence is never substituted for a
 /// run that holds a managed checkout.
 ///
 /// The containment-only fence can never take the writer permit, so using it
@@ -3156,7 +3364,7 @@ mod writer_fence_tests {
         );
     }
 
-    /// M005 corrective C009 (implementation review): a delegated child is
+    /// A delegated child is
     /// judged by its **own** durable record, not by its parent's.
     ///
     /// A delegated child of an isolated (mutating) parent holds no checkout
@@ -3262,6 +3470,7 @@ mod prompt_ledger_tests {
             crate::model_profile::ModelProfileResolver::new(&config).resolve("delegated-model");
         let adapter = crate::model_profile::resolve_adapter(None, "delegated-model");
         crate::agent::prompt::PromptCompiler::compile(crate::agent::prompt::PromptCompilerInput {
+            subject: crate::agent::prompt::PromptSubject::Delegated,
             agent: &agent,
             model_profile: &model_profile,
             config: &config,
@@ -3352,5 +3561,77 @@ mod prompt_ledger_tests {
             crate::context::tool_hash::system_prompt_digest(&request),
             "the section map belongs to the system prompt the child actually dispatched"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn host_prepared_research_ledger_is_recorded_in_the_child_system_transcript() {
+        let agents = crate::agent::builtins::generated_builtin_agents();
+        let agent = agents
+            .iter()
+            .find(|agent| agent.name == "research")
+            .expect("research agent is built in");
+        let config = Config::default();
+        let model_profile =
+            crate::model_profile::ModelProfileResolver::new(&config).resolve("delegated-model");
+        let adapter = crate::model_profile::resolve_adapter(None, "delegated-model");
+        let prepared = crate::agent::specialized_runtime::PreparedSpecializedRuntime::Research {
+            plan: crate::research::runtime::build_plan(
+                crate::research::runtime::RuntimeResearchRequest {
+                    question: "question".into(),
+                    scope: None,
+                },
+            ),
+            ledger: crate::agent::specialized_runtime::ResearchEvidenceLedger {
+                limitations: vec!["source backend unavailable".into()],
+                ..Default::default()
+            },
+        };
+        let runtime_blocks = crate::agent::specialized_runtime::prompt_blocks(&prepared);
+        let compiled = crate::agent::prompt::PromptCompiler::compile(
+            crate::agent::prompt::PromptCompilerInput {
+                subject: crate::agent::prompt::PromptSubject::Delegated,
+                agent,
+                model_profile: &model_profile,
+                config: &config,
+                tools: &[],
+                skills: &[],
+                agents: &agents,
+                is_plan_mode: false,
+                snapshot: None,
+                pin: None,
+                execution: None,
+                adapter_fingerprint: Some(&adapter.fingerprint),
+                runtime_blocks: &runtime_blocks,
+            },
+        );
+        let store: Arc<dyn AgentRunTranscriptStore> =
+            Arc::new(codegg_core::agent_run_transcript::InMemoryAgentRunTranscriptStore::new());
+        let run_id = codegg_core::identity::AgentRunId::new();
+        capture_transcript(
+            Some(&store),
+            Some(&run_id),
+            TranscriptRole::Internal,
+            TranscriptKind::ModelMessage,
+            &compiled.text,
+        )
+        .await;
+        let page = store
+            .read(
+                &run_id,
+                0,
+                codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT,
+            )
+            .await
+            .expect("read the captured system message");
+        let codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page) = page else {
+            panic!("captured prompt transcript exists");
+        };
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.entries[0]
+            .redacted_body
+            .contains("The host supplies this ledger"));
+        assert!(page.entries[0]
+            .redacted_body
+            .contains("source backend unavailable"));
     }
 }

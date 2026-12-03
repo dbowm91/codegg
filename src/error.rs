@@ -64,7 +64,7 @@ impl IntoResponse for AxumAppError {
             AppError::Config(ConfigError::Watch(_)) => StatusCode::INTERNAL_SERVER_ERROR,
 
             AppError::Storage(StorageError::NotFound(_)) => StatusCode::NOT_FOUND,
-            // M005 corrective C004: a checkout writer refused because the
+            // A checkout writer refused because the
             // checkout is reserved by a live agent-run group is a conflict,
             // not a server fault and not a missing resource.
             AppError::Storage(StorageError::Conflict(_)) => StatusCode::CONFLICT,
@@ -98,7 +98,7 @@ impl IntoResponse for AxumAppError {
             | AppError::Permission(PermissionError::Denied { .. }) => StatusCode::FORBIDDEN,
             AppError::Tool(ToolError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
             AppError::Tool(ToolError::Disabled(_)) => StatusCode::FORBIDDEN,
-            // M005 C005: a shared checkout that admits no unqualified process
+            // A shared checkout that admits no unqualified process
             // is the same conflict the storage arm above maps to CONFLICT — a
             // live agent-run group owns the checkout. It is a fact about the
             // checkout, not a judgement about this caller, which is why the
@@ -169,7 +169,7 @@ impl IntoResponse for AxumAppError {
         }
 
         let body = match &self.0 {
-            // M005 corrective C004: a conflict carries its recovery path in
+            // A conflict carries its recovery path in
             // the body. The message names no path and no other run's
             // content, and the caller needs it to know it may retry.
             AppError::Storage(StorageError::Conflict(message)) => serde_json::json!({

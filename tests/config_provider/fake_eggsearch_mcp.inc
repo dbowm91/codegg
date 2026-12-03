@@ -18,7 +18,7 @@
 //! network access. The mock is constructed directly into the
 //! `McpService` via the test-only `register_mock_server` helper.
 //!
-//! ## Test isolation (M005)
+//! ## Test isolation
 //!
 //! Every test constructs isolated runtime contexts; no process-global
 //! install/reset and no cross-test serialization locks are used.

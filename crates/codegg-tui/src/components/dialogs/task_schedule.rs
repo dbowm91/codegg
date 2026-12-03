@@ -1,4 +1,4 @@
-//! Project Work Orders M003: Task scheduling sheet dialog.
+//! Task scheduling sheet dialog.
 //!
 //! FocusManager-owned modal opened by Enter in Task composer mode.
 //! The component owns its editable buffers (seeded from
@@ -29,6 +29,11 @@ use crate::components::hint_line::HintLine;
 use crate::components::section::Section;
 use crate::theme::Theme;
 
+/// The sheet's body rows: one per field, plus the Confirm row. The error row
+/// is conditional and counted where the height is stated. The verbs are the
+/// bottom edge's and cost no row.
+const SHEET_ROWS: u16 = 12;
+
 /// Bounded seed data snapshotted when the sheet opens. Display only;
 /// the daemon re-validates everything at `WorkOrderCreate`.
 #[derive(Debug, Clone)]
@@ -42,12 +47,12 @@ pub struct TaskScheduleSeed {
     pub workspace_summary: String,
     pub queue_summary: String,
     pub capabilities_supported: bool,
-    /// C001: per-lane queue preview for the focused queue editor.
+    /// Per-lane queue preview for the focused queue editor.
     /// Parallel to `lanes`: member order, revision, and pinned head.
     pub queue_orders: Vec<Vec<String>>,
     pub queue_revisions: Vec<u64>,
     pub queue_pinned_heads: Vec<Option<String>>,
-    /// C001: whether the server supports M005 trigger management.
+    /// Whether the server supports trigger management.
     /// Current daemons advertise this via WorkOrder capability; older
     /// servers leave the external-trigger row disabled.
     pub trigger_capable: bool,
@@ -260,7 +265,7 @@ impl Component for TaskScheduleDialog {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Enter {
             return Some(self.confirm_msg());
         }
-        // C001 §6.2: when the queue editor owns focus, j/k and Up/Down
+        // When the queue editor owns focus, j/k and Up/Down
         // directly move the insertion marker for eligible future work.
         // Pinned running/claimed heads cannot be crossed; the move is a
         // local insertion intention until the post-create CAS placement.
@@ -436,6 +441,14 @@ impl Component for TaskScheduleDialog {
         }
     }
 
+    /// The sheet's rows are fixed at paint time, so the box is as tall as its
+    /// form — not the legacy 60x50 popup around a dozen rows. The error row,
+    /// when the last edit was rejected, is one more.
+    fn preferred_area(&self, available: Rect) -> Rect {
+        let rows = SHEET_ROWS + u16::from(self.error.is_some());
+        crate::components::dialog_size::preferred_rows(available, Section::owned_height(rows))
+    }
+
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         // Clamp the marker before render so lane cycling never leaves a
         // stale out-of-range insertion index on screen.
@@ -592,8 +605,18 @@ fn render_sheet(
         return;
     }
     let width = area.width as usize;
+    // The verbs ride the box's bottom edge. They were the Confirm row's
+    // annotation, where they cost a row of the sheet and were cut off by the
+    // row's own width; the row keeps its marker and its label.
+    let hint = HintLine::from_items(&[
+        ("Esc", "cancel"),
+        ("Enter", "confirm"),
+        ("default is immediate/zero delay", ""),
+    ]);
+    let hint_text = hint.render(usize::from(area.width.saturating_sub(4)).max(1));
     let inner = Section::new("Schedule Task", theme)
         .focused(true)
+        .hint(&hint_text)
         .draw(area, frame.buffer_mut());
     if inner.height == 0 || inner.width < 10 {
         return;
@@ -710,15 +733,9 @@ fn render_sheet(
             Style::default().fg(theme.error),
         )));
     }
-    // The confirm row's annotation is an advertisement inside a form row: the
-    // label stays, the keys are items, and the default is a value. `Esc` leads
-    // the annotation because the row is truncated to the sheet's width.
-    let confirm_hint = HintLine::from_items(&[
-        ("Esc", "cancel"),
-        ("Enter", "confirm"),
-        ("default is immediate/zero delay", ""),
-    ])
-    .render(0);
+    // The Confirm row is a control, not an advertisement: it keeps its focus
+    // marker and its label, and the verbs it used to spell here are on the
+    // box's bottom edge.
     lines.push(Line::from(vec![
         marker(TaskSheetField::Confirm),
         Span::styled(
@@ -727,7 +744,6 @@ fn render_sheet(
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" ({confirm_hint})")),
     ]));
     let paragraph = Paragraph::new(lines).style(Style::default().fg(theme.foreground));
     frame.render_widget(paragraph, inner);
@@ -918,5 +934,23 @@ mod tests {
         let narrow = render_to_text(&mut dialog, 40, 20);
         assert!(narrow.contains("Schedule Task"));
         let _tiny = render_to_text(&mut dialog, 20, 5);
+    }
+
+    #[test]
+    fn the_sheet_verbs_ride_the_bottom_edge() {
+        let mut dialog = TaskScheduleDialog::new(seed(), &TaskScheduleDraft::default());
+        let painted = render_to_text(&mut dialog, 100, 20);
+        let rows: Vec<&str> = painted.lines().collect();
+        let last = rows.last().expect("the sheet paints at least one row");
+        assert!(
+            last.contains("Esc cancel · Enter confirm · default is immediate/zero delay"),
+            "the sheet's verbs must ride the bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter confirm")),
+            "a body row still carries the verbs: {painted}"
+        );
     }
 }

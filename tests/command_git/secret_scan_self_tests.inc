@@ -1,4 +1,4 @@
-//! The self-tests of `tests/common/secret_scan.rs` (M007, work package D).
+//! The self-tests of `tests/common/secret_scan.rs`.
 //!
 //! `tests/common/` is declared by **eight** root test families, and
 //! `secret_scan.rs` is compiled into all of them. While the helper's five

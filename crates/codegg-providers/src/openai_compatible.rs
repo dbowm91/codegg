@@ -349,7 +349,7 @@ impl OpenAiCompatibleProvider {
         let mut body =
             crate::wire::encode_openai_chat(request, Some(&self.config.tool_choice), false)?;
         // The generic compatible contract intentionally did not forward
-        // generation controls; preserve that per M001's provider matrix.
+        // generation controls; preserve that per the provider matrix.
         crate::wire::omit_openai_fields(
             &mut body,
             &[
@@ -956,7 +956,7 @@ mod tests {
 
     #[tokio::test]
     async fn stored_bearer_reaches_transport_with_bearer_header() {
-        // M010: representative full-credential path (xai) preserves kind
+        // Representative full-credential path (xai) preserves kind
         // end-to-end. Uses a synthetic sentinel secret; the test inspects
         // the wire header and never logs the secret.
         use crate::Provider as _;

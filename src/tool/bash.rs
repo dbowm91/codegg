@@ -34,7 +34,7 @@ pub mod process;
 // the execution-ownership guard forbids a direct process spawn anywhere in it.
 #[cfg(test)]
 #[path = "bash/tests/git_fixture.rs"]
-mod git_fixture;
+pub(crate) mod git_fixture;
 
 pub(crate) use policy::validate_child_workspace_command;
 pub use process::DispatchOutcome;
@@ -101,7 +101,7 @@ pub struct BashTool {
     /// `/tmp/…`, and `/usr/bin/git`.
     pub(crate) child_workspace_ceiling: Option<PathBuf>,
     pub(crate) windows_shell: Option<crate::config::schema::WindowsShellKind>,
-    /// C007: the private index publication backend.
+    /// The private index publication backend.
     ///
     /// A bash-routed `git add` is an authorized `Add`, so it must reach the
     /// same publisher the native `git` and `commit` tools reach. Without it,
@@ -192,7 +192,7 @@ impl BashTool {
         self
     }
 
-    /// C007: give the bash-routed Git mutations the private index
+    /// Give the bash-routed Git mutations the private index
     /// publication backend, so a bash `git add` is published rather than
     /// refused.
     pub fn with_publication(
@@ -284,7 +284,7 @@ impl BashTool {
         self
     }
 
-    /// M005: apply the resolved [`codegg_core::approval::SandboxProfile`]
+    /// Apply the resolved [`codegg_core::approval::SandboxProfile`]
     /// using the authoritative workspace root.
     ///
     /// - `ReadOnly`/`WorkspaceWrite` build an enabled [`SandboxConfig`]
@@ -313,7 +313,7 @@ impl BashTool {
         self.landlock_sandbox.as_ref().is_some_and(|c| c.enabled)
     }
 
-    /// Truthful enforcement for the current config/host (M005).
+    /// Truthful enforcement for the current config/host.
     ///
     /// `requested` is the daemon-resolved profile. Filesystem enforcement
     /// reflects host Landlock availability. Approval mode never alters this
@@ -343,10 +343,10 @@ impl BashTool {
         }
     }
 
-    /// M002: emit one structural `command_execute` event for a real
+    /// Emit one structural `command_execute` event for a real
     /// dispatch, or stay silent.
     ///
-    /// Emits only when `audit_ctx` carries BOTH the M001 trusted
+    /// Emits only when `audit_ctx` carries BOTH the trusted
     /// execution-audit context and the shared bounded emitter. The
     /// digest covers normalized command/argv bytes only; command text
     /// never enters audit metadata. Retries of one logical invocation
@@ -676,7 +676,7 @@ impl Tool for BashTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: refuse a process launch under the restricted shared
+        // Refuse a process launch under the restricted shared
         // profile, before the tool runs and before any process exists.
         crate::tool::process_admission::admit_tool_process("bash", ctx.as_ref()).await?;
         let output = self.execute_inner(input, ctx.as_ref()).await?;
@@ -686,10 +686,10 @@ impl Tool for BashTool {
 
 impl BashTool {
     /// Shared execution body for [`Tool::execute`] (no audit context,
-    /// pre-M002 silent behavior) and [`Tool::execute_structured`]
+    /// older silent behavior) and [`Tool::execute_structured`]
     /// (emits one structural `command_execute` event per real process
-    /// dispatch when the broker threaded the M001 trusted context plus
-    /// the M002 shared emitter).
+    /// dispatch when the broker threaded the trusted context plus
+    /// the shared emitter).
     async fn execute_inner(
         &self,
         input: serde_json::Value,
@@ -874,7 +874,7 @@ impl BashTool {
             }
         }
 
-        // M006 canonical pipeline: normalize/classify, plan, and derive the
+        // Canonical pipeline: normalize/classify, plan, and derive the
         // executor target once. The explicit context keeps production cwd
         // authority out of the classifier and planner.
         let context = CommandIntentContext {
@@ -935,7 +935,7 @@ impl BashTool {
             command_digest = %crate::live_execution_audit::command_digest_str(command),
             "dispatching command"
         );
-        // W001: with no explicit `workdir` on the request, the session's
+        // With no explicit `workdir` on the request, the session's
         // workspace root is the default working directory — the same rule
         // `PythonJobExecutor` and `TestJobExecutor` already follow. Set after
         // `context` so command-intent classification keeps seeing exactly what
@@ -967,7 +967,7 @@ impl BashTool {
             false
         };
 
-        // M002 background: explicit opt-in only, after all safety checks
+        // Background: explicit opt-in only, after all safety checks
         // above (deny, length, security, preflight, workspace) and with the
         // admitted plan frozen. Foreground remains the default.
         let execution_mode = input
@@ -1099,7 +1099,7 @@ impl BashTool {
                             });
                         }
                     }
-                    // M002: one structural `command_execute` event for the
+                    // One structural `command_execute` event for the
                     // real dispatch. The Git route stays silent here: the
                     // executor owns that single `git_operation` event.
                     let terminal = if outcome.output.status.success() {
@@ -1151,7 +1151,7 @@ impl BashTool {
                             fallback: false,
                         });
                     }
-                    // M002: a timeout means the process was spawned and
+                    // A timeout means the process was spawned and
                     // then killed by the deadline — a real dispatch with
                     // a distinguishable terminal outcome, never success.
                     // All other errors precede dispatch: no event.
@@ -1192,7 +1192,7 @@ impl BashTool {
             {
                 Ok(pair) => pair,
                 Err(ToolError::Timeout(message)) => {
-                    // M002: spawned then reaped by the deadline — emit
+                    // Spawned then reaped by the deadline — emit
                     // the timeout outcome, then propagate the error.
                     self.emit_command_audit(
                         audit_ctx,
@@ -1212,7 +1212,7 @@ impl BashTool {
                 }
                 Err(other) => return Err(other),
             };
-            // M002: one structural event for the completed shell
+            // One structural event for the completed shell
             // dispatch; exit status decides success vs failure.
             let terminal = if output.status.success() {
                 crate::live_execution_audit::OUTCOME_SUCCESS
@@ -1305,7 +1305,7 @@ mod tests {
     use crate::config::schema::CommandIntentFamily;
     use crate::config::schema::RouteLevel;
 
-    /// W001: a `BashTool` with no `workspace_root` has no directory it is
+    /// A `BashTool` with no `workspace_root` has no directory it is
     /// allowed to run in, and now fails closed with
     /// `ToolError::MissingWorkspaceRoot` instead of inheriting the test
     /// process's cwd. Tests that exercise routing or execution must therefore
@@ -1390,7 +1390,7 @@ mod tests {
         );
     }
 
-    /// C007: a bash-routed `git add` is an authorized `Add`, so the bash
+    /// A bash-routed `git add` is an authorized `Add`, so the bash
     /// tool must build its Git mutation executor **with** the private index
     /// publication backend.
     ///
@@ -2096,7 +2096,7 @@ mod timeout_execution_tests {
     use super::*;
     use crate::tool::backend::ToolExecutionContext;
 
-    /// W001: a `BashTool` with no `workspace_root` has no directory it is
+    /// A `BashTool` with no `workspace_root` has no directory it is
     /// allowed to run in, and now fails closed with
     /// `ToolError::MissingWorkspaceRoot` instead of inheriting the test
     /// process's cwd. Tests that exercise routing or execution must therefore

@@ -1,4 +1,4 @@
-//! M007-D: where a resolved command form goes.
+//! Where a resolved command form goes.
 //!
 //! ADR-0052 (accepted 2026-10-24) gives the daemon the command catalog and
 //! splits every command form into exactly two kinds:
@@ -62,7 +62,7 @@ pub fn refusal_parts(result: &codegg_protocol::core::CommandExecuteResultDto) ->
 
 /// Resolve a command execution to the request the daemon would run.
 ///
-/// M007-D: the daemon builds the inner request from the scope and the
+/// The daemon builds the inner request from the scope and the
 /// argument, so a test double that answers a command execution answers the
 /// **daemon's** request rather than a copy of it. A double that parses the
 /// argument itself can drift from the daemon's row; this cannot.

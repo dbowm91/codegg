@@ -1,4 +1,4 @@
-//! C001 — a TUI command must not enter the runtime from inside it.
+//! A TUI command must not enter the runtime from inside it.
 //!
 //! The TUI event loop is awaited inside `#[tokio::main(flavor =
 //! "multi_thread")]` (`crates/codegg-cli/src/main.rs`), so the whole loop runs with the
@@ -49,6 +49,27 @@ fn toast_messages(app: &App) -> Vec<String> {
         .iter()
         .map(|toast| toast.message.clone())
         .collect()
+}
+
+/// Everything the app has said, from whichever surface is carrying it.
+///
+/// `/lsp-doctor`'s output length is data-dependent: `show_short_or_info` toasts
+/// a short report and opens a scrollable `InfoDialog` for a long one. The
+/// doctor report is a multi-section document, so the dialog is the surface it
+/// lands on — but the property worth asserting is "the report reached the
+/// operator", not "the report was short enough to be a toast". Reading both
+/// surfaces asserts the former without quietly assuming the latter.
+fn reported_text(app: &App) -> String {
+    let mut parts: Vec<String> = toast_messages(app);
+    if let Some(lines) = app
+        .focus_manager
+        .with_component::<codegg_tui::components::dialogs::info::InfoDialog, _>(|dialog| {
+            dialog.content_lines().to_vec()
+        })
+    {
+        parts.push(lines.join("\n"));
+    }
+    parts.join("\n")
 }
 
 fn assert_lsp_servers_request_queued(app: &mut App) {
@@ -108,60 +129,60 @@ fn lsp_root_command_with_an_argument_completes_inside_the_event_loop_runtime() {
         type_text(&mut app, "/lsp root test.rs");
         press_enter(&mut app);
 
-        let messages = toast_messages(&app);
+        let reported = reported_text(&app);
         assert!(
-            messages
-                .iter()
-                .any(|m| m.contains("Root diagnosis for: test.rs")),
-            "/lsp root must diagnose the argument it was given, got: {messages:?}"
+            reported.contains("Root diagnosis for: test.rs"),
+            "/lsp root must diagnose the argument it was given, got: {reported:?}"
         );
         assert!(
-            !messages.iter().any(|m| m.contains("Usage: /lsp")),
-            "a supplied argument must not fall through to the usage hint: {messages:?}"
+            !reported.contains("Usage: /lsp"),
+            "a supplied argument must not fall through to the usage hint: {reported:?}"
         );
     });
 }
 
 /// `/worktree` routes without blocking when invoked from the event-loop runtime.
+///
+/// The command is a worktree picker, not a deep link: bare `/worktree` puts
+/// its own box on the modal stack and leaves the project surface closed, and
+/// the list read it starts is an async task rather than a wait on the runtime
+/// handle the defect used.
 #[test]
 fn worktree_command_routes_without_waiting_on_a_runtime_handle() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let workspace = std::env::temp_dir().join("codegg-c001-worktree-probe");
         let mut app = App::new_for_testing(workspace.to_string_lossy().to_string());
-        let selector = "no-such-worktree";
 
-        type_text(&mut app, &format!("/worktree {selector}"));
+        type_text(&mut app, "/worktree");
         press_enter(&mut app);
 
+        assert_eq!(
+            app.ui_state.dialog,
+            codegg_tui::app::Dialog::WorktreePicker,
+            "/worktree must open its own picker"
+        );
         assert!(
-            matches!(
+            app.dialog_state.workspace_dashboard.is_none(),
+            "/worktree must not open the Workspace dashboard"
+        );
+        assert!(
+            !matches!(
                 app.ui_state.routes.current(),
                 codegg_tui::route::Route::Workspace
             ),
-            "/worktree must open the Workspace dashboard"
+            "/worktree must not route to the Workspace dashboard"
         );
-        let dashboard = app
+        let picker = app
             .dialog_state
-            .workspace_dashboard
+            .worktree_picker
             .as_ref()
-            .expect("Workspace dashboard must be mounted");
+            .expect("the picker state must exist once its read is in flight");
         assert!(
-            dashboard.view.reveal_workspace_id.is_some()
-                || dashboard
-                    .view
-                    .notice
-                    .as_deref()
-                    .is_some_and(|notice| notice.contains(selector)),
-            "the selector must reveal a target or name its miss; view: {:?}",
-            dashboard.view.notice
+            picker.request_id.is_some(),
+            "the list read must be issued as a task, not waited on inline"
         );
         assert!(toast_messages(&app).is_empty(), "/worktree must not toast");
-        assert_eq!(
-            app.focus_manager.active_dialog_type(),
-            codegg_tui::components::component::DialogType::None,
-            "/worktree must not mount a picker or dialog"
-        );
         assert!(!app.ui_state.command_mode, "command mode must be exited");
     });
 }

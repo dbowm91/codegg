@@ -1059,13 +1059,13 @@ impl JobStore for InMemoryJobStore {
         })
     }
 
-    /// M012-F04/F06: Find all non-terminal direct descendants of a parent job.
+    /// Find all non-terminal direct descendants of a parent job.
     async fn find_descendants(
         &self,
         parent_job_id: &JobId,
     ) -> Result<Vec<JobSummary>, JobStoreError> {
         let guard = self.inner.lock().await;
-        // M014-E1: Recursive descendant enumeration via BFS. Finds all
+        // Recursive descendant enumeration via BFS. Finds all
         // non-terminal descendants (children, grandchildren, etc.) of the
         // given parent job.
         let mut summaries = Vec::new();
@@ -1122,7 +1122,7 @@ impl JobStore for InMemoryJobStore {
         Ok(summaries)
     }
 
-    /// M012-F04/F06: Cancel all non-terminal descendants of a parent job.
+    /// Cancel all non-terminal descendants of a parent job.
     async fn cancel_descendants(
         &self,
         parent_job_id: &JobId,
@@ -2498,7 +2498,7 @@ impl JobStore for SqliteJobStore {
         })
     }
 
-    /// M014-E1: Find all non-terminal descendants of a parent job recursively
+    /// Find all non-terminal descendants of a parent job recursively
     /// (children, grandchildren, etc.) via iterative BFS using the
     /// `parent_job_id` lineage column.
     async fn find_descendants(
@@ -2585,7 +2585,7 @@ impl JobStore for SqliteJobStore {
         Ok(summaries)
     }
 
-    /// M012-F04/F06: Cancel all non-terminal descendants of a parent job.
+    /// Cancel all non-terminal descendants of a parent job.
     async fn cancel_descendants(
         &self,
         parent_job_id: &JobId,
@@ -2865,7 +2865,7 @@ mod source_subject_tests {
                 state: ExecutionSubjectState::Clean,
                 dirty_digest: None,
                 // Historical v1 shape: no Eggplan-compatible digest. The
-                // store must keep accepting it (C001 readability).
+                // store must keep accepting it.
                 eggplan_dirty_digest: None,
             }),
             sealed: None,
@@ -2942,7 +2942,7 @@ mod source_subject_tests {
             .is_err());
     }
 
-    /// C001 §12: the `source_subject_json` roundtrip preserves the nested v2
+    /// The `source_subject_json` roundtrip preserves the nested v2
     /// Eggplan-compatible digest, so daemon restart keeps bound dirty
     /// evidence translatable.
     #[tokio::test]

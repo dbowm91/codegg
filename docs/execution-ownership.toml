@@ -371,6 +371,11 @@ owner = "standalone_compat"
 reason = "Bounded installation diagnostics only: --version identity probe of the managed codegg-eggsearch sibling for doctor/install reports; not scheduler work, never spawns per-turn"
 
 [[site]]
+path = "src/node/unix.rs"
+owner = "standalone_compat"
+reason = "Unix-only local execution-node lifecycle owns its private listener, bounded connection threads and detached same-binary auto-start; lifecycle-only, no tool invocation or scheduler job"
+
+[[site]]
 path = "src/tool_advisor/sequence_qualification.rs"
 owner = "standalone_compat"
 reason = "Experiment-only release qualification owns five bounded child-process model-load probes and bounded ps RSS observation; no user-turn or daemon execution path"
@@ -393,3 +398,13 @@ reason = "OpenCode Go request-cap unit test re-executes its own test binary to i
 path = "crates/codegg-sdk/src/lib.rs"
 owner = "standalone_compat"
 reason = "The SDK client spawns the embedding host process (`codegg host --stdio`) a host program owns. It is outside the daemon singleton guarantee by construction: one host process, one session, no daemon, and the child is killed when the client drops."
+
+[[site]]
+path = "src/plan_corpus_repository_binding.rs"
+owner = "deferred_domain_executor"
+reason = "Daemon-owned corpus lifecycle invokes Git for repository initialization, dirty checks and an attributable parent-turn commit; it is a domain-specific local repository operation, not a model-selected shell or process-control surface."
+
+[[site]]
+path = "src/remote/launcher.rs"
+owner = "standalone_compat"
+reason = "Local administrative remote probe/trust commands launch the system OpenSSH client with fixed read-only probe input or an explicitly confirmed host-key trust operation; no job or remote CodeGG process is started"

@@ -778,12 +778,12 @@ evidence.
 **Descriptor hygiene and grant-path pinning (C006).** Descriptor closure is
 part of the containment boundary on **every** contained launch, not only the
 opt-in process-isolation tier. `managed_process::configure_status_fds` runs in
-`pre_exec`, duplicates `SANDBOX_STATUS_FD` and `SANDBOX_ACK_FD` to temporary
-numbers, restores them to their fixed numbers, and only then closes what the
-launch does not hand the helper: `close_range` on Linux, a scan bounded by the
-process's own `RLIMIT_NOFILE` on macOS (Darwin has neither `close_range` nor
-`closefrom`). The hook allocates nothing, takes no lock, and logs nothing, so
-the `fork`→`exec` contract holds. The process-isolation tier keeps the closure
+`pre_exec`, duplicates the Unix-only `SANDBOX_STATUS_FD` and `SANDBOX_ACK_FD`
+to temporary numbers, restores them to their fixed numbers, and only then closes
+what the launch does not hand the helper: `close_range` on Linux, a scan bounded
+by the process's own `RLIMIT_NOFILE` on macOS (Darwin has neither `close_range`
+nor `closefrom`). The hook allocates nothing, takes no lock, and logs nothing,
+so the `fork`→`exec` contract holds. The process-isolation tier keeps the closure
 it already had; the mount-view and default Landlock tiers and macOS now get the
 same one. The evidence is
 `a_contained_child_cannot_read_an_inherited_descriptor` (fixture member in

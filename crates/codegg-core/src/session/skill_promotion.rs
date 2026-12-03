@@ -1,4 +1,4 @@
-//! M007-I (work package B): the durable skill-promotion record.
+//! The durable skill-promotion record.
 //!
 //! The promotion workflow used to be two writers of one JSON file, held
 //! together by an `flock` sidecar. This module is the **one** writer: the

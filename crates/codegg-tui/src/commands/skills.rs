@@ -61,7 +61,10 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
     });
     if let Some(report) = report {
         let bounded: String = report.chars().take(2048).collect();
-        app.messages_state.toasts.info(&bounded);
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Stats,
+            vec![bounded],
+        );
     } else {
         app.messages_state
             .toasts

@@ -351,7 +351,7 @@ impl ProjectionAccessContext {
 
     /// Construct a context from a canonical transport-bound principal string.
     ///
-    /// M002 convergence seam: the caller passes the transport-derived
+    /// Convergence seam: the caller passes the transport-derived
     /// principal string (canonical [`crate::identity::PrincipalId`] for team
     /// principals, `"local-user"` for `LocalOwner`). The legacy
     /// `"authenticated-remote"` synthetic MUST NOT be produced through this
@@ -388,7 +388,7 @@ impl ProjectionAccessContext {
     /// outside the resolver or an absent observe capability fails
     /// closed.
     ///
-    /// Presence M003: session scope requires `ObserveSessionProjection`
+    /// Session scope requires `ObserveSessionProjection`
     /// (canonical `session.observe`), project scope requires
     /// `ObservePublicProjection` (canonical `project.observe`). Both
     /// capabilities are present for local users and for every team role

@@ -25,7 +25,6 @@ on:
   push:
     branches:
       - main
-      - work/agent-workstream-m005-writer-audit
     paths:
       - '.github/workflows/shared-checkout-macos-qualification.yml'
       - 'Cargo.toml'

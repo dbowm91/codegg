@@ -39,7 +39,7 @@ use crate::components::hint_line::HintLine;
 /// `s` is the mode toggle, so its item names the mode the press lands in rather
 /// than carrying a sentence in the item slot. The exit leads because the footer
 /// is clipped by the box's width.
-fn diff_footer(mode: &DiffMode) -> String {
+fn diff_footer(mode: &DiffMode, budget: usize) -> String {
     let target = match mode {
         DiffMode::Inline => "side-by-side",
         DiffMode::SideBySide => "inline",
@@ -50,7 +50,7 @@ fn diff_footer(mode: &DiffMode) -> String {
         ("PgUp/PgDn", "page"),
         ("s", target),
     ])
-    .render(0)
+    .render(budget)
 }
 
 fn hint() -> HintLine {
@@ -126,21 +126,19 @@ impl DiffDialog {
             return;
         }
 
+        let hint = diff_footer(&self.viewer.mode, usize::from(area.width.saturating_sub(4)));
         let inner = Section::new("Diff Viewer", theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, frame.buffer_mut());
 
-        let content_height = inner.height.saturating_sub(2);
+        let content_height = inner.height.saturating_sub(1);
         if content_height == 0 {
             return;
         }
 
-        let chunks = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(content_height),
-            Constraint::Length(1),
-        ])
-        .split(inner);
+        let chunks =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(content_height)]).split(inner);
 
         let mode_str = match self.viewer.mode {
             DiffMode::Inline => "Inline",
@@ -193,15 +191,6 @@ impl DiffDialog {
             let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
             frame.render_widget(styled_line, line_area);
         }
-
-        let info = diff_footer(&self.viewer.mode);
-
-        let footer = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-            info,
-            Style::default().fg(theme.muted),
-        )));
-
-        frame.render_widget(footer, chunks[2]);
     }
 
     /// One diff routine for both render paths.
@@ -223,9 +212,19 @@ impl DiffDialog {
             return;
         }
 
+        // The footer is a keymap, and this box's modal keymap is a lie in a
+        // column: `↑/↓` and `Esc close` are the host's to answer, and `Enter`'s
+        // `CloseDialog` has an empty modal stack to run against. So the owned
+        // path puts the row on the bottom border, where the frame paints it and
+        // it costs no body row, and the hosted path spends none of its height on
+        // it at all — the verbs move to `keymap_hint`, where the host reads
+        // them once for the whole panel rather than burning one row of a narrow
+        // column per box.
+        let hint = diff_footer(&self.viewer.mode, usize::from(area.width.saturating_sub(4)));
         let inner = match chrome {
             SectionFrame::Owned => Section::new("Diff Viewer", theme)
                 .focused(true)
+                .hint(&hint)
                 .draw(area, frame.buffer_mut()),
             // The host owns the border, the title and the `●` in this rect
             // already, and `render_in_panel` is handed the full rect rather
@@ -234,33 +233,13 @@ impl DiffDialog {
             SectionFrame::Hosted => area,
         };
 
-        // The footer is a keymap, and this box's modal keymap is a lie in a
-        // column: `↑/↓` and `Esc close` are the host's to answer, and `Enter`'s
-        // `CloseDialog` has an empty modal stack to run against. So the hosted
-        // path spends none of its height on it, and the verbs move to
-        // `keymap_hint` instead, where the host reads them once for the whole
-        // panel rather than burning one row of a narrow column per box.
-        let footer_rows = match chrome {
-            SectionFrame::Owned => 1,
-            SectionFrame::Hosted => 0,
-        };
-        let content_height = inner.height.saturating_sub(footer_rows + 1);
+        let content_height = inner.height.saturating_sub(1);
         if content_height == 0 {
             return;
         }
 
-        let chunks = match chrome {
-            SectionFrame::Owned => Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Min(content_height),
-                Constraint::Length(1),
-            ])
-            .split(inner),
-            SectionFrame::Hosted => {
-                Layout::vertical([Constraint::Length(1), Constraint::Min(content_height)])
-                    .split(inner)
-            }
-        };
+        let chunks =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(content_height)]).split(inner);
 
         let mode_str = match self.viewer.mode {
             DiffMode::Inline => "Inline",
@@ -313,21 +292,10 @@ impl DiffDialog {
             let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
             frame.render_widget(styled_line, line_area);
         }
-
-        if chrome == SectionFrame::Owned {
-            let info = diff_footer(&self.viewer.mode);
-
-            let footer = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-                info,
-                Style::default().fg(theme.muted),
-            )));
-
-            frame.render_widget(footer, chunks[2]);
-        }
     }
 }
 
-/// M003: the aggregate working-tree diff, one file at a time.
+/// The aggregate working-tree diff, one file at a time.
 ///
 /// The daemon sends the change set already split into per-file sections, so
 /// this surface is an index plus one patch: choose a file with `j`/`k`, take
@@ -613,11 +581,14 @@ impl Component for DiffBrowserDialog {
         if area.height < 5 || area.width < 20 {
             return;
         }
+        let hint = self
+            .hint_line()
+            .render(usize::from(area.width.saturating_sub(4)));
         let inner = Section::new("Diff Browser", theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, frame.buffer_mut());
-        let footer_rows = 1;
-        let body_height = inner.height.saturating_sub(footer_rows);
+        let body_height = inner.height;
         if body_height == 0 {
             return;
         }
@@ -630,14 +601,6 @@ impl Component for DiffBrowserDialog {
         .split(Rect::new(inner.x, inner.y, inner.width, body_height));
         self.render_index(frame, chunks[0], theme, !self.focus_patch);
         self.render_patch(frame, chunks[2], theme);
-        let footer = self.hint_line().render(0);
-        frame.render_widget(
-            ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-                footer,
-                Style::default().fg(theme.muted),
-            ))),
-            Rect::new(inner.x, inner.y + body_height, inner.width, 1),
-        );
     }
 
     /// The host has already drawn the column's border and title.
@@ -669,30 +632,30 @@ impl Component for DiffBrowserDialog {
     }
 }
 
-/// The legacy single-border layout, kept byte-for-byte.
+/// The legacy single-border layout.
 ///
 /// Converted from `impl Widget for &DiffDialog` because a trait cannot carry a
 /// theme: with the viewer's cache gone there is no other way for this path to
 /// reach one. It is still dead code (nothing renders a `DiffDialog` as a bare
 /// `Widget`), and deleting it belongs to the separate legacy-path cleanup — so
-/// it is given a parameter rather than removed.
+/// it is given a parameter rather than removed. Its one change is the footer,
+/// which every path shares: the verb row is the frame's bottom edge, not a
+/// body row.
 impl DiffDialog {
     pub fn render_legacy(&self, area: Rect, buf: &mut ratatui::prelude::Buffer, theme: &Theme) {
+        let hint = diff_footer(&self.viewer.mode, usize::from(area.width.saturating_sub(4)));
         let inner = Section::new("Diff Viewer", theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, buf);
 
-        let content_height = inner.height.saturating_sub(2);
+        let content_height = inner.height.saturating_sub(1);
         if content_height == 0 {
             return;
         }
 
-        let chunks = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(content_height),
-            Constraint::Length(1),
-        ])
-        .split(inner);
+        let chunks =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(content_height)]).split(inner);
 
         let mode_str = match self.viewer.mode {
             DiffMode::Inline => "Inline",
@@ -745,15 +708,6 @@ impl DiffDialog {
             let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
             styled_line.render(line_area, buf);
         }
-
-        let info = diff_footer(&self.viewer.mode);
-
-        let footer = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-            info,
-            Style::default().fg(theme.muted),
-        )));
-
-        footer.render(chunks[2], buf);
     }
 }
 
@@ -906,6 +860,29 @@ mod tests {
             .chunks(width as usize)
             .map(|row| row.concat())
             .collect()
+    }
+
+    /// The verbs belong to the frame, on its bottom edge.
+    ///
+    /// The viewer painted them as the last body row, so it both cost a content
+    /// row and scrolled with the hunk — a reader deep in a long diff could not
+    /// see the key that leaves. The edge is the one place they cannot scroll.
+    #[test]
+    fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut d = dialog();
+        let rows = modal_rows(&mut d, 80, 16);
+        let hint = diff_footer(&d.viewer.mode, 0);
+        let bottom = rows.last().expect("a bottom edge").clone();
+        assert!(
+            bottom.contains(&hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        assert!(
+            !rows[1..rows.len() - 1]
+                .iter()
+                .any(|row| row.contains(&hint)),
+            "the same verbs must not also be a body row: {rows:?}"
+        );
     }
 
     /// `/review-change patch` has three entry points into the same body — `render_in_panel`,

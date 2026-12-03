@@ -1,6 +1,6 @@
 //! Host-owned habit observation adapter for the agent turn.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): collects allowlisted
+//! Physical decomposition of [`super::r#loop`]: collects allowlisted
 //! structural action metadata for successful turns. Raw calls/results never
 //! reach this collector; persistence stays owned by the habit store.
 
@@ -22,8 +22,8 @@ impl AgentLoop {
             "read" => (WorkflowActionKind::FileRead, None),
             "glob" | "grep" | "list" | "diff" | "codesearch" | "repo_search" | "repo_map"
             | "security_search" | "websearch" | "webfetch" => (WorkflowActionKind::Search, None),
-            // Historical name tolerance: `multiedit` was removed from the
-            // registry in M001, but stored runs may still name it.
+            // Historical name tolerance: `multiedit` is no longer registered,
+            // but stored runs may still name it.
             "edit" | "write" | "replace" | "multiedit" => (WorkflowActionKind::Edit, None),
             "apply_patch" => (WorkflowActionKind::Patch, None),
             "test" => (WorkflowActionKind::Test, None),

@@ -1,4 +1,4 @@
-//! M001 — Deterministic local read contract expansion.
+//! Deterministic local read contract expansion.
 //!
 //! Eligibility matrix, `diff` promotion evidence, programmatic execution,
 //! authority/path negatives, bounds, manifest/cache/replay truthfulness, and
@@ -167,7 +167,7 @@ fn write_workspace_file(workspace: &Path, name: &str, content: &str) -> PathBuf 
     path
 }
 
-/// M001 eligibility rule: programmatic admission requires an explicit
+/// Eligibility rule: programmatic admission requires an explicit
 /// `DirectOrProgrammatic` caller policy, a read-side effect class, and a
 /// declared output schema. `ToolCategory::ReadOnly` alone is NOT sufficient.
 fn is_eligible(contract: &ToolContract) -> bool {
@@ -234,14 +234,14 @@ fn broker_catalog_exposes_diff_with_programmatic_contract() {
 //
 // Disposition for every other nearby read-looking tool. Only the five local
 // deterministic reads are admitted by THIS milestone; everything else
-// records why M001 does not promote it. `repo_search` was deferred here
-// as M002 scope and is now covered by `tests/tool_programs/tool_program_search_palette.inc`
+// records why it is not promoted. `repo_search` was deferred here
+// as scope and is now covered by `tests/tool_programs/tool_program_search_palette.inc`
 // (external nondeterministic matrix with cache disabled).
 
 #[test]
 fn candidate_census_only_deterministic_local_reads_are_eligible() {
     let (_dir, registry) = workspace_registry();
-    // (tool, disposition reason — documents why M001 does not promote it)
+    // (tool, disposition reason — documents why it is not promoted)
     let deferred: &[(&str, &str)] = &[
         ("write", "mutation: NonIdempotent file write"),
         ("edit", "mutation: file edit"),
@@ -260,8 +260,8 @@ fn candidate_census_only_deterministic_local_reads_are_eligible() {
             "lsp",
             "multiplexed: mixes reads with mutation-adjacent ops (M003 scope)",
         ),
-        // NOTE (M002): `repo_search` is intentionally absent. M001 deferred
-        // it as M002 scope; M002 admitted it under the external
+        // NOTE: `repo_search` is intentionally absent. It was deferred
+        // as scope and later admitted under the external
         // nondeterministic matrix (cache disabled). Its census now lives in
         // `tests/tool_programs/tool_program_search_palette.inc`.
         ("repo_fetch", "external network fetch (out of scope)"),
@@ -322,8 +322,8 @@ fn mutation_and_network_tools_rejected_from_program_manifest() {
         "websearch",
         "tool_program",
     ] {
-        // NOTE (M002): `repo_search` is intentionally absent here. It was
-        // deferred by M001 as M002 scope and is now admitted under the
+        // NOTE: `repo_search` is intentionally absent here. It was
+        // deferred as scope and is now admitted under the
         // external nondeterministic matrix (cache disabled); its positive
         // manifest coverage lives in `tool_program_search_palette.rs`.
         if broker.lookup_contract(name).is_err() {

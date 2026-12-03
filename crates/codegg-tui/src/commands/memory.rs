@@ -2,7 +2,7 @@
 
 use codegg::protocol::core::CoreResponse;
 // The test-only handlers below still build the request directly; the live
-// handlers go through the daemon's command executor (M007-D).
+// handlers go through the daemon's command executor.
 use crate::app::send_tui;
 use crate::app::App;
 use crate::app::TuiCommand;
@@ -65,9 +65,10 @@ pub(crate) async fn handle_memory_summary(app: &mut App) {
     }
     let total = prefs.len() + proj.len();
     if total == 0 {
-        app.messages_state
-            .toasts
-            .info("No memories yet. Use /memory-remember <text> to save something.");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            vec!["No memories yet. Use /memory-remember <text> to save something.".to_string()],
+        );
         return;
     }
     let mut lines = vec![format!("Memory Summary ({} total):", total)];
@@ -143,9 +144,10 @@ pub(crate) async fn handle_memory_search(app: &mut App, query: String) {
                 .cloned()
                 .unwrap_or_default();
             if results.is_empty() {
-                app.messages_state
-                    .toasts
-                    .info(&format!("No memories found matching '{}'", query));
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::MemoryResults,
+                    vec![format!("No memories found matching '{}'", query)],
+                );
             } else {
                 let lines: Vec<String> = results
                     .iter()
@@ -211,9 +213,10 @@ pub(crate) async fn handle_memory_remember(app: &mut App, text: String) {
         },
     );
     match core_client.request(request).await {
-        Ok(CoreResponse::Json { .. }) | Ok(CoreResponse::Ack) => {
-            app.messages_state.toasts.info("Remembered")
-        }
+        Ok(CoreResponse::Json { .. }) | Ok(CoreResponse::Ack) => app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            vec!["Remembered".to_string()],
+        ),
         Ok(CoreResponse::Error { message, .. }) => app
             .messages_state
             .toasts
@@ -255,7 +258,10 @@ pub(crate) async fn handle_memory_forget(app: &mut App, id: String) {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if deleted {
-                app.messages_state.toasts.info("Memory deleted");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::MemoryResults,
+                    vec!["Memory deleted".to_string()],
+                );
             } else {
                 app.messages_state
                     .toasts
@@ -282,7 +288,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
     let workspace_root = app.active_workspace_root();
     let project_namespaces =
         project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -301,7 +307,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
                 });
             };
 
-            // M007-D: the daemon owns the effect. The memory list is
+            // The daemon owns the effect. The memory list is
             // executed as the catalog's `memory` command, and the response
             // the presentation reads is the one the daemon produced.
             let prefs = match crate::command_route::send_command(
@@ -400,7 +406,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -419,7 +425,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the query travels as the
+            // The daemon owns the effect; the query travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,
@@ -495,7 +501,7 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -514,7 +520,7 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the text travels as the
+            // The daemon owns the effect; the text travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,
@@ -557,7 +563,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -576,7 +582,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the id travels as the
+            // The daemon owns the effect; the id travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,
@@ -626,14 +632,10 @@ pub(crate) fn apply_memory_result(app: &mut App, toast_message: String, is_error
         app.messages_state.toasts.error(&toast_message);
     } else {
         let lines: Vec<String> = toast_message.lines().map(|s| s.to_string()).collect();
-        if lines.len() > 3 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::MemoryResults,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&toast_message);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            lines,
+        );
     }
 }
 
@@ -778,14 +780,10 @@ pub(crate) fn apply_habit_result(app: &mut App, message: String, is_error: bool)
         app.messages_state.toasts.error(&message);
     } else {
         let lines: Vec<String> = message.lines().map(str::to_string).collect();
-        if lines.len() > 3 {
-            app.open_info_dialog(
-                crate::components::dialogs::info::InfoType::MemoryResults,
-                lines,
-            );
-        } else {
-            app.messages_state.toasts.info(&message);
-        }
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::MemoryResults,
+            lines,
+        );
     }
 }
 
@@ -910,24 +908,29 @@ pub(crate) fn start_memory_consolidate(app: &mut App) {
     );
 }
 
+fn warn_habit_store_unavailable(app: &mut App) {
+    app.messages_state.toasts.warning("Habit store unavailable");
+}
+
 pub(crate) fn dispatch_habits(app: &mut App, argument: &str) {
     let ready_only = argument == "ready";
     if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitList { ready_only });
     } else {
-        app.messages_state.toasts.warning("Habit store unavailable");
+        warn_habit_store_unavailable(app);
     }
 }
 
 pub(crate) fn dispatch_habit_dismiss(app: &mut App, argument: &str) {
     let id = argument.to_string();
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /habit dismiss <id> (use /habit)");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /habit dismiss <id> (use /habit)".to_string()],
+        );
     } else if let Some(ref tx) = app.tui_cmd_tx {
         let _ = send_tui(tx, TuiCommand::HabitDismiss { id });
     } else {
-        app.messages_state.toasts.warning("Habit store unavailable");
+        warn_habit_store_unavailable(app);
     }
 }

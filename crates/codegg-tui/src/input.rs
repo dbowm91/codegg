@@ -255,15 +255,15 @@ pub enum InputAction {
     /// follow is not in a failed state — a follow that is working is not
     /// re-issued.
     RetryTranscriptFollow,
-    /// Project Work Orders M003 + C001: toggle the prompt composer between
-    /// Session and Task submission modes. C001 owns bare Tab at root
-    /// prompt focus (`Session <-> Task`); `SwitchAgent` lives on `Ctrl+A`
+    /// Toggle the prompt composer between Session and Task submission modes.
+    /// Bare Tab at root prompt focus does the toggle (`Session <-> Task`);
+    /// `SwitchAgent` lives on `Ctrl+A`
     /// (portable, distinct from Tab/0x09) and remains configurable.
     /// `Ctrl+G` stays a backward-compatible alias. Modal-local Tab focus
     /// consumes Tab before root routing, so sheets/dialogs never toggle
     /// the composer underneath.
     ToggleComposerMode,
-    /// Project Work Orders M004: open the global Workspace dashboard
+    /// Open the global Workspace dashboard
     /// (bounded per-project activity rows). The dashboard is an
     /// overlay: entering preserves the active session/tab and `Esc`
     /// returns without reloading unrelated state.
@@ -1111,7 +1111,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::ALT, KeyCode::Char('w')),
         InputAction::CloseProjectTab,
     );
-    // C001 root composer ownership: bare Tab cycles Session<->Task at
+    // Root composer ownership: bare Tab cycles Session<->Task at
     // root prompt focus in both Insert and Normal maps. `SwitchAgent`
     // migrates to Ctrl+A (0x01, portable and distinct from Tab/0x09).
     // Terminal-encoding audit: Ctrl+I (0x09 == Tab), Ctrl+H (0x08 ==
@@ -1127,7 +1127,7 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         (KeyModifiers::CONTROL, KeyCode::Char('a')),
         InputAction::SwitchAgent,
     );
-    // Ctrl+O opens the global Workspace dashboard (M004). Unbound
+    // Ctrl+O opens the global Workspace dashboard. Unbound
     // before: no default used Ctrl+O (the keybind-audit test pins
     // this), so the dashboard hotkey collides with nothing.
     map.insert(

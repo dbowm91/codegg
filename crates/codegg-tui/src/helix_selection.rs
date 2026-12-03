@@ -555,7 +555,7 @@ impl<P: SelectionPoint> SelectionState<P> {
     // whether the set actually changed. That return value is load-bearing: it
     // is what lets the caller tell "this did nothing" from "this worked", so a
     // no-op is reported once instead of submitted as an edit that undoes
-    // nothing. The M004 `case_range` rule, applied to the set.
+    // nothing. The `case_range` rule, applied to the set.
 
     /// The head of member `index`.
     ///

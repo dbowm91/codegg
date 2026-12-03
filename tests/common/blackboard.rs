@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! The shared blackboard fixture for the M008 comparison suites.
+//! The shared blackboard fixture for the comparison suites.
 
 use std::path::Path;
 use std::process::Command;
@@ -204,6 +204,8 @@ impl Blackboard {
             target: ClaimTarget::Path(target.to_owned()),
             idempotency_key: key.to_owned(),
             lease_expires_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+            note: None,
+            instruction: None,
         }
     }
 

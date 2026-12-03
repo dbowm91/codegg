@@ -63,7 +63,7 @@ pub enum SchedulerEvent {
     /// Executor-reported progress for a running job. Routed through
     /// the configured event sink.
     Progress { job_id: String, message: String },
-    /// M007: a coarse, scheduler-owned job status.
+    /// A coarse, scheduler-owned job status.
     ///
     /// Carries only the job identity and a bounded phase label. The
     /// command line, environment values, logs, cache contents and

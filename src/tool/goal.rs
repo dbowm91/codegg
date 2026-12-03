@@ -315,11 +315,11 @@ impl Tool for GoalRequestCompletionTool {
             }
         };
 
-        // M003 Goal-bound WorkPlan gate: a bound plan must assess
+        // Goal-bound WorkPlan gate: a bound plan must assess
         // Complete/AwaitingUserJudgment before the authoritative Goal
         // verifier can complete the Goal. Other assessments return bounded
-        // feedback without mutating the plan. M002 routes Git-backed
-        // supported-evidence paths through the Eggplan facade; the root
+        // feedback without mutating the plan. Git-backed supported-evidence
+        // paths route through the Eggplan facade; the root
         // resolves from the goal session (None selects explicit legacy).
         let workspace_root =
             crate::work_plan_eggplan::session_workspace_root(&self.pool, &goal.session_id).await;
@@ -402,8 +402,8 @@ impl Tool for GoalRequestCompletionTool {
             GoalVerificationVerdict::Met { summary } => {
                 // Re-check the bound plan under the same revision discipline:
                 // WorkPlan Complete/AwaitingUserJudgment is a prerequisite,
-                // GoalVerification remains the final authority. M002 routes
-                // through the Eggplan-backed selection like the gate above.
+                // GoalVerification remains the final authority. The check
+                // routes through the Eggplan-backed selection like the gate above.
                 let recheck_root =
                     crate::work_plan_eggplan::session_workspace_root(&self.pool, &goal.session_id)
                         .await;
@@ -494,10 +494,10 @@ impl Tool for GoalRequestCompletionTool {
                 evidence_gaps,
                 next_action,
             } => {
-                // M003: verifier NotMet may create/update an actionable
+                // Verifier NotMet may create/update an actionable
                 // WorkItem when a bounded existing-item mapping exists;
                 // otherwise return bounded feedback without mutating the plan.
-                // M002: same Eggplan-backed selection; only plan/items are used.
+                // Same Eggplan-backed selection; only plan/items are used.
                 let feedback_root =
                     crate::work_plan_eggplan::session_workspace_root(&self.pool, &goal.session_id)
                         .await;
@@ -905,9 +905,13 @@ mod tests {
             .set(
                 "session1",
                 vec![codegg_core::session::models::TodoItemInput {
+                    id: None,
                     content: "unfinished work".into(),
                     status: "pending".into(),
                     priority: "high".into(),
+                    blocker: None,
+                    plan_ref_json: None,
+                    plan_digest: None,
                 }],
             )
             .await

@@ -255,7 +255,7 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
         app.view_switch.cancel();
     }
 
-    // Presence M002: rapid switching must not leak one project's
+    // Rapid switching must not leak one project's
     // collaborators into another. Trigger a bounded refresh for the new
     // active project; the reducer keys by project_id and drops stale
     // completions from the previous tab.
@@ -398,9 +398,10 @@ pub(crate) fn apply_project_get_loaded(
     match workspaces.len() {
         0 => {
             // No workspaces — create a compat tab with project_id only
-            app.messages_state
-                .toasts
-                .info("Project has no workspaces — using compat fallback");
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Stats,
+                vec!["Project has no workspaces — using compat fallback".to_string()],
+            );
             open_or_focus_project(
                 app,
                 target_project_id,
@@ -1042,9 +1043,7 @@ pub(crate) fn apply_project_update_finished(
         previous_display_name.unwrap_or_default(),
         previous_root.unwrap_or_default(),
     );
-    app.messages_state
-        .toasts
-        .info("Project renamed and directory rebound");
+
     app.refresh_project_catalog();
 }
 
@@ -1112,7 +1111,6 @@ pub(crate) fn start_project_lifecycle(
                 return Some(TuiCommand::ProjectLifecycleFinished {
                     picker_request_id,
                     project_id,
-                    restored: restore,
                     error: Some("Core unavailable".to_string()),
                 });
             };
@@ -1139,7 +1137,6 @@ pub(crate) fn start_project_lifecycle(
             Some(TuiCommand::ProjectLifecycleFinished {
                 picker_request_id,
                 project_id,
-                restored: restore,
                 error,
             })
         },
@@ -1150,7 +1147,6 @@ pub(crate) fn apply_project_lifecycle_finished(
     app: &mut App,
     picker_request_id: u64,
     project_id: String,
-    restored: bool,
     error: Option<String>,
 ) {
     let Some(picker) = app.dialog_state.project_picker.as_mut() else {
@@ -1167,11 +1163,6 @@ pub(crate) fn apply_project_lifecycle_finished(
         picker.phase = crate::app::state::PickerPhase::Error;
     } else {
         picker.reset_to_catalog();
-        app.messages_state.toasts.info(if restored {
-            "Project reactivated"
-        } else {
-            "Project deactivated"
-        });
     }
     app.refresh_project_catalog();
 }
@@ -1329,10 +1320,13 @@ pub(crate) fn apply_project_deleted(app: &mut App, project_id: &str, deleted_ses
         }
     }
     app.presence.clear_project(project_id);
-    app.messages_state.toasts.info(&format!(
-        "Project destroyed; {deleted_session_count} session{} permanently deleted",
-        if deleted_session_count == 1 { "" } else { "s" }
-    ));
+    app.show_short_or_info(
+        crate::components::dialogs::info::InfoType::Stats,
+        vec![format!(
+            "Project destroyed; {deleted_session_count} session{} permanently deleted",
+            if deleted_session_count == 1 { "" } else { "s" }
+        )],
+    );
     app.schedule_manifest_save();
     app.refresh_project_catalog();
 }
@@ -1503,7 +1497,7 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
         app.project_tabs.close_fallback_tab();
     }
 
-    // Presence M002: drop the cached presence when no remaining tab
+    // Drop the cached presence when no remaining tab
     // holds the closed project. Inactive-tab state stays bounded and
     // closed projects never leak into the new active tab.
     if let Some(pid) = closing_project {
@@ -1619,7 +1613,6 @@ pub(crate) fn apply_project_registered(
     let _ = project_id;
 
     if let Some(err) = error {
-        app.messages_state.toasts.error(&err);
         picker.last_error = Some(err);
         picker.phase = crate::app::state::PickerPhase::Error;
         return;

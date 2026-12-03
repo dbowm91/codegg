@@ -400,7 +400,7 @@ pub trait ProviderFactory: Send + Sync {
 /// [`ProviderFactory::build`].
 pub struct ProviderConnectionFactory {
     resolver: Arc<dyn SecretResolver>,
-    /// C001 test-support origin override, applied per constructed provider
+    /// Test-support origin override, applied per constructed provider
     /// instance. `None` in every production build; see
     /// [`crate::opencode_go`] for the seam's constraints.
     #[cfg(any(test, feature = "capture-test-support"))]
@@ -420,7 +420,7 @@ impl ProviderConnectionFactory {
         Self::new(Arc::new(CredentialStoreAdapter::new(store)))
     }
 
-    /// C001 test-support: redirect only the capture origin for providers this
+    /// Test-support: redirect only the capture origin for providers this
     /// factory constructs from here on. Scoped to this factory instance, so
     /// concurrent tests cannot observe each other's origin, and absent from
     /// production builds.
@@ -445,7 +445,7 @@ impl ProviderFactory for ProviderConnectionFactory {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| descriptor.provider.default_name());
 
-        // C001 test-support: the only construction path that differs from the
+        // Test-support: the only construction path that differs from the
         // production one, and only in the capture origin.
         #[cfg(any(test, feature = "capture-test-support"))]
         if let Some(base) = &self.capture_base {
@@ -742,7 +742,7 @@ mod tests {
         assert!(!value.to_string().contains("encrypted_secret"));
     }
 
-    // ---- M010: durable bearer closure ----
+    // ---- Durable bearer closure ----
 
     #[test]
     fn capability_matrix_matches_registration_contract() {

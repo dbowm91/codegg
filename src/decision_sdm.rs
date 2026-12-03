@@ -95,7 +95,7 @@ impl DecisionEngine for SdmDecisionEngine {
                 "local decision deadline expired".into(),
             ));
         }
-        // Both crates implement the same versioned M001 JSON contract. Convert at
+        // Both crates implement the same versioned JSON contract. Convert at
         // this explicit repository boundary and validate on both sides.
         let external_request: sdm_core::DecisionRequest =
             serde_json::from_value(serde_json::to_value(&request).map_err(|_| {

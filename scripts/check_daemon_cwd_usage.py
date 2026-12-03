@@ -42,6 +42,10 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # ── Scanned surfaces ─────────────────────────────────────────────────
@@ -105,11 +109,16 @@ class Finding:
     line_text: str
 
 
-def _strip_comment(line: str) -> str:
-    """Drop a trailing line comment so prose about cwd is not a violation."""
-    idx = line.find("//")
-    return line if idx < 0 else line[:idx]
+def _strip_comment(line: str):
+    """Comment-free Rust, through the shared scanner.
 
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
+    """
+    return rust_test_scan.strip_comments(line)
 
 def scan_source(rel_path: str, source: str) -> list[Finding]:
     """Return cwd violations in one source file.

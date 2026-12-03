@@ -1,6 +1,6 @@
 //! Model-facing proposal submission with host-owned authorization.
 //!
-//! M007-I made the daemon the **one** writer of the promotion store. The
+//! The daemon is the **one** writer of the promotion store. The
 //! tool therefore writes through the daemon's session storage, keyed on the
 //! canonical `WorkspaceId`, and consumes the staged request in the **same**
 //! transaction that records the proposal. There is no second writer and no
@@ -100,7 +100,7 @@ impl Tool for SkillProposalTool {
         ToolCategory::SafeMutating
     }
 
-    /// M002: proposal submission is specialist; deferred for ordinary turns.
+    /// Proposal submission is specialist; deferred for ordinary turns.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

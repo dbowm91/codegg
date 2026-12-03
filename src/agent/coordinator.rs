@@ -43,12 +43,12 @@ pub(super) type ToolDefCache = (
 pub(super) struct AgentLoopServices {
     pub(super) provider: Box<dyn Provider>,
     /// Optional runtime inference feedback for provider connection
-    /// qualification (M010). Present only when this turn is bound to a
+    /// qualification. Present only when this turn is bound to a
     /// concrete durable provider connection revision; `None` for turns that
     /// are not, in which case nothing is inferred and nothing is written.
     pub(super) credential_observer:
         Option<super::provider_qualification::SharedProviderCredentialObserver>,
-    /// C002 (ADR-0060): the session's pending compaction request. `None`
+    /// The session's pending compaction request. `None`
     /// for a loop that is not bound to a session's runtime.
     pub(super) compaction_requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The in-execution capture of a durable delegated run's transcript.
@@ -64,7 +64,7 @@ pub(super) struct AgentLoopServices {
     pub(super) context_tracker: ContextTracker,
     pub(super) progress_recovery: RecoveryController,
     pub(super) mcp_service: Option<Arc<RwLock<crate::mcp::McpService>>>,
-    /// Explicit runtime-owned search/MCP context (M005), derived at
+    /// Explicit runtime-owned search/MCP context, derived at
     /// loop construction from the loop's `Config` plus its daemon-owned
     /// MCP handle. Capability gates and MCP exposure policy read this
     /// instead of the deprecated process-global slots.
@@ -107,14 +107,14 @@ pub(super) struct AgentLoopServices {
     pub(super) runtime_asset_pin:
         Option<Arc<std::sync::Mutex<crate::agent::asset_snapshot::RuntimeAssetPin>>>,
     pub(super) tool_broker: Arc<crate::tool::ToolBroker>,
-    /// M005 C003: the checkout writer fence for this loop.
+    /// The checkout writer fence for this loop.
     ///
     /// The loop hands this to every tool execution context it builds, so a
     /// native writer can ask the daemon whether it may touch the checkout.
     /// `None` means the loop has no resolved scope — a headless or CLI path
-    /// — and the native writers keep their pre-M005 behaviour.
+    /// — and the native writers keep their older behaviour.
     pub(super) writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// M005 C005: the process admission policy for this loop.
+    /// The process admission policy for this loop.
     ///
     /// The loop hands this to every tool execution context it builds, so a
     /// process-capable tool can ask the daemon whether it may start a
@@ -131,16 +131,16 @@ pub(super) struct AgentLoopServices {
     pub(super) habit_store: Option<Arc<codegg_core::memory::habit::HabitStore>>,
     pub(super) agents: HashMap<String, Agent>,
     pub(super) config: Config,
-    /// M003: user-facing approval mode for escalation routing. Defaults to
+    /// User-facing approval mode for escalation routing. Defaults to
     /// `Interactive`; daemon turns resolve the persisted principal
     /// preference before construction. Approval and sandbox are separate
     /// fields: changing one never changes the other.
     pub(super) approval_mode: codegg_core::approval::ApprovalMode,
-    /// M003: filesystem containment profile. Separate from approval mode;
-    /// production wiring lands in M005, but the preference is already
-    /// durable and part of the captured snapshot.
+    /// Filesystem containment profile. Separate from approval mode;
+    /// the preference is durable and part of the captured snapshot, and
+    /// production enforcement wiring is not yet connected.
     pub(super) sandbox_profile: codegg_core::approval::SandboxProfile,
-    /// M005: principal network policy, independent from filesystem profile.
+    /// Principal network policy, independent from filesystem profile.
     pub(super) network_intent: codegg_core::approval::NetworkIntent,
 }
 

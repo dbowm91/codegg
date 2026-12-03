@@ -240,15 +240,15 @@ pub enum GitMutationError {
     Timeout(u64),
     #[error("state mismatch: expected operation '{expected}' but found '{actual}' on disk")]
     StateMismatch { expected: String, actual: String },
-    /// C007: the private index publication was refused because the
+    /// The private index publication was refused because the
     /// repository changed under it.
     #[error("git index publication conflict: {0}")]
     PublicationConflict(crate::git_publication::GitIndexPublicationConflict),
-    /// C007: the private index publication was refused before it was
+    /// The private index publication was refused before it was
     /// attempted.
     #[error("git index publication refused: {0}")]
     PublicationRefused(crate::git_publication::GitIndexPublicationRefusal),
-    /// C007: the private index publication machinery itself failed.
+    /// The private index publication machinery itself failed.
     #[error("git index publication failed: {0}")]
     PublicationFailed(String),
 }
@@ -503,10 +503,10 @@ fn update_xy_counts(xy: &str, staged: &mut usize, unstaged: &mut usize, conflict
 /// Reusable executor for local Git mutations. One executor instance
 /// is shared by every typed mutation operation; cloning is cheap.
 ///
-/// Identity / audit live-execution M001: the executor can hold an
+/// The executor can hold an
 /// optional daemon-injected trusted execution-audit context plus the
-/// shared bounded emitter. M001 threads the seam only; M002 emits
-/// `git_operation` through it. The context is never synthesized from
+/// shared bounded emitter. The seam is threaded here; `git_operation`
+/// is emitted through it. The context is never synthesized from
 /// URLs, refs, or subprocess output.
 #[derive(Clone)]
 pub struct GitMutationExecutor {
@@ -523,7 +523,7 @@ pub struct GitMutationExecutor {
     /// Accepted authorization context from the agent/broker route, when
     /// available. Typed Git authority remains enforced by the Git policy.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// C007: the private index publication backend.
+    /// The private index publication backend.
     ///
     /// `None` means the `Add` operation is **refused** rather than silently
     /// downgraded to the legacy in-place `git add` route. An in-place add
@@ -573,7 +573,7 @@ impl GitMutationExecutor {
     }
 
     /// Inject the daemon-built trusted execution-audit context.
-    /// M002 consumes this for `git_operation` emission.
+    /// Consumes this for `git_operation` emission.
     pub fn with_execution_audit(
         mut self,
         ctx: codegg_core::audit_instrumentation::TrustedExecutionAuditContext,
@@ -583,7 +583,7 @@ impl GitMutationExecutor {
     }
 
     /// Inject the shared bounded audit emitter.
-    /// M002 consumes this for `git_operation` emission.
+    /// Consumes this for `git_operation` emission.
     pub fn with_audit_emitter(
         mut self,
         emitter: codegg_core::audit_instrumentation::ExecutionAuditEmitter,
@@ -600,7 +600,7 @@ impl GitMutationExecutor {
         self
     }
 
-    /// Inject the C007 private index publication backend.
+    /// Inject the private index publication backend.
     ///
     /// Without it, the `Add` operation is refused. The refusal is deliberate:
     /// silently falling back to the in-place `git add` route would publish an
@@ -621,7 +621,7 @@ impl GitMutationExecutor {
         self.execution_audit.as_ref()
     }
 
-    /// Identity / audit live-execution M002: emit one structural
+    /// Emit one structural
     /// `git_operation` event for an executed mutation/network/recovery
     /// transition.
     ///
@@ -702,7 +702,7 @@ impl GitMutationExecutor {
         operation: &GitOperation,
         repo_root: &Path,
     ) -> Result<MutationResult, GitMutationError> {
-        // C007: `Add` publishes the repository index through the private
+        // `Add` publishes the repository index through the private
         // index publication backend rather than running `git add` in place.
         // An in-place add mutates the index under Git's lock with no
         // compare-and-swap and no durable record, so a concurrent writer's
@@ -740,7 +740,7 @@ impl GitMutationExecutor {
         let outcome = classify_outcome(operation, &before, &after, raw.exit_code);
         let delta = compute_delta(operation, &before, &after, &raw, &outcome);
 
-        // M002: one executed transition emits at most one structural
+        // One executed transition emits at most one structural
         // `git_operation` event (silent without a threaded context).
         // Network (`fetch`/`pull`/`push`), local mutations, and recovery
         // transitions all funnel through this method, so native and
@@ -764,7 +764,7 @@ impl GitMutationExecutor {
         })
     }
 
-    /// C007: publish a staged `git add` through the private index
+    /// Publish a staged `git add` through the private index
     /// publication backend.
     ///
     /// `Add` is a workspace-scoped, **non-destructive** mutation. The Git
@@ -780,7 +780,7 @@ impl GitMutationExecutor {
         paths: &[RepoPath],
         repo_root: &Path,
     ) -> Result<MutationResult, GitMutationError> {
-        // C007: the `Add` arm runs the **same** preflight every other
+        // The `Add` arm runs the **same** preflight every other
         // mutation runs, before the publisher is consulted.
         //
         // The preflight classifies the argv as a trusted Git request and
@@ -918,7 +918,7 @@ impl GitMutationExecutor {
     }
 }
 
-/// A short, human-readable summary of a C007 publication receipt.
+/// A short, human-readable summary of a publication receipt.
 fn publication_receipt_summary(
     receipt: &crate::git_publication::GitIndexPublicationReceipt,
 ) -> String {
@@ -967,7 +967,7 @@ pub(crate) fn sanitize_truncate_for_result(s: &str, max_bytes: usize) -> String 
     truncate_for_result(&redact_url_credentials_in_text(s), max_bytes)
 }
 
-/// M002: emit one structural `git_operation` event from precomputed
+/// Emit one structural `git_operation` event from precomputed
 /// structural parts.
 ///
 /// Shared tail for the executor-owned hook above and for dispatch
@@ -1011,7 +1011,7 @@ pub async fn emit_git_operation_parts(
         .await;
 }
 
-// ── M002 live `git_operation` audit labels ────────────────────────────
+// ── Live `git_operation` audit labels ─────────────────────────────────
 
 /// Bounded audit label for one executed [`GitOperation`].
 ///

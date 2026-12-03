@@ -5,7 +5,7 @@
 //! bounded read-only tool palette. That investigation reaches the tool
 //! registry directly rather than the broker, and this is a **recorded
 //! exception with a named owner**
-//! (`scripts/check_tool_broker_boundary.py`; owner: the M006 Automatic
+//! (`scripts/check_tool_broker_boundary.py`; owner: the Automatic
 //! approval reviewer, `src/permission/reviewer.rs`,
 //! `architecture/approval_reviewer.md`) — not an accident:
 //!

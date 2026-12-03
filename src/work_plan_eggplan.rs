@@ -1,4 +1,4 @@
-//! Application-layer Eggplan assessment facade (Eggplan M002).
+//! Application-layer Eggplan assessment facade.
 //!
 //! Staged production adoption of Eggplan's generic plan/evidence assessment
 //! for the supported Git-backed CodeGG WorkPlan path. CodeGG keeps storage,
@@ -15,7 +15,7 @@
 //! - `LegacyNonGit`: positively non-Git workspace (no `.git` entry).
 //!   A Git capture failure is never classified as non-Git.
 //! - `LegacyUnsupportedEvidence`: the plan contains `Artifact`/`Commit`
-//!   refs, which M002 cannot bind. The whole assessment uses legacy.
+//!   refs, which the assessment cannot bind. The whole assessment uses legacy.
 //!
 //! Only active/blocked plans enter live Eggplan assessment; terminal
 //! records are history and are rejected with `plan_not_active`.
@@ -46,8 +46,8 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
-/// Exact immutable Eggplan revision consumed by M002/M003. Owned by the
-/// M003 binding module so both facades can never drift apart.
+/// Exact immutable Eggplan revision the facades consume. Owned by the
+/// Binding module so both facades can never drift apart.
 pub use crate::work_plan_repository_binding::{EGGPLAN_PIN, EGGPLAN_REPO};
 /// Fixed CodeGG-host evidence provider identity. Trust is host
 /// code, never serialized WorkPlan evidence text.
@@ -59,12 +59,12 @@ const MAX_TEXT_CHARS: usize = 200;
 const MAX_REASON_CHARS: usize = 500;
 const MAX_ID_CHARS: usize = 128;
 
-/// Explicit assessment-engine selection (M002 §6, extended by M003 §14).
+/// Explicit assessment-engine selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssessmentEngine {
     /// A live repository Plan binding is authoritative; assessment reads
     /// canonical repository state and never falls back when repository
-    /// access fails (M003 §14).
+    /// access fails.
     EggplanRepositoryBound,
     EggplanGit,
     LegacyNonGit,
@@ -172,7 +172,7 @@ fn eggplan_dirty_digest(hex: &str) -> Result<String, String> {
     Err("dirty digest is not sha256 hex".to_string())
 }
 
-/// Project M001 native subject fields to an Eggplan `SubjectRevision`,
+/// Project native subject fields to an Eggplan `SubjectRevision`,
 /// normalizing the dirty-digest form.
 fn eggplan_subject_from_fields(
     subject_kind: String,
@@ -198,7 +198,7 @@ fn eggplan_subject_from_fields(
 // ── Engine selection helpers ─────────────────────────────────────────────
 
 /// Positively non-Git workspaces use the legacy engine. A `.git` entry
-/// (file or directory) means Git-backed for M002; bare-repo workspaces
+/// (file or directory) means Git-backed; bare-repo workspaces
 /// without one stay legacy.
 fn is_git_backed(workspace_root: &Path) -> bool {
     workspace_root.join(".git").exists()
@@ -232,7 +232,7 @@ pub async fn session_workspace_root(pool: &SqlitePool, session_id: &str) -> Opti
     Some(PathBuf::from(directory))
 }
 
-// ── Canonical verification specification (M002 §7) ───────────────────────
+// ── Canonical verification specification ─────────────────────────────────
 
 /// Versioned CodeGG-native canonical execution specification. Only
 /// execution-semantic fields participate: variant, canonical argv (or
@@ -283,7 +283,7 @@ fn job_timeout_secs(job: &JobRecord) -> Option<u64> {
 /// record cannot reconstruct exact execution semantics; callers must
 /// not hash ref/job ids as a substitute.
 ///
-/// Shared with the M003 repository-binding service so bound evidence
+/// Shared with the repository-binding service so bound evidence
 /// writeback reuses the one authoritative digest derivation.
 pub fn verification_digest_for_job(job: &JobRecord) -> Result<VerificationDigest, String> {
     let target_class = target_class(&job.target);
@@ -479,10 +479,10 @@ pub fn verification_digest_for_job(job: &JobRecord) -> Result<VerificationDigest
     VerificationDigest::new(digest).map_err(|error| format!("bad digest: {error:?}"))
 }
 
-// ── Current-subject authority (M002 §4) ───────────────────────────────────
+// ── Current-subject authority ─────────────────────────────────────────────
 
 /// Capture the exact current Git subject and project it to an Eggplan
-/// `SubjectRevision`. The repository id reuses M001's
+/// `SubjectRevision`. The repository id reuses the
 /// `codegg-workspace:<id>` scheme resolved read-only from the workspace
 /// registry so historical subjects compare equal for the same workspace.
 /// Never HEAD-only when dirty: the dirty digest participates.
@@ -528,8 +528,8 @@ async fn capture_current_subject(
             codegg_core::jobs::ExecutionSubjectState::Clean
         },
         dirty_digest: subject.dirty_digest.clone(),
-        // C001: M002 transient current-subject semantics are unchanged. The
-        // Eggplan-compatible field exists only to cross the M003
+        // Transient current-subject semantics are unchanged. The
+        // Eggplan-compatible field exists only to cross the
         // repository-owned subject boundary via durable attempt provenance.
         eggplan_dirty_digest: None,
     };
@@ -578,7 +578,7 @@ pub async fn current_subject_matches(
     Ok(true)
 }
 
-// ── Evidence adapter (M002 §8) ───────────────────────────────────────────
+// ── Evidence adapter ─────────────────────────────────────────────────────
 
 /// Host evidence resolver: converts `assemble_resolved` records plus
 /// native job/attempt objects into bounded Eggplan observations with
@@ -885,7 +885,7 @@ fn provider_registry() -> Result<ProviderRegistry, AssessmentAdapterError> {
     Ok(registry)
 }
 
-// ── Plan snapshot mapping (M002 §9) ─────────────────────────────────────────
+// ── Plan snapshot mapping ───────────────────────────────────────────────────
 
 fn map_plan_status(status: WorkPlanStatus) -> CodeggPlanStatus {
     match status {
@@ -998,7 +998,7 @@ fn snapshot_for_assessment(plan: &WorkPlan, items: &[WorkItem]) -> CodeggPlanSna
     }
 }
 
-// ── Family projection to the CodeGG DTO (M002 §10) ──────────────────────────
+// ── Family projection to the CodeGG DTO ─────────────────────────────────────
 
 /// Project the Eggplan completion family to the existing CodeGG DTO,
 /// populating CodeGG-specific detail from authoritative source state.
@@ -1149,7 +1149,7 @@ fn project_to_dto(
     }
 }
 
-// ── Facade (M002 §10) ──────────────────────────────────────────────────────
+// ── Facade ─────────────────────────────────────────────────────────────────
 
 /// Assess one active/blocked plan through the Eggplan engine. The caller
 /// supplies the canonical workspace root; current-subject capture,
@@ -1218,10 +1218,10 @@ pub async fn assess_with_engine(
     items: &[WorkItem],
 ) -> Result<EggplanBackedAssessment, AssessmentAdapterError> {
     // A live repository Plan binding takes precedence over the transient
-    // `EggplanGit` engine (M003 §14). Repository access failure is never
+    // `EggplanGit` engine. Repository access failure is never
     // softened into a legacy fallback: a bound plan fails closed. A catalog
     // without the v68 binding tables has no bindings at all, so it keeps the
-    // exact pre-M003 selection.
+    // exact older selection.
     if let Some(root) = workspace_root {
         let binding_service =
             crate::work_plan_repository_binding::RepositoryBindingService::new(pool.clone());
@@ -1266,7 +1266,7 @@ pub async fn assess_with_engine(
     }
 }
 
-/// M003 bound assessment: reconcile, sync terminal evidence at the
+/// Bound assessment: reconcile, sync terminal evidence at the
 /// mutating/completion boundary, then read canonical repository state.
 ///
 /// This never reconstructs acceptance semantics from the CodeGG mirror, and
@@ -1334,7 +1334,7 @@ async fn legacy_backed(
     engine: AssessmentEngine,
 ) -> EggplanBackedAssessment {
     // The legacy compatibility engine assesses over the real assembled
-    // host-evidence snapshot, exactly as the pre-M002 arbiter did; only
+    // host-evidence snapshot, exactly as the older arbiter did; only
     // the engine label is new.
     let evidence = crate::work_plan_evidence::assemble(pool, items)
         .await
@@ -1484,7 +1484,7 @@ mod tests {
             manifest.contains(&format!("rev = \"{EGGPLAN_PIN}\"")),
             "root Cargo.toml must pin the exact reviewed Eggplan revision"
         );
-        // Only the pure assessment crates plus the M003 file-backed store may
+        // Only the pure assessment crates plus the file-backed store may
         // appear as production dependencies; cli/projection/markdown/
         // integrations stay out (also pinned by
         // `scripts/check_work_plan_repository_binding.py`).
@@ -1509,7 +1509,7 @@ mod tests {
                 } else if package.contains("name = \"eggplan-codegg-compat\"") {
                     saw_compat = true;
                 } else {
-                    // `eggplan-repo` is the M003 application-layer store.
+                    // `eggplan-repo` is the application-layer store.
                     // Nothing else may appear.
                     assert!(
                         package.contains("name = \"eggplan-repo\""),
@@ -1798,7 +1798,7 @@ mod tests {
         assert!(backed.assessment.allows_completion());
     }
 
-    /// Static source guard (M002 WP1/WP6): production call sites reach
+    /// Static source guard: production call sites reach
     /// the legacy core assessor only through the engine-selection
     /// facade or the explicit legacy arbiter wrappers. Direct
     /// `assess_work_plan(` calls anywhere else fail this test.

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -192,14 +192,39 @@ impl Component for SourcePreviewDialog {
             return;
         }
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(3),
-                Constraint::Min(3),
-                Constraint::Length(2),
-            ])
-            .split(area);
+        // A bare key is its own item: this box has no declared keymap above it,
+        // so `PgUp/PgDn` and `Home/End` name the keys without inventing a verb
+        // the surface does not use. The line count is a value, which is the
+        // empty-verb form.
+        let footer_text = HintLine::from_items(&[
+            ("q/Esc", "close"),
+            ("j/k/↑/↓", "scroll"),
+            ("PgUp/PgDn", ""),
+            ("Home/End", ""),
+            (
+                &format!(
+                    "{}/{} lines",
+                    (self.scroll as usize + 1).min(self.lines.len()),
+                    self.lines.len()
+                ),
+                "",
+            ),
+        ])
+        .render(usize::from(area.width.saturating_sub(4)));
+
+        // One section owns the edge, the title and the verb row. The header
+        // line below it is content — the file and where the preview was opened
+        // from — and the code gets every remaining row.
+        let inner = Section::new("Source Preview", theme)
+            .focused(true)
+            .hint(&footer_text)
+            .draw(area, frame.buffer_mut());
+        let content_height = inner.height.saturating_sub(1);
+        if content_height == 0 {
+            return;
+        }
+        let chunks =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(content_height)]).split(inner);
 
         let filename = self
             .path
@@ -212,17 +237,15 @@ impl Component for SourcePreviewDialog {
         } else {
             format!("{}{}", filename, line_str)
         };
-        let header_section = Section::new("Source Preview", theme).focused(true);
-        let header_inner = header_section.draw(chunks[0], frame.buffer_mut());
         let header_para = Paragraph::new(Line::from(Span::styled(
             header_text,
             Style::default()
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         )));
-        frame.render_widget(header_para, header_inner);
+        frame.render_widget(header_para, chunks[0]);
 
-        let content_inner = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
+        let content_inner = chunks[1];
 
         if let Some(ref err) = self.error {
             let err_para = Paragraph::new(Line::from(Span::styled(
@@ -252,35 +275,80 @@ impl Component for SourcePreviewDialog {
             let para = Paragraph::new(lines);
             frame.render_widget(para, content_inner);
         }
-
-        // A bare key is its own item: this box has no declared keymap above it,
-        // so `PgUp/PgDn` and `Home/End` name the keys without inventing a verb
-        // the surface does not use. The line count is a value, which is the
-        // empty-verb form.
-        let footer_text = HintLine::from_items(&[
-            ("q/Esc", "close"),
-            ("j/k/↑/↓", "scroll"),
-            ("PgUp/PgDn", ""),
-            ("Home/End", ""),
-            (
-                &format!(
-                    "{}/{} lines",
-                    (self.scroll as usize + 1).min(self.lines.len()),
-                    self.lines.len()
-                ),
-                "",
-            ),
-        ])
-        .render(0);
-        let footer_inner = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
-        let footer = Paragraph::new(Line::from(Span::styled(
-            footer_text,
-            Style::default().fg(theme.muted),
-        )));
-        frame.render_widget(footer, footer_inner);
     }
 
     fn dialog_type(&self) -> DialogType {
         DialogType::SourcePreview
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn dialog() -> SourcePreviewDialog {
+        SourcePreviewDialog {
+            path: PathBuf::from("/src/main.rs"),
+            line: Some(3),
+            context_radius: 2,
+            lines: (1..=3)
+                .map(|number| SourcePreviewLine {
+                    number,
+                    text: format!("line {number}"),
+                    highlighted: number == 3,
+                })
+                .collect(),
+            error: None,
+            scroll: 0,
+            origin_label: None,
+        }
+    }
+
+    /// One modal render, as rows of text including both border rows.
+    fn rows(dialog: &mut SourcePreviewDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, frame.area(), &theme))
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    /// The verbs belong to the frame, on its bottom edge.
+    ///
+    /// The box used to stack three bordered chunks: a header, the code and a
+    /// footer that existed only to say the keys. The footer box is gone and the
+    /// header is a content row inside the one frame.
+    #[test]
+    fn the_verbs_sit_on_the_bottom_edge_and_not_on_a_body_row() {
+        let mut d = dialog();
+        let rows = rows(&mut d, 70, 12);
+        let hint = "q/Esc close";
+        let bottom = rows.last().expect("a bottom edge").clone();
+        assert!(
+            bottom.contains(hint),
+            "the verbs must be painted on the bottom edge: {bottom:?}"
+        );
+        assert!(
+            !rows[1..rows.len() - 1].iter().any(|row| row.contains(hint)),
+            "the same verbs must not also be a body row: {rows:?}"
+        );
+        assert!(
+            rows[1..rows.len() - 1]
+                .iter()
+                .any(|row| row.contains("main.rs:3")),
+            "the file and its line stay in the body: {rows:?}"
+        );
     }
 }

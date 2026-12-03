@@ -79,7 +79,7 @@ impl TestJobExecutor {
     }
 }
 
-/// M005 corrective C005: refuse a process-class job at the final executor.
+/// Refuse a process-class job at the final executor.
 ///
 /// The submission boundary already refuses a process-class job for a
 /// reserved checkout, but a job can be admitted while the checkout is free
@@ -135,7 +135,7 @@ impl JobExecutor for TestJobExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // M005 corrective C005: the final executor refuses a process-class
+        // The final executor refuses a process-class
         // job for a checkout reserved by a live agent-run group.
         // c005-denial: test-job-executor
         if let Err(error) =
@@ -361,7 +361,7 @@ impl JobExecutor for ManagedArgvExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // M005 corrective C005: the final executor refuses a process-class
+        // The final executor refuses a process-class
         // job for a checkout reserved by a live agent-run group.
         // c005-denial: managed-argv-executor
         if let Err(error) =
@@ -446,7 +446,7 @@ impl JobExecutor for ManagedArgvExecutor {
                 },
             ),
         );
-        // M005: the durable route carries the accepted profile ceiling and the
+        // The durable route carries the accepted profile ceiling and the
         // authenticated network intent. Without them the owner sees an
         // unconstrained request and cannot tell that the principal asked for
         // offline execution, so the intent would be silently dropped.
@@ -482,8 +482,8 @@ impl JobExecutor for ManagedArgvExecutor {
             // would have used. A constrained job whose host cannot provide it
             // fails closed here instead of running uncontained.
             //
-            // M005/C002: the config comes from the shared durable-payload
-            // helper, which requests the M004 process/filesystem tier for an
+            // The config comes from the shared durable-payload
+            // helper, which requests the process/filesystem tier for an
             // offline intent *while the config is still being built*. That
             // ordering is the whole point: the tier's protected mount view
             // captures the path identities the helper re-verifies at launch,
@@ -655,24 +655,24 @@ impl JobExecutor for ManagedArgvExecutor {
 
 /// The daemon-side authority a delegated run needs beyond its payload.
 ///
-/// M005 C005/C006. The scheduler owns the *shape* of a delegated run; the
+/// The scheduler owns the *shape* of a delegated run; the
 /// daemon owns the *authority* over that run's checkout. Bundling the
 /// authority keeps the executor's constructor chain from growing another
 /// positional parameter for every milestone.
 #[derive(Clone, Default)]
 pub struct SubagentAuthority {
-    /// M005 C005: the process admission policy the child inherits.
+    /// The process admission policy the child inherits.
     ///
     /// A child that runs on a shared checkout must refuse every unqualified
     /// process surface, exactly as its parent does. When this is absent the
-    /// child runs with no process profile, which is the pre-C005 behaviour:
+    /// child runs with no process profile, which is the older behaviour:
     /// the shared profile is never enabled by the absence of a policy.
     pub process_admission: Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>,
-    /// M005 C006: the shared-checkout coordinator.
+    /// The shared-checkout coordinator.
     pub shared_checkout: Option<Arc<codegg_core::shared_checkout::SharedCheckoutCoordinator>>,
-    /// M005 C006: the writer-fence factory.
+    /// The writer-fence factory.
     pub writer_fences: Option<Arc<dyn crate::tool::writer_fence::WriterFenceFactory>>,
-    /// M005 corrective C009: the daemon's session pool.
+    /// The daemon's session pool.
     ///
     /// A delegated child has no turn of its own, so the executor restores the
     /// dispatching turn's durable origin attribution from the daemon's own
@@ -690,7 +690,7 @@ pub struct SubagentJobExecutor {
     agent_runs: Option<Arc<dyn codegg_core::agent_run::AgentRunStore>>,
     run_control: Option<Arc<crate::agent::run_control::RunControlService>>,
     worktree_service: Option<Arc<codegg_core::worktree_service::WorktreeService>>,
-    /// M005 C005/C006: the daemon-side authority the delegated run inherits.
+    /// The daemon-side authority the delegated run inherits.
     authority: SubagentAuthority,
 }
 
@@ -755,7 +755,7 @@ impl SubagentJobExecutor {
 
     /// Release the lease on a managed checkout this run holds for **itself**.
     ///
-    /// M005 corrective C007 §6.2. An **isolated** checkout belongs to one
+    /// An **isolated** checkout belongs to one
     /// run, so its lease is released exactly as it always was.
     ///
     /// A **shared** checkout belongs to the **group**. In the shared case
@@ -789,7 +789,7 @@ impl SubagentJobExecutor {
     /// Release the lease on a **shared** managed checkout, once the group has
     /// finished.
     ///
-    /// M005 corrective C007 §6.2: the shared checkout's lease belongs to the
+    /// The shared checkout's lease belongs to the
     /// **group**: its lease is released only once the group has reached a
     /// terminal status.
     ///
@@ -800,7 +800,7 @@ impl SubagentJobExecutor {
     /// group split across two checkouts, because a checkout with no lease
     /// holder is skipped by the coordinator's resolution.
     ///
-    /// M005 corrective C007 (implementation review): this is called
+    /// This is called
     /// **after** the run's terminal transition is durable. The group's
     /// liveness is derived from its members' durable statuses, so a release
     /// decided before this run is terminal sees the group as live and
@@ -1114,7 +1114,7 @@ impl JobExecutor for SubagentJobExecutor {
             .bytes()
             .take(8)
             .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
-        // W001: a delegated child's workspace root is daemon-owned job state,
+        // A delegated child's workspace root is daemon-owned job state,
         // never the daemon process's working directory. An explicit
         // `allowed_paths` entry narrows it; an **empty** list means "the
         // job's own workspace", which the scheduler lease has already
@@ -1151,7 +1151,7 @@ impl JobExecutor for SubagentJobExecutor {
         }
         let mut owned_worktree = None;
         let mut child_workspace_id = ctx.workspace_id.clone();
-        // M005 corrective C007 §6.2: the group's shared checkout is tracked
+        // The group's shared checkout is tracked
         // apart from an isolated one, because the two differ in what happens
         // to the lease when this run ends. An isolated checkout's lease
         // belongs to the run; a shared checkout's lease belongs to the
@@ -1170,7 +1170,7 @@ impl JobExecutor for SubagentJobExecutor {
         let needs_isolation = self.pool.requires_isolation(&agent, &denied_tools);
         let wants_isolated_new = placement.requires_new_isolated_checkout();
         let existing_read_only = placement.existing_worktree_id().is_some();
-        // M005 corrective C007 §6.4: the shared branch is entered on the
+        // The shared branch is entered on the
         // **placement**, not on `needs_isolation`. The placement used to be
         // honoured only when the run's own tool profile happened to need
         // isolation, so a shared placement could be dropped in favour of the
@@ -1328,7 +1328,7 @@ impl JobExecutor for SubagentJobExecutor {
                 .progress
                 .progress(ctx.job_id(), "subagent: preparing delegated run")
                 .await;
-            // M005 corrective C007 §6.4: the shared branch is entered on the
+            // The shared branch is entered on the
             // **placement**, not on `needs_isolation`. A run that asked for
             // the shared profile gets the shared checkout even when its own
             // tool profile would not have needed isolation — and a placement
@@ -1413,13 +1413,13 @@ impl JobExecutor for SubagentJobExecutor {
                 // executes in place. The sandbox profile and the permission
                 // layer are unchanged: they are orthogonal to isolation.
                 //
-                // M005 corrective C007 §6.4: a **shared** placement is not
+                // A **shared** placement is not
                 // "executes in place". A repo-less root has no managed
                 // checkout to share, so the placement cannot be honoured and
                 // the run is refused. The isolated arm below keeps the
                 // repo-less "execute in place" behaviour it always had.
                 //
-                // M005 C006: a shared placement joins the group's checkout
+                // A shared placement joins the group's checkout
                 // instead of allocating a second one.
                 //
                 // The group's checkout is resolved *and* created under the
@@ -1815,7 +1815,7 @@ impl JobExecutor for SubagentJobExecutor {
                         owner_run_id: run_id.clone(),
                     };
                     let Some(coordinator) = self.authority.shared_checkout.as_ref() else {
-                        // M005 corrective C007 (implementation review): the
+                        // The
                         // run is finished here, exactly as its neighbours
                         // finish it. The arm returned a failure without
                         // recording the terminal transition, so the run
@@ -1877,7 +1877,7 @@ impl JobExecutor for SubagentJobExecutor {
                         .attach_worktree(run_id, checkout.worktree_id.clone())
                         .await
                     {
-                        // M005 corrective C007 (implementation review): the
+                        // The
                         // run is finished here too. A linkage failure that
                         // returns without a terminal transition leaves the
                         // run in `Preparing`, and a group whose member never
@@ -1902,7 +1902,7 @@ impl JobExecutor for SubagentJobExecutor {
                     }
                     allowed_paths = vec![checkout.path.to_string_lossy().into_owned()];
                     workspace_root = checkout.path.clone();
-                    // M005 corrective C007 §6.2: the shared checkout's lease
+                    // The shared checkout's lease
                     // belongs to the **group**, so the run tracks the
                     // checkout itself — not only the lease it happens to
                     // hold. A joiner holds no lease of its own and must
@@ -2094,12 +2094,12 @@ impl JobExecutor for SubagentJobExecutor {
         } else {
             None
         };
-        // M005 corrective C006: the child's writer fence is resolved from the
+        // The child's writer fence is resolved from the
         // run's own durable record, so a child on a shared checkout takes
         // that checkout's writer permit and a child on an isolated checkout
         // keeps the containment-only profile it always had.
         //
-        // M005 corrective C009 (implementation review): an unreadable run
+        // An unreadable run
         // record is not "this run holds no checkout". The old `.ok()` chain
         // discarded the error and the attribution silently became empty; the
         // run is refused instead.
@@ -2135,7 +2135,7 @@ impl JobExecutor for SubagentJobExecutor {
             }
             None => None,
         };
-        // M005 corrective C005: the child inherits the process admission
+        // The child inherits the process admission
         // policy, so a child on a shared checkout refuses every unqualified
         // process surface exactly as its parent does.
         //
@@ -2149,7 +2149,7 @@ impl JobExecutor for SubagentJobExecutor {
                 .as_ref()
                 .map(|worktree| worktree.as_str().to_owned()),
         );
-        // M005 corrective C009: the child's writes run on behalf of the actor
+        // The child's writes run on behalf of the actor
         // that admitted the dispatching turn. The child has no turn of its
         // own, so the executor restores that turn's durable origin attribution
         // and carries it in. An unreadable or absent row leaves the child
@@ -2218,12 +2218,12 @@ impl JobExecutor for SubagentJobExecutor {
             // under that identity rather than inventing one.
             workspace_id: Some(child_workspace_id),
             workspace_locks: None,
-            // M005: scheduler-owned children inherit the default ceiling;
+            // Scheduler-owned children inherit the default ceiling;
             // isolated worktree roots become their writable sandbox roots
             // via the registry wiring in the worker.
             parent_sandbox_profile: None,
             sandbox_profile: None,
-            // M005 corrective C005: the child inherits the process admission
+            // The child inherits the process admission
             // policy, so a child on a shared checkout refuses every
             // unqualified process surface exactly as its parent does.
             //
@@ -2231,9 +2231,9 @@ impl JobExecutor for SubagentJobExecutor {
             // rebuilt over the checkout the run actually holds, never over
             // the parent's workspace.
             process_admission: child_process_admission,
-            // M005 corrective C006: the resolved writer fence.
+            // The resolved writer fence.
             writer_fence,
-            // M005 corrective C009: the dispatching turn's actor.
+            // The dispatching turn's actor.
             execution_audit,
         };
         let effective_workspace_root = request.workspace_root.clone();
@@ -2289,7 +2289,7 @@ impl JobExecutor for SubagentJobExecutor {
         }
         match result {
             Ok(result) => {
-                // M005 corrective C007 §6.2: an isolated checkout's lease is
+                // An isolated checkout's lease is
                 // the run's own and is released exactly as it always was. A
                 // shared checkout's lease belongs to the group, so it is
                 // released **after** this run's terminal transition is
@@ -2373,7 +2373,7 @@ impl JobExecutor for SubagentJobExecutor {
                         }
                     }
                 }
-                // M005 corrective C007 (implementation review): the shared
+                // The shared
                 // lease is released **after** this run's terminal transition
                 // is durable. The group's liveness is derived from its
                 // members' durable statuses, so a release decided before the
@@ -2410,7 +2410,7 @@ impl JobExecutor for SubagentJobExecutor {
                 }
             }
             Err(e) => {
-                // M005 corrective C007 §6.2: an isolated checkout's lease is
+                // An isolated checkout's lease is
                 // the run's own and is released exactly as it always was. A
                 // shared checkout's lease belongs to the group, so it is
                 // released **after** this run's terminal transition is
@@ -2491,7 +2491,7 @@ impl JobExecutor for SubagentJobExecutor {
                     }
                     self.publish_run_projection(run_id).await;
                 }
-                // M005 corrective C007 (implementation review): the shared
+                // The shared
                 // lease is released **after** this run's terminal transition
                 // is durable. The group's liveness is derived from its
                 // members' durable statuses, so a release decided before the
@@ -2799,7 +2799,7 @@ impl JobExecutor for PythonJobExecutor {
 
     async fn execute(&self, ctx: JobExecutionContext) -> ExecutorCompletion {
         let started = std::time::Instant::now();
-        // M005 corrective C005: the final executor refuses a process-class
+        // The final executor refuses a process-class
         // job for a checkout reserved by a live agent-run group.
         // c005-denial: python-job-executor
         if let Err(error) =
@@ -2841,7 +2841,7 @@ impl JobExecutor for PythonJobExecutor {
             };
 
         // Resolve source: inline source required; legacy script_path payloads
-        // without inline source are rejected (plan §6: arbitrary or missing
+        // without inline source are rejected (plan: arbitrary or missing
         // paths fail with a typed migration/validation error).
         let resolved_source = match source {
             Some(s) => s,
@@ -2953,7 +2953,7 @@ impl JobExecutor for PythonJobExecutor {
             enforcement_warnings: vec![],
         };
 
-        // Begin RunStore record BEFORE execution (plan §6: RunStore owns raw
+        // Begin RunStore record BEFORE execution (plan: RunStore owns raw
         // stdout, stderr, diff, source hash, sandbox evidence, and terminal
         // status — ownership begins before process launch).
         let run_handle = if let Some(store) = self.store_for(&ctx) {
@@ -3043,7 +3043,7 @@ impl JobExecutor for PythonJobExecutor {
     }
 }
 
-/// Scheduler executor for `JobKind::AgentTurn` (Project Work Orders M002).
+/// Scheduler executor for `JobKind::AgentTurn`.
 ///
 /// The coordinator never executes agent work directly and never constructs
 /// an `AgentLoop` itself (stop condition). Admission still flows through the

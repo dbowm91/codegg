@@ -33,6 +33,7 @@ pub mod view_switch;
 pub mod work_orders;
 pub mod workspace_dashboard;
 pub mod workspace_view;
+pub mod worktree_picker;
 
 pub use agent::AgentState;
 pub use async_request::AsyncUiRequestState;
@@ -111,3 +112,4 @@ pub use workspace_dashboard::{
 pub use workspace_view::{
     LaunchSheet, LaunchStep, TreeKind, TreeRow, WorkspaceMode, WorkspaceViewState, MAX_TREE_ROWS,
 };
+pub use worktree_picker::{WorktreePickerState, WorktreeRow};

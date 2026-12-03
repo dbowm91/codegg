@@ -25,7 +25,7 @@ pub(crate) fn handle_app_event_batch(app: &mut App, events: Vec<AppEvent>) -> bo
 fn handle_routed_event(app: &mut App, event: AppEvent) -> bool {
     let active_tab_id = app.project_tabs.active_tab_id().cloned();
     let active_view_epoch = app.view_switch.active_view_epoch;
-    // Project Work Orders M004: event-hint → bounded dashboard refresh.
+    // Event-hint → bounded dashboard refresh.
     // The dashboard marks the affected row (or the whole view) dirty
     // without stealing focus; a count/badge is enough until the user
     // refreshes or descends. Inactive permission/question events only
@@ -479,7 +479,7 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
             app.session_state.session_status = SessionStatus::Error;
             app.status_bar.set_thinking(false, None);
             app.streaming_active = false;
-            app.messages_state.toasts.add(Toast::error(&message));
+            app.report_turn_error(&message);
             true
         }
         AppEvent::CompactionTriggered {
@@ -500,8 +500,9 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
             } else {
                 "unknown".to_string()
             };
-            let toast = Toast::info(&format!("Compacted: {} → {} tokens", before_str, after_str));
-            app.messages_state.toasts.add(toast);
+            app.messages_state
+                .toasts
+                .info(&format!("Compacted: {} → {} tokens", before_str, after_str));
             true
         }
         AppEvent::ModelChanged { model, complexity } => {
@@ -517,21 +518,12 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
                 .info(&format!("Routed: {} ({})", short, complexity));
             true
         }
-        AppEvent::SubagentStarted {
-            agent, description, ..
-        } => {
+        AppEvent::SubagentStarted { agent, .. } => {
             tracing::debug!(target: "codegg::tui::events", agent = %agent, "SubagentStarted");
-            app.messages_state.toasts.add(Toast::info(&format!(
-                "Subagent '{}' started: {}",
-                agent, description
-            )));
             true
         }
-        AppEvent::SubagentProgress { agent, message, .. } => {
+        AppEvent::SubagentProgress { agent, .. } => {
             tracing::debug!(target: "codegg::tui::events", agent = %agent, "SubagentProgress");
-            app.messages_state
-                .toasts
-                .add(Toast::info(&format!("[{}] {}", agent, message)));
             true
         }
         AppEvent::SubagentCompleted { agent, .. } => {

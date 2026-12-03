@@ -1,4 +1,4 @@
-//! The `/revert` command handler (M007-H, work package C).
+//! The `/revert` command handler.
 //!
 //! The revert is a **daemon** effect: the daemon resolves the checkout from
 //! its own durable binding, contains the path inside it, takes the
@@ -74,14 +74,16 @@ pub(crate) fn apply_revert_finished(
         }
         CoreResponse::GitRevert { result } => {
             if result.paths.is_empty() {
-                app.messages_state
-                    .toasts
-                    .warning("The revert restored nothing");
+                app.show_short_or_info(
+                    crate::components::dialogs::info::InfoType::Stats,
+                    vec!["The revert restored nothing".to_string()],
+                );
                 return;
             }
-            app.messages_state
-                .toasts
-                .success(&format!("Reverted: {}", result.paths.join(", ")));
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Stats,
+                vec![format!("Reverted: {}", result.paths.join(", "))],
+            );
         }
         _ => {
             app.messages_state
@@ -95,9 +97,12 @@ pub(crate) fn dispatch_revert(app: &mut App, argument: &str) {
     let path_arg = argument;
     app.ui_state.command_mode = false;
     if path_arg.is_empty() {
-        app.messages_state.toasts.warning("Usage: /revert <path>");
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /revert <path>".to_string()],
+        );
     } else {
-        // M007-H (work package C): the daemon owns the write.
+        // The daemon owns the write.
         // The TUI no longer spawns `git` for this.
         crate::commands::revert::start_revert(app, path_arg.to_string());
     }

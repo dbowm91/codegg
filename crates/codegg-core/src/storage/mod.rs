@@ -17,9 +17,17 @@
 pub mod immediate;
 pub mod paths;
 pub mod preferences;
+pub mod worktree_preference;
 pub use immediate::{begin_immediate, ImmediateWrite};
 pub use paths::DaemonPaths;
-pub use preferences::{UserPreferences, KEY_MODEL_LAST_USED, KEY_THEME_ACTIVE};
+pub use preferences::{
+    parse_statusline_segments, UserPreferences, KEY_MODEL_LAST_USED, KEY_STATUSLINE_SEGMENTS,
+    KEY_THEME_ACTIVE, MAX_STATUSLINE_SEGMENTS, MAX_STATUSLINE_VALUE_LEN,
+};
+pub use worktree_preference::{
+    validate_worktree_preference_key, WorktreePreference, WorktreePreferences,
+    MAX_WORKTREE_PREFERENCE_VALUE_LEN, WORKTREE_PREFERENCE_KEYS,
+};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -35,30 +43,30 @@ use crate::error::StorageError;
 /// migration path. Existing project-local session databases can be
 /// discovered and imported into the daemon catalog using this marker.
 ///
-/// The writer-containment branch's two migrations were renumbered from
-/// v84/v85 to v86/v87 during the third reconciliation with `main`, which
-/// had already published v84 and v85. The constant tracks the highest
-/// wired migration, which is now v87.
+/// Two writer-permit migrations were renumbered from v84/v85 to v86/v87,
+/// because v84 and v85 were already published. The constant tracks the
+/// highest wired migration, which is now v87.
 ///
-/// The provider-reasoning-control branch's `migrate_v84` -- the additive
+/// The `migrate_v84` of the reasoning-selection column -- the additive
 /// `runtime_preferences.reasoning_selection` column -- was renumbered to
-/// **v88** in the same reconciliation, because `main` had published v84
-/// (the additive network-intent preference) and v85 (the private index
-/// publication journal). The constant therefore moves 87 → 88. The
-/// renumbering is additive and changes the meaning of no published
-/// database: v88 is a new migration above every published one.
+/// **v88**, because v84 (the additive network-intent preference) and v85
+/// (the private index publication journal) were published first. The
+/// constant therefore moves 87 → 88. The renumbering is additive and changes
+/// the meaning of no published database: v88 is a new migration above every
+/// published one.
 ///
 /// ADR-0051 option B adds **v89**, the durable delegated-run transcript: one
 /// append-only row table keyed by `AgentRunId`, plus its per-run aggregate.
 ///
-/// Milestone C004 adds **v90**, the delegated run's attempt record.
+/// Adds **v90**, the delegated run's attempt record.
 /// ADR-0055 adds **v91**, the revisioned session-relative working directory.
 /// A002 adds **v92**, the durable marker for exclusive read-only worktree leases,
 /// and **v93**, the run's durable read-only placement projection flag.
 ///
-/// M007-I adds **v94**, the daemon's durable skill-promotion record, keyed on
+/// Adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-pub const STORAGE_LAYOUT_VERSION: u32 = 95;
+/// Migration markers: R001 v96, v97, v98, v99, v100.
+pub const STORAGE_LAYOUT_VERSION: u32 = 100;
 
 pub struct Database {
     pool: SqlitePool,
@@ -266,7 +274,7 @@ async fn connect_and_configure(
     // pool touches exactly one pooled connection, leaving every other
     // connection at busy_timeout=0 (instant SQLITE_BUSY on transient
     // contention — observed as dropped projection publications under
-    // concurrent turn + subscription load in M004 E2E). Builder options
+    // concurrent turn + subscription load in E2E). Builder options
     // apply to every connection the pool opens.
     let options = SqliteConnectOptions::from_str(path)
         .map_err(|e| StorageError::Database(format!("invalid database path {}: {}", path, e)))?

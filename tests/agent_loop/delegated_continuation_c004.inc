@@ -1,4 +1,4 @@
-//! C004: a delegated run can be continued.
+//! A delegated run can be continued.
 //!
 //! A delegated run that failed with a continuable failure may be continued by
 //! the principal that spawned it: one continuation per terminal failure, a

@@ -1,10 +1,10 @@
-//! Project-scoped chat projection (Project Collaboration M002).
+//! Project-scoped chat projection.
 //!
 //! Daemon-owned durable channels/messages rendered as a bounded per-project
 //! projection. The TUI owns no chat truth: every entry here is derived from
-//! an authorized `chat.v1` round-trip through `CoreClient` (M001 contract),
+//! an authorized `chat.v1` round-trip through `CoreClient`,
 //! keyed by canonical `project_id` / `channel_id`. Structured chat actions
-//! (M003) render as bounded reference/status projections only; free text
+//!  render as bounded reference/status projections only; free text
 //! stored or rendered here never executes privileged work.
 //!
 //! Invariants:
@@ -196,13 +196,13 @@ pub struct ProjectChat {
     pub last_send_error: Option<String>,
     /// Local monotonic sequence bumped on each applied page/event.
     pub sequence: u64,
-    /// M003: bounded structured-action projection for the active
+    /// Bounded structured-action projection for the active
     /// channel. Reference/status only (ids/kind/title/job/status);
     /// prompts stay daemon-side in the canonical job store.
     pub actions: Vec<codegg::protocol::core::ChatActionDto>,
-    /// M003: last action request error (secret-free, display-truncated).
+    /// Last action request error (secret-free, display-truncated).
     pub last_action_error: Option<String>,
-    /// M003: the last unread count derived, with the key it was derived at.
+    /// The last unread count derived, with the key it was derived at.
     ///
     /// [`Self::unread_count`] answers a question whose answer changes only
     /// when a message is applied or the read marker advances, and the chat
@@ -1159,7 +1159,7 @@ impl ChatState {
         }
     }
 
-    // ── M003: structured chat actions ────────────────────────────────
+    // ── Structured chat actions ──────────────────────────────────────
 
     /// Maximum actions retained per project (bounded projection;
     /// full history stays daemon-side).
@@ -1362,7 +1362,7 @@ impl ChatState {
     /// bindings, and flag every project for resync. Stale presentation is
     /// replaced by the next authoritative page; nothing is fabricated.
     /// Returns the new epoch; the caller resumes from each entry's
-    /// `next_cursor` (M001 cursor) or resyncs the bounded window.
+    /// `next_cursor` or resyncs the bounded window.
     pub fn on_reconnect(&mut self) -> u64 {
         self.reconnect_epoch = self.reconnect_epoch.saturating_add(1);
         for entry in self.entries.values_mut() {
@@ -1997,7 +1997,7 @@ mod tests {
         assert_eq!(state.get("p").unwrap().unread_count(), 0);
     }
 
-    /// M003: the unread count is derived once per window change, not once per
+    /// The unread count is derived once per window change, not once per
     /// draw — and a marker advance is a window change.
     #[test]
     fn the_unread_count_is_not_recomputed_by_a_draw_that_changed_nothing() {

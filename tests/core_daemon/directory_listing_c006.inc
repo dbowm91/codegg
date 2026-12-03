@@ -1,7 +1,7 @@
-//! C006 (post-C005 corrective): daemon listing worker-permit lifetime and
+//! Daemon listing worker-permit lifetime and
 //! exact 512 KiB serialized-wire bound.
 //!
-//! Proves the two concrete C005 gaps are closed without changing the
+//! Proves the two concrete gaps are closed without changing the
 //! daemon-owned, read-only architecture:
 //!
 //! - F1: the admission permit is owned by the actual blocking worker.

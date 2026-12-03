@@ -101,7 +101,7 @@ impl Tool for BatchFetchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist batch fetch is deferred; discover via `tool_search`.
+    /// Specialist batch fetch is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

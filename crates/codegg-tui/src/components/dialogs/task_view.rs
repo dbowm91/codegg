@@ -1,4 +1,4 @@
-//! Project Work Orders M003: project Task view dialog.
+//! Project Task view dialog.
 //!
 //! FocusManager-owned modal rendering the bounded project Task
 //! projection: RUNNING / FUTURE-WAITING / NEEDS-ATTENTION / RECENT.
@@ -27,11 +27,6 @@ use crate::components::hint_line::HintLine;
 use crate::components::section::{Section, SectionFrame};
 use crate::theme::Theme;
 
-/// The verbs this box implements, for the panel host to reuse verbatim.
-///
-/// `handle_key` below is the implementation and this is the advertisement.
-/// `Esc`, `q`, `↑`/`↓` and `J`/`K` are deliberately absent even though
-/// `handle_key` answers all of them: `SidePanelHost::handle_key` claims
 /// One rendered Task-view row (bounded, secret-free).
 #[derive(Debug, Clone)]
 pub struct TaskViewLine {
@@ -51,7 +46,7 @@ pub struct TaskViewSnapshot {
     pub loading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
-    /// C001 trigger status lines per WorkOrder (`work_order_id ->
+    /// Trigger status lines per WorkOrder (`work_order_id ->
     /// human status`, e.g. `trigger active · hook-1 · 2/5 fires` or
     /// `trigger setup incomplete — press t to retry`). Metadata only,
     /// never secrets.
@@ -117,7 +112,7 @@ impl TaskViewSnapshot {
         }
     }
 
-    /// Attach C001 trigger status lines (metadata only, never secrets).
+    /// Attach trigger status lines (metadata only, never secrets).
     pub fn with_trigger_labels(
         mut self,
         labels: std::collections::HashMap<String, String>,
@@ -159,11 +154,11 @@ fn release_hint(row: &crate::app::state::TaskViewRow) -> String {
 pub struct TaskViewDialog {
     project_id: String,
     snapshot: TaskViewSnapshot,
-    /// M010: the view's own live filter.
+    /// The view's own live filter.
     filter: String,
-    /// M010: NOR/INS. Deliberately separate from the composer's mode.
+    /// NOR/INS. Deliberately separate from the composer's mode.
     insert: bool,
-    /// M010: `x` is a destructive action, so the first press arms it and the
+    /// `x` is a destructive action, so the first press arms it and the
     /// second confirms. Any other key disarms.
     cancel_armed: bool,
 }
@@ -228,18 +223,16 @@ impl TaskViewDialog {
         filtered
     }
 
-    /// The verbs this box promises a hosted column, spelled the way it spells
-    /// them.
+    /// The hint follows the view's active mode and lists only a subset of
+    /// the handled keys. In Normal mode, `q` also closes and `↑`/`↓` also
+    /// move; a hosted column uses `Shift+Q` for exit. `Esc` is the mode
+    /// switch and is absent because modal and column semantics differ.
     ///
-    /// Two keys it dispatches are absent on purpose: bare uppercase
-    /// `H`/`J`/`K`/`L` are panel directions, so
-    /// `insert_panel_direction_bindings` answers them before this widget is
-    /// consulted (with SHIFT and with NONE — terminals disagree about how a
-    /// shifted letter is encoded). `Esc` is absent because it is the mode
-    /// switch: it means "close" in the modal box and "leave the insert mode"
-    /// in a column, and a hosted hint cannot promise one of the two.
-    /// `Home`/`End`/`PageUp`/`PageDown` *are* panel-safe, so the box still
-    /// answers them; the footer stays short rather than listing every one.
+    /// Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed by
+    /// `insert_panel_direction_bindings` before this widget is consulted
+    /// (with SHIFT and NONE, because terminals encode shifted letters
+    /// differently). `Home`/`End`/`PageUp`/`PageDown` are panel-safe; the
+    /// footer stays short rather than listing every key.
     fn hint_line(&self) -> HintLine {
         let mut hint = HintLine::new();
         if self.insert {
@@ -265,7 +258,7 @@ impl Component for TaskViewDialog {
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
     fn docks_as_viewer(&self) -> bool {
-        // M010: the view has its own filter and NOR/INS mode now, so the host
+        // The view has its own filter and NOR/INS mode now, so the host
         // must not resolve Shift gestures for it.
         false
     }
@@ -323,12 +316,12 @@ impl Component for TaskViewDialog {
             KeyCode::Char('J') => Some(TuiMsg::TaskViewReorder { delta: 1 }),
             KeyCode::Char('K') => Some(TuiMsg::TaskViewReorder { delta: -1 }),
             // h/l move by section: one row at a time is j/k's job.
-            KeyCode::Char('h') => self
-                .section_delta(false)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
-            KeyCode::Char('l') => self
-                .section_delta(true)
-                .map(|delta| TuiMsg::TaskViewMove { delta }),
+            KeyCode::Char('h') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(false).unwrap_or(0),
+            }),
+            KeyCode::Char('l') => Some(TuiMsg::TaskViewMove {
+                delta: self.section_delta(true).unwrap_or(0),
+            }),
             KeyCode::Enter => Some(TuiMsg::TaskViewOpen),
             KeyCode::Char('r') => Some(TuiMsg::TaskViewRefresh),
             KeyCode::Char('d') => Some(TuiMsg::TaskViewDetail),
@@ -341,7 +334,7 @@ impl Component for TaskViewDialog {
                 }
             }
             KeyCode::Char('u') => Some(TuiMsg::TaskViewResume),
-            // C001 trigger management (metadata only; no secret-read path).
+            // Trigger management (metadata only; no secret-read path).
             KeyCode::Char('t') => Some(TuiMsg::TaskTriggerSetup),
             KeyCode::Char('T') => Some(TuiMsg::TaskTriggerRotate),
             KeyCode::Char('X') => Some(TuiMsg::TaskTriggerRevoke),
@@ -413,6 +406,7 @@ impl Component for TaskViewDialog {
     }
 }
 
+// Nine distinct render inputs of this private painter; bundling them would not clarify it.
 #[allow(clippy::too_many_arguments)]
 fn render_view(
     frame: &mut Frame,
@@ -446,7 +440,7 @@ fn render_view(
         truncate(&snapshot.summary_line, width),
         Style::default().fg(theme.muted),
     ))];
-    // M010: the view's own mode and filter, so a typed filter is visible and
+    // The view's own mode and filter, so a typed filter is visible and
     // an empty match is never mistaken for an empty project.
     let mode = if insert { "INS" } else { "NOR" };
     let filter_line = if filter.is_empty() {
@@ -528,7 +522,7 @@ fn render_view(
             }
         }
     }
-    // M010: the selected row's detail is always on screen, not a transient
+    // The selected row's detail is always on screen, not a transient
     // box. This is the same projection's own fields; no new request.
     if let Some(selected) = snapshot.selected_id.as_deref() {
         if let Some(row) = snapshot
@@ -625,7 +619,7 @@ mod tests {
         );
         // Tab is consumed (None) — never leaks to composer toggle.
         assert_eq!(dialog.handle_key(key(KeyCode::Tab)), None);
-        // C001 trigger management keys (metadata only, no secret-read).
+        // Trigger management keys (metadata only, no secret-read).
         assert_eq!(
             dialog.handle_key(key(KeyCode::Char('t'))),
             Some(TuiMsg::TaskTriggerSetup)

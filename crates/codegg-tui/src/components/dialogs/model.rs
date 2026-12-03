@@ -18,13 +18,29 @@ use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
 use crate::input::InputMode;
 use codegg_protocol::core::ReasoningMode;
-use codegg_protocol::provider::{reasoning_options, ReasoningCapabilityDto};
+use codegg_protocol::provider::{reasoning_options, ReasoningCapabilityDto, ReasoningOptionSet};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// The filter line's prompt, shown while the query is empty.
+const FILTER_PLACEHOLDER: &str = "(press i to filter)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum ModelDialogTab {
     #[default]
     SelectModel,
     Configure,
+}
+
+/// Which model's choice the box is making: the session's own model, or the
+/// advisor's model for this checkout. They are writes to different owners,
+/// so the box names the decision it is making and carries the answer with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelTarget {
+    /// The session's own model (`/models`).
+    #[default]
+    Session,
+    /// The advisor's model for this checkout (`/advisor`).
+    Advisor,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +74,7 @@ pub struct ModelDialog {
     current_level: ReasoningMode,
     /// A level picked for a model that is not running yet.
     pending_levels: HashMap<String, ReasoningMode>,
+    pub target: ModelTarget,
     #[allow(clippy::type_complexity)]
     flat_cache: RefCell<Option<(String, Vec<(String, String, String)>)>>,
 }
@@ -85,6 +102,7 @@ impl Clone for ModelDialog {
             capabilities: self.capabilities.clone(),
             current_level: self.current_level.clone(),
             pending_levels: self.pending_levels.clone(),
+            target: self.target,
             flat_cache: RefCell::new(self.flat_cache.borrow().clone()),
         }
     }
@@ -122,6 +140,7 @@ impl ModelDialog {
             capabilities: HashMap::new(),
             current_level: ReasoningMode::Inherit,
             pending_levels: HashMap::new(),
+            target: ModelTarget::Session,
             flat_cache: RefCell::new(None),
         }
     }
@@ -141,14 +160,22 @@ impl ModelDialog {
         self.visible_height = height;
     }
 
-    /// Rows available for model entries, after the non-model rows.
+    pub fn set_target(&mut self, target: ModelTarget) {
+        self.target = target;
+    }
+
+    pub fn target(&self) -> ModelTarget {
+        self.target
+    }
+
+    /// The rows the model list may spend: the body's fixed rows are the tab
+    /// line, the spacer after it, the filter line and the spacer after it.
+    /// The verbs live on the frame's bottom edge, so they are **not** counted.
     pub fn model_row_budget(&self) -> usize {
         let mut budget = self.visible_height;
         // Tab line + blank spacer after tab
         budget = budget.saturating_sub(2);
         // Filter line + spacer after it
-        budget = budget.saturating_sub(2);
-        // Spacer before footer + footer line
         budget = budget.saturating_sub(2);
         budget
     }
@@ -169,17 +196,18 @@ impl ModelDialog {
         self.mode
     }
 
-    /// The options one model accepts, in the published order.
-    pub fn ladder(&self, model_id: &str) -> Vec<ReasoningMode> {
-        match self.capabilities.get(bare_model_id(model_id)) {
-            Some(capability) => reasoning_options(Some(capability)).options,
-            None => Vec::new(),
-        }
+    /// The reasoning options one model offers, derived by the one rule.
+    ///
+    /// A model the daemon published no capability for is the **fallback**,
+    /// never "nothing": an empty option list is not a state this box shows,
+    /// and the derivation always yields at least `Inherit`.
+    pub fn ladder(&self, model_id: &str) -> ReasoningOptionSet {
+        reasoning_options(self.capabilities.get(bare_model_id(model_id)))
     }
 
     pub fn has_ladder(&self) -> bool {
         self.selected()
-            .map(|model| !self.ladder(&model).is_empty())
+            .map(|model| !self.ladder(&model).options.is_empty())
             .unwrap_or(false)
     }
 
@@ -198,7 +226,7 @@ impl ModelDialog {
     /// Move within the highlighted model's ladder by `delta` steps, wrapping.
     pub fn cycle_level(&mut self, delta: isize) -> Option<ReasoningMode> {
         let model = self.selected()?;
-        let ladder = self.ladder(&model);
+        let ladder = self.ladder(&model).options;
         if ladder.is_empty() {
             return None;
         }
@@ -244,20 +272,20 @@ impl ModelDialog {
         )]
     }
 
-    /// The thinking levels one model accepts, as the row shows them.
+    /// The thinking levels one model offers, exactly what `reasoning_options`
+    /// derived, in its order, with the active one highlighted. A fallback set
+    /// says so: the known-label ladder is a vocabulary, not a statement about
+    /// the model, and showing it unmarked claims more than the daemon published.
     fn ladder_spans(
         &self,
         model: &str,
         theme: &Arc<Theme>,
         row_selected: bool,
     ) -> Vec<Span<'static>> {
-        let ladder = self.ladder(model);
-        if ladder.is_empty() {
-            return vec![Span::styled("  —", Style::default().fg(theme.muted))];
-        }
+        let set = self.ladder(model);
         let active = self.level_for(model);
         let mut spans = vec![Span::styled("  ", Style::default().fg(theme.muted))];
-        for (index, option) in ladder.iter().enumerate() {
+        for (index, option) in set.options.iter().enumerate() {
             if index > 0 {
                 spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
             }
@@ -276,7 +304,53 @@ impl ModelDialog {
             };
             spans.push(Span::styled(option.label().to_string(), style));
         }
+        if set.fallback {
+            spans.push(Span::styled(
+                " · fallback",
+                Style::default()
+                    .fg(theme.muted)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+        }
         spans
+    }
+
+    /// The filter line: the query in the theme's foreground, then the mode
+    /// badge at a column that does not move while the query grows.
+    ///
+    /// The body is a wrapped `Paragraph`, so a badge appended straight after
+    /// the query moved on every keystroke. This pads the line instead, and
+    /// clips only the display, so a long query cannot push the badge away.
+    fn filter_line(&self, theme: &Arc<Theme>, width: u16) -> Line<'static> {
+        let badge = self.mode_badge(theme);
+        let badge_width: usize = badge
+            .iter()
+            .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+            .sum();
+        let room = (width as usize).saturating_sub(badge_width);
+        let prefix = "filter: ";
+        let prefix_room = UnicodeWidthStr::width(prefix).min(room);
+        let mut spans = vec![Span::styled(
+            clip_to_width(prefix, prefix_room),
+            Style::default().fg(theme.muted),
+        )];
+        let text_room = room.saturating_sub(prefix_room);
+        let (text, style) = if self.filter.is_empty() {
+            (
+                FILTER_PLACEHOLDER.to_string(),
+                Style::default().fg(theme.muted),
+            )
+        } else {
+            (self.filter.clone(), Style::default().fg(theme.foreground))
+        };
+        let shown = clip_to_width(&text, text_room);
+        let used = prefix_room + UnicodeWidthStr::width(shown.as_str());
+        spans.push(Span::styled(shown, style));
+        if room > used {
+            spans.push(Span::raw(" ".repeat(room - used)));
+        }
+        spans.extend(badge);
+        Line::from(spans)
     }
 
     /// The verbs this box owns right now, as the footer row.
@@ -308,6 +382,39 @@ impl ModelDialog {
             }
         }
         hint
+    }
+
+    /// The verbs this box owns, as the frame's bottom edge.
+    ///
+    /// The budget is the edge's own width: the border keeps a cell on each
+    /// side and the primitive's padding keeps another, so the row is two
+    /// columns narrower than the box.
+    fn frame_hint(&self, budget: usize) -> String {
+        match self.tab {
+            ModelDialogTab::SelectModel => self.hint_line().render(budget),
+            ModelDialogTab::Configure => {
+                if self.adding_model {
+                    HintLine::from_items(&[
+                        ("Tab", "next"),
+                        ("Shift+Tab", "prev"),
+                        ("Enter", "save"),
+                        ("Esc", "cancel"),
+                    ])
+                    .render(budget)
+                } else {
+                    let mut hint = HintLine::from_items(&[
+                        ("↑/↓/j/k", "navigate"),
+                        ("Tab", "switch tab"),
+                        ("a", "add custom model"),
+                    ]);
+                    if !self.custom_models.is_empty() {
+                        hint.push("d", "delete");
+                    }
+                    hint.push("Esc", "cancel");
+                    hint.render(budget)
+                }
+            }
+        }
     }
 
     fn page(&mut self, direction: isize) {
@@ -736,8 +843,26 @@ impl Default for ModelDialog {
     }
 }
 
+/// `text` clipped to at most `width` display columns.
+///
+/// Display width, not char count: a wide glyph is dropped rather than allowed
+/// to push the mode badge past the column it holds.
+fn clip_to_width(text: &str, width: usize) -> String {
+    let mut clipped = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let glyph = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + glyph > width {
+            break;
+        }
+        clipped.push(ch);
+        used += glyph;
+    }
+    clipped
+}
+
 /// The model id without its provider segment.
-fn bare_model_id(model: &str) -> &str {
+pub(crate) fn bare_model_id(model: &str) -> &str {
     model
         .split_once('/')
         .map(|(_, id)| id)
@@ -1324,6 +1449,7 @@ impl Component for ModelDialog {
                         return Some(TuiMsg::SelectModel {
                             model,
                             reasoning: self.pending_level(),
+                            target: self.target,
                         });
                     }
                 } else if self.adding_model {
@@ -1400,8 +1526,18 @@ impl Component for ModelDialog {
         self.set_theme(theme);
         // The frame is drawn first, so the body's viewport is measured from
         // the rect the section answers rather than guessed from `area`.
-        let inner = Section::new("Models", theme)
+        // The verbs ride its bottom edge, so the body keeps every row the
+        // list needs and no dialog paints them as a body line.
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let hint = self.frame_hint(budget);
+        // The title names the decision: the two modes write to different owners.
+        let title = match self.target {
+            ModelTarget::Session => "Models",
+            ModelTarget::Advisor => "Advisor model",
+        };
+        let inner = Section::new(title, theme)
             .focused(true)
+            .hint(&hint)
             .draw(area, frame.buffer_mut());
         self.visible_height = inner.height as usize;
         let mut lines: Vec<Line> = Vec::new();
@@ -1427,18 +1563,7 @@ impl Component for ModelDialog {
 
         match self.tab {
             ModelDialogTab::SelectModel => {
-                let mut filter_spans =
-                    vec![Span::styled("filter: ", Style::default().fg(theme.muted))];
-                if self.filter.is_empty() {
-                    filter_spans.push(Span::styled(
-                        "(press i to filter)",
-                        Style::default().fg(theme.muted),
-                    ));
-                } else {
-                    filter_spans.push(Span::raw(self.filter.clone()));
-                }
-                filter_spans.extend(self.mode_badge(theme));
-                lines.push(Line::from(filter_spans));
+                lines.push(self.filter_line(theme, inner.width));
                 lines.push(Line::from(""));
 
                 let flat = self.flat_filtered();
@@ -1513,7 +1638,7 @@ impl Component for ModelDialog {
                     // idea what to do next, which is why switching models read
                     // as a broken dialog on a fresh install.
                     let message = if self.filter.is_empty() {
-                        "  No models — connect a provider first (/connect), then /models-refresh"
+                        "  No models — connect a provider first (/connect), then /models refresh"
                     } else {
                         "  (no matches)"
                     };
@@ -1522,12 +1647,6 @@ impl Component for ModelDialog {
                         Style::default().fg(theme.muted),
                     )));
                 }
-
-                lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(
-                    self.hint_line().render(0),
-                    Style::default().fg(theme.muted),
-                )));
             }
             ModelDialogTab::Configure => {
                 lines.push(Line::from(Span::styled(
@@ -1558,11 +1677,6 @@ impl Component for ModelDialog {
                             Span::styled((*value).clone(), style),
                         ]));
                     }
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(Span::styled(
-                        "Tab next  Shift+Tab prev  Enter save  Esc cancel",
-                        Style::default().fg(theme.muted),
-                    )));
                 } else {
                     // Render provider configs
                     if self.provider_configs.is_empty() {
@@ -1649,21 +1763,6 @@ impl Component for ModelDialog {
                             lines.push(Line::from(""));
                         }
                     }
-
-                    // Footer
-                    let mut footer_parts = vec![
-                        "↑/↓/j/k navigate".to_string(),
-                        "Tab switch tab".to_string(),
-                        "a add custom model".to_string(),
-                    ];
-                    if !self.custom_models.is_empty() {
-                        footer_parts.push("d delete".to_string());
-                    }
-                    footer_parts.push("Esc cancel".to_string());
-                    lines.push(Line::from(Span::styled(
-                        footer_parts.join("  "),
-                        Style::default().fg(theme.muted),
-                    )));
                 }
             }
         }
@@ -1855,12 +1954,14 @@ mod hit_test_tests {
     }
 
     #[test]
-    fn test_footer_shows_d_delete_only_with_custom_models() {
+    fn the_configure_verbs_offer_a_delete_only_with_custom_models() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::Configure;
-        // No custom models: footer should not have 'd delete'
-        // Simplified check: ensure when custom_models is empty, 'd delete' is not present
-        assert!(dialog.custom_models.is_empty());
+        // No custom models: the verbs must not offer a delete.
+        assert!(
+            !dialog.frame_hint(200).contains("d delete"),
+            "with no custom model there is nothing to delete"
+        );
 
         // Add a custom model
         dialog.custom_models.push(CustomModel {
@@ -1869,8 +1970,11 @@ mod hit_test_tests {
             api_key: None,
             base_url: None,
         });
-        // Now footer should have 'd delete'
-        assert!(!dialog.custom_models.is_empty());
+        // Now the delete verb appears.
+        assert!(
+            dialog.frame_hint(200).contains("d delete"),
+            "a custom model gives the box a delete verb"
+        );
     }
 
     #[test]
@@ -1895,15 +1999,20 @@ mod hit_test_tests {
     }
 
     #[test]
-    fn test_small_height_shows_footer() {
+    fn test_small_height_keeps_a_model_row() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.tab = ModelDialogTab::SelectModel;
         dialog.models = vec!["openai/gpt4".to_string()];
         // Small height: area.height = 10 → visible_height = 10-2=8
-        // Non-model rows: tab(1)+blank(1)+spacer(1)+footer(1) =4 → budget=8-4=4
+        // The body's fixed rows are the tab line, its spacer, the filter
+        // line and its spacer: budget = 8 - 4 = 4.
         dialog.visible_height = 8; // area.height -2
         dialog.update_cache();
         let budget = dialog.model_row_budget();
+        assert_eq!(
+            budget, 4,
+            "the verbs live on the edge, so they cost no body row"
+        );
         assert!(budget >= 1); // At least 1 model row fits
     }
 
@@ -1913,8 +2022,8 @@ mod hit_test_tests {
         dialog.tab = ModelDialogTab::SelectModel;
         // Only 1 model, height so small that header can't fit with model row
         dialog.models = vec!["openai/gpt4".to_string()];
-        dialog.visible_height = 7; // area.height=9 → after borders 7
-                                   // budget = 7 - 2 - 2 - 2 = 1: only the model row fits.
+        dialog.visible_height = 5; // area.height=7 → after borders 5
+                                   // budget = 5 - 4 = 1: only the model row fits.
         dialog.update_cache();
         let budget = dialog.model_row_budget();
         assert_eq!(budget, 1); // Only 1 row for model, no header
@@ -1966,14 +2075,27 @@ mod mode_and_level_tests {
         dialog
     }
 
-    fn render_to_text(dialog: &mut ModelDialog, width: u16, height: u16) -> String {
+    /// The rendered buffer and the theme it was drawn with.
+    ///
+    /// The style assertions need the cells, not just their glyphs: a query
+    /// drawn in the terminal default and one drawn in the theme's
+    /// foreground look identical as text.
+    fn render_buffer(
+        dialog: &mut ModelDialog,
+        width: u16,
+        height: u16,
+    ) -> (ratatui::buffer::Buffer, Arc<Theme>) {
         let theme = Arc::new(Theme::default());
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).expect("a test terminal");
         terminal
             .draw(|frame| dialog.render(frame, frame.area(), &theme))
             .expect("draw the model dialog");
-        let buffer = terminal.backend().buffer().clone();
+        (terminal.backend().buffer().clone(), theme)
+    }
+
+    fn render_to_text(dialog: &mut ModelDialog, width: u16, height: u16) -> String {
+        let (buffer, _) = render_buffer(dialog, width, height);
         (0..buffer.area.height)
             .map(|y| {
                 (0..buffer.area.width)
@@ -1982,6 +2104,20 @@ mod mode_and_level_tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The buffer column where the mode badge's first glyph is painted.
+    ///
+    /// Counted in cells, not bytes: the frame's border glyph is multi-byte,
+    /// so a byte offset would report a column two to the right of the one
+    /// the operator sees.
+    fn badge_column(text: &str, label: &str) -> usize {
+        let row = text
+            .lines()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("the {label} badge is not painted:\n{text}"));
+        let byte = row.find(label).expect("the badge names the mode");
+        row[..byte].chars().count()
     }
 
     #[test]
@@ -2045,7 +2181,9 @@ mod mode_and_level_tests {
 
         let msg = dialog.handle_key(key(KeyCode::Enter));
         match msg {
-            Some(TuiMsg::SelectModel { model, reasoning }) => {
+            Some(TuiMsg::SelectModel {
+                model, reasoning, ..
+            }) => {
                 assert_eq!(model, "anthropic/claude");
                 assert!(
                     reasoning.is_none(),
@@ -2105,7 +2243,7 @@ mod mode_and_level_tests {
     }
 
     #[test]
-    fn a_picked_level_travels_with_the_selection() {
+    fn entering_a_level_commits_it_with_the_model_in_one_message() {
         let mut dialog = dialog();
         dialog.set_capabilities(HashMap::from([(
             "claude".to_string(),
@@ -2116,7 +2254,9 @@ mod mode_and_level_tests {
 
         let msg = dialog.handle_key(key(KeyCode::Enter));
         match msg {
-            Some(TuiMsg::SelectModel { model, reasoning }) => {
+            Some(TuiMsg::SelectModel {
+                model, reasoning, ..
+            }) => {
                 assert_eq!(model, "anthropic/claude");
                 assert_eq!(
                     reasoning,
@@ -2128,15 +2268,176 @@ mod mode_and_level_tests {
         }
     }
 
+    /// The effort labels in an option set, in the derivation's order.
+    fn effort_labels(set: &ReasoningOptionSet) -> Vec<&str> {
+        set.options
+            .iter()
+            .filter_map(|option| match option {
+                ReasoningMode::Effort(label) => Some(label.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A model the daemon published no capability for is the **fallback**,
+    /// never an empty ladder and never an error: the row lists the
+    /// known-label ladder and says that is what it is.
     #[test]
-    fn a_model_without_a_capability_offers_no_level() {
+    fn an_absent_capability_renders_the_known_label_ladder_as_a_fallback() {
         let mut dialog = dialog();
         assert!(
-            dialog.ladder("anthropic/claude").is_empty(),
-            "the known-label fallback is not presented as a model's option set"
+            dialog.capabilities.is_empty(),
+            "the fixture must start with no published capability"
         );
-        assert!(dialog.cycle_level(1).is_none());
-        assert!(dialog.pending_level().is_none());
+
+        let set = dialog.ladder("anthropic/claude");
+        assert!(set.fallback, "an absent capability reads as a fallback");
+        assert_eq!(
+            effort_labels(&set),
+            codegg_protocol::core::KNOWN_REASONING_EFFORT_LABELS.to_vec(),
+            "the fallback is the known-label vocabulary, in its order"
+        );
+        assert!(
+            set.allows_disable(),
+            "the known-label vocabulary carries the historic off option"
+        );
+
+        // The row says so, and no row falls back to an em-dash.
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            text.contains("fallback"),
+            "a fallback ladder must be marked as one:\n{text}"
+        );
+        assert!(
+            !text.contains('—'),
+            "no row may render an em-dash in place of a ladder:\n{text}"
+        );
+
+        // The fallback is selectable, not a read-only decoration.
+        assert_eq!(
+            dialog.cycle_level(1),
+            Some(ReasoningMode::Effort("minimal".to_string()))
+        );
+    }
+
+    /// A published capability renders exactly its labels: the box adds
+    /// presentation, never a level the capability did not publish.
+    #[test]
+    fn a_published_capability_renders_exactly_its_labels() {
+        let mut dialog = dialog();
+        dialog.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high", "max"]),
+        )]));
+
+        let set = dialog.ladder("anthropic/claude");
+        assert!(!set.fallback, "a published ladder is not a fallback");
+        assert_eq!(
+            effort_labels(&set),
+            vec!["low", "high", "max"],
+            "the ladder is the published labels, in the published order"
+        );
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        let row = text
+            .lines()
+            .find(|line| line.contains("claude"))
+            .expect("the model row is painted");
+        for label in ["low", "high", "max"] {
+            assert!(
+                row.contains(label),
+                "the row lists the published label {label}:\n{text}"
+            );
+        }
+        assert!(
+            !row.contains("fallback"),
+            "a published ladder is not marked as a fallback:\n{text}"
+        );
+    }
+
+    /// The `NOR`/`INS` badge holds one column: it is a fixed anchor, not a
+    /// suffix the query drags along.
+    #[test]
+    fn the_badge_column_does_not_move_while_the_filter_grows() {
+        let mut dialog = dialog();
+        dialog.handle_key(typed('i'));
+
+        let empty = render_to_text(&mut dialog, 80, 20);
+        let quiet = badge_column(&empty, "INS");
+
+        for c in "a-very-long-filter-strin".chars() {
+            dialog.handle_key(typed(c));
+        }
+        assert_eq!(
+            dialog.filter.chars().count(),
+            24,
+            "the fixture must type 24 columns"
+        );
+        let typed_text = render_to_text(&mut dialog, 80, 20);
+
+        assert_eq!(
+            badge_column(&typed_text, "INS"),
+            quiet,
+            "the badge must not move while the query grows:\n{typed_text}"
+        );
+        // One left border column, the body's 78 inner columns, and the
+        // badge's own five columns, which start at inner column 73; the
+        // label begins one column into the badge.
+        let inner_width = 80 - 2;
+        let badge_width = " NOR ".len();
+        assert_eq!(quiet, 1 + inner_width - badge_width + 1);
+    }
+
+    /// The typed query is drawn in the theme's foreground. `Span::raw`
+    /// left it to whatever the terminal was configured with, which is not
+    /// the theme the rest of the box is drawn in.
+    /// The verbs ride the frame's bottom edge, not a body row.
+    ///
+    /// The two are distinguishable in the buffer: the edge carries the
+    /// verbs in the border row, and no row of the body repeats them.
+    #[test]
+    fn the_verbs_ride_the_bottom_edge_and_no_body_row_repeats_them() {
+        let mut dialog = dialog();
+        let text = render_to_text(&mut dialog, 100, 20);
+        let rows: Vec<&str> = text.lines().collect();
+        // `split_at` yields the prefix and the suffix: the body rows, then
+        // the edge row.
+        let (body, edge) = rows.split_at(rows.len() - 1);
+
+        assert!(
+            edge[0].contains("Esc close"),
+            "the verbs must be on the bottom edge:\n{text}"
+        );
+        assert!(
+            !body.iter().any(|row| row.contains("Esc close")),
+            "no body row may repeat the verbs:\n{text}"
+        );
+    }
+
+    #[test]
+    fn the_typed_filter_uses_the_theme_foreground() {
+        let mut dialog = dialog();
+        dialog.handle_key(typed('i'));
+        for c in "gpt".chars() {
+            dialog.handle_key(typed(c));
+        }
+
+        let (buffer, theme) = render_buffer(&mut dialog, 80, 20);
+        assert_ne!(
+            theme.foreground, theme.muted,
+            "the fixture must distinguish the themed foreground from the muted one"
+        );
+        // Body row 0 is the tab line, row 1 is blank, row 2 is the filter
+        // line; both are offset by the frame's top border.
+        let border = 1;
+        let filter_row = 2;
+        let prompt_width = "filter: ".len() as u16;
+        let cell = &buffer[(border + prompt_width, border + filter_row)];
+        assert_eq!(cell.symbol(), "g", "the query starts after the prompt");
+        assert_eq!(
+            cell.fg, theme.foreground,
+            "the typed query must use the theme's foreground"
+        );
     }
 
     #[test]
@@ -2183,6 +2484,14 @@ mod mode_and_level_tests {
         assert!(
             text.contains("h/l level"),
             "the footer names the level gesture:\n{text}"
+        );
+        assert!(
+            text.contains("fallback"),
+            "a row with no published capability says its ladder is a fallback:\n{text}"
+        );
+        assert!(
+            !text.contains('—'),
+            "the snapshot fails if a row reverts to an em-dash:\n{text}"
         );
     }
 }

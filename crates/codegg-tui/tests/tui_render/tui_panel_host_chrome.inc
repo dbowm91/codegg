@@ -391,7 +391,7 @@ fn research_advertises_only_the_verbs_its_current_mode_delivers() {
     );
 }
 
-/// The §3.3 hazard, caught in the one widget that has the exact shape M002a
+/// The hazard, caught in the one widget that has the exact shape M002a
 /// found in `InfoDialog`: an unbounded scroll whose render pass never clamps.
 ///
 /// `Home` sets `content_scroll` to `usize::MAX`, which reaches ratatui as
@@ -478,7 +478,7 @@ fn plugin_advertises_only_the_verbs_a_column_can_deliver() {
 }
 
 /// The plugin body is the one widget whose footer carried a *scroll indicator*
-/// (`"12-30/30"`), so it is the §14 case: retiring the footer must not take the
+/// (`"12-30/30"`), so it is the case: retiring the footer must not take the
 /// only end-of-content signal with it. The indicator is content, not a keymap,
 /// and it has to survive into the column.
 #[test]

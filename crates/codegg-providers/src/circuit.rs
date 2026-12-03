@@ -1,4 +1,4 @@
-//! Generic circuit-breaker admission primitive (C003).
+//! Generic circuit-breaker admission primitive.
 //!
 //! Library-only: decides whether to admit or reject one operation; retry,
 //! backoff, and provider-turn failover policy live with the caller

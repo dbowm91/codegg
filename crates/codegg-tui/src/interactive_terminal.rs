@@ -1,15 +1,15 @@
-//! TUI interactive-terminal controller (M003).
+//! TUI interactive-terminal controller.
 //!
 //! This module is the reference TUI interactive-terminal experience over the
-//! M002 bounded attach/resume protocol. It is a **projection** of daemon
-//! M002 handles and output: it owns no PTY, no process, and no scheduler
+//! Bounded attach/resume protocol. It is a **projection** of daemon
+//! Handles and output: it owns no PTY, no process, and no scheduler
 //! admission. The single canonical PTY owner remains
 //! [`codegg::interactive_process::InteractiveProcessService`]; attachment
 //! authority remains with
 //! [`codegg::interactive_process_attach::InteractiveProcessProtocol`].
 //!
 //! ```text
-//! daemon M001 engine --M002 protocol--> CoreRequest/CoreResponse
+//! daemon engine -- protocol--> CoreRequest/CoreResponse
 //!        (PTY/process owner)                    |
 //!                                               v
 //!                              InteractiveTerminalController
@@ -19,7 +19,7 @@
 //!                                   TUI dialog rendering (lines only)
 //! ```
 //!
-//! # Invariants (plan §4)
+//! # Invariants
 //!
 //! - The TUI never owns PTY/process state: every mutation goes through a
 //!   `CoreRequest::InteractiveProcess*` operation and every state change is
@@ -27,7 +27,7 @@
 //! - Keyboard bytes reach a terminal only when that terminal has explicit
 //!   focus ([`TerminalFocus::Focused`]). Esc is forwarded; a second Esc
 //!   (or Ctrl-]) leaves focus without sending bytes to the child.
-//! - Client disconnect drops attachments only (M002 `handle_disconnect`
+//! - Client disconnect drops attachments only (`handle_disconnect`
 //!   semantics): scrollback is retained locally and the link moves to
 //!   [`TerminalLinkState::Reconnecting`]. A daemon restart invalidates the
 //!   ephemeral handles: every view moves to [`TerminalLinkState::Gone`].
@@ -37,12 +37,12 @@
 //!
 //! # Bounds
 //!
-//! Size/input/chunk bounds mirror the canonical M001/M002 constants
+//! Size/input/chunk bounds mirror the canonical constants
 //! (`MAX_INPUT_WRITE_BYTES`,
 //! `MAX_INTERACTIVE_CHUNK_BYTES`) rather than re-declaring them. The
-//! per-view scrollback window ([`TERMINAL_VIEW_BYTES`]) matches the M002
+//! per-view scrollback window ([`TERMINAL_VIEW_BYTES`]) matches the
 //! default read size so one attach chunk always fits. The per-controller
-//! terminal cap ([`MAX_TERMINALS_PER_VIEW`]) matches the M002 per-client
+//! terminal cap ([`MAX_TERMINALS_PER_VIEW`]) matches the per-client
 //! attachment cap so the TUI cannot hold more terminals than the daemon
 //! lets one client attach to.
 
@@ -56,7 +56,7 @@ use codegg::protocol::interactive_process::{
 
 /// Bytes of decoded terminal output retained per viewed terminal.
 ///
-/// Matches the M002 default read size so a single attach/resume chunk
+/// Matches the default read size so a single attach/resume chunk
 /// always fits without truncation.
 pub const TERMINAL_VIEW_BYTES: usize = 64 * 1024;
 
@@ -70,16 +70,16 @@ pub const MAX_TERMINAL_LINE_BYTES: usize = 8 * 1024;
 
 /// Maximum terminals tracked by one controller.
 ///
-/// Mirrors the M002 per-client attachment cap: the TUI never tracks more
+/// Mirrors the per-client attachment cap: the TUI never tracks more
 /// terminals than the daemon permits one client to attach to.
 pub const MAX_TERMINALS_PER_VIEW: usize = MAX_ATTACHMENTS_PER_CLIENT;
 
 /// Maximum bytes accepted by one [`InteractiveTerminalController::queue_input`]
-/// call. Mirrors the M001/M002 per-write input bound.
+/// call. Mirrors the per-write input bound.
 pub const MAX_TERMINAL_INPUT_BYTES: usize = MAX_INTERACTIVE_INPUT_BYTES;
 
 /// Maximum bytes rendered from one terminal in a single dialog refresh.
-/// Bounded by the M002 per-read chunk cap.
+/// Bounded by the per-read chunk cap.
 pub const MAX_TERMINAL_RENDER_BYTES: usize = MAX_INTERACTIVE_CHUNK_BYTES;
 pub const MAX_TERMINAL_SCREEN_COLS: u16 = 300;
 pub const MAX_TERMINAL_SCREEN_ROWS: u16 = 120;
@@ -245,14 +245,14 @@ impl TerminalFocus {
 
 /// Daemon-link state for one terminal view.
 ///
-/// Mirrors the M002 lifecycle from the TUI side: attach/detach never kill
+/// Mirrors the lifecycle from the TUI side: attach/detach never kill
 /// the process; disconnect drops the attachment only; restart invalidates
 /// the ephemeral handle; exit is terminal and rejects input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalLinkState {
     /// Attached (or attachable) and the process is live.
     Live,
-    /// Transport dropped: attachment released server-side per M002
+    /// Transport dropped: attachment released server-side per
     /// `handle_disconnect`. Scrollback is retained; re-attach resumes
     /// from the last cursor when the process still lives.
     Reconnecting,
@@ -437,10 +437,10 @@ pub fn classify_key(focused: bool, key: TerminalKey) -> TerminalKeyAction {
 /// Bounded scrollback window for one terminal view.
 ///
 /// Holds the newest [`TERMINAL_VIEW_BYTES`] of terminal output plus the
-/// M002 sequence cursors (`base_seq`/`next_seq`). A discontinuous chunk
+/// Sequence cursors (`base_seq`/`next_seq`). A discontinuous chunk
 /// (gap flag or cursor mismatch) replaces the window and records a
 /// resync notice: the view shows the newest retained bytes and tells the
-/// user history expired, mirroring the typed M002 resync contract.
+/// user history expired, mirroring the typed resync contract.
 #[derive(Debug, Clone)]
 struct BoundedScrollback {
     bytes: VecDeque<u8>,
@@ -461,7 +461,7 @@ impl BoundedScrollback {
         }
     }
 
-    /// Apply one M002 output chunk to the window.
+    /// Apply one output chunk to the window.
     fn apply_chunk(&mut self, chunk: &InteractiveOutputChunk, raw: &[u8]) -> bool {
         let reset = chunk.gap || chunk.from_seq != self.next_seq;
         if reset {
@@ -498,10 +498,10 @@ impl BoundedScrollback {
     }
 }
 
-/// One TUI terminal view: projection state for a single M002 handle.
+/// One TUI terminal view: projection state for a single handle.
 ///
 /// Carries no PTY and no process: `attachment_id` names the
-/// caller-owned M002 attachment (resolved server-side by the daemon),
+/// caller-owned attachment (resolved server-side by the daemon),
 /// `workspace_id` routes the view to its multi-project owner, and
 /// `scrollback` holds the newest bounded output window.
 #[derive(Debug)]
@@ -1070,7 +1070,7 @@ fn previous_word_start(text: &str, from: u16) -> Option<usize> {
     Some(index)
 }
 
-/// Reference TUI controller over M002 handles.
+/// Reference TUI controller over handles.
 ///
 /// Owns a bounded set of [`InteractiveTerminalView`]s keyed by daemon
 /// handle plus the currently active handle. All mutating operations are
@@ -1323,7 +1323,7 @@ impl InteractiveTerminalController {
     /// Apply a terminate answer (from `InteractiveProcessTerminated`).
     ///
     /// Post-mortem scrollback stays readable; the attachment is retained
-    /// so remaining output can still be resumed per the M002 contract;
+    /// so remaining output can still be resumed per the contract;
     /// input is rejected from here on.
     pub fn apply_terminated(
         &mut self,
@@ -1348,7 +1348,7 @@ impl InteractiveTerminalController {
     /// Apply the daemon exit event (`CoreEvent::InteractiveProcessExited`).
     ///
     /// Carries no output bytes: remaining scrollback is picked up through
-    /// the attach/resume operations, exactly as the M002 event contract
+    /// the attach/resume operations, exactly as the event contract
     /// requires.
     pub fn apply_exited_event(
         &mut self,
@@ -1370,7 +1370,7 @@ impl InteractiveTerminalController {
         removed
     }
 
-    /// Note a transport disconnect (M002 `handle_disconnect` semantics).
+    /// Note a transport disconnect.
     ///
     /// Attachments are dropped (the daemon releases them server-side) but
     /// processes are unaffected: live views move to
@@ -1392,7 +1392,7 @@ impl InteractiveTerminalController {
         }
     }
 
-    /// Note a daemon restart: ephemeral handles are invalidated (M002
+    /// Note a daemon restart: ephemeral handles are invalidated (the
     /// restart fixture), so every non-exited view moves to
     /// [`TerminalLinkState::Gone`] with scrollback retained for reading.
     pub fn note_daemon_restart(&mut self) {
@@ -1534,7 +1534,7 @@ impl InteractiveTerminalController {
     /// Rejects input after exit, while gone/reconnecting/resyncing, for
     /// unknown handles, and over the per-write bound. Rapid keystrokes
     /// coalesce in the pending buffer; the command layer drains it with
-    /// [`Self::take_pending_input`] into bounded M002 input operations.
+    /// [`Self::take_pending_input`] into bounded input operations.
     pub fn queue_input(&mut self, handle: &str, bytes: &[u8]) -> Result<(), TerminalInputError> {
         let view = self
             .views

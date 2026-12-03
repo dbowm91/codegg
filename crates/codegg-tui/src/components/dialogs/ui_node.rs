@@ -15,16 +15,21 @@ use crate::components::section::Section;
 use crate::components::ui_node_renderer::UiNodeRenderer;
 use crate::theme::Theme;
 
-/// The keys this box dispatches, and the row position the footer reports.
+/// The keys this box dispatches, and the row position its bottom edge reports.
+///
+/// The exit leads because the edge drops whole items from its tail: a row that
+/// loses the key that leaves is the one loss a hint cannot afford. The
+/// position rides last for the same reason — it is a value, and a value may
+/// go before a verb does.
 fn footer_hint(indicator: &str) -> HintLine {
     let mut hint = HintLine::new();
+    hint.push_required("Esc/Enter", "close")
+        .push("j/k", "scroll")
+        .push("PageUp/PageDown", "page")
+        .push("Home/End", "jump");
     if !indicator.is_empty() {
         hint.push(indicator, "");
     }
-    hint.push("j/k", "scroll")
-        .push("PageUp/PageDown", "page")
-        .push("Home/End", "jump")
-        .push("Esc/Enter", "close");
     hint
 }
 
@@ -126,7 +131,16 @@ impl Component for UiNodeDialog {
         // primitive pads it without re-casing it.
         let title_section = Section::verbatim(&self.title, theme).focused(true);
 
-        let visible_lines = (area.height as usize).saturating_sub(6);
+        // Two boxes: the title, then the body box whose bottom edge is the
+        // dialog's bottom edge and carries the verbs. The footer box that held
+        // one hint row cost a frame and two rows the body never got back.
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).split(area);
+        title_section.draw(chunks[0], frame.buffer_mut());
+
+        // The content rect is read before the hint is built, because the
+        // scroll position painted on that edge depends on it.
+        let body_area = Section::plain(theme).inner(chunks[1]);
+        let visible_lines = body_area.height as usize;
         let total_lines = lines.len();
         let max_scroll = total_lines.saturating_sub(visible_lines);
 
@@ -151,25 +165,12 @@ impl Component for UiNodeDialog {
             String::new()
         };
 
-        let footer_text = format!(" {} ", footer_hint(scroll_indicator.trim()).render(0));
-
-        let footer_para = Paragraph::new(Line::from(Span::styled(
-            footer_text,
-            Style::default().fg(theme.secondary),
-        )));
-
-        let chunks = Layout::vertical([
-            Constraint::Length(3),
-            Constraint::Min(1),
-            Constraint::Length(3),
-        ])
-        .split(area);
-
-        title_section.draw(chunks[0], frame.buffer_mut());
-        let body = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
+        let hint_text = footer_hint(scroll_indicator.trim())
+            .render(usize::from(chunks[1].width.saturating_sub(4)).max(1));
+        let body = Section::plain(theme)
+            .hint(&hint_text)
+            .draw(chunks[1], frame.buffer_mut());
         content_para.render(body, frame.buffer_mut());
-        let footer = Section::plain(theme).draw(chunks[2], frame.buffer_mut());
-        footer_para.render(footer, frame.buffer_mut());
     }
 }
 
@@ -585,5 +586,60 @@ mod tests {
         let dialog = UiNodeDialog::new("id".into(), "Title".into(), body);
         assert_eq!(dialog.id(), "id");
         assert_eq!(dialog.lines(), vec!["hello"]);
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use codegg_protocol::ui::TextNode;
+
+    fn painted(dialog: &mut UiNodeDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_node_verbs_ride_the_bottom_edge() {
+        let body = UiNode::Container(codegg_protocol::ui::ContainerNode {
+            title: None,
+            children: (0..40)
+                .map(|i| {
+                    UiNode::Text(TextNode {
+                        text: format!("line {i}"),
+                    })
+                })
+                .collect(),
+        });
+        let mut dialog = UiNodeDialog::new("id".into(), "Title".into(), body);
+        let rows = painted(&mut dialog, 80, 20);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc/Enter close · j/k scroll · PageUp/PageDown page"),
+            "the node's verbs must ride the bottom edge from the exit: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the content box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("j/k scroll")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

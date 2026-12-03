@@ -472,7 +472,7 @@ fn generated_restriction_diagnostics(
             "generated proposals cannot contain allowed-tools",
         ));
     }
-    // M002 accepts a single SKILL.md with no sidecar package. Reject explicit
+    // Accepts a single SKILL.md with no sidecar package. Reject explicit
     // sidecar declarations (path-like references), not ordinary prose that
     // merely mentions plugins or MCP concepts.
     let lowered = source.to_ascii_lowercase();

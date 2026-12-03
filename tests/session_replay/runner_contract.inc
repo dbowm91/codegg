@@ -1,4 +1,4 @@
-//! Work package B: the runner's contract, and the failure modes §8 names.
+//! Work package B: the runner's contract, and the failure modes names.
 //!
 //! These members do not add corpus scenarios. They prove the tier can fail —
 //! a perturbed expectation, a removed tool declaration, a script that runs out

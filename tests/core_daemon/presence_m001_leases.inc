@@ -1,4 +1,4 @@
-//! Presence and Observation M001 — project-scoped presence leases.
+//! Project-scoped presence leases.
 //!
 //! Boundary proof for the plan: daemon-owned ephemeral leases with
 //! heartbeat/idle/expiry/reconnect and privacy semantics. The principal

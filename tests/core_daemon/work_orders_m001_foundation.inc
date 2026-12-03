@@ -1,4 +1,4 @@
-//! Project Work Orders M001 — domain, storage, authorization, and protocol.
+//! Domain, storage, authorization, and protocol.
 //!
 //! Boundary proof for the plan: daemon-owned durable work orders with
 //! typed identities, bounded validation, CAS updates/reorders, atomic

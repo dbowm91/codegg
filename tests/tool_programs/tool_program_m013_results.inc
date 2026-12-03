@@ -1,4 +1,4 @@
-//! M013 typed result and artifact integrity tests.
+//! Typed result and artifact integrity tests.
 //!
 //! Covers closure criteria related to F08 / H1-H5:
 //! - H1: Result digest authenticates the complete semantic result record.
@@ -52,7 +52,7 @@ fn child_artifact(job_id: &str) -> ChildArtifactHandle {
     }
 }
 
-/// M013 H1: tampering call_artifacts must change the result digest.
+/// H1: tampering call_artifacts must change the result digest.
 #[tokio::test(flavor = "current_thread")]
 async fn h1_tampering_call_artifacts_changes_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -101,7 +101,7 @@ async fn h1_tampering_call_artifacts_changes_digest() {
     tamper_check.expect("tampered call_artifacts must fail digest verification");
 }
 
-/// M013 H1: tampering child_artifacts must change the result digest.
+/// H1: tampering child_artifacts must change the result digest.
 #[tokio::test(flavor = "current_thread")]
 async fn h1_tampering_child_artifacts_changes_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -142,7 +142,7 @@ async fn h1_tampering_child_artifacts_changes_digest() {
     tamper_check.expect("tampered child_artifacts must fail digest verification");
 }
 
-/// M013 H1: tampering output_artifact must change the result digest.
+/// H1: tampering output_artifact must change the result digest.
 #[tokio::test(flavor = "current_thread")]
 async fn h1_tampering_output_artifact_changes_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -183,7 +183,7 @@ async fn h1_tampering_output_artifact_changes_digest() {
     tamper_check.expect("tampered output_artifact must fail digest verification");
 }
 
-/// M013 H2: call artifacts survive round trip with the recorded digest.
+/// H2: call artifacts survive round trip with the recorded digest.
 #[tokio::test(flavor = "current_thread")]
 async fn h2_call_artifact_round_trip_preserves_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -215,7 +215,7 @@ async fn h2_call_artifact_round_trip_preserves_digest() {
     assert_eq!(loaded.result_digest, record.result_digest);
 }
 
-/// M013 H3: child artifacts survive round trip.
+/// H3: child artifacts survive round trip.
 #[tokio::test(flavor = "current_thread")]
 async fn h3_child_artifact_round_trip_preserves_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -244,7 +244,7 @@ async fn h3_child_artifact_round_trip_preserves_digest() {
     assert_eq!(loaded.result_digest, record.result_digest);
 }
 
-/// M013 H1: digest differs when only the result payload changes.
+/// H1: digest differs when only the result payload changes.
 #[tokio::test(flavor = "current_thread")]
 async fn h1_result_payload_change_changes_digest() {
     let temp = tempfile::tempdir().unwrap();
@@ -287,7 +287,7 @@ async fn h1_result_payload_change_changes_digest() {
     );
 }
 
-/// M013 H5: selected_backend tampering fails digest verification.
+/// H5: selected_backend tampering fails digest verification.
 #[tokio::test(flavor = "current_thread")]
 async fn h1_selected_backend_tampering_changes_digest() {
     let temp = tempfile::tempdir().unwrap();

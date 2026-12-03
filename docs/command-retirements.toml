@@ -230,3 +230,81 @@ milestone = "command-surface-consolidation-corrective/M004"
 name = "/variants"
 milestone = "command-surface-consolidation-corrective/M004"
 
+[[retirement]]
+name = "/models-refresh"
+milestone = "command-surface-projects-and-worktree-corrective/M002"
+
+[[retirement]]
+name = "/workspace"
+milestone = "command-surface-projects-and-worktree-corrective/M003"
+
+# M003 of the command-surface-and-dialog-management-corrective consolidated ten
+# spellings into the two parents `/edit` and `/tool`. Every name and alias
+# below is retired: the work survives as a form of its parent, but the spelling
+# that named the operation directly no longer resolves.
+
+[[retirement]]
+name = "/thinking"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/toggle-thinking"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/agent"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/task"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/task-view"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/task-del"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/tests"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/edit-undo"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/edit-reapply"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/edit-checkpoints"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/checkpoints"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/history"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/tool-backends"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/tools"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/backends"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+[[retirement]]
+name = "/tool-contracts"
+milestone = "command-surface-and-dialog-management-corrective/M003"
+
+

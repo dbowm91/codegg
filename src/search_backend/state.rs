@@ -5,7 +5,7 @@
 //! `ToolRegistry::with_defaults()` constructed the wrappers before the
 //! `McpService` existed.
 //!
-//! M005 introduced [`super::context::SearchRuntimeContext`]: an explicit
+//! [`super::context::SearchRuntimeContext`] is the explicit
 //! runtime-owned context holding an owned immutable `SearchConfig`
 //! snapshot plus the shared daemon-owned `McpService` handle. Production
 //! tool execution must use that context (threaded through

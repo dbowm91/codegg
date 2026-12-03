@@ -332,7 +332,7 @@ pub fn parse_halloy_theme(
         ));
     }
 
-    // ADR-0062 §2: derive an unreadable secondary accent from this theme's text colors,
+    // ADR-0062: derive an unreadable secondary accent from this theme's text colors,
     // using the same contrast threshold as `accent_primary`.
     let authored_secondary = file.buttons.secondary.as_ref().and_then(|b| {
         parse_color(
@@ -1080,7 +1080,7 @@ mod tests {
         assert_eq!(theme.conversation.system, Rgb::new(0xab, 0xcd, 0xef));
     }
 
-    // ── ADR-0062 §2 / the 2026-11-13 amendment: a translated token's
+    // ── ADR-0062 / the 2026-11-13 amendment: a translated token's
     // legibility belongs to the projection ─────────────────────────────
 
     /// The bar `halloy.rs` applies to an accent, restated so a change to the
@@ -1550,7 +1550,7 @@ mod tests {
     fn the_derived_muted_tiers_stay_below_the_body_tier() {
         // The de-emphasis tier survives the gate: a derived muted value stays
         // distinct from, and dimmer than, the body colour. Gallery-wide
-        // collisions of the same shape are 007-status §10 finding 5 and are not
+        // collisions of the same shape are 007-status finding 5 and are not
         // part of this repair, so this asserts over the six the gate moved.
         const DERIVED: [&str; 6] = [
             "base16-atelier-forest-light",

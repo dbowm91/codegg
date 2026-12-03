@@ -14,7 +14,7 @@
 //! `SidePanelId::ALL`, so a panel that is listed but can never act passes
 //! today.
 
-use codegg_tui::app::{App, TuiMsg};
+use codegg_tui::app::App;
 use codegg_tui::components::component::DialogType;
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{PanelPlacement, SidePanelId};
@@ -36,19 +36,15 @@ fn plain(ch: char) -> KeyEvent {
 
 /// A fresh app on a frame wide enough that the column is readable.
 ///
-/// The toast overlay is pinned to `x = width - 60`, so at this width it sits
-/// over the main buffer. That is what makes the **left** edge usable as the
-/// column under test: the panel and the toast cannot overlap, so a toast can
-/// no longer hide panel text and quietly turn an assertion into a no-op.
+/// The toast overlay is pinned to `x = width - 60`, over the main buffer, so
+/// the **left** edge is the one column a toast cannot hide.
 fn test_app() -> App {
     App::new_for_testing(std::env::temp_dir().to_string_lossy().to_string())
 }
 
-/// Park the panel under test on the **left** column.
-///
-/// Not cosmetic — it is what keeps [`panel_column`] measuring the panel, and
-/// it collapses the default right column so exactly one `HostPanel` competes
-/// for the assertion.
+/// Park the panel under test on the **left** column: it is what keeps
+/// [`panel_column`] measuring the panel, and it collapses the default right
+/// column so exactly one `HostPanel` competes for the assertion.
 fn park_on_the_left(app: &mut App, id: SidePanelId) {
     app.panel_host.dock(id, PanelPlacement::Left);
     // `dock` *swaps* two slots and restores whatever each held, and every slot
@@ -84,16 +80,13 @@ fn commit_from_manager(app: &mut App, id: SidePanelId) {
 
 /// The rendered panel column as text.
 ///
-/// Two things this deliberately does **not** trust, both learned the hard way:
+/// Two things this deliberately does **not** trust:
 ///
-/// * `sidebar_area` — it is only set when the occupied edge happens to be
-///   showing `Session`, so for any other panel it is `None` and every
-///   `!text.contains(…)` below would silently pass on an empty string.
-///   `panel_areas` is rebuilt each frame alongside it, so it cannot name a
-///   column that is not painted.
-/// * the toast overlay — it paints a fixed block at `x = width - 60`, which
-///   lands on the default right column and hid the very text under test.
-///   [`park_on_the_left`] moves the column clear of it.
+/// * `sidebar_area` — set only when the occupied edge shows `Session`, so for
+///   any other panel it is `None` and every `!text.contains(…)` below would
+///   pass on an empty string; `panel_areas` is rebuilt each frame instead.
+/// * the toast overlay — a fixed block at `x = width - 60` on the default right
+///   column; [`park_on_the_left`] moves the column clear of it.
 fn panel_column(app: &mut App) -> String {
     let backend = ratatui::backend::TestBackend::new(120, 40);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
@@ -136,10 +129,9 @@ fn panel_column(app: &mut App) -> String {
 
 /// Commit `id` on the left edge and read its column, insisting it rendered.
 ///
-/// Every assertion in this file is a `!text.contains(…)`, so an empty string
-/// turns all of them into no-ops. That is not hypothetical: an earlier revision
-/// of this helper read `sidebar_area`, and three of these four tests "passed"
-/// against nothing.
+/// Every assertion here is a `!text.contains(…)`, so an empty string turns all
+/// of them into no-ops; an earlier revision of this helper read `sidebar_area`
+/// and three of these four tests "passed" against nothing.
 fn committed_column(app: &mut App, id: SidePanelId) -> String {
     park_on_the_left(app, id);
     commit_from_manager(app, id);
@@ -229,33 +221,10 @@ fn committing_a_panel_never_leaves_it_in_the_default_empty_state() {
         );
     }
 }
-
-/// A box that has no panel to receive it must say so and stay open.
-///
-/// `Dialog::Agent` is the agent **editor**; the `Agents` panel is the management
-/// **rows** list. `SidePanelHost::adopt` answers `false` for it and consumes the
-/// component it was handed, so docking used to unmount the editor, throw it
-/// away unread, and focus a panel showing something else. The check is that the
-/// box is still there afterwards — a refusal that unmounts first would pass
-/// every state assertion and still lose the user's work.
-#[test]
-fn a_box_with_no_panel_to_receive_it_is_refused_before_it_is_unmounted() {
-    let mut app = test_app();
-    app.ui_state.input_mode = InputMode::Normal;
-    app.process_msg(TuiMsg::OpenAgentDialog);
-    assert!(
-        app.focus_manager.active_dialog_type() == DialogType::Agent,
-        "precondition: the agent editor box is mounted"
-    );
-
-    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
-
-    assert_eq!(
-        app.focus_manager.active_dialog_type(),
-        DialogType::Agent,
-        "the editor box was unmounted for a panel that cannot hold it"
-    );
-}
+// **Removed with its subject**: the agent *selector* box
+// it drove is deleted, so the scenario has no live instance. `Agents` is now a
+// hosted panel like every other list — `is_bespoke()` for it is asserted in
+// `tui_info_dialog_panel_chrome`, and `dock_open_box` gates on membership.
 
 /// A load in flight must not be described as an empty panel.
 #[test]

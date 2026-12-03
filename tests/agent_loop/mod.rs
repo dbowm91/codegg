@@ -1,4 +1,4 @@
-//! Consolidated the agent loop, context and compaction, subagents, and skills integration test family (M004).
+//! Consolidated the agent loop, context and compaction, subagents, and skills integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.
@@ -20,6 +20,9 @@
 
 #[path = "../common/mod.rs"]
 pub mod common;
+
+#[path = "advisor_consultation_m003.inc"]
+pub mod advisor_consultation_m003;
 
 #[path = "agent_convergence.inc"]
 pub mod agent_convergence;

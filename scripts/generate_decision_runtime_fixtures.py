@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -17,7 +18,8 @@ CASE_IDS = (
 )
 
 
-def main() -> None:
+def main() -> int:
+    check_mode = "--check" in sys.argv
     lines = SOURCE.read_bytes().splitlines()
     cases = {}
     for raw in lines:
@@ -27,7 +29,8 @@ def main() -> None:
     if set(cases) != set(CASE_IDS):
         raise SystemExit("frozen source corpus is missing one or more preregistered fixture cases")
 
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    # The output directory is created on the write path only: --check must not
+    # leave anything behind.
     rendered = []
     for case_id in CASE_IDS:
         raw, case = cases[case_id]
@@ -161,8 +164,26 @@ def main() -> None:
         "state": [{"key": "context", "value": "x" * (16 * 1024 + 1)}],
         "spec": {"kind": "binary", "question": "is it true?"},
     }, None, valid=False)
-    OUTPUT.write_text("\n".join(rendered) + "\n", encoding="utf-8")
+    text = "\n".join(rendered) + "\n"
+    if check_mode:
+        # --check regenerates in memory and compares. It must not create the
+        # directory, must not write the asset, and must not touch the source
+        # corpus: a check that repairs what it is checking reports success for
+        # a tree nobody can review.
+        current = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else ""
+        if current != text:
+            print(
+                f"{OUTPUT.relative_to(ROOT)} differs from generator output; "
+                "regenerate without --check",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"{OUTPUT.relative_to(ROOT)} matches generator output")
+        return 0
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    OUTPUT.write_text(text, encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

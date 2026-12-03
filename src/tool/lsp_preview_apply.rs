@@ -228,7 +228,7 @@ impl LspPreviewApplyTool {
         )?;
         let preview_id = request.preview_id.clone();
 
-        // M005 C003: the checked application is a native file transaction, so
+        // The checked application is a native file transaction, so
         // it takes the checkout's writer permit before the first write and
         // holds it through the apply and its rollback. The targets are the
         // files the preview touches, resolved by the host-owned candidate —
@@ -253,13 +253,13 @@ impl LspPreviewApplyTool {
             self.pool.clone(),
             self.document_service.clone(),
             Some(self.lsp_service.clone()),
-            // M005 corrective C008 §6.5: the under-lock checkout-reservation
+            // The under-lock checkout-reservation
             // re-check is a **daemon** mediation — it needs the transport
             // authority and the authorization decision to record a refusal.
             // This tool path holds no transport authority, so it cannot
             // perform the re-check.
             //
-            // M005 corrective C008 (implementation review): the writer
+            // The writer
             // permit taken above is **not** a substitute for it, and the
             // earlier claim that it was is withdrawn. The permit answers
             // "may this run write to the checkout it is bound to" — the
@@ -273,8 +273,7 @@ impl LspPreviewApplyTool {
             // authorities are not interchangeable and the permit is not
             // the stronger claim.
             //
-            // The residual gap is recorded in the C008 closure record
-            // (unresolved items): the daemon-mediated LSP apply
+            // A known residual gap: the daemon-mediated LSP apply
             // (`CoreRequest::LspPreviewApply`) performs the under-lock
             // re-check, and this model-facing tool path relies on the
             // fence instead. Closing it needs the tool to hold the
@@ -537,6 +536,7 @@ mod tests {
     ) -> crate::tool::ToolRegistry {
         let workspace = Arc::new(codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::parse(workspace_id).expect("workspace id"),
+            target: codegg_core::workspace::WorkspaceTarget::Local,
             canonical_root: root.to_path_buf(),
             display_name: "preview-test".to_string(),
             created_at: chrono::Utc::now(),

@@ -1,4 +1,4 @@
-//! M002: daemon authority for bounded `/init` drafts and guarded publication.
+//! Daemon authority for bounded `/init` drafts and guarded publication.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -15,7 +15,7 @@ const MAX_INIT_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_TARGET_BYTES: u64 = 64 * 1024;
 
 impl CoreDaemon {
-    /// M005 corrective C008: `request_id`, `authority` and `authz_decision`
+    /// `Request_id`, `authority` and `authz_decision`
     /// are carried into the handler so the under-lock re-check can record a
     /// refusal with the same durable evidence the pre-dispatch gate records.
     pub(crate) async fn handle_project_init_request(
@@ -26,7 +26,7 @@ impl CoreDaemon {
         authority: codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
-        // M005 corrective C008: the under-lock re-check records the refusal
+        // The under-lock re-check records the refusal
         // against the request that asked for the write.
         let audit_request = request.clone();
         let refusal_context = crate::core::daemon::CheckoutRefusalContext {
@@ -231,7 +231,7 @@ impl CoreDaemon {
             ));
         };
         let _workspace = services.locks().acquire_repository(&root).await;
-        // M005 corrective C008: the gate's answer is a fast pre-filter; the
+        // The gate's answer is a fast pre-filter; the
         // answer that counts is the one taken with the repository lock held.
         // The window between the gate and the write is the lock wait, not the
         // instruction gap.

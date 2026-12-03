@@ -170,7 +170,7 @@ async fn seam_uses_real_stream_ids_not_synthetic() {
 /// ranges, and consumer gap detection all run in stream-local row space.
 /// Persisting the global number made every post-snapshot event look like a
 /// history gap, so canonical consumers resynced forever and never rendered
-/// live turns (M004 desktop session slice).
+/// live turns.
 #[tokio::test]
 async fn seam_rewrites_envelope_seq_to_stream_row_seq() {
     let pool = common::projection_replay::test_pool().await;

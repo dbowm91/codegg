@@ -68,20 +68,13 @@ impl App {
             return;
         }
         if self.prompt_state.pending_send {
-            self.messages_state.toasts.warning(
-                if self.prompt_state.pending_session_submit.is_some() {
-                    "Still creating a session for the previous prompt"
-                } else {
-                    "Still waiting for previous prompt to finish"
-                },
-            );
             tracing::debug!(target: "codegg::tui::app", "send_prompt: returning - pending_send already true");
             return;
         }
-        // Presence M003: observer mode is explicitly read-only. Slash
+        // Observer mode is explicitly read-only. Slash
         // commands route to the allowlisted dispatcher; bare insert-mode
         // input (chat, human-shell `!`) routes to project chat via the
-        // M002 collaboration seam and is never sent as a turn.
+        // Collaboration seam and is never sent as a turn.
         if self.observer.blocks_prompt_submit() {
             if trimmed_text.starts_with('/') {
                 if self.handle_slash_command(&text) {
@@ -97,7 +90,7 @@ impl App {
                 self.prompt_state.show_completions = false;
                 return;
             }
-            // M002: observer insert-mode text targets the observed
+            // Observer insert-mode text targets the observed
             // project's chat. Zero turn steering/control flows through
             // this path — only `Chat*` core requests are issued.
             if self.route_observer_text_to_chat(&text) {
@@ -111,7 +104,7 @@ impl App {
             self.prompt_state.show_completions = false;
             return;
         }
-        // C007: the composer is addressed to one subagent.
+        // The composer is addressed to one subagent.
         //
         // Placed after the observer branch — which returns unconditionally, so
         // an observer provably cannot reach here, and arming is an
@@ -160,7 +153,7 @@ impl App {
                         .error("Human shell is disabled by configuration");
                     return;
                 }
-                // M005: Workspace selection drives the execution root;
+                // Workspace selection drives the execution root;
                 // fail visibly instead of falling back to cwd/active tab.
                 let cwd =
                     match crate::commands::workspace_dashboard::composer_execution_context(self) {
@@ -190,7 +183,7 @@ impl App {
             codegg::shell::types::PromptSubmissionKind::Chat(_) => {}
         }
 
-        // Project Work Orders M003: Task composer mode opens the
+        // Task composer mode opens the
         // scheduling sheet instead of submitting a turn. The prompt
         // text stays editable until `WorkOrderCreate` succeeds; slash
         // commands and human-shell input were handled above and keep
@@ -204,7 +197,7 @@ impl App {
         // message state.  A no-session prompt must never fall back to the tab
         // that happens to be active when SessionCreate completes.
         //
-        // M005: while the Workspace view is active, the selected project
+        // While the Workspace view is active, the selected project
         // owns routing. The hidden prior session must never silently
         // receive the submit when the selection points elsewhere: a
         // mismatched existing session forces creation of an ordinary
@@ -214,7 +207,7 @@ impl App {
         let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(self);
         let workspace_selected =
             crate::commands::workspace_dashboard::workspace_selected_project_id(self);
-        // M005: explicit submit focuses the selected project's tab so the
+        // Explicit submit focuses the selected project's tab so the
         // tab/session/composer stay aligned. Daemon work for the hidden
         // prior session is untouched; only the frontend binding changes.
         if workspace_active {
@@ -268,7 +261,7 @@ impl App {
                 }
             };
             let request_id = self.prompt_state.session_submit_request.begin();
-            // M005: token carries the composer target (selected project
+            // Token carries the composer target (selected project
             // while Workspace is active), never the hidden prior session.
             let token_project = context
                 .project_id

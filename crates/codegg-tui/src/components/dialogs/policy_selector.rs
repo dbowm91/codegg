@@ -17,7 +17,7 @@
 //! path. Picking a row here never bypasses them.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -201,15 +201,21 @@ impl Component for PolicySelectorDialog {
     }
 
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
+        // One box: the options are the body and the verbs ride its bottom
+        // edge. The hint is rendered against the edge's real width, so a
+        // narrow frame drops whole items rather than half a key.
+        let hint = HintLine::from_items(&[
+            ("Esc", "cancel"),
+            ("↑↓/j/k", "move"),
+            ("1-3", "select now"),
+            ("Enter", "select"),
+        ]);
+        let budget = usize::from(area.width.saturating_sub(4)).max(1);
+        let hint_text = hint.render(budget);
         let inner = Section::new(self.title(), theme)
             .focused(true)
+            .hint(&hint_text)
             .draw(area, frame.buffer_mut());
-
-        // Rows first and `Min` so a future fourth option is never silently
-        // clipped, then a fixed-height bordered hint. `Length(1)` here would
-        // hide everything but `interactive` — including `yolo`, which is the
-        // whole reason the selector exists.
-        let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(inner);
 
         let mut rows: Vec<Line> = Vec::new();
         for (i, option) in self.options().iter().enumerate() {
@@ -239,23 +245,14 @@ impl Component for PolicySelectorDialog {
                 Span::styled(format!("  —  {}", option.detail), detail_style),
             ]));
         }
-        frame.render_widget(Paragraph::new(rows), chunks[0]);
+        frame.render_widget(Paragraph::new(rows), inner);
+    }
 
-        let hint = HintLine::from_items(&[
-            ("Esc", "cancel"),
-            ("↑↓/j/k", "move"),
-            ("1-3", "select now"),
-            ("Enter", "select"),
-        ])
-        .render(0);
-        let hint_inner = Section::plain(theme).draw(chunks[1], frame.buffer_mut());
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                hint,
-                Style::default().fg(theme.muted),
-            ))),
-            hint_inner,
-        );
+    /// The option table is fixed and three rows tall, so the box is three
+    /// content rows plus its edge — never a 60x50 popup around three lines.
+    fn preferred_area(&self, available: Rect) -> Rect {
+        let rows = Section::owned_height(u16::try_from(self.options().len()).unwrap_or(u16::MAX));
+        crate::components::dialog_size::preferred_rows(available, rows)
     }
 
     fn dialog_type(&self) -> DialogType {
@@ -403,5 +400,53 @@ mod tests {
             Arc::new(Theme::default()),
         );
         assert_eq!(d.selected, 0);
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+
+    fn painted(dialog: &mut PolicySelectorDialog, width: u16, height: u16) -> Vec<String> {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::default());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_selector_verbs_ride_the_bottom_edge() {
+        let mut dialog = PolicySelectorDialog::new(
+            PolicySelectorKind::Approval,
+            None,
+            Arc::new(Theme::default()),
+        );
+        let rows = painted(&mut dialog, 80, 12);
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Esc cancel · ↑↓/j/k move · 1-3 select now · Enter select"),
+            "the selector's verbs must ride the bottom edge whole: {last:?}"
+        );
+        assert!(
+            last.starts_with('└') && last.ends_with('┘'),
+            "the hint row must be the box's bottom border: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Esc cancel")),
+            "a body row still carries the verbs: {rows:#?}"
+        );
     }
 }

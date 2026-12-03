@@ -209,6 +209,11 @@ root = "crates/codegg-cli/src"
 lib-test-target = ""
 
 [[members]]
+name = "codegg-node-protocol"
+root = "crates/codegg-node-protocol/src"
+lib-test-target = "codegg_node_protocol"
+
+[[members]]
 name = "codegg-sandbox"
 root = "crates/codegg-sandbox/src"
 lib-test-target = "codegg_sandbox"
@@ -671,6 +676,16 @@ targets = [
   "tool_program_m017_notification_confirmation",
 ]
 
+# The ssh transport foundation (R002): the launcher's argv and trust policy,
+# the trust store's single-writer rule, and the fixed probe's parser. The
+# family names the module because it asserts what that module builds, not
+# what any one call site does.
+[[groups]]
+id = "root_remote_workspace"
+member = "codegg"
+paths = ["src/remote/**"]
+targets = ["remote_workspace"]
+
 # The contained managed-worktree creation (C008): the creation seam, the
 # contained child, the grant it runs with, and the mount view. The hosted
 # Linux qualification lane names it by target name.
@@ -735,6 +750,20 @@ paths = [
   "src/security/workflow/report.rs",
 ]
 targets = ["git_consistency_consumers_c005"]
+
+# The local execution node lifecycle and its factory-backed registry construction.
+[[groups]]
+id = "root_execution_node"
+member = "codegg"
+paths = ["src/node/**", "src/tool/factory.rs"]
+targets = ["codegg"]
+
+# The node CLI and real-process stdio proxy lifecycle.
+[[groups]]
+id = "cli_execution_node"
+member = "codegg-cli"
+paths = ["crates/codegg-cli/src/main.rs", "crates/codegg-cli/tests/node.rs"]
+targets = ["node"]
 
 # The root package's catch-all: the remaining top-level source paths, and the
 # root library test target. A change to a root source file that no precise
@@ -1041,6 +1070,10 @@ dependent = "codegg"
 [[dependencies]]
 member = "codegg-git"
 dependent = "codegg-core"
+
+[[dependencies]]
+member = "codegg-node-protocol"
+dependent = "codegg"
 
 [[dependencies]]
 member = "codegg-protocol"

@@ -1,6 +1,6 @@
-//! Long-horizon M005 — trajectory and recovery qualification.
+//! Trajectory and recovery qualification.
 //!
-//! Deterministic end-to-end qualification of the M001–M004 contracts without
+//! Deterministic end-to-end qualification of the agent-loop contracts without
 //! a live provider or network: one representative large plan is driven across
 //! eight context transitions (repeated compaction plus one fresh-epoch reset),
 //! while focused scenarios cover Goal-bound trajectories, premature-final
@@ -8,7 +8,7 @@
 //! contention/cancellation, security negatives, migration compatibility, and
 //! bounded-resource assertions.
 //!
-//! Requirement-to-test map (plan §10):
+//! Requirement-to-test map:
 //!
 //! - ordinary large plan full trajectory → `ordinary_large_plan_full_trajectory`
 //! - Goal-bound large plan full trajectory → `goal_bound_large_plan_full_trajectory`
@@ -450,6 +450,8 @@ fn todo_state_with(pending: u32, completed: u32) -> TodoState {
             status: TodoStatus::Pending,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     for i in 0..completed {
@@ -459,6 +461,8 @@ fn todo_state_with(pending: u32, completed: u32) -> TodoState {
             status: TodoStatus::Completed,
             priority: TodoPriority::Medium,
             blocker: None,
+            plan_ref: None,
+            plan_digest: None,
         });
     }
     let mut state = TodoState::new();
@@ -1690,6 +1694,8 @@ async fn model_text_cannot_forge_completion() {
         status: TodoStatus::Completed,
         priority: TodoPriority::Medium,
         blocker: None,
+        plan_ref: None,
+        plan_digest: None,
     };
     let translated =
         work_plan_todo_sync::try_translate_todo_feedback(&pool, session_id, &[todo]).await;
@@ -1977,7 +1983,7 @@ async fn legacy_session_without_workplan_uses_legacy_behavior() {
         ArbiterDecision::AllowCompletion
     );
 
-    // A pre-M002 database gains empty WorkPlan tables without touching goals.
+    // A database from before the migration gains empty WorkPlan tables without touching goals.
     let goals = GoalStore::new(pool.clone());
     let goal = goals
         .create_active(
@@ -1994,7 +2000,7 @@ async fn legacy_session_without_workplan_uses_legacy_behavior() {
     // The parent must be dropped first: with foreign keys enabled SQLite
     // runs an implicit child `DELETE` when dropping a table that children
     // still reference, and that fails once a child table is itself gone. The
-    // M003 binding tables go too so the rewound run really re-creates every
+    // Binding tables go too so the rewound run really re-creates every
     // table from 59 to `STORAGE_LAYOUT_VERSION`.
     sqlx::query("DROP TABLE IF EXISTS work_plan")
         .execute(&pool)
@@ -2048,7 +2054,7 @@ async fn prior_checkpoint_version_remains_readable() {
     let pool = common::pool::isolated_pool().await;
     let session_id = "sess-m005-prior";
     seed_session(&pool, session_id, "proj-m005").await;
-    // Legacy body with no `work_plan` key (pre-M004).
+    // Legacy body with no `work_plan` key.
     let body = serde_json::json!({
         "snapshot_kind": "continuation_snapshot_v1",
         "session_id": session_id,

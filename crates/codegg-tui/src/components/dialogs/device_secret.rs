@@ -1,4 +1,4 @@
-//! M003: one-time device-token credential display.
+//! One-time device-token credential display.
 //!
 //! Transient secret-safe surface for the `TeamTokenCreate` response. The
 //! plaintext exists only in [`OneTimeDeviceToken`] (TUI-local opaque
@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use crate::app::TuiMsg;
 use crate::components::component::{Component, DialogType};
+use crate::components::hint_line::HintLine;
 use crate::components::section::Section;
 use crate::theme::Theme;
 
@@ -110,7 +111,13 @@ impl Component for DeviceSecretDialog {
         if area.height < 10 || area.width < 40 {
             return;
         }
-        let section = Section::new("Device token created — copy once", theme).focused(true);
+        // The exit is chrome, so it rides the bottom edge instead of costing
+        // the warning block a row. One `HintLine` is the advertisement.
+        let hint = HintLine::from_items(&[("Enter/Esc", "close")]);
+        let hint_text = hint.render(0);
+        let section = Section::new("Device token created — copy once", theme)
+            .focused(true)
+            .hint(&hint_text);
         let inner = section.draw(area, frame.buffer_mut());
         if inner.height == 0 || inner.width < 10 {
             return;
@@ -154,7 +161,7 @@ impl Component for DeviceSecretDialog {
                 Style::default().fg(theme.muted),
             )),
             Line::from(Span::styled(
-                "Enter/Esc closes and forgets the credential (metadata stays listable).",
+                "Closing forgets the credential (metadata stays listable).",
                 Style::default().fg(theme.muted),
             )),
         ];
@@ -217,5 +224,70 @@ mod tests {
         assert!(OneTimeBearer::new_device_token("not-a-token".to_string()).is_err());
         assert!(OneTimeBearer::new_device_token("cggtr_id.secret".to_string()).is_err());
         assert!(OneTimeBearer::new_device_token("cggt_id.secret".to_string()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod dialog_frame {
+    use super::*;
+    use crate::app::state::{OneTimeBearer, OneTimeDeviceToken};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The box's own rows, painted into exactly the rect the host places it in.
+    fn rows(dialog: &mut DeviceSecretDialog, rect: Rect, theme: &Arc<Theme>) -> Vec<String> {
+        // Paint at the origin: `rect` arrives centred, so a buffer of its own
+        // size plus its own `x`/`y` would clip the box it is meant to hold.
+        let placed = Rect::new(0, 0, rect.width, rect.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(placed.width, placed.height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, placed, theme))
+            .expect("draw");
+        (0..rect.height)
+            .map(|y| {
+                (0..rect.width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_device_secret_exit_rides_the_bottom_edge() {
+        let theme = Arc::new(Theme::dark());
+        let token = OneTimeBearer::new_device_token("cggt_token-1.secret-abc".to_string())
+            .expect("a device token");
+        let secret = OneTimeDeviceToken {
+            principal_id: "principal-1".to_string(),
+            token_id: "token-1".to_string(),
+            label: "device".to_string(),
+            token,
+            project_id: None,
+        };
+        let mut dialog = DeviceSecretDialog::from_secret(&secret);
+        let rect = Rect::new(0, 0, 72, 20);
+        let rows = rows(&mut dialog, rect, &theme);
+
+        let last = rows.last().expect("the box paints at least one row");
+        assert!(
+            last.contains("Enter/Esc close"),
+            "the exit must be on the bottom edge: {last:?}"
+        );
+        assert!(
+            last.starts_with('\u{2514}') && last.ends_with('\u{2518}'),
+            "the hint row must be the box's bottom edge: {last:?}"
+        );
+        assert!(
+            rows[..rows.len() - 1]
+                .iter()
+                .all(|row| !row.contains("Enter/Esc close")),
+            "a body row still carries the keys: {rows:#?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("forgets the credential")),
+            "the consequence the keys have must stay in the body: {rows:#?}"
+        );
     }
 }

@@ -116,7 +116,7 @@ impl DocumentSnapshot {
     }
 
     /// Maximum line-prefix bytes examined when converting a byte offset
-    /// to a UTF-16 column for completion triggers (C003). Matches the C002
+    /// to a UTF-16 column for completion triggers. Matches the
     /// 32 KiB/line render budget: positions past this refuse visibly
     /// rather than allocating and scanning a multi-megabyte line prefix.
     pub const MAX_COMPLETION_PREFIX_BYTES: usize = 32 * 1024;
