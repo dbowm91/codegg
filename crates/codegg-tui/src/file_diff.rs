@@ -76,25 +76,20 @@ pub fn spawn_sidebar_diff_stats(
     registry.spawn(TuiTaskKind::FileDiff, "sidebar_diff", future);
 }
 
-fn resolve_contained_path(
-    project_dir: &str,
-    path: &str,
-) -> Result<PathBuf, FileDiffStatsResult> {
-    let workspace_root = std::fs::canonicalize(project_dir).map_err(|error| {
-        FileDiffStatsResult::Error {
+fn resolve_contained_path(project_dir: &str, path: &str) -> Result<PathBuf, FileDiffStatsResult> {
+    let workspace_root =
+        std::fs::canonicalize(project_dir).map_err(|error| FileDiffStatsResult::Error {
             message: format!("workspace canonicalization failed: {error}"),
-        }
-    })?;
+        })?;
     let candidate = if std::path::Path::new(path).is_absolute() {
         PathBuf::from(path)
     } else {
         workspace_root.join(path)
     };
-    let canonical_path = std::fs::canonicalize(candidate).map_err(|error| {
-        FileDiffStatsResult::Error {
+    let canonical_path =
+        std::fs::canonicalize(candidate).map_err(|error| FileDiffStatsResult::Error {
             message: format!("metadata read failed: {error}"),
-        }
-    })?;
+        })?;
     if !canonical_path.starts_with(&workspace_root) {
         return Err(FileDiffStatsResult::Skipped {
             reason: "outside workspace",
@@ -235,7 +230,12 @@ mod tests {
         );
 
         assert!(
-            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            matches!(
+                result,
+                FileDiffStatsResult::Skipped {
+                    reason: "outside workspace"
+                }
+            ),
             "expected outside-workspace skip, got {result:?}"
         );
     }
@@ -251,7 +251,12 @@ mod tests {
         let result = compute_diff_stats(&workspace.to_string_lossy(), "../outside.txt", None);
 
         assert!(
-            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            matches!(
+                result,
+                FileDiffStatsResult::Skipped {
+                    reason: "outside workspace"
+                }
+            ),
             "expected outside-workspace skip, got {result:?}"
         );
     }
@@ -266,14 +271,15 @@ mod tests {
         let link = workspace.path().join("linked.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        let result = compute_diff_stats(
-            &workspace.path().to_string_lossy(),
-            "linked.txt",
-            None,
-        );
+        let result = compute_diff_stats(&workspace.path().to_string_lossy(), "linked.txt", None);
 
         assert!(
-            matches!(result, FileDiffStatsResult::Skipped { reason: "outside workspace" }),
+            matches!(
+                result,
+                FileDiffStatsResult::Skipped {
+                    reason: "outside workspace"
+                }
+            ),
             "expected outside-workspace skip, got {result:?}"
         );
     }

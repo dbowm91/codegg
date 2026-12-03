@@ -39,40 +39,41 @@ pub(crate) fn start_plugin_command(
         session_id.clone(),
         Some(active_view_epoch),
         async move {
-        let result = execute_via_runtime_scoped(
-            &spec,
-            &args,
-            &invocation_id,
-            session_id.clone(),
-            model,
-            workspace_root,
-        )
-        .await;
-        match result {
-            Ok(response) => Some(TuiCommand::PluginCommandFinished {
-                invocation_id,
-                command: command_name,
-                tab_id,
-                session_id,
-                active_view_epoch,
-                response: Some(Box::new(response)),
-                stdout: None,
-                stderr: None,
-                error: None,
-            }),
-            Err(e) => Some(TuiCommand::PluginCommandFinished {
-                invocation_id,
-                command: command_name,
-                tab_id,
-                session_id,
-                active_view_epoch,
-                response: None,
-                stdout: None,
-                stderr: None,
-                error: Some(e),
-            }),
-        }
-    });
+            let result = execute_via_runtime_scoped(
+                &spec,
+                &args,
+                &invocation_id,
+                session_id.clone(),
+                model,
+                workspace_root,
+            )
+            .await;
+            match result {
+                Ok(response) => Some(TuiCommand::PluginCommandFinished {
+                    invocation_id,
+                    command: command_name,
+                    tab_id,
+                    session_id,
+                    active_view_epoch,
+                    response: Some(Box::new(response)),
+                    stdout: None,
+                    stderr: None,
+                    error: None,
+                }),
+                Err(e) => Some(TuiCommand::PluginCommandFinished {
+                    invocation_id,
+                    command: command_name,
+                    tab_id,
+                    session_id,
+                    active_view_epoch,
+                    response: None,
+                    stdout: None,
+                    stderr: None,
+                    error: Some(e),
+                }),
+            }
+        },
+    );
 }
 
 /// Execute a process command through `ProcessRuntime`.
