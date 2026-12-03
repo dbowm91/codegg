@@ -4520,15 +4520,7 @@ impl App {
                     self.enter_plan_mode(None);
                 }
             }
-            Some(InputAction::OpenDiff) => {
-                let old = "line 1\nline 2\nline 3";
-                let new = "line 1\nline modified\nline 3";
-                self.process_msg(TuiMsg::OpenDiffDialog {
-                    old_content: old.to_string().into_boxed_str(),
-                    new_content: new.to_string().into_boxed_str(),
-                    title: "Example Diff".to_string().into_boxed_str(),
-                });
-            }
+            Some(InputAction::OpenDiff) => self.open_dialog(Dialog::Review),
             // `q` quits from Normal mode, and it is destructive: the exit is
             // gated behind a second press of the same key inside the arm
             // window, exactly like `Ctrl+C`. The first press arms and says so

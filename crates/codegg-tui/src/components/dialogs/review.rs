@@ -25,13 +25,7 @@ fn file_list_hint() -> HintLine {
     hint
 }
 
-/// The verbs `ReviewMode::DiffView` delivers, for the panel host to reuse.
-///
-/// Only `⌫`. The arm above it is `Esc`, which `SidePanelHost::handle_key`
-/// claims as a universal panel exit before this widget is consulted, so a
-/// docked diff box has exactly one live verb — and advertising both would be
-/// teaching `Esc` to close something the host has already turned into "return
-/// the keyboard to the composer".
+/// The key this box advertises to the panel host.
 fn diff_view_hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("⌫", "back to list");
@@ -143,7 +137,7 @@ impl Component for ReviewDialog {
                 crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k')
                     if key.modifiers.is_empty() =>
                 {
-                    self.diff_scroll = self.diff_scroll.saturating_add(1);
+                    self.diff_scroll = self.diff_scroll.saturating_sub(1);
                     None
                 }
                 crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j')
@@ -179,10 +173,6 @@ impl Component for ReviewDialog {
     /// nothing in the file list. A single string would have to advertise one
     /// of them as dead.
     ///
-    /// `DiffView` deliberately does not name `j/k`, even though it dispatches
-    /// them. That scroll is inert today — both the `Up|k` and `Down|j` arms do
-    /// `diff_scroll.saturating_add(1)`, and the diff renderer never reads the
-    /// field — so the honest hint is the one verb that does move.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(match self.mode {
             ReviewMode::FileList => file_list_hint(),
@@ -362,15 +352,16 @@ impl ReviewDialog {
                 let diff = similar::TextDiff::from_lines(old, new);
                 let visible_lines = inner.height as usize;
 
-                // `diff_scroll` is intentionally not consulted: both the `Up|k`
-                // and `Down|j` arms in `handle_key` add to it and nothing ever
-                // read the field, so reading it here would be a behaviour
-                // change in a milestone that changes chrome. Reported, not fixed.
-                for (y, change) in diff.iter_all_changes().enumerate() {
-                    if y >= visible_lines {
-                        break;
-                    }
-
+                let changes: Vec<_> = diff.iter_all_changes().collect();
+                self.diff_scroll = self
+                    .diff_scroll
+                    .min(changes.len().saturating_sub(visible_lines));
+                for (y, change) in changes
+                    .iter()
+                    .skip(self.diff_scroll)
+                    .take(visible_lines)
+                    .enumerate()
+                {
                     let (prefix, color) = match change.tag() {
                         similar::ChangeTag::Delete => ("-", theme.error),
                         similar::ChangeTag::Insert => ("+", theme.success),
@@ -429,6 +420,35 @@ mod dialog_frame {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn diff_scroll_moves_both_directions_and_render_reads_a_clamped_offset() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut dialog = ReviewDialog::new();
+        let new = (0..12)
+            .map(|index| format!("new-{index:02}\n"))
+            .collect::<String>();
+        dialog.set_diff(String::new(), new);
+        dialog.diff_scroll = 2;
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert_eq!(dialog.diff_scroll, 1);
+        dialog.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(dialog.diff_scroll, 2);
+
+        let rows = painted(&mut dialog, 80, 8);
+        assert!(
+            rows.iter().any(|row| row.contains("new-02")),
+            "the rendered window begins at its scroll offset: {rows:?}"
+        );
+
+        dialog.diff_scroll = usize::MAX;
+        let rows = painted(&mut dialog, 80, 8);
+        assert!(
+            dialog.diff_scroll < 12 && rows.iter().any(|row| row.contains("new-11")),
+            "the offset clamps to the enumerated diff rows: {rows:?}"
+        );
     }
 
     #[test]

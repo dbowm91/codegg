@@ -51,13 +51,23 @@ const DEFAULT_VISIBLE_ROWS: usize = 12;
 const LABEL_WIDTH: usize = 16;
 
 /// The verbs this box owns.
-fn hint_set() -> HintLine {
+fn hint_set(mode: InputMode) -> HintLine {
     let mut hint = HintLine::new();
-    hint.push("space", "toggle")
-        .push("J/K", "move")
-        .push("enter", "save")
-        .push("esc", "cancel")
-        .push("i", "filter");
+    match mode {
+        InputMode::Insert => {
+            hint.push_required("Esc", "normal")
+                .push("type", "filter")
+                .push("Bksp", "edit")
+                .push("Enter", "save");
+        }
+        InputMode::Normal => {
+            hint.push("space", "toggle")
+                .push("J/K", "move")
+                .push("enter", "save")
+                .push("esc", "cancel")
+                .push("i", "filter");
+        }
+    }
     hint
 }
 
@@ -324,7 +334,7 @@ impl Component for StatusLineDialog {
     }
 
     fn keymap_hint_line(&self) -> Option<HintLine> {
-        Some(hint_set())
+        Some(hint_set(self.filter.mode()))
     }
 
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
@@ -358,7 +368,7 @@ impl StatusLineDialog {
         theme: &Arc<Theme>,
         chrome: SectionFrame,
     ) {
-        let hint = hint_set().render(0);
+        let hint = hint_set(self.filter.mode()).render(0);
         let inner = match chrome {
             SectionFrame::Owned => Section::new("Status line", theme)
                 .focused(true)
@@ -474,6 +484,19 @@ mod tests {
 
     fn has(selection: &StatusLineSelection, id: &str) -> bool {
         selection.contains(SegmentId::parse(id).expect("known id"))
+    }
+
+    #[test]
+    fn footer_follows_filter_mode() {
+        let mut dialog = dialog();
+        let normal = dialog.keymap_hint_line().expect("footer").render(0);
+        assert!(normal.contains("space toggle") && normal.contains("J/K move"));
+
+        dialog.handle_key(key(KeyCode::Char('i')));
+        let insert = dialog.keymap_hint_line().expect("footer").render(0);
+        assert!(insert.contains("Esc normal") && insert.contains("Bksp edit"));
+        assert!(insert.contains("type filter"));
+        assert!(!insert.contains("space toggle") && !insert.contains("J/K move"));
     }
 
     fn render(dialog: &mut StatusLineDialog, width: u16, height: u16) -> Buffer {

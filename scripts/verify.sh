@@ -434,6 +434,15 @@ run_guards() {
     echo "==> python3 scripts/check_dialog_frame_conformance.py"
     (cd "$REPO_ROOT" && python3 scripts/check_dialog_frame_conformance.py)
 
+    # A box that paints an input row must route keys to the buffer it shows, and
+    # an approval's letter arms must require the modifier they claim: a modified
+    # letter committing an approval is a decision the user did not make.
+    echo "==> python3 scripts/check_tui_dialog_input_reachability.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_dialog_input_reachability.py --self-test)
+
+    echo "==> python3 scripts/check_tui_dialog_input_reachability.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_dialog_input_reachability.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 

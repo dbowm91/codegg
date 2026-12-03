@@ -629,7 +629,7 @@ impl ActionKey {
             Self::StopTts => "Stop TTS",
             Self::ToggleFullscreen => "Toggle fullscreen",
             Self::TogglePermissionMode => "Toggle permission mode",
-            Self::OpenDiff => "Open diff (Ctrl+Alt+D)",
+            Self::OpenDiff => "Review changes (Ctrl+Alt+D)",
             Self::GoToTop => "Go to top",
             Self::GoToBottom => "Go to bottom",
             Self::OpenProjectPicker => "Open project picker (Shift+F)",

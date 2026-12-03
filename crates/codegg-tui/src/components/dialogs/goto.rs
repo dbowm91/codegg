@@ -125,6 +125,17 @@ impl Component for GotoDialog {
             crossterm::event::KeyCode::Enter => {
                 self.get_index().map(|index| TuiMsg::GotoMessage { index })
             }
+            crossterm::event::KeyCode::Backspace => {
+                self.backspace();
+                None
+            }
+            crossterm::event::KeyCode::Char(ch)
+                if key.modifiers == crossterm::event::KeyModifiers::NONE
+                    || key.modifiers == crossterm::event::KeyModifiers::SHIFT =>
+            {
+                self.append_char(ch);
+                None
+            }
             _ => None,
         }
     }
@@ -204,6 +215,40 @@ mod dialog_frame {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn typed_input_updates_validation_and_enter_navigates_only_when_valid() {
+        let mut dialog = GotoDialog::new(12);
+        let none = crossterm::event::KeyModifiers::NONE;
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(crossterm::event::KeyCode::Char('1'), none,)),
+            None
+        );
+        assert_eq!(dialog.input, "1");
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(crossterm::event::KeyCode::Char('3'), none,)),
+            None
+        );
+        assert_eq!(dialog.error.as_deref(), Some("Max: 12"));
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(crossterm::event::KeyCode::Backspace, none)),
+            None
+        );
+        assert!(dialog.is_valid());
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(crossterm::event::KeyCode::Enter, none)),
+            Some(TuiMsg::GotoMessage { index: 0 })
+        );
+
+        let mut invalid = GotoDialog::new(12);
+        invalid.handle_key(KeyEvent::new(crossterm::event::KeyCode::Char('x'), none));
+        assert_eq!(invalid.input, "x");
+        assert_eq!(invalid.error.as_deref(), Some("Enter a number"));
+        assert_eq!(
+            invalid.handle_key(KeyEvent::new(crossterm::event::KeyCode::Enter, none)),
+            None
+        );
     }
 
     #[test]

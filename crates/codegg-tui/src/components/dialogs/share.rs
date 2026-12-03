@@ -19,7 +19,6 @@ pub struct ShareDialog {
     pub share_url: String,
     pub copied: bool,
     qr_code: Option<String>,
-    cursor: usize,
 }
 
 impl ShareDialog {
@@ -29,7 +28,6 @@ impl ShareDialog {
             share_url: String::new(),
             copied: false,
             qr_code: None,
-            cursor: 0,
         }
     }
 
@@ -184,18 +182,6 @@ impl Component for ShareDialog {
         match key.code {
             crossterm::event::KeyCode::Enter => Some(TuiMsg::CopyShareUrl),
             crossterm::event::KeyCode::Esc => Some(TuiMsg::CloseDialog),
-            crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
-                if self.cursor > 0 {
-                    self.cursor -= 1;
-                }
-                None
-            }
-            crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
-                if self.cursor < 1 {
-                    self.cursor += 1;
-                }
-                None
-            }
             _ => None,
         }
     }
@@ -305,6 +291,26 @@ mod dialog_frame {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn share_navigation_keys_have_no_effect() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut dialog = ShareDialog::new(Arc::new(Theme::dark()));
+        dialog.set_url("https://example.com/s/abc".to_string());
+        let before = painted(&mut dialog, 80, 40);
+        for code in [
+            KeyCode::Up,
+            KeyCode::Char('k'),
+            KeyCode::Down,
+            KeyCode::Char('j'),
+        ] {
+            assert!(dialog
+                .handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .is_none());
+        }
+        assert_eq!(painted(&mut dialog, 80, 40), before);
     }
 
     #[test]

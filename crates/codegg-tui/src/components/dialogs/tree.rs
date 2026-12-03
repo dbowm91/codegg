@@ -145,33 +145,20 @@ impl TreeDialog {
 
     fn flatten(&mut self) {
         self.flat.clear();
-        let nodes: &[TreeNode] = &self.nodes;
-        Self::flatten_nodes_to_flat(nodes, &self.expanded, &mut self.flat);
+        Self::flatten_nodes(&self.nodes, &self.expanded, &mut self.flat, 0);
     }
 
-    fn flatten_nodes_to_flat(
+    fn flatten_nodes(
         nodes: &[TreeNode],
-        expanded: &std::collections::HashSet<String>,
+        expanded: &HashSet<String>,
         flat: &mut Vec<(TreeNode, usize)>,
+        depth: usize,
     ) {
         for node in nodes {
-            let indent = 0;
-            flat.push((node.clone(), indent));
+            flat.push((node.clone(), depth));
 
             if expanded.contains(&node.session_id) {
-                Self::flatten_nodes_to_flat(&node.children, expanded, flat);
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    fn flatten_nodes(&mut self, nodes: &[TreeNode], depth: usize) {
-        for node in nodes {
-            let indent = depth;
-            self.flat.push((node.clone(), indent));
-
-            if self.expanded.contains(&node.session_id) {
-                self.flatten_nodes(&node.children, depth + 1);
+                Self::flatten_nodes(&node.children, expanded, flat, depth + 1);
             }
         }
     }
@@ -557,6 +544,34 @@ mod tests {
                 .contains("session-11"),
             "the hosted view must reach the last node, since it spends none of \
              its rows on a heading or a footer"
+        );
+    }
+
+    #[test]
+    fn flattening_preserves_depth_for_expanded_children() {
+        let mut root = nodes(1).pop().expect("root node");
+        let mut child = nodes(1).pop().expect("child node");
+        child.id = "child".to_string();
+        child.session_id = "child".to_string();
+        child.label = "nested".to_string();
+        child.depth = 1;
+        root.children.push(child);
+        let mut dialog = TreeDialog::new(Arc::new(Theme::dark()));
+        dialog.load_nodes(vec![root], None);
+
+        assert_eq!(
+            dialog
+                .flat
+                .iter()
+                .map(|(_, depth)| *depth)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        let rows = modal_rows(&mut dialog, 40, 12);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("nested") && row.contains("├─")),
+            "an expanded child is rendered with its depth connector: {rows:?}"
         );
     }
 

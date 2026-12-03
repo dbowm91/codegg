@@ -394,11 +394,15 @@ impl Component for PermissionDialog {
                     self.commit(DENY_ONCE_CHOICE)
                 }
             }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up | KeyCode::Char('k')
+                if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
+            {
                 self.cursor_up();
                 None
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down | KeyCode::Char('j')
+                if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
+            {
                 self.cursor_down();
                 None
             }
@@ -424,15 +428,16 @@ impl Component for PermissionDialog {
                 }
                 self.commit(digit_index)
             }
-            code => match Self::option_for_key(code) {
-                // In the interstitial the direct keys answer the prompt
-                // itself (`y` confirms, `n` backs out) rather than re-arming it.
-                Some(choice) if self.confirm_persistent => {
-                    self.commit(if choice == 0 { 0 } else { 1 })
+            code if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT => {
+                match Self::option_for_key(code) {
+                    Some(choice) if self.confirm_persistent => {
+                        self.commit(if choice == 0 { 0 } else { 1 })
+                    }
+                    Some(choice) => self.commit(choice),
+                    None => None,
                 }
-                Some(choice) => self.commit(choice),
-                None => None,
-            },
+            }
+            _ => None,
         }
     }
 
@@ -633,6 +638,45 @@ mod tests {
     fn out_of_range_digit_is_ignored() {
         let mut d = dialog();
         assert_eq!(d.handle_key(key(KeyCode::Char('9'))), None);
+    }
+
+    #[test]
+    fn decision_letters_require_none_or_shift_and_navigation_rejects_other_modifiers() {
+        for code in ['y', 'p', 'n'] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::CONTROL)),
+                None,
+                "Ctrl+{code} must not answer a permission request"
+            );
+            assert!(!d.confirm_persistent);
+        }
+
+        for (code, expected) in [('Y', 0), ('N', 2)] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(KeyCode::Char(code), KeyModifiers::SHIFT)),
+                Some(TuiMsg::SubmitPermission {
+                    choice_index: expected
+                })
+            );
+        }
+
+        let mut d = dialog();
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT)),
+            None
+        );
+        assert!(d.confirm_persistent);
+
+        for code in [KeyCode::Char('j'), KeyCode::Char('k')] {
+            let mut d = dialog();
+            assert_eq!(
+                d.handle_key(KeyEvent::new(code, KeyModifiers::CONTROL)),
+                None
+            );
+            assert_eq!(d.selected_option, 0);
+        }
     }
 
     #[test]
