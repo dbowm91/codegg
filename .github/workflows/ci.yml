@@ -120,8 +120,6 @@ jobs:
       - name: Validate causal M005 holdout corpus
         run: python3 scripts/generate_causal_m005_holdout.py --check
 
-      - name: codegg-core boundary guard
-
       - name: Codegg-core boundary guard (self-test)
         run: ./scripts/check-core-boundary.sh --self-test
 
@@ -351,8 +349,6 @@ jobs:
       - name: Checkout-mediation authority guard
         run: python3 scripts/check_checkout_mediation_authority.py
 
-      - name: TUI project authority guard
-
       - name: TUI project authority guard (self-test)
         run: python3 scripts/check_tui_project_authority.py --self-test
 
@@ -432,8 +428,6 @@ jobs:
       - name: Doc budget guard
         run: python3 scripts/check_doc_budget.py
 
-      - name: TUI transport-authority guard
-
       - name: TUI transport authority guard (self-test)
         run: python3 scripts/check_tui_transport_authority.py --self-test
 
@@ -492,8 +486,6 @@ jobs:
 
       - name: Request ledger writer guard
         run: python3 scripts/check_request_ledger_writers.py
-
-      - name: HTTP route disposition guard
 
       - name: HTTP route disposition guard (self-test)
         run: python3 scripts/check_http_route_disposition.py --self-test
@@ -561,7 +553,17 @@ jobs:
       - name: TUI reasoning surface guard
         run: python3 scripts/check_tui_reasoning_surface.py
 
-      - name: No hardcoded model catalog guard
+      - name: TUI dialog input reachability self-test
+        run: python3 scripts/check_tui_dialog_input_reachability.py --self-test
+
+      - name: TUI dialog input reachability guard
+        run: python3 scripts/check_tui_dialog_input_reachability.py
+
+      - name: TUI transcript row ownership self-test
+        run: python3 scripts/check_tui_transcript_row_ownership.py --self-test
+
+      - name: TUI transcript row ownership guard
+        run: python3 scripts/check_tui_transcript_row_ownership.py
 
       - name: No hardcoded model catalog guard (self-test)
         run: python3 scripts/check_no_hardcoded_models.py --self-test
