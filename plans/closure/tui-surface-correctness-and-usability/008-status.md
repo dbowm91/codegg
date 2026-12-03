@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M008 — Closure
 
-Status: **implemented — W1–W3 landed; the restart receipt is pending the integration pass**
+Status: **conditionally closed — W1–W3 landed; the restart receipt remains outstanding (`receipts/integration-pass.md` §5)**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/008-persisted-and-projected-state-truthfulness.md`
 Roadmap: `plans/subsystems/tui-surface-correctness-and-usability-roadmap.md` §7

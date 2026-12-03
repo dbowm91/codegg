@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability Roadmap
 
-Status: closing — M001, M002 and M004–M008 implemented, each closing on its closure record; M003 blocked on its research containment stop
+Status: conditionally closed — M005 and M006 closed; M001, M002, M004, M007 and M008 conditionally closed with the missing evidence named in their records; M003 conditionally closed on the §14 daemon-side stop
 
 Long-term references:
 
@@ -236,14 +236,14 @@ The line is complete when every milestone in §12 is closed with a closure recor
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 dead keys and unusable boxes | closing | `plans/implementation/tui-surface-correctness-and-usability/001-dead-keys-and-unusable-boxes.md` | `plans/closure/tui-surface-correctness-and-usability/001-status.md` | none |
-| M002 transcript click and search correctness | closing | `plans/implementation/tui-surface-correctness-and-usability/002-transcript-click-and-search-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/002-status.md` | none |
-| M003 silent failure, async discipline and path containment | blocked | `plans/implementation/tui-surface-correctness-and-usability/003-silent-failure-async-discipline-and-containment.md` | `plans/closure/tui-surface-correctness-and-usability/003-status.md` | the research containment item needs a protocol variant, which plan §14 forbids |
-| M004 width, contrast and geometry correctness | closing | `plans/implementation/tui-surface-correctness-and-usability/004-width-contrast-and-geometry-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/004-status.md` | none |
-| M005 narrow-terminal and empty-state surfaces | closing | `plans/implementation/tui-surface-correctness-and-usability/005-narrow-terminal-and-empty-state-surfaces.md` | `plans/closure/tui-surface-correctness-and-usability/005-status.md` | none |
-| M006 dead code and allow hygiene | closing | `plans/implementation/tui-surface-correctness-and-usability/006-dead-code-and-allow-hygiene.md` | `plans/closure/tui-surface-correctness-and-usability/006-status.md` | none — M001–M005 landed |
-| M007 editor history and modal-line fidelity | closing | `plans/implementation/tui-surface-correctness-and-usability/007-editor-history-and-modal-line-fidelity.md` | `plans/closure/tui-surface-correctness-and-usability/007-status.md` | none |
-| M008 persisted and projected state truthfulness | closing | `plans/implementation/tui-surface-correctness-and-usability/008-persisted-and-projected-state-truthfulness.md` | `plans/closure/tui-surface-correctness-and-usability/008-status.md` | none |
+| M001 dead keys and unusable boxes | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/001-dead-keys-and-unusable-boxes.md` | `plans/closure/tui-surface-correctness-and-usability/001-status.md` | none — the evidence gap is named in the record |
+| M002 transcript click and search correctness | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/002-transcript-click-and-search-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/002-status.md` | none — the evidence gap is named in the record |
+| M003 silent failure, async discipline and path containment | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/003-silent-failure-async-discipline-and-containment.md` | `plans/closure/tui-surface-correctness-and-usability/003-status.md` | the research read needs a protocol variant §13 forbids; §14 stops there |
+| M004 width, contrast and geometry correctness | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/004-width-contrast-and-geometry-correctness.md` | `plans/closure/tui-surface-correctness-and-usability/004-status.md` | none — the evidence gap is named in the record |
+| M005 narrow-terminal and empty-state surfaces | closed | `plans/implementation/tui-surface-correctness-and-usability/005-narrow-terminal-and-empty-state-surfaces.md` | `plans/closure/tui-surface-correctness-and-usability/005-status.md` | none |
+| M006 dead code and allow hygiene | closed | `plans/implementation/tui-surface-correctness-and-usability/006-dead-code-and-allow-hygiene.md` | `plans/closure/tui-surface-correctness-and-usability/006-status.md` | none — M001–M005 landed |
+| M007 editor history and modal-line fidelity | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/007-editor-history-and-modal-line-fidelity.md` | `plans/closure/tui-surface-correctness-and-usability/007-status.md` | none — the evidence gap is named in the record |
+| M008 persisted and projected state truthfulness | conditionally closed | `plans/implementation/tui-surface-correctness-and-usability/008-persisted-and-projected-state-truthfulness.md` | `plans/closure/tui-surface-correctness-and-usability/008-status.md` | none — the evidence gap is named in the record |
 
 ## Source verification
 

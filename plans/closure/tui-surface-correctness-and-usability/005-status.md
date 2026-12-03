@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M005 — Closure Status
 
-Status: **complete — every §13 criterion is implemented and pinned by a test, a guard or a receipt**
+Status: **complete — every §13 criterion is implemented and pinned by a test, a guard or a receipt; the agents pair and the three empty-info frames were re-captured from the final artifact (`receipts/integration-pass.md`)**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/005-narrow-terminal-and-empty-state-surfaces.md`
 

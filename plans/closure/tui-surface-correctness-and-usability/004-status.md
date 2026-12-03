@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability Milestone M004 — Partial Closure
 
-Status: **W6 editor work, W7, and wrap-side W8 implemented locally; W9 integration and required live receipts pending**
+Status: **conditionally closed — W6, W7 and W8 implemented; the light-theme and large-file editor-search receipts remain outstanding, listed in `receipts/integration-pass.md` §7**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/004-width-contrast-and-geometry-correctness.md`
 

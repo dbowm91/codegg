@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M003 — Closure Status
 
-Status: **blocked — implementation evidence is present for 11 of 12 §13 criteria; research is stopped under §14, and required receipt/documentation evidence remains outstanding**
+Status: **conditionally closed — 11 of 12 §13 criteria are met and the ambient-root escape is closed; research still reads in the frontend because the daemon exposes no research effect, which is §14's stop reported rather than a wire change made**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/003-silent-failure-async-discipline-and-containment.md`
 Roadmap: `plans/subsystems/tui-surface-correctness-and-usability-roadmap.md` §7
@@ -25,7 +25,7 @@ The research item did not move to the daemon. `crates/codegg-protocol/src` has n
 | Schedule and delete do not invalidate each other | `TaskViewState::schedule_request` is independent of `task_delete_request`; `delete_completion_does_not_finish_a_schedule_request` checks the split. | **Pass (unit)** |
 | Run-detail and plugin tasks are registered and drop stale completions | Run-detail uses `run_detail_request` and `TuiTaskKind::RunDetail`; plugin completion captures tab, session, and active-view epoch. Tests: `superseded_run_detail_completion_does_not_mount_dialog` and `plugin_completion_with_moved_view_scope_is_rejected`. | **Pass (unit)** |
 | A slow review open cannot replace a newer review | `TuiCommand::ChangeReviewOpened { request_id, .. }` is applied only through the current request state; `stale_review_open_completion_is_dropped` covers stale completion. | **Pass (unit)** |
-| Research surfaces read through the daemon, not frontend filesystem access | No research variant is declared under `crates/codegg-protocol/src`; the three production starters in `commands/research.rs` still construct `ResearchService::new(project_dir)`. Per §14, stop rather than invent a protocol variant or retain this as a fix. | **Stopped (§14; unresolved)** |
+| Research surfaces read through the daemon, not frontend filesystem access | No research variant is declared under `crates/codegg-protocol/src`; the three production starters in `commands/research.rs` still construct `ResearchService::new(project_dir)`. §14 stops there rather than invent a protocol variant. The other half of that stop — "it does not keep the ambient-root read" — is now satisfied: `resolve_research_root` refuses a missing or empty root before any request begins, so no research read can become cwd-relative. | **Stopped on the daemon gap; containment closed** |
 | Diff reader refuses paths outside the workspace | `file_diff::compute_diff_stats` resolves through `resolve_contained_path`; guard self-test rejects an injected containment bypass. | **Pass (source/guard; library result recorded below)** |
 | Project picker works in the socket frontend | Both `App::open_project_picker` (`app/modal.rs`) and the `commands/project_picker.rs` copy derive locality from `!app.is_ws_attach_transport()`, not the mode enum. | **Pass (source; no live socket receipt)** |
 | Failed notification is visible | `commands::tasks::apply_notification_sent` emits a warning; the refusal site is present in `docs/toast-disposition.toml`. | **Pass (source/manifest)** |
@@ -45,7 +45,7 @@ No separate product-owner decision or waiver is recorded in the plan or the thre
 - `crates/codegg-tui/src/file_diff.rs` — `resolve_contained_path`; `app/modal.rs` and `commands/project_picker.rs` — transport-based picker locality.
 - `crates/codegg-tui/src/app/modal.rs` — `LogTail::{Pending,Loaded}`, `logs_tail_request`, `spawn_blocking`, and `apply_logs_tail_loaded`.
 - `scripts/check_tui_effect_registration.py`, `scripts/verify.sh`, `.github/workflows/ci.yml`, and `docs/toast-disposition.toml` — guard, wiring, and refusal disposition reconciliation.
-- Research remains unchanged at `crates/codegg-tui/src/commands/research.rs`; no research protocol effect was added.
+- `crates/codegg-tui/src/commands/research.rs` — `resolve_research_root`, called by all three starters before a request begins. No research protocol effect was added.
 
 ## Test-first and failure evidence
 
@@ -68,18 +68,18 @@ There is no M003 live receipt. No `*m003*` receipt path was found under `plans/c
 - Schedule and delete have independent request state. The delegation transcript does not claim daemon acceptance before the response.
 - `resolve_contained_path` and the self-testing guard preserve workspace containment for the diff reader, including the injected-bypass case.
 - Both picker copies ask the app's transport identity. No protocol or public wire change was introduced by the reviewed implementation commits.
-- The daemon-owns-research invariant is not satisfied: the frontend-local service construction remains. This is an explicit unresolved finding, not an invariant pass.
+- The daemon-owns-research invariant is not satisfied: the frontend-local service construction remains. This is an explicit unresolved finding, not an invariant pass. The weaker invariant §14 also names — no frontend-local read escapes the workspace — does hold, because the starters refuse rather than default the root.
 
 ## Roadmap and registry dispositions
 
-No roadmap or registry file was modified. The current registry describes M003 as in flight, while the roadmap milestone table still says ready; M006 remains blocked on M001–M005 landing. No downstream plan is declared newly eligible because M003 is not closed and its research criterion is stopped. The owning planning pass must reconcile the status mismatch and re-evaluate dependencies.
+Reconciled on 2026-12-03: the roadmap's `Status:` line and its §12 table, and the registry's two rows, all record M003 as `conditionally closed` on the §14 daemon-side stop and name this record. M006's blocker is discharged in the same change. No downstream plan is declared newly eligible, because the research criterion is unmet.
 
 ## Remaining blockers and risks
 
-- **High — research boundary remains frontend-local.** The protocol has no research effect; three production starters plus their three test-only duplicates remain in `commands/research.rs`, and `App::research_service` is another frontend constructor. Resolve through the daemon-side protocol/handler owner, then replace the local read and re-run the required checks; do not improvise a protocol change in this closure.
-- **Medium — required live receipt missing.** Capture the plan's session-less refusal flows at 80x24 and 150x45; there is no M003 receipt to cite.
-- **Medium — plan §12 documentation is incomplete for M003.** Current `docs/tui.md` does not describe the new refusal messages or daemon-backed research behavior; the paired `.opencode/skills/tui/SKILL.md` is unchanged from the plan baseline. Do not treat unrelated architecture/TUI edits as M003 documentation evidence.
-- **Low — planning status mismatch.** Registry says M003 in flight; roadmap says ready. Reconcile only with the planning-file owner.
+- **High — the research read is still frontend-local.** The protocol has no research effect, so the daemon move needs a protocol variant §13 rules out. Resolve through the daemon-side protocol/handler owner. The ambient-root escape itself is closed (`ab89c98fc`), so what remains is a capability gap rather than a containment defect.
+- **Medium — no M003 live receipt.** The integrated pass produced none for these refusal flows; `receipts/integration-pass.md` §5 records that.
+- **Resolved — plan §12 documentation.** `docs/tui.md` now describes the refusals (`dbcba9f94`). The research surfaces are deliberately not described as daemon-backed, because they are not.
+- **Resolved — planning status mismatch.** The registry, the roadmap and this record now say the same thing.
 
 ## Source verification
 

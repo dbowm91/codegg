@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M001 — Partial Closure
 
-Status: **implemented — W1–W8 landed and automated validation passes; live receipts pending the integration pass**
+Status: **conditionally closed — W1–W8 landed and automated validation passes; one new receipt was captured and three planned ones remain, named in `receipts/integration-pass.md` §5**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/001-dead-keys-and-unusable-boxes.md`
 Roadmap: `plans/subsystems/tui-surface-correctness-and-usability-roadmap.md` §7

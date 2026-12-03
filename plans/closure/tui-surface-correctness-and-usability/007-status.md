@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M007 — Closure Status
 
-Status: **partial — implementation and §13 acceptance criteria verified; live receipt and shared-document integration pending**
+Status: **conditionally closed — implementation and §13 acceptance criteria verified and documented; the 150x45 receipt remains outstanding (`receipts/integration-pass.md` §5)**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/007-editor-history-and-modal-line-fidelity.md`
 Roadmap: `plans/subsystems/tui-surface-correctness-and-usability-roadmap.md` §7

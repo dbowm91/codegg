@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability M002 — Partial Closure
 
-Status: **implemented locally; automated transcript evidence is present; integration closure pending**
+Status: **conditionally closed — implementation landed and automated transcript evidence is present; no live receipt was captured, which `receipts/integration-pass.md` §5 records**
 Date: 2026-12-03
 Implementation plan: `plans/implementation/tui-surface-correctness-and-usability/002-transcript-click-and-search-correctness.md`
 Inherited work: M004-W6 transcript-search cost reduction (transcript portion only)
