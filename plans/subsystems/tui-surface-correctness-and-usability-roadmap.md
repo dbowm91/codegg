@@ -1,6 +1,6 @@
 # TUI Surface Correctness and Usability Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
