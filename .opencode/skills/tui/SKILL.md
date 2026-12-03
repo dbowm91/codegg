@@ -600,7 +600,7 @@ the rules above.
 |---|---|
 | `check_tui_project_authority.py` | No `session_state.project_dir` or `std::env::current_dir()` as project authority |
 | `check_tui_editor_text_authority.py` | No second text buffer, filesystem read API, or `DocumentBuffer`/`Rope` construction in the editor path |
-| `check_tui_composer_key_authority.py` | Claim table and both binding maps agree; five-chord model; `--self-test` injects each violation class |
+| `check_tui_composer_key_authority.py` | Claim table and both binding maps agree; four-chord model plus retired actions; `--self-test` injects each violation class |
 | `check_tui_editor_key_authority.py` | No chord claimed twice or by a later stage; exact modifier bitmask; `--self-test` runs ten cases |
 | `check_tui_editor_prefix_state.py` | Exactly one pending-prefix mechanism, typed `EditorPrefix` |
 | `check_tui_editor_leaf_authority.py` | Leaf tables: unique printable glyphs, one per prefix, none behind a guard-block chord |

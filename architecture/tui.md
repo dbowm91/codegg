@@ -2092,9 +2092,9 @@ Expansion covers every tool call and every reasoning block. Model prose is
 untouched — it is never collapsed, so there is nothing to expand.
 
 **The key-authority guards were repaired, not extended.**
-`scripts/check_tui_composer_key_authority.py` now models **five** chords (the
-new one included) and polices the new chord-only action with its **existing**
-rules: bound in both maps, reachable by a chord and never by the bare claimed
+`scripts/check_tui_composer_key_authority.py` models **four** chords — five
+until `OpenDiff`'s `Ctrl+Alt+D` was retired — and policed the new chord-only
+action with its **existing** rules: bound in both maps, reachable by a chord and never by the bare claimed
 letter (`o` is the composer's), and documented under its modifier chord. Its
 brace matcher was repaired to be comment- and literal-aware — it previously
 stopped at a `}` inside a comment and so had never seen the second half of the
@@ -2587,12 +2587,18 @@ claim table and the two binding maps, and fails when a letter is claimed
 twice, when a claimed letter can still reach an app-level action, when a
 re-spelled chord is missing from a map, when a re-spelled action has no chord
 to reach it by or still answers to a claimed key, when a capital claim misses
-an encoding, and when a claimed key bound under `SHIFT` has no `is_normal_only`
-entry. The same rules now cover the actions that were **born** as a chord: the
+an encoding, when a claimed key bound under `SHIFT` has no `is_normal_only`
+entry, and when an action it has **retired** is bound again or its dead chord is
+still taught by the help. The same rules now cover the actions that were **born** as a chord: the
 expand-all gesture has no bare spelling at all, so its chord is its only route
 to the user, and it answers to the same three rules — bound in both maps,
 reachable by a chord that is not a claimed key (`o` is the composer's), and
-documented under that chord. It carries a `--self-test`
+documented under that chord. `OpenDiff` is the one **retired** action: the chord
+it was re-spelled onto, `Ctrl+Alt+D`, reached an inert dispatch arm, so
+`RETIRED_ACTIONS` requires the opposite of every chord rule — no binding in
+either map, and no help row naming the dead chord. An action is in exactly one
+of the two dicts, so a name cannot be both reachable and retired. It carries a
+`--self-test`
 that injects each
 violation class, and it is wired into `scripts/verify.sh quick` and CI.
 
@@ -2799,6 +2805,12 @@ a rule nobody could read:
   be documented under a **modifier chord**, and must **not** be documented
   under its old bare letter. The chord spelling is derived from the binding
   maps, so the guard and the help agree on what the chord is called.
+- **G12 — the retired actions.** The inverse of G4, G5 and G11 on purpose:
+  those exist so a capability cannot be lost, and this one exists so a dead
+  capability cannot be taught. Every action in `RETIRED_ACTIONS` must be bound
+  in **neither** map, and **no** help row may name its dead chord in its key
+  or its action text. The chord is written in that dict rather than read from
+  the maps, because a retired action has no binding left to read.
 
 **The three surfaces' known differences.** The sweep that closed the workstream
 found one divergence and three differences that are deliberate. They are
