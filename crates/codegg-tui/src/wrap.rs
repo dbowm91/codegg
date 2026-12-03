@@ -29,6 +29,55 @@ pub fn wrap_count(s: &str, width: u16) -> usize {
 /// boundaries to avoid overflowing the render area. Trailing whitespace is
 /// trimmed from each output line so the wrap doesn't double-space between
 /// words or leave stray spaces at line ends.
+fn is_cluster_extender(ch: char) -> bool {
+    let codepoint = ch as u32;
+    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) == 0
+        || (0x1f3fb..=0x1f3ff).contains(&codepoint)
+        || (0xfe00..=0xfe0f).contains(&codepoint)
+        || (0xe0100..=0xe01ef).contains(&codepoint)
+        || (0xe0020..=0xe007f).contains(&codepoint)
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    (0x1f1e6..=0x1f1ff).contains(&(ch as u32))
+}
+
+/// Measure joined terminal glyph sequences as one display cluster.
+fn next_display_cluster(s: &str, start: usize) -> (usize, usize) {
+    let first = s[start..]
+        .chars()
+        .next()
+        .expect("start is within the string");
+    let mut end = start + first.len_utf8();
+    let mut join_next = false;
+    let mut paired_regional_indicator = false;
+    while end < s.len() {
+        let ch = s[end..]
+            .chars()
+            .next()
+            .expect("end is a character boundary");
+        let next_end = end + ch.len_utf8();
+        if ch as u32 == 0x200d {
+            end = next_end;
+            join_next = true;
+        } else if join_next {
+            end = next_end;
+            join_next = false;
+        } else if is_cluster_extender(ch) {
+            end = next_end;
+        } else if is_regional_indicator(first)
+            && !paired_regional_indicator
+            && is_regional_indicator(ch)
+        {
+            end = next_end;
+            paired_regional_indicator = true;
+        } else {
+            break;
+        }
+    }
+    (end, unicode_width::UnicodeWidthStr::width(&s[start..end]))
+}
+
 pub fn wrap_to_strings(s: &str, width: u16) -> Vec<String> {
     let width = width as usize;
     if width == 0 || s.is_empty() {
@@ -47,14 +96,29 @@ pub fn wrap_to_strings(s: &str, width: u16) -> Vec<String> {
         chunks.clear();
         let mut chunk_start = 0usize;
         let mut chunk_width = 0usize;
-        for (offset, ch) in word.char_indices() {
-            let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if ch_width > 0 && chunk_width + ch_width > width && offset > chunk_start {
+        let mut offset = 0usize;
+        while offset < word.len() {
+            let (end, cluster_width) = if word.as_bytes().contains(&ESC) {
+                // Keep the plain engine's recorded escape-sequence behavior:
+                // controls are zero-width characters, not atomic tokens here.
+                let ch = word[offset..]
+                    .chars()
+                    .next()
+                    .expect("offset is within the word");
+                (
+                    offset + ch.len_utf8(),
+                    unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0),
+                )
+            } else {
+                next_display_cluster(word, offset)
+            };
+            if cluster_width > 0 && chunk_width + cluster_width > width && offset > chunk_start {
                 chunks.push((chunk_start, offset, chunk_width));
                 chunk_start = offset;
                 chunk_width = 0;
             }
-            chunk_width += ch_width;
+            chunk_width += cluster_width;
+            offset = end;
         }
         if chunk_start < word.len() || chunks.is_empty() {
             chunks.push((chunk_start, word.len(), chunk_width));
@@ -202,7 +266,7 @@ impl WrappedRow {
 /// at half the available width.
 pub fn visible_width(s: &str) -> usize {
     let bytes = s.as_bytes();
-    let mut width = 0usize;
+    let mut visible = String::with_capacity(s.len());
     let mut idx = 0usize;
     while idx < bytes.len() {
         if bytes[idx] == ESC {
@@ -210,10 +274,10 @@ pub fn visible_width(s: &str) -> usize {
             continue;
         }
         let ch = s[idx..].chars().next().expect("idx is a char boundary");
-        width += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        visible.push(ch);
         idx += ch.len_utf8();
     }
-    width
+    unicode_width::UnicodeWidthStr::width(visible.as_str())
 }
 
 /// The display width of one piece of a word, counted.
@@ -604,78 +668,82 @@ fn build_items<'a>(source: &'a StyledSource) -> Vec<Item<'a>> {
     items
 }
 
-/// Split a word into the chunks the wrap emits.
+/// Split a styled word into chunks without splitting terminal display clusters.
 ///
-/// A word that fits the row is one chunk. A word that is wider than the row
-/// is hard-broken at character boundaries, exactly as [`wrap_to_strings`]
-/// does, so the two engines agree. An escape sequence is never split: it
-/// travels whole into the chunk its text belongs to.
+/// The visible text is joined before cluster boundaries are found, so a style
+/// span boundary cannot turn one joined glyph into two independently wrapped
+/// characters. Escape pieces stay atomic and are assigned to the cluster at
+/// their source position.
 fn chunk_word<'a>(pieces: &[Piece<'a>], width: usize) -> Vec<Vec<Piece<'a>>> {
-    let mut chunks: Vec<Vec<Piece<'a>>> = Vec::new();
-    let mut chunk: Vec<Piece<'a>> = Vec::new();
-    let mut chunk_width = 0usize;
-    let mut chunk_text = 0usize;
+    let mut visible = String::new();
+    for piece in pieces {
+        if !piece.is_escape {
+            visible.push_str(piece.text);
+        }
+    }
+    if visible.is_empty() {
+        return vec![pieces.to_vec()];
+    }
 
+    let mut clusters: Vec<(usize, usize, usize, Vec<Piece<'a>>)> = Vec::new();
+    let mut offset = 0usize;
+    while offset < visible.len() {
+        let (end, cluster_width) = next_display_cluster(&visible, offset);
+        clusters.push((offset, end, cluster_width, Vec::new()));
+        offset = end;
+    }
+
+    let last_cluster = clusters.len() - 1;
+    let mut visible_offset = 0usize;
     for piece in pieces {
         if piece.is_escape {
-            chunk.push(piece.clone());
+            let cluster = clusters
+                .iter()
+                .position(|(start, end, _, _)| *start <= visible_offset && visible_offset < *end)
+                .unwrap_or(last_cluster);
+            clusters[cluster].3.push(piece.clone());
             continue;
         }
-        let mut seg_start = 0usize;
-        // The width of the run from `seg_start`, accumulated by the character
-        // walk that already visits every character. A word piece carries no
-        // escape sequence — `tokenize` ends a word at one — so this sum is the
-        // run's display width, and the second measurement it replaces would
-        // have walked the same characters again.
-        let mut run_width = 0usize;
-        for (offset, ch) in piece.text.char_indices() {
-            let ch_width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if ch_width > 0 && chunk_width + ch_width > width && chunk_text > 0 {
-                if seg_start < offset {
-                    chunk.push(Piece {
-                        text: &piece.text[seg_start..offset],
-                        style: piece.style,
-                        start: piece.start + seg_start,
-                        end: piece.start + offset,
-                        is_escape: false,
-                        width: run_width,
-                    });
-                }
-                chunks.push(std::mem::take(&mut chunk));
-                chunk_width = 0;
-                chunk_text = 0;
-                seg_start = offset;
-                run_width = 0;
+
+        let piece_start = visible_offset;
+        let piece_end = piece_start + piece.text.len();
+        for (cluster_start, cluster_end, _, cluster_pieces) in &mut clusters {
+            let start = piece_start.max(*cluster_start);
+            let end = piece_end.min(*cluster_end);
+            if start < end {
+                let local_start = start - piece_start;
+                let local_end = end - piece_start;
+                cluster_pieces.push(Piece {
+                    text: &piece.text[local_start..local_end],
+                    style: piece.style,
+                    start: piece.start + local_start,
+                    end: piece.start + local_end,
+                    is_escape: false,
+                    width: 0,
+                });
             }
-            chunk_width += ch_width;
-            chunk_text += 1;
-            run_width += ch_width;
         }
-        if seg_start < piece.text.len() {
-            // The whole piece when nothing was broken off it — the width the
-            // item builder already measured — and otherwise the run this walk
-            // has just accumulated.
-            let segment_width = if seg_start == 0 {
-                piece.width
-            } else {
-                run_width
-            };
-            chunk.push(Piece {
-                text: &piece.text[seg_start..],
-                style: piece.style,
-                start: piece.start + seg_start,
-                end: piece.end,
-                is_escape: false,
-                width: segment_width,
-            });
-            // `chunk_width` already holds this run: the walk above adds every
-            // character's width as it visits it, and a break resets the
-            // accumulator to the run that starts at the break. Adding the run's
-            // width again here counted it twice, so a word spanning two or more
-            // spans measured wider than it draws and broke earlier than its true
-            // width — which is why such a word used to break differently from
-            // the plain engine.
+        visible_offset = piece_end;
+    }
+
+    for (_, _, cluster_width, cluster_pieces) in &mut clusters {
+        if let Some(first_text_piece) = cluster_pieces.iter_mut().find(|piece| !piece.is_escape) {
+            // A cluster may cross styles. Give its width to exactly one slice
+            // so the row's additive width remains the terminal's cluster width.
+            first_text_piece.width = *cluster_width;
         }
+    }
+
+    let mut chunks: Vec<Vec<Piece<'a>>> = Vec::new();
+    let mut chunk = Vec::new();
+    let mut chunk_width = 0usize;
+    for (_, _, cluster_width, cluster_pieces) in clusters {
+        if cluster_width > 0 && chunk_width + cluster_width > width && chunk_width > 0 {
+            chunks.push(std::mem::take(&mut chunk));
+            chunk_width = 0;
+        }
+        chunk_width += cluster_width;
+        chunk.extend(cluster_pieces);
     }
     if !chunk.is_empty() || chunks.is_empty() {
         chunks.push(chunk);
@@ -753,29 +821,13 @@ pub fn wrap_styled_spans_by_word_rows(spans: &[Span<'static>], width: u16) -> Ve
 
         let mut chunks = chunks.into_iter();
         if let Some(first) = chunks.next() {
-            for piece in first {
-                row_width += piece.width;
-                row.push(StyledSlice {
-                    text: piece.text.to_string(),
-                    style: piece.style,
-                    source_start: piece.start,
-                    source_end: piece.end,
-                });
-            }
+            append_chunk(&mut row, &mut row_width, first);
         }
         // Every chunk but the last is a row of its own; the last one stays
         // open so a following word can still share it.
         for chunk in chunks {
             push_row(&mut rows, &mut row, &mut row_width, None);
-            for piece in chunk {
-                row_width += piece.width;
-                row.push(StyledSlice {
-                    text: piece.text.to_string(),
-                    style: piece.style,
-                    source_start: piece.start,
-                    source_end: piece.end,
-                });
-            }
+            append_chunk(&mut row, &mut row_width, chunk);
         }
     }
 
@@ -803,6 +855,56 @@ pub fn wrap_styled_spans_by_word(spans: &[Span<'static>], width: u16) -> Vec<Lin
             )
         })
         .collect()
+}
+
+/// Add a slice, joining adjacent source ranges with the same style.
+fn append_slice(
+    row: &mut Vec<StyledSlice>,
+    text: String,
+    style: Style,
+    source_start: usize,
+    source_end: usize,
+) {
+    if let Some(previous) = row.last_mut() {
+        if previous.style == style && previous.source_end == source_start {
+            previous.text.push_str(&text);
+            previous.source_end = source_end;
+            return;
+        }
+    }
+    row.push(StyledSlice {
+        text,
+        style,
+        source_start,
+        source_end,
+    });
+}
+
+/// Append a word chunk, coalescing adjacent same-style cluster fragments.
+fn append_chunk(row: &mut Vec<StyledSlice>, row_width: &mut usize, chunk: Vec<Piece<'_>>) {
+    let mut first = true;
+    let mut previous_was_escape = false;
+    for piece in chunk {
+        *row_width += piece.width;
+        if first || piece.is_escape || previous_was_escape {
+            row.push(StyledSlice {
+                text: piece.text.to_string(),
+                style: piece.style,
+                source_start: piece.start,
+                source_end: piece.end,
+            });
+            first = false;
+        } else {
+            append_slice(
+                row,
+                piece.text.to_string(),
+                piece.style,
+                piece.start,
+                piece.end,
+            );
+        }
+        previous_was_escape = piece.is_escape;
+    }
 }
 
 /// Close the row that is being built and start a new one.
@@ -853,13 +955,15 @@ pub fn ellipsize_to_width(s: &str, width: usize) -> String {
     let budget = width.saturating_sub(ellipsis_width);
     let mut out = String::new();
     let mut used = 0usize;
-    for ch in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w > budget {
+    let mut start = 0usize;
+    while start < s.len() {
+        let (end, width) = next_display_cluster(s, start);
+        if used.saturating_add(width) > budget {
             break;
         }
-        out.push(ch);
-        used += w;
+        out.push_str(&s[start..end]);
+        used += width;
+        start = end;
     }
     out.push(ELLIPSIS);
     out
@@ -947,6 +1051,22 @@ mod tests {
     }
 
     #[test]
+    fn joined_emoji_and_flags_keep_the_terminal_cluster_together() {
+        use unicode_width::UnicodeWidthStr;
+
+        for cluster in ["👩‍💻", "🇺🇸"] {
+            assert_eq!(UnicodeWidthStr::width(cluster), 2);
+            assert_eq!(wrap_to_strings(cluster, 2), vec![cluster]);
+        }
+    }
+
+    #[test]
+    fn visible_width_joins_clusters_across_terminal_control_sequences() {
+        let text = "\u{1b}[31m\u{1f469}\u{1b}[0m\u{200d}\u{1f4bb}";
+        assert_eq!(visible_width(text), 2);
+    }
+
+    #[test]
     fn zero_width_is_passed_through_unwrapped() {
         // Ratatui treats a zero-width area as nothing to draw; returning the
         // input unchanged keeps callers free of special cases.
@@ -991,6 +1111,8 @@ mod tests {
     #[test]
     fn ellipsize_respects_display_width() {
         assert_eq!(ellipsize_to_width("short", 10), "short");
+        assert_eq!(ellipsize_to_width("👩‍💻xy", 3), "👩‍💻…");
+        assert_eq!(ellipsize_to_width("👩‍💻xy", 2), "…");
         // Wide glyphs are measured by columns, so three of them already
         // exceed a four-column budget and get cut, not kept whole.
         for w in [4usize, 6, 10] {
@@ -1037,6 +1159,35 @@ mod tests {
         let rows = wrap_styled_spans_by_word_rows(&spans, 4);
         assert_eq!(rows_text(&rows), vec!["abcd", "efgh", "ij"]);
         assert_eq!(wrap_to_strings("abcdefghij", 4), rows_text(&rows));
+    }
+
+    #[test]
+    fn styled_wrap_keeps_joined_clusters_whole_across_style_spans() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let cases = [
+            (
+                "\u{1f469}\u{200d}",
+                "\u{1f4bb}",
+                "\u{1f469}\u{200d}\u{1f4bb}",
+            ),
+            ("\u{1f1fa}", "\u{1f1f8}", "\u{1f1fa}\u{1f1f8}"),
+        ];
+
+        for (left, right, cluster) in cases {
+            let spans = vec![
+                Span::styled(left.to_string(), red),
+                Span::styled(right.to_string(), blue),
+            ];
+            let rows = wrap_styled_spans_by_word_rows(&spans, 2);
+            assert_eq!(rows_text(&rows), vec![cluster]);
+            assert_eq!(rows[0].width, 2);
+            assert_eq!(rows[0].source_start, 0);
+            assert_eq!(rows[0].source_end, cluster.len());
+            assert_eq!(rows[0].slices.len(), 2);
+            assert_eq!(rows[0].slices[0].style, red);
+            assert_eq!(rows[0].slices[1].style, blue);
+        }
     }
 
     #[test]

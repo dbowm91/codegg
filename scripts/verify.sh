@@ -452,6 +452,16 @@ run_guards() {
     echo "==> python3 scripts/check_tui_transcript_row_ownership.py"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_transcript_row_ownership.py)
 
+    # An elision reserves room for its own marker, and a render colour comes
+    # from the theme rather than a literal: a budget that ignores its marker
+    # paints past the width it was given, and a literal colour ignores the
+    # theme the user chose.
+    echo "==> python3 scripts/check_tui_width_and_theme_ownership.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_width_and_theme_ownership.py --self-test)
+
+    echo "==> python3 scripts/check_tui_width_and_theme_ownership.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_tui_width_and_theme_ownership.py)
+
     echo "==> python3 scripts/check_comment_budget.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_comment_budget.py --self-test)
 

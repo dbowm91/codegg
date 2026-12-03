@@ -23,6 +23,7 @@
 //!   from the active tab's execution context, never from a path or cwd.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -66,19 +67,37 @@ const MAX_EDITOR_PATH_DEPTH: usize = 64;
 const SEMANTIC_REFRESH_QUIET_PERIOD: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// Idle wait before asking for Insert-mode completion suggestions.
-const EDITOR_COMPLETION_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(200);
+const EDITOR_COMPLETION_DEBOUNCE: Duration = Duration::from_millis(200);
+const EDITOR_SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 
-/// Issue the pending syntax-highlight refresh if its quiet period has
-/// elapsed. Called from the render pump; a no-op unless an edit armed it.
-pub(crate) fn service_editor_semantic_refresh(app: &mut App, now: std::time::Instant) -> bool {
-    if !app
-        .editor_state
-        .take_semantic_refresh_due(std::time::Instant::now().max(now))
-    {
-        return false;
+fn schedule_editor_search(state: &mut EditorState, now: Instant) {
+    let revision = state
+        .session
+        .as_ref()
+        .and_then(|session| session.try_snapshot())
+        .map(|snapshot| snapshot.revision());
+    if let Some(revision) = revision {
+        // Reuse the editor's revision-bound idle schedule: it already arms
+        // the event loop when otherwise idle. The completion service routes
+        // an active search line to `run_editor_search` instead of requesting
+        // Insert-mode completions.
+        state.arm_completion_debounce(revision, now + EDITOR_SEARCH_DEBOUNCE);
+    } else {
+        state.cancel_completion_debounce();
     }
-    request_editor_semantic_tokens(app);
-    true
+}
+
+/// Issue any due syntax-highlight refresh from the existing render-pump
+/// cadence. Search settling is serviced by the same editor idle schedule as
+/// Insert-mode completion, so no separate timer or thread-local state exists.
+pub(crate) fn service_editor_semantic_refresh(app: &mut App, now: Instant) -> bool {
+    let now = Instant::now().max(now);
+    if app.editor_state.take_semantic_refresh_due(now) {
+        request_editor_semantic_tokens(app);
+        true
+    } else {
+        false
+    }
 }
 
 /// Whether the editor primary view is active.
@@ -2016,7 +2035,8 @@ fn current_local_editor_revision(app: &App) -> Option<codegg_document::DocumentR
         .map(|snapshot| snapshot.revision())
 }
 
-/// Service one due idle schedule through the existing completion entry point.
+/// Service one due editor idle schedule: settle a search line or ask for
+/// Insert-mode completion suggestions.
 pub(crate) fn service_editor_completion_debounce(app: &mut App, now: std::time::Instant) -> bool {
     let Some(schedule) = app
         .editor_state
@@ -2026,10 +2046,20 @@ pub(crate) fn service_editor_completion_debounce(app: &mut App, now: std::time::
     };
     if schedule.generation != app.editor_state.generation
         || !is_editor_view_active(app)
-        || app.editor_state.mode() != EditorMode::Insert
         || current_local_editor_revision(app) != Some(schedule.local_revision)
-        || current_completion_scope(app).is_err()
     {
+        return false;
+    }
+    let search_active = app
+        .editor_state
+        .session
+        .as_ref()
+        .is_some_and(|session| session.presentation().search_active);
+    if search_active {
+        run_editor_search(&mut app.editor_state, visible_line_estimate());
+        return true;
+    }
+    if app.editor_state.mode() != EditorMode::Insert || current_completion_scope(app).is_err() {
         return false;
     }
     start_editor_completion(app);
@@ -4205,13 +4235,21 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             let presentation = session.presentation();
             presentation.command_active || presentation.search_active
         }) {
+            let search_active = app
+                .editor_state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.presentation().search_active);
             if let Some(session) = app.editor_state.session.as_mut() {
                 let presentation = session.presentation_mut();
-                if presentation.search_active {
+                if search_active {
                     presentation.cancel_search();
                 } else {
                     presentation.close_command_line();
                 }
+            }
+            if search_active {
+                app.editor_state.cancel_completion_debounce();
             }
             return true;
         }
@@ -5577,13 +5615,11 @@ fn handle_command_line_key(state: &mut EditorState, key: KeyEvent) -> BufferKey 
 /// leaked printable cannot silently edit the document behind a line the
 /// user believes is capturing it.
 ///
-/// It searches **as you type** rather than waiting for `Enter`. A needle
-/// being refined one character at a time is the whole interaction — `/host`,
-/// `/host_status`, `/host_status fn` — and a find-on-Enter model makes
-/// every intermediate refinement a separate round trip for no benefit.
-/// `Enter` accepts and leaves the matches painted; `Esc` abandons the whole
-/// search, highlight included, because the highlight is derived state the
-/// user has just disowned.
+/// It searches **as you type** rather than waiting for `Enter`, settling
+/// after a short quiet period so rapid refinements do not rescan the document
+/// on every key. `Enter` flushes the pending result immediately and leaves
+/// the matches painted; `Esc` abandons the whole search, highlight included,
+/// because the highlight is derived state the user has just disowned.
 fn handle_search_line_key(
     state: &mut EditorState,
     key: KeyEvent,
@@ -5591,44 +5627,64 @@ fn handle_search_line_key(
 ) -> BufferKey {
     match key.code {
         KeyCode::Esc => {
+            state.cancel_completion_debounce();
             if let Some(session) = state.session.as_mut() {
                 session.presentation_mut().cancel_search();
             }
             BufferKey::Consumed
         }
         KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
+            state.cancel_completion_debounce();
             if let Some(session) = state.session.as_mut() {
                 session.presentation_mut().cancel_search();
             }
             BufferKey::Consumed
         }
         KeyCode::Enter => {
-            if let Some(session) = state.session.as_mut() {
-                // Keep the matches: the search happened, and `n`/`N` need
-                // somewhere to walk. An empty needle is a search for
-                // nothing, so it leaves with the highlight.
-                if session.presentation().search_line.is_empty() {
+            let flush = state.completion_debounce_is_armed();
+            state.cancel_completion_debounce();
+            let empty = state
+                .session
+                .as_ref()
+                .is_none_or(|session| session.presentation().search_line.is_empty());
+            if empty {
+                if let Some(session) = state.session.as_mut() {
                     session.presentation_mut().cancel_search();
-                } else {
+                }
+            } else {
+                if flush {
+                    run_editor_search(state, visible_lines);
+                }
+                if let Some(session) = state.session.as_mut() {
                     session.presentation_mut().close_search_line();
                 }
             }
             BufferKey::Consumed
         }
         KeyCode::Backspace => {
-            if let Some(session) = state.session.as_mut() {
-                session.presentation_mut().pop_search_char();
+            let changed = if let Some(session) = state.session.as_mut() {
+                let presentation = session.presentation_mut();
+                let before = presentation.search_line.len();
+                presentation.pop_search_char();
+                presentation.search_line.len() != before
+            } else {
+                false
+            };
+            if changed {
+                schedule_editor_search(state, Instant::now());
             }
-            run_editor_search(state, visible_lines);
             BufferKey::Consumed
         }
         KeyCode::Char(ch)
             if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT =>
         {
-            if let Some(session) = state.session.as_mut() {
-                session.presentation_mut().push_search_char(ch);
+            let changed = state
+                .session
+                .as_mut()
+                .is_some_and(|session| session.presentation_mut().push_search_char(ch));
+            if changed {
+                schedule_editor_search(state, Instant::now());
             }
-            run_editor_search(state, visible_lines);
             BufferKey::Consumed
         }
         _ => BufferKey::Consumed,
@@ -5659,6 +5715,7 @@ fn run_editor_search(state: &mut EditorState, visible_lines: usize) {
 /// from it would skip past the very match the key was pressed on whenever the
 /// selection is longer than one character.
 fn run_editor_search_from(state: &mut EditorState, visible_lines: usize, cursor: usize) {
+    state.cancel_completion_debounce();
     let Some(session) = state.session.as_mut() else {
         return;
     };
@@ -12638,6 +12695,65 @@ mod tests {
         );
     }
 
+    /// The settled search uses the existing revision-bound idle schedule,
+    /// and Enter/Escape consume it rather than leaving a timer behind.
+    #[tokio::test]
+    async fn editor_search_settles_on_the_idle_schedule_and_escape_cancels_it() {
+        let (mut state, _daemon) = opened_writer("alpha beta alpha\n").await;
+        state
+            .session
+            .as_mut()
+            .expect("open")
+            .presentation_mut()
+            .open_search_line("", true);
+        for ch in "alpha".chars() {
+            assert_eq!(normal(&mut state, KeyCode::Char(ch)), BufferKey::Consumed);
+        }
+        assert!(state.completion_debounce_is_armed(), "idle pump is armed");
+        assert!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .search_matches
+                .is_empty(),
+            "the intermediate keys did not scan"
+        );
+
+        let mut app = app_on_the_editor_route(state).await;
+        assert!(service_editor_completion_debounce(
+            &mut app,
+            Instant::now() + EDITOR_SEARCH_DEBOUNCE
+        ));
+        let presentation = app.editor_state.session.as_ref().unwrap().presentation();
+        assert_eq!(presentation.search_matches.len(), 2, "both matches settle");
+        assert!(!app.editor_state.completion_debounce_is_armed());
+
+        app.editor_state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .open_search_line("", true);
+        normal(&mut app.editor_state, KeyCode::Char('b'));
+        assert!(app.editor_state.completion_debounce_is_armed());
+        assert!(handle_editor_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+        ));
+        assert!(!app.editor_state.completion_debounce_is_armed());
+        assert!(
+            !app.editor_state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .search_active,
+            "Escape closes the line as well as its timer"
+        );
+    }
+
     /// `?` with no accepted pattern opens an empty line instead of doing
     /// nothing silently.
     #[tokio::test]
@@ -12773,6 +12889,11 @@ mod tests {
         park(&mut state, 5);
         normal(&mut state, KeyCode::Char('/'));
         normal(&mut state, KeyCode::Char('['));
+        assert!(
+            state.completion_debounce_is_armed(),
+            "the pattern is pending"
+        );
+        run_editor_search(&mut state, visible_line_estimate());
         let notice = notice_of(&state).expect("an invalid pattern is reported");
         assert!(
             notice.contains('[') && notice.contains("not a valid regex"),

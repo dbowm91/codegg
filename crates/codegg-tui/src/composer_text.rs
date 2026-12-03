@@ -942,7 +942,7 @@ impl TextSource for ComposerText {
     }
 
     fn byte_at(&self, offset: usize) -> Option<u8> {
-        self.text.as_bytes().get(offset).copied()
+        self.text.get(offset..)?.as_bytes().first().copied()
     }
 }
 
@@ -954,6 +954,12 @@ mod tests {
         let mut buffer = ComposerText::new();
         buffer.insert(text);
         buffer
+    }
+
+    #[test]
+    fn byte_reader_rejects_non_boundary_offsets_like_the_string_adapter() {
+        let buffer = typed("é");
+        assert_eq!(TextSource::byte_at(&buffer, 1), TextSource::byte_at("é", 1));
     }
 
     #[test]

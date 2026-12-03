@@ -20,6 +20,9 @@
 //! the current-line highlight, and cursor arithmetic deterministic. Soft
 //! wrap changes the line-to-row mapping and is deferred.
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
+
 use codegg_document::{BytePosition, DocumentSnapshot, TextEdit, TextTransaction};
 use codegg_protocol::document::MAX_DOCUMENT_EDITS;
 use codegg_protocol::lsp::LspReadOperation;
@@ -1133,6 +1136,35 @@ impl SearchOutcome {
     }
 }
 
+const SEARCH_REGEX_CACHE_ENTRIES: usize = 4;
+
+type CachedSearchRegex = (String, Result<regex::Regex, String>);
+type SearchRegexCache = Mutex<VecDeque<CachedSearchRegex>>;
+
+static SEARCH_REGEX_CACHE: OnceLock<SearchRegexCache> = OnceLock::new();
+
+fn compile_search_regex_cached(pattern: &str) -> Result<regex::Regex, String> {
+    // The editor's needle is bounded to 128 Unicode scalar values. Avoid
+    // retaining arbitrarily large patterns from other direct callers.
+    if pattern.len() > MAX_EDITOR_SEARCH_LINE * 4 {
+        return compile_selection_regex(pattern);
+    }
+    let cache = SEARCH_REGEX_CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(index) = cache.iter().position(|(cached, _)| cached == pattern) {
+        let entry = cache.remove(index).expect("cached index exists");
+        let result = entry.1.clone();
+        cache.push_front(entry);
+        return result;
+    }
+    let compiled = compile_selection_regex(pattern);
+    cache.push_front((pattern.to_owned(), compiled.clone()));
+    cache.truncate(SEARCH_REGEX_CACHE_ENTRIES);
+    compiled
+}
+
 /// Find every match of the **regex** `pattern` in `snapshot`, bounded.
 ///
 /// One compiler: the pattern goes through [`compile_selection_regex`], the
@@ -1158,7 +1190,7 @@ pub fn find_matches(snapshot: &DocumentSnapshot, pattern: &str) -> SearchOutcome
     if pattern.is_empty() {
         return SearchOutcome::default();
     }
-    let regex = match compile_selection_regex(pattern) {
+    let regex = match compile_search_regex_cached(pattern) {
         Ok(regex) => regex,
         Err(reason) => {
             return SearchOutcome {
