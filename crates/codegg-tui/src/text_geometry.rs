@@ -499,8 +499,7 @@ pub fn move_vertical<S: TextSource + ?Sized>(
     let offset = clamp_offset(source, offset);
     let last_line = source.len_lines().saturating_sub(1);
     let current = cursor_line(source, offset);
-    let column = desired_column
-        .unwrap_or_else(|| offset.saturating_sub(source.line_start(current).unwrap_or(0)));
+    let column = desired_column.unwrap_or_else(|| display_column_at(source, offset));
     let target = if delta.is_negative() {
         current.saturating_sub(delta.unsigned_abs())
     } else {
@@ -508,7 +507,32 @@ pub fn move_vertical<S: TextSource + ?Sized>(
     };
     let start = source.line_start(target).unwrap_or(0);
     let end = source.line_content_end(target).unwrap_or(start);
-    clamp_offset(source, (start + column).min(end))
+    let line = source.read_range(start, end).unwrap_or_default();
+    clamp_offset(source, start + offset_at_display_column(&line, column))
+}
+
+pub(crate) fn display_column_at<S: TextSource + ?Sized>(source: &S, offset: usize) -> usize {
+    let offset = clamp_offset(source, offset);
+    let line = cursor_line(source, offset);
+    let start = source.line_start(line).unwrap_or(0);
+    source
+        .read_range(start, offset)
+        .map(|prefix| unicode_width::UnicodeWidthStr::width(prefix.as_str()))
+        .unwrap_or(0)
+}
+
+fn offset_at_display_column(line: &str, column: usize) -> usize {
+    let mut display_column = 0usize;
+    let mut byte_offset = 0usize;
+    for (index, character) in line.char_indices() {
+        let width = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
+        if display_column.saturating_add(width) > column {
+            break;
+        }
+        display_column = display_column.saturating_add(width);
+        byte_offset = index + character.len_utf8();
+    }
+    byte_offset
 }
 
 // ── Adapters ──────────────────────────────────────────────────────────────
@@ -912,6 +936,14 @@ mod tests {
         // rather than on column 0.
         assert_eq!(move_vertical(text, 0, 1, Some(3)), 10);
         assert_eq!(move_vertical(text, 10, -1, Some(3)), 3);
+    }
+
+    #[test]
+    fn vertical_motion_preserves_display_column_across_wide_text() {
+        let text = "a界x\n12345";
+        let down = move_vertical(text, 4, 1, None);
+        assert_eq!(down, 9);
+        assert_eq!(move_vertical(text, down, -1, None), 4);
     }
 
     #[test]

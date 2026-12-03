@@ -233,9 +233,9 @@ pub const INDENT_LEVEL_COLS: usize = 3;
 /// row belongs to, so that is the part that survives.
 pub fn tree_indent(rows: &[TreeRow], index: usize, inner_width: usize) -> String {
     let indent = crate::app::state::file_tree::indent_for(rows, index);
-    // Char count rather than display width: it under-counts a CJK name, which
-    // can leave the guide one column wider than the budget.
-    let name_cols = rows.get(index).map_or(0, |row| row.name.chars().count());
+    let name_cols = rows.get(index).map_or(0, |row| {
+        unicode_width::UnicodeWidthStr::width(row.name.as_str())
+    });
     indent_prefix(
         indent.depth,
         indent.last,
@@ -678,6 +678,34 @@ mod tests {
 
     /// End to end through the state: real scope, drawn from the same
     /// `tree_indent` both surfaces call.
+    #[test]
+    fn tree_indent_accounts_for_a_wide_filename() {
+        let rows = vec![
+            TreeRow {
+                path: "root".to_string(),
+                name: "root".to_string(),
+                depth: 0,
+                kind: TreeNodeKind::File,
+                expanded: false,
+            },
+            TreeRow {
+                path: "root/界".to_string(),
+                name: "界".to_string(),
+                depth: 1,
+                kind: TreeNodeKind::File,
+                expanded: false,
+            },
+        ];
+        let guide = tree_indent(&rows, 1, 6);
+        let width = unicode_width::UnicodeWidthStr::width(guide.as_str())
+            + unicode_width::UnicodeWidthStr::width(rows[1].name.as_str())
+            + ICON_COLS;
+        assert!(
+            width <= 6,
+            "rendered row used {width} columns of a 6-column budget"
+        );
+    }
+
     #[test]
     fn tree_indent_counts_the_scope_a_subtree_walk_restarted() {
         use crate::app::state::file_tree::FileTreeState;

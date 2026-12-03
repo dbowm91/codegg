@@ -298,7 +298,7 @@ impl ToastManager {
 
             let lines = vec![Line::from(Span::styled(
                 toast.message.as_str(),
-                Style::default().fg(ratatui::style::Color::White),
+                Style::default().fg(theme.foreground),
             ))];
 
             let paragraph = Paragraph::new(lines)
@@ -492,5 +492,25 @@ mod tests {
             "the oldest retained record is the tenth notification"
         );
         assert_eq!(manager.history_len(), MAX_TOAST_HISTORY);
+    }
+
+    #[test]
+    fn toast_body_uses_theme_foreground_on_light_theme() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Theme::light();
+        let mut manager = ToastManager::new();
+        manager.info("body");
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test terminal");
+        terminal
+            .draw(|frame| manager.render(frame, frame.area(), &theme))
+            .expect("render toast");
+        let cell = terminal
+            .backend()
+            .buffer()
+            .cell((1, 1))
+            .expect("toast body cell");
+        assert_eq!(cell.fg, theme.foreground);
     }
 }

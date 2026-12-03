@@ -289,7 +289,7 @@ impl CompletionOverlay {
             .enumerate()
             .map(|(i, item)| {
                 let style = if i == selected {
-                    Style::default().bg(theme.selection).fg(theme.primary)
+                    theme.selection_style()
                 } else {
                     Style::default().fg(theme.foreground)
                 };
@@ -385,5 +385,27 @@ mod tests {
             "an empty result must resolve to index 0 rather than pointing past the end"
         );
         assert!(overlay.selected_item().is_none());
+    }
+
+    #[test]
+    fn selected_completion_uses_theme_selection_text_on_light_theme() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Theme::light();
+        let overlay = overlay_with(&["/command"]);
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                overlay.render(frame, Rect::new(0, 10, 60, 2), &theme);
+            })
+            .expect("render completion overlay");
+        let cell = terminal
+            .backend()
+            .buffer()
+            .cell((1, 8))
+            .expect("selected row cell");
+        assert_eq!(cell.fg, theme.selection_text);
+        assert_eq!(cell.bg, theme.selection);
     }
 }

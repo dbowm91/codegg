@@ -880,19 +880,33 @@ pub fn normalize_inline(s: &str) -> String {
 /// shortened command reads as the whole command, so the caller cannot tell what
 /// they are authorizing or what is running.
 pub fn elide_marked(s: &str, max_width: usize) -> String {
-    if max_width == 0 || s.is_empty() {
+    if s.is_empty() {
         return s.to_string();
     }
-    let out = ellipsize_to_width(s, max_width);
-    if out == s {
+    if max_width == 0 {
+        return String::new();
+    }
+    if unicode_width::UnicodeWidthStr::width(s) <= max_width {
         return s.to_string();
     }
-    let kept = out.trim_end_matches('\u{2026}').chars().count();
-    let dropped = s.chars().count().saturating_sub(kept);
-    if dropped == 0 {
-        out
-    } else {
-        format!("{out} (+{dropped} chars)")
+    let total_chars = s.chars().count();
+    let mut dropped = total_chars;
+    loop {
+        let suffix = format!(" (+{dropped} chars)");
+        let suffix_width = unicode_width::UnicodeWidthStr::width(suffix.as_str());
+        let Some(text_width) = max_width.checked_sub(suffix_width) else {
+            return ellipsize_to_width(s, max_width);
+        };
+        if text_width == 0 {
+            return ellipsize_to_width(s, max_width);
+        }
+        let out = ellipsize_to_width(s, text_width);
+        let kept = out.strip_suffix('\u{2026}').unwrap_or(&out).chars().count();
+        let next_dropped = total_chars.saturating_sub(kept);
+        if next_dropped == dropped {
+            return format!("{out}{suffix}");
+        }
+        dropped = next_dropped;
     }
 }
 
@@ -960,6 +974,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn marked_elision_respects_display_width() {
+        for width in [1usize, 2, 4, 8, 12, 24] {
+            let out = elide_marked("a long diagnostic string that must be marked", width);
+            assert!(
+                unicode_width::UnicodeWidthStr::width(out.as_str()) <= width,
+                "marked output exceeded width {width}: {out:?}"
+            );
+        }
+        assert_eq!(elide_marked("short", 10), "short");
     }
 
     #[test]

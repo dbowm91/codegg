@@ -541,10 +541,23 @@ impl TuiLayout {
     /// configuration; nothing here reads `App`, paints, or touches the world,
     /// and equal inputs return equal plans.
     pub fn plan_frame(&self, outer: FrameOuter, claims: FrameClaims) -> FramePlan {
+        let composer_budget = outer.pane.height.saturating_sub(
+            self.config
+                .header_height
+                .saturating_add(self.config.footer_height)
+                .saturating_add(MIN_TRANSCRIPT_HEIGHT),
+        );
+        let prompt_rows = claims
+            .prompt_rows
+            .min(outer.max_prompt_rows())
+            .min(composer_budget);
+        let strip_budget = composer_budget.saturating_sub(prompt_rows);
+        let hint_rows = claims.hint_rows.min(strip_budget);
+        let todo_rows = claims.todo_rows.min(strip_budget.saturating_sub(hint_rows));
         let spare_rows = self.config.spare_rows(
             outer.pane.height,
-            claims.todo_rows,
-            claims.hint_rows,
+            todo_rows,
+            hint_rows,
             outer.max_prompt_rows(),
         );
         let tab_rows = claims.tab_rows.min(spare_rows);
@@ -554,16 +567,15 @@ impl TuiLayout {
                 .saturating_sub(tab_rows)
                 .saturating_sub(tasks_rows),
         );
-        let prompt_height = claims
-            .prompt_rows
-            .saturating_add(claims.todo_rows)
+        let prompt_height = prompt_rows
+            .saturating_add(todo_rows)
             .saturating_add(tasks_rows)
             .saturating_add(present_rows)
-            .saturating_add(claims.hint_rows);
+            .saturating_add(hint_rows);
         let chunks = self.session_layout(outer.pane, Some(prompt_height));
 
-        let (hint, available) = carve_top(chunks[2], claims.hint_rows);
-        let (todo, available) = carve_top(available, claims.todo_rows);
+        let (hint, available) = carve_top(chunks[2], hint_rows);
+        let (todo, available) = carve_top(available, todo_rows);
         let (tasks, available) = carve_top(available, tasks_rows);
         let (present, prompt) = carve_top(available, present_rows);
         let (tab_bar, viewport) = carve_top(chunks[1], tab_rows);
@@ -1132,6 +1144,58 @@ mod tests {
     /// The pane the claims are measured against is narrowed by the frame's own
     /// border strip, so the width the composer wraps at is the width it is
     /// painted into.
+    #[test]
+    fn a_short_pane_clamps_a_large_composer_claim_before_it_takes_the_transcript_floor() {
+        let plan = plan_at(
+            Rect::new(0, 0, 40, 15),
+            FrameClaims {
+                prompt_rows: 20,
+                todo_rows: 4,
+                hint_rows: 3,
+                tasks_rows: 4,
+                present_rows: 4,
+                ..FrameClaims::default()
+            },
+        );
+        assert!(
+            plan.viewport.height >= MIN_TRANSCRIPT_HEIGHT,
+            "a short pane must preserve the transcript floor, got {}",
+            plan.viewport.height
+        );
+        assert_eq!(plan.prompt.height, 2);
+        assert!(plan.todo.is_none() && plan.hint.is_none());
+    }
+
+    #[test]
+    fn prompt_claims_are_capped_to_the_frame_prompt_budget() {
+        let plan = plan_at(
+            Rect::new(0, 0, 80, 24),
+            FrameClaims {
+                prompt_rows: u16::MAX,
+                ..FrameClaims::default()
+            },
+        );
+        assert!(plan.prompt.height <= 9);
+    }
+
+    #[test]
+    fn a_normal_pane_keeps_its_existing_claim_geometry() {
+        let plan = plan_at(
+            Rect::new(0, 0, 80, 24),
+            FrameClaims {
+                prompt_rows: 3,
+                todo_rows: 1,
+                hint_rows: 1,
+                ..FrameClaims::default()
+            },
+        );
+        assert_eq!(plan.viewport.height, 16);
+        assert_eq!(plan.composer.height, 5);
+        assert_eq!(plan.prompt.height, 3);
+        assert_eq!(plan.todo.expect("todo strip").height, 1);
+        assert_eq!(plan.hint.expect("hint line").height, 1);
+    }
+
     #[test]
     fn a_panel_edge_and_the_border_narrow_the_pane_the_claims_are_measured_against() {
         let area = Rect::new(0, 0, 120, 40);

@@ -257,6 +257,7 @@ pub struct ComposerText {
     /// caret change, so a buffer of *n* bytes cost *n* work per keystroke
     /// for a question the index answers in a comparison.
     newlines: Vec<usize>,
+    desired_column: Option<usize>,
     /// Bumped by every change to the text.
     ///
     /// The render path caches the composer's wrapped layout, and a cache
@@ -273,6 +274,7 @@ impl Default for ComposerText {
             state: SelectionState::new(ComposerPoint::new(0, 0)),
             undo: UndoHistory::default(),
             newlines: Vec::new(),
+            desired_column: None,
             revision: 0,
         }
     }
@@ -359,6 +361,7 @@ impl ComposerText {
     /// at the end of what they had.
     pub fn set_text(&mut self, text: String) {
         self.text = text;
+        self.desired_column = None;
         self.reindex_newlines();
         self.revision = self.revision.wrapping_add(1);
         self.undo.clear();
@@ -370,6 +373,7 @@ impl ComposerText {
     pub fn clear(&mut self) {
         self.text.clear();
         self.newlines.clear();
+        self.desired_column = None;
         self.revision = self.revision.wrapping_add(1);
         self.undo.clear();
         self.state = SelectionState::new(self.point_at(0));
@@ -387,6 +391,7 @@ impl ComposerText {
 
     /// Put the caret at `offset`, clamped onto a character boundary.
     pub fn set_caret(&mut self, offset: usize) {
+        self.desired_column = None;
         let offset = self.aligned(offset);
         self.state.set_cursor(self.point_at(offset));
     }
@@ -397,6 +402,7 @@ impl ComposerText {
     /// "moving the cursor extends the selection" is a rule of the shared
     /// machine, not a drawing detail.
     pub fn move_caret(&mut self, offset: usize) {
+        self.desired_column = None;
         let offset = self.aligned(offset);
         self.state.move_to(self.point_at(offset));
     }
@@ -486,15 +492,28 @@ impl ComposerText {
     /// the target line, so `j` on the last line is a no-op rather than an
     /// error.
     pub fn move_line_down(&mut self) {
-        let target = text_geometry::move_vertical(self.text.as_str(), self.caret(), 1, None);
-        self.move_caret(target);
+        self.move_vertically(1);
     }
 
     /// Move the caret one line up, keeping the column where the target line
     /// allows.
     pub fn move_line_up(&mut self) {
-        let target = text_geometry::move_vertical(self.text.as_str(), self.caret(), -1, None);
-        self.move_caret(target);
+        self.move_vertically(-1);
+    }
+
+    fn move_vertically(&mut self, delta: isize) {
+        let column = match self.desired_column {
+            Some(column) => column,
+            None => {
+                let column = text_geometry::display_column_at(self.text.as_str(), self.caret());
+                self.desired_column = Some(column);
+                column
+            }
+        };
+        let target =
+            text_geometry::move_vertical(self.text.as_str(), self.caret(), delta, Some(column));
+        let target = self.aligned(target);
+        self.state.move_to(self.point_at(target));
     }
 
     /// The start of the next word, per the shared geometry.
@@ -1226,6 +1245,16 @@ mod tests {
         buffer.set_caret(2);
         buffer.move_line_down();
         assert_eq!(buffer.caret(), 5, "the caret clamps to the line's end");
+    }
+
+    #[test]
+    fn a_vertical_run_returns_to_its_original_column_after_a_short_line() {
+        let mut buffer = typed("abcdef\nx");
+        buffer.set_caret(4);
+        buffer.move_line_down();
+        assert_eq!(buffer.caret(), 8);
+        buffer.move_line_up();
+        assert_eq!(buffer.caret(), 4);
     }
 
     #[test]
