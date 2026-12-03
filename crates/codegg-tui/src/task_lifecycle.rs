@@ -338,10 +338,8 @@ impl TuiTaskRegistry {
         }
     }
 
-    /// Remove finished tasks from the registry and bump the completed
-    /// counter for each one that finished naturally (i.e. was not
-    /// previously cancelled). Calling this periodically keeps the
-    /// active count from drifting upward across long sessions.
+    /// Reap finished tasks and count those that completed naturally,
+    /// excluding tasks cancelled through the registry.
     pub fn reap_finished(&mut self) {
         let before = self.tasks.len();
         self.tasks.retain(|_, record| !record.is_finished());

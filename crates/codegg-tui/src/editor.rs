@@ -729,11 +729,8 @@ pub const GOTO_LEAVES: &[PrefixLeaf] = &[
 /// missing feature from a key that never arrived. The message says which, and
 /// the reason is the same text the docs carry.
 ///
-/// One note on `space f`. It used to be a *second* binding of this document's
-/// symbols, which meant the file picker was unreachable and the symbols panel
-/// had two keys that did the same thing. It is now the workspace file picker,
-/// and the row that used to be a duplicate of `space s` is gone rather than
-/// left as a second name for the same request.
+/// `space f` opens the workspace file picker; `space s` reads document symbols.
+/// They are separate requests.
 pub const SPACE_LEAVES: &[PrefixLeaf] = &[
     PrefixLeaf {
         glyph: 'y',

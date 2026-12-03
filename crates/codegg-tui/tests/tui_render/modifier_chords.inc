@@ -37,12 +37,9 @@ const LEGACY_SAFE_CHORDS: &[(char, InputAction, &str)] = &[
     ('f', InputAction::ToggleFullscreen, "fullscreen"),
     ('n', InputAction::NextProjectTab, "next project tab"),
     ('b', InputAction::PreviousProjectTab, "previous project tab"),
-    // ADR-0042: the composer claimed the letters `x`, `d` and `i`, so the
-    // actions that owned them moved to chords that are not letters. Each one
-    // is in **both** maps, so the capability does not depend on which map is
-    // active.
+    // ADR-0042: the composer claimed these letters, so their actions moved to
+    // non-letter chords present in **both** maps.
     ('x', InputAction::ToggleAgentRun, "stop / resume the turn"),
-    ('d', InputAction::OpenDiff, "open diff"),
     ('e', InputAction::FocusPrompt, "focus prompt"),
 ];
 

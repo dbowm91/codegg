@@ -179,13 +179,11 @@ impl LayoutConfig {
         self.right_panel_width = Some(width);
     }
 
-    /// Rows the tab bar and the tasks overlay share, on a pane of `pane_height`.
+    /// Rows the tab bar, tasks overlay and deliverable card share, on a pane of
+    /// `pane_height`.
     ///
-    /// What is left once every other claim is honoured, the transcript floor
-    /// included. Sharing one budget is what stops the two from overshooting
-    /// the pane together: without it the carve below yields silently and
-    /// `Ctrl+T` reads as a dead key on exactly the terminals where a status
-    /// overlay is most wanted.
+    /// What remains after the other claims and transcript floor. The tab bar
+    /// takes its row first, then the on-demand overlays share what is left.
     fn spare_rows(
         &self,
         pane_height: u16,
@@ -240,6 +238,8 @@ pub struct FrameClaims {
     pub tasks_rows: u16,
     /// Rows the turn-tail deliverable card asks for.
     pub present_rows: u16,
+    /// Rows the transient banner asks for.
+    pub toast_rows: u16,
     /// Rows the composer asks for, at the pane's width and already capped.
     pub prompt_rows: u16,
 }
@@ -317,6 +317,8 @@ pub struct FramePlan {
     pub tasks: Option<Rect>,
     /// The turn-tail deliverable card.
     pub present: Option<Rect>,
+    /// The transient banner.
+    pub toast: Option<Rect>,
     /// The transcript's scrollbar gutter, recorded by its painter.
     pub scrollbar: Option<Rect>,
     /// The completion popup, recorded by its painter.
@@ -526,16 +528,15 @@ impl TuiLayout {
     /// **A claim is carved where it is drawn, in the order it is drawn.** The
     /// pane divides into header, transcript, composer and footer. Off the
     /// composer's top, in this order: the hint line, the todo strip, the tasks
-    /// overlay, the deliverable card — and the input box takes what is left. So
+    /// overlay, the deliverable card, the transient banner, then the prompt. So
     /// the strips' vertical order *is* the order of the claims, and a claim can
     /// never be honoured above a row that is drawn below it. The subagent tab
     /// bar is carved off the **transcript's** top, because that is where it is
     /// drawn: charging it to the composer would charge one row twice.
     ///
     /// **A claim that does not fit yields; it never shrinks its neighbour.**
-    /// Every strip goes through [`carve_top`], and the overlay and the bar draw
-    /// from one budget of rows left after every other claim, the bar first — a
-    /// tab the user opened going invisible is worse than a shorter overlay.
+    /// Every strip goes through [`carve_top`]. The tab, tasks and card share
+    /// the floor-bounded budget; the banner takes only the composer rows still free.
     ///
     /// Pure. Every input is a number, a placement, or the layout's own
     /// configuration; nothing here reads `App`, paints, or touches the world,
@@ -567,17 +568,27 @@ impl TuiLayout {
                 .saturating_sub(tab_rows)
                 .saturating_sub(tasks_rows),
         );
+        let toast_rows = claims.toast_rows.min(
+            strip_budget
+                .saturating_sub(hint_rows)
+                .saturating_sub(todo_rows)
+                .saturating_sub(tab_rows)
+                .saturating_sub(tasks_rows)
+                .saturating_sub(present_rows),
+        );
         let prompt_height = prompt_rows
             .saturating_add(todo_rows)
             .saturating_add(tasks_rows)
             .saturating_add(present_rows)
+            .saturating_add(toast_rows)
             .saturating_add(hint_rows);
         let chunks = self.session_layout(outer.pane, Some(prompt_height));
 
         let (hint, available) = carve_top(chunks[2], hint_rows);
         let (todo, available) = carve_top(available, todo_rows);
         let (tasks, available) = carve_top(available, tasks_rows);
-        let (present, prompt) = carve_top(available, present_rows);
+        let (present, available) = carve_top(available, present_rows);
+        let (toast, prompt) = carve_top(available, toast_rows);
         let (tab_bar, viewport) = carve_top(chunks[1], tab_rows);
 
         FramePlan {
@@ -595,6 +606,7 @@ impl TuiLayout {
             todo,
             tasks,
             present,
+            toast,
             scrollbar: None,
             completion: None,
         }
@@ -852,6 +864,7 @@ mod tests {
             ("todo", plan.todo),
             ("tasks", plan.tasks),
             ("present", plan.present),
+            ("toast", plan.toast),
         ] {
             if let Some(rect) = rect {
                 ordered.push((name, rect));
@@ -859,6 +872,13 @@ mod tests {
         }
         ordered.push(("prompt", plan.prompt));
         ordered
+    }
+
+    fn rects_overlap(a: Rect, b: Rect) -> bool {
+        a.x < b.x.saturating_add(b.width)
+            && b.x < a.x.saturating_add(a.width)
+            && a.y < b.y.saturating_add(b.height)
+            && b.y < a.y.saturating_add(a.height)
     }
 
     /// The plan is a value: the same frame and the same claims return the same
@@ -899,6 +919,7 @@ mod tests {
                 tab_rows: 1,
                 tasks_rows: 2,
                 present_rows: 3,
+                toast_rows: 2,
                 prompt_rows: 3,
             },
         );
@@ -920,6 +941,7 @@ mod tests {
         assert_eq!(plan.todo.expect("a todo row").height, 1);
         assert_eq!(plan.tasks.expect("task rows").height, 2);
         assert_eq!(plan.present.expect("card rows").height, 3);
+        assert_eq!(plan.toast.expect("toast rows").height, 2);
     }
 
     /// Reordering the two one-row claims is the bug this catches: swapping the
@@ -952,11 +974,12 @@ mod tests {
             FrameClaims {
                 tasks_rows: 40,
                 present_rows: 40,
+                toast_rows: 40,
                 ..bare_claims()
             },
         );
         assert!(
-            short.tasks.is_none() && short.present.is_none(),
+            short.tasks.is_none() && short.present.is_none() && short.toast.is_none(),
             "an overlay with no budget must drop out, not render short"
         );
         assert!(
@@ -1053,6 +1076,7 @@ mod tests {
                 tab_rows: 5,
                 tasks_rows: 5,
                 present_rows: 5,
+                toast_rows: 5,
                 prompt_rows: 9,
             },
         );
@@ -1090,11 +1114,13 @@ mod tests {
             },
             FrameClaims {
                 tasks_rows: 2,
+                toast_rows: 3,
                 ..bare_claims()
             },
             FrameClaims {
                 todo_rows: 1,
                 tasks_rows: 2,
+                toast_rows: 3,
                 ..bare_claims()
             },
             FrameClaims {
@@ -1102,6 +1128,8 @@ mod tests {
                 hint_rows: 1,
                 tab_rows: 1,
                 tasks_rows: 2,
+                present_rows: 2,
+                toast_rows: 3,
                 ..bare_claims()
             },
         ];
@@ -1137,13 +1165,34 @@ mod tests {
                     previous_bottom, plan.footer.y,
                     "{width}x{height}: the composer is the chunk above the footer"
                 );
+                if let Some(toast) = plan.toast {
+                    assert!(
+                        !rects_overlap(toast, plan.viewport),
+                        "toast overlaps viewport"
+                    );
+                    assert!(!rects_overlap(toast, plan.prompt), "toast overlaps prompt");
+                }
             }
         }
     }
 
-    /// The pane the claims are measured against is narrowed by the frame's own
-    /// border strip, so the width the composer wraps at is the width it is
-    /// painted into.
+    /// A large banner claim is bounded by the transcript floor and kept clear
+    /// of both the transcript and the prompt.
+    #[test]
+    fn toast_claim_preserves_the_transcript_floor_and_owns_a_disjoint_region() {
+        let plan = plan_at(
+            Rect::new(0, 0, 80, 24),
+            FrameClaims {
+                toast_rows: u16::MAX,
+                ..bare_claims()
+            },
+        );
+        let toast = plan.toast.expect("the banner uses available rows");
+        assert!(plan.viewport.height >= MIN_TRANSCRIPT_HEIGHT);
+        assert!(!rects_overlap(toast, plan.viewport));
+        assert!(!rects_overlap(toast, plan.prompt));
+    }
+
     #[test]
     fn a_short_pane_clamps_a_large_composer_claim_before_it_takes_the_transcript_floor() {
         let plan = plan_at(

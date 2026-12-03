@@ -1,43 +1,23 @@
 //! One producer of dialog chrome: the outer edge, its title and its hint.
 //! See `architecture/tui.md` for the shared dialog-frame contract.
 //!
-//! ## The style policy is not restated here
+//! `●` is the host's, never this widget's: it means "this column holds the
+//! keyboard", a fact about a panel host that painted a dialog into a shared
+//! rect. `focused` therefore decides only the border and title colour, so a
+//! modal reads as focused without claiming a marker it does not own;
+//! conflating the two once made modals pass `focused: false` to avoid the dot,
+//! and a muted title came with it.
 //!
-//! [`ChromeStyles::resolve`] is the one focus policy: border `theme.primary`
-//! when focused and `theme.border` when not, title `theme.primary` /
-//! `theme.muted`. `Section` calls it rather than spelling a second pair out,
-//! so a panel edge and a dialog edge cannot drift apart. The hint is painted
-//! with the same title style; it is text on the edge, and it is never marked,
-//! because the marker names the focused surface and a hint names verbs.
-//!
-//! ## The marker is the host's, and only the host's
-//!
-//! A dialog is a surface, not a column: nothing competes with it for the
-//! screen, so a `●` on its frame would name no choice a user can make. The
-//! marker means "this column holds the keyboard", which is a fact about a
-//! panel host that has just painted the dialog into a shared rect — so it is
-//! the **host's** job and [`Section`] never paints one. `focused` therefore
-//! decides only the border and title **colour**; a modal reads as the focused
-//! surface (primary edge, primary title) without claiming a marker it does not
-//! own. Conflating the two once made modals pass `focused: false` to avoid the
-//! dot, and a muted title came with it.
-//!
-//! ## The title string is built here, not by the caller
-//!
-//! A caller supplies `"Files"`. `Section` trims it, drops a caller-supplied `●`
-//! (leading or trailing), applies Title Case, and pads the result through
-//! [`chrome_title`], so a dialog cannot reintroduce `" ● Files "` or
-//! `" Job detail"`. A title that is *data* — a breadcrumb, a node name — uses
-//! [`Section::verbatim`], which keeps the casing and still pads.
-//!
-//! ## The docked variant and the deliberate non-goals
+//! The title string is built here: `Section` trims it, drops a caller-supplied
+//! `●`, applies Title Case and pads it through [`chrome_title`], so a dialog
+//! cannot reintroduce `" ● Files "`. A title that is *data* uses
+//! [`Section::verbatim`], which keeps the casing and still pads. The hint is cut
+//! to the edge's width here too, so a caller that rendered it unbounded still
+//! loses a whole verb rather than half of one.
 //!
 //! [`SectionFrame::Hosted`] writes **no cell at all** and answers the rect the
-//! host's own edge leaves: that rect includes the border cells, so painting
-//! even a backdrop would erase the edge, and the arm is what makes the docked
-//! rule structural rather than remembered. The owned arm draws an edge at any
-//! size, because a dialog's rect is chosen by `App::render_dialog` and
-//! content-derived sizing is a later milestone. No content layout either:
+//! host's own edge leaves; painting even a backdrop would erase that edge. The
+//! owned arm draws an edge at any size, and no content layout is done here:
 //! `Section` answers an inner `Rect` and stops.
 
 use ratatui::buffer::Buffer;
@@ -45,6 +25,7 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
 use ratatui::widgets::{Block, Borders, Widget};
 
+use crate::components::hint_line::{fit_parts, HINT_SEPARATOR};
 use crate::panels::chrome::{chrome_title, has_chrome, ChromeStyles, FOCUS_MARKER};
 use crate::theme::Theme;
 
@@ -237,8 +218,13 @@ impl<'a> Section<'a> {
         }
         if let Some(hint) = self.hint {
             // The hint is verb vocabulary, so its casing is the caller's; only
-            // the padding is shared with the title.
-            block = block.title_bottom(chrome_title(hint.trim(), false));
+            // the padding is shared with the title. The edge's own width is the
+            // budget here, so a caller that rendered its hint unbounded still
+            // loses a whole verb rather than half of one.
+            let budget = usize::from(area.width.saturating_sub(4));
+            let parts: Vec<&str> = hint.split(HINT_SEPARATOR).map(str::trim).collect();
+            let fitted = fit_parts(&parts, budget);
+            block = block.title_bottom(chrome_title(&fitted, false));
         }
         let inner = block.inner(area);
         block.render(area, buf);
@@ -350,6 +336,41 @@ mod tests {
             Section::new("TUI Stats", &theme).title().as_deref(),
             Some(" TUI Stats "),
             "Title Case capitalises the first letter of a word and leaves the rest alone"
+        );
+    }
+
+    /// The edge's width is the budget, so a surface that rendered its hint
+    /// without one still loses a whole verb instead of half of it.
+    #[test]
+    fn a_narrow_edge_drops_whole_verbs_and_never_a_dangling_separator() {
+        let theme = theme();
+        let full = "j/k move · g/G ends · enter/l open · d delete";
+        let area = Rect::new(0, 0, 24, 4);
+        let mut buffer = Buffer::empty(area);
+        Section::plain(&theme).hint(full).draw(area, &mut buffer);
+        let bottom: String = (0..area.width)
+            .map(|x| {
+                buffer
+                    .cell((x, area.height - 1))
+                    .expect("cell")
+                    .symbol()
+                    .to_string()
+            })
+            .collect();
+        let shown = bottom
+            .trim_start_matches(['└', ' '])
+            .split('─')
+            .next()
+            .unwrap_or("")
+            .trim_end();
+        assert!(
+            full.starts_with(shown),
+            "a whole verb prefix only: {bottom:?}"
+        );
+        assert!(!shown.ends_with('·'), "no dangling separator: {bottom:?}");
+        assert!(
+            !shown.trim().is_empty(),
+            "the first verb survives: {bottom:?}"
         );
     }
 

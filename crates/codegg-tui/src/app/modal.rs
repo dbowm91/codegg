@@ -20,13 +20,11 @@ use std::sync::Arc;
 /// regardless of how large the file grows, so no unbounded read is
 /// reachable from the TUI event loop.
 const LOG_TAIL_MAX_BYTES: u64 = 256 * 1024;
-/// Upper bound on log lines rendered in the `/logs` window.
 const LOG_TAIL_MAX_LINES: usize = 400;
 /// Upper bound on bytes kept per rendered log line, so one pathological
 /// line cannot dominate the window.
 const LOG_LINE_MAX_BYTES: usize = 512;
 
-/// Select the content shown by the existing Logs surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogsView {
     All,
@@ -39,7 +37,6 @@ pub(crate) enum LogsView {
 /// A read that starts mid-file can cut the first record in half, so that
 /// fragment is dropped. Undecodable bytes are replaced rather than
 /// rejecting the whole tail.
-/// The daemon log tail a Logs body can show.
 ///
 /// Opening the surface paints `Pending` and reads off the event loop; the
 /// completion replaces it with the read's outcome.
@@ -333,9 +330,6 @@ impl App {
             return;
         };
         let target_id = target.tab_id.clone();
-        // Use NextProjectTab/PreviousProjectTab for cycling, but
-        // also support direct jump via open_or_focus_project path.
-        // Simplest: invoke the existing switch helper directly.
         crate::commands::project_picker::switch_active_tab(self, &target_id);
     }
 
@@ -604,8 +598,6 @@ impl App {
             }
             Dialog::Connect => {
                 if self.dialog_state.connect_dialog.is_none() {
-                    // This shouldn't happen - open_connect_dialog() should always be called first
-                    // Call it to ensure proper setup
                     self.open_connect_dialog();
                     return;
                 }

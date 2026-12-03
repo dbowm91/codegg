@@ -1,13 +1,10 @@
 //! Project Task view dialog.
 //!
-//! FocusManager-owned modal rendering the bounded project Task
-//! projection: RUNNING / FUTURE-WAITING / NEEDS-ATTENTION / RECENT.
-//! The component renders a [`TaskViewSnapshot`] synced from
-//! `DialogState.task_view` after every mutation; it owns no daemon
-//! truth. Navigation uses `j`/`k` and arrows; reorder uses Shift+J/K
-//! (a focused move modifier, so bare `j`/`k` never collide with
-//! navigation). Enter opens a materialized session through canonical
-//! routing; future rows fetch detail instead of a fake session.
+//! FocusManager-owned modal rendering a bounded project Task projection.
+//! It renders a [`TaskViewSnapshot`] synced from `DialogState.task_view`,
+//! without owning daemon truth. Navigation uses `j`/`k` and arrows; Shift+J/K
+//! reorder without colliding with navigation. Enter opens materialized
+//! sessions; future rows fetch detail rather than a fake session.
 //! Closing or switching views never cancels daemon-owned work.
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -350,7 +347,6 @@ impl Component for TaskViewDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(self.hint_line())
     }
@@ -434,9 +430,8 @@ fn render_view(
     if inner.height == 0 || inner.width < 10 {
         return;
     }
-    // `area` includes the modal border; every row must be measured against
-    // the exact interior it is painted into. Hosted content receives an
-    // already-inset rect, so the same value works for both surfaces.
+    // Every row is measured against the interior it is painted into; hosted
+    // content already arrives inset.
     let width = inner.width as usize;
     let _ = project_id;
     let mut lines = vec![Line::from(Span::styled(
@@ -566,10 +561,9 @@ fn render_view(
         )));
     }
     // The footer is the modal's only: a column is told the verbs through
-    // `keymap_hint`, and two of the five keys it used to spell (`J/K`, `Esc`)
-    // are answered by the panel host before this widget is ever consulted.
+    // `keymap_hint`, and the panel host answers `J/K` and `Esc` first.
     if chrome == SectionFrame::Owned {
-        lines.extend(wrapped_lines(
+        lines.extend(footer_lines(
             "j/k move · J/K reorder · Enter open · d detail · r refresh · x cancel · u resume · t trigger setup · T rotate · X revoke · e trigger refresh · Esc close",
             inner.width,
             Style::default().fg(theme.muted),
@@ -581,6 +575,37 @@ fn render_view(
 
 fn truncate(text: &str, width: usize) -> String {
     crate::wrap::ellipsize_to_width(text, width)
+}
+
+/// Pack a verb row by whole items, and let an exit key open the row it lands
+/// on: a wrapped row that began `· T rotate` hid the way out.
+fn footer_lines(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+    use crate::components::hint_line::HINT_SEPARATOR;
+    use unicode_width::UnicodeWidthStr;
+    let budget = usize::from(width);
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for part in text.split(HINT_SEPARATOR) {
+        let starts_with_exit = part.starts_with("Esc");
+        let candidate = if current.is_empty() {
+            part.to_string()
+        } else {
+            format!("{current}{HINT_SEPARATOR}{part}")
+        };
+        let overflows = UnicodeWidthStr::width(candidate.as_str()) > budget;
+        if !current.is_empty() && (overflows || starts_with_exit) {
+            rows.push(std::mem::take(&mut current));
+            current = part.to_string();
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    rows.into_iter()
+        .map(|row| Line::from(Span::styled(row, style)))
+        .collect()
 }
 
 fn wrapped_lines(text: &str, width: u16, style: Style) -> Vec<Line<'static>> {

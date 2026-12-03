@@ -164,10 +164,8 @@ impl App {
         // away from clears itself instead of waiting to be overwritten by
         // whatever they type next.
         //
-        // Both arms live here now: the working strip used to own the stop
-        // arm's expiry because it drew the confirmation, and the strip is
-        // gone. The exit confirmation has the same lifetime, so it expires
-        // in the same place.
+        // Both confirmations are armed for the same window, so both expire
+        // here.
         crate::commands::turn_control::expire_pending_stop_armed(self);
         crate::commands::exit_control::expire_pending_exit_arm(self);
         // The navigator's structure is pushed into every mounted `/files`
@@ -218,6 +216,7 @@ impl App {
         let present_rows = present_files
             .as_deref()
             .map_or(0, crate::app::present_card::card_height);
+        let toast_rows = self.messages_state.toasts.rows_for(outer.pane.width);
         // A document open on the editor route replaces the composer's rows.
         let editor_view =
             self.editor_state.is_open() && matches!(self.ui_state.routes.current(), Route::Editor);
@@ -227,6 +226,7 @@ impl App {
             tab_rows,
             tasks_rows,
             present_rows,
+            toast_rows,
             // Measured at the pane's width; the chunk's width would be circular.
             prompt_rows: if editor_view {
                 0
@@ -465,13 +465,7 @@ impl App {
             }
         }
 
-        if !self.messages_state.toasts.is_empty() {
-            let toast_area = Rect {
-                x: area.width.saturating_sub(60),
-                y: 2,
-                width: 60.min(area.width),
-                height: 10.min(area.height.saturating_sub(4)),
-            };
+        if let Some(toast_area) = plan.toast {
             self.messages_state
                 .toasts
                 .render(frame, toast_area, &self.ui_state.theme);
@@ -3032,17 +3026,10 @@ impl App {
             }
         }
 
-        // Command mode deliberately does NOT draw `dialog_state.command_palette`
-        // over the prompt any more. That widget is a second, independent
-        // slash-command popup: 50 columns instead of 110, a raw
-        // `selection`-on-`primary` highlight that themes render as an
-        // unreadable solid block, and its own fuzzy ordering. Because
-        // `update_completions` used to leave `show_completions` false in
-        // command mode, typing `/logs` showed that box, while backspacing to
-        // a bare `/` cleared command mode and showed `render_completions`
-        // instead — one interaction, two boxes. `render_completions` is now
-        // the only popup, and it is driven by `show_completions` in every
-        // mode.
+        // One popup in every mode: `render_completions`, driven by
+        // `show_completions`. `dialog_state.command_palette` is not drawn over
+        // the prompt — it was a second popup with its own width, highlight and
+        // ordering, so one interaction could show two boxes.
     }
 
     fn render_tab_strip(&mut self, frame: &mut Frame, area: Rect) {

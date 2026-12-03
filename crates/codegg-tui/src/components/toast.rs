@@ -138,6 +138,13 @@ pub struct ToastManager {
     history: VecDeque<ToastRecord>,
 }
 
+fn toast_height(toast: &Toast, width: u16) -> u16 {
+    let inner_width = usize::from(width.min(60)).saturating_sub(2).max(1);
+    wrapped_line_count(&toast.message, inner_width)
+        .saturating_add(2)
+        .min(usize::from(u16::MAX)) as u16
+}
+
 impl ToastManager {
     pub fn new() -> Self {
         Self {
@@ -243,15 +250,36 @@ impl ToastManager {
         self.toasts.iter()
     }
 
+    /// Rows needed for the up-to-three visible toasts at width.
+    pub fn rows_for(&self, width: u16) -> u16 {
+        if width == 0 {
+            return 0;
+        }
+        let mut rows = 0u16;
+        for (index, toast) in self.toasts.iter().take(3).enumerate() {
+            if index > 0 {
+                rows = rows.saturating_add(1);
+            }
+            rows = rows.saturating_add(toast_height(toast, width));
+        }
+        rows
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        if self.toasts.is_empty() {
+        if area.width == 0 || area.height == 0 {
             return;
         }
 
         let max_width = area.width.min(60);
-        let mut current_y = area.y;
+        let mut rows_used = 0u16;
 
-        for toast in self.toasts.iter().take(3) {
+        for (index, toast) in self.toasts.iter().take(3).enumerate() {
+            let gap = u16::from(index > 0);
+            let height = toast_height(toast, area.width);
+            if gap.saturating_add(height) > area.height.saturating_sub(rows_used) {
+                break;
+            }
+            rows_used = rows_used.saturating_add(gap);
             let color = match toast.level {
                 ToastLevel::Info => theme.primary,
                 ToastLevel::Success => theme.success,
@@ -266,34 +294,11 @@ impl ToastManager {
                 ToastLevel::Error => " ERROR ",
             };
 
-            // Calculate height needed for the wrapped message.
-            // Subtract 2 for borders. A toast narrower than 3 columns has
-            // no usable inner width — `div_ceil(0)` panics — so clamp to
-            // 1 column rather than dividing by zero.
-            //
-            // The height is exactly `wrap_lines + 2`: one row per wrapped
-            // message line plus the top/bottom border. There is no
-            // countdown row. The progress bar that used to sit under the
-            // message spent a whole extra row per toast — up to three
-            // stacked toasts ate 25% of a 24-row terminal — to communicate
-            // something the expiry itself already communicates, and a
-            // shrinking bar at the bottom edge of the frame reads as a
-            // progress indicator for whatever it sits beside rather than
-            // as the life of the notification. Toasts that mattered are
-            // retained in the `/logs` history after they expire.
-            let inner_width = (max_width as usize).saturating_sub(2).max(1);
-            let wrap_lines = wrapped_line_count(&toast.message, inner_width);
-            let toast_height = (wrap_lines as u16) + 2;
-
-            if current_y + toast_height > area.y + area.height {
-                break;
-            }
-
             let toast_area = Rect {
                 x: area.x + area.width.saturating_sub(max_width),
-                y: current_y,
+                y: area.y.saturating_add(rows_used),
                 width: max_width,
-                height: toast_height,
+                height,
             };
 
             let lines = vec![Line::from(Span::styled(
@@ -311,7 +316,7 @@ impl ToastManager {
                 );
 
             frame.render_widget(paragraph, toast_area);
-            current_y += toast_height + 1; // +1 for spacing between toasts
+            rows_used = rows_used.saturating_add(height);
         }
     }
 }
@@ -492,6 +497,17 @@ mod tests {
             "the oldest retained record is the tenth notification"
         );
         assert_eq!(manager.history_len(), MAX_TOAST_HISTORY);
+    }
+
+    #[test]
+    fn rows_for_matches_the_height_of_up_to_three_bordered_toasts() {
+        let mut manager = ToastManager::new();
+        assert_eq!(manager.rows_for(80), 0);
+        manager.info("one");
+        manager.warning(&"x".repeat(NOMINAL_INNER_WIDTH + 1));
+        manager.error("three");
+        manager.success("not painted");
+        assert_eq!(manager.rows_for(80), 12);
     }
 
     #[test]

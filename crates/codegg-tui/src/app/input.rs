@@ -1292,7 +1292,6 @@ impl App {
                 });
             }
             TuiMsg::SecurityReviewJump { path, line } => {
-                // Read-only: copy the file path to the clipboard. The file is never opened or mutated.
                 let mut text = path.clone();
                 if let Some(l) = line {
                     text.push_str(&format!(":{l}"));

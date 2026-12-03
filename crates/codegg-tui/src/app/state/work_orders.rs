@@ -1393,7 +1393,6 @@ mod tests {
         assert!(TaskViewState::moved_lane_order(&order, Some("wo-run"), "wo-run", 1).is_none());
         // Movable tasks never jump ahead of the pinned head.
         assert!(TaskViewState::moved_lane_order(&order, Some("wo-run"), "wo-a", -1).is_none());
-        // Ordinary move swaps neighbors.
         assert_eq!(
             TaskViewState::moved_lane_order(&order, Some("wo-run"), "wo-a", 1),
             Some(vec![

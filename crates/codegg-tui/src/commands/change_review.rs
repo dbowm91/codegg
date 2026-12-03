@@ -458,9 +458,7 @@ pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
                 .collect(),
         ),
         _ => {
-            // The daemon owns the preview store, so the
-            // candidate is read from it. The TUI's own `LspTool` copy is
-            // never installed, so the old arm could not work.
+            // The daemon owns the preview store; read the candidate there.
             open_via_daemon(app, rest);
         }
     }

@@ -266,7 +266,6 @@ pub(crate) fn apply_plugin_command_finished(
                 log_plugin_ui_effect_failure(app.apply_plugin_ui_effect(effect, None));
             }
         } else {
-            // Apply diagnostic effects but show error toast
             for effect in &resp.effects {
                 log_plugin_ui_effect_failure(app.apply_plugin_ui_effect(effect.clone(), None));
             }

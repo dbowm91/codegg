@@ -1696,8 +1696,7 @@ pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
     // replaced. Typing into either used to produce `interactive_not_running`
     // with no way forward from the surface the user was standing on.
     if app.interactive_terminals.is_live(handle) {
-        // Route the completion back to the panel. Re-attaching from the
-        // panel used to clear the panel bit, so its completion opened the
+        // Re-attaching from the panel used to clear the panel bit, so its completion opened the
         // terminal box over the column the user was reading — the exact
         // surface they had just asked to type into.
         app.terminal_panel_spawn = true;

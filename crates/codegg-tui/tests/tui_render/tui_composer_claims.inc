@@ -62,7 +62,6 @@ fn help_is_open(app: &App) -> bool {
     matches!(app.ui_state.dialog, Dialog::Help(_))
 }
 
-/// The composer's text.
 fn prompt_text(app: &App) -> String {
     app.prompt_state.prompt.get_text()
 }
@@ -490,7 +489,6 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
     }
 }
 
-/// The old letters no longer reach the re-spelled actions in **either** map.
 #[test]
 fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
     for vim_mode in [false, true] {
@@ -775,7 +773,6 @@ fn the_claim_is_not_live_before_the_composer_has_been_laid_out() {
 // Insert mode still types
 // ---------------------------------------------------------------------------
 
-/// Every letter in the claim table is ordinary text in Insert mode.
 #[test]
 fn every_claim_table_letter_is_typed_as_text_in_insert_mode() {
     for claim in COMPOSER_CLAIMS {
@@ -937,7 +934,6 @@ fn the_caret_motions_are_bound_the_same_way_in_every_map() {
     }
 }
 
-/// `h` and `l` move the composer caret in Normal mode, in every map.
 ///
 /// The behaviour, not the binding: the point of the premise is that a user
 /// in Normal mode can move the caret with the Helix keys. A binding that

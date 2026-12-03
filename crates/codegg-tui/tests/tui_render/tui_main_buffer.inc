@@ -67,11 +67,8 @@ fn buffer_text(buf: &Buffer) -> String {
 ///
 /// The main buffer's one situational surface: the latched turn failure and
 /// the exit confirmations live there, and a panel's keymap is advertised
-/// there too. The live toast column is a 60x10 overlay pinned to the top
-/// right, so `buffer_text` cannot distinguish "the row says this" from "a
-/// toast that happens to be on screen right now says this". Reading the row
-/// itself is the only way to assert on the record rather than the
-/// notification.
+/// there too. A toast has its own planned strip, so this reads the row
+/// itself rather than inferring the hint from buffer-wide text.
 ///
 /// The row directly **above** the input box.
 ///
@@ -140,16 +137,13 @@ fn app_with_collapsible_tool_output() -> App {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn clicking_a_message_in_the_viewport_expands_its_tool_output() {
+fn clicking_a_collapsed_tool_call_row_in_the_viewport_expands_its_output() {
     let mut app = app_with_collapsible_tool_output();
     let buffer = render_to_buffer(&mut app, 120, 40);
     let area = app.frame_plan.viewport;
 
-    // Click the row that actually renders the assistant text, so this tests
-    // hit-testing against real rendered geometry rather than a guess.
-    let y = row_containing(&buffer, buffer_area(&buffer), "running the suite")
-        .expect("the assistant text should be on screen");
-
+    let y = row_containing(&buffer, buffer_area(&buffer), "bash")
+        .expect("the collapsed tool-call header should be on screen");
     assert!(
         !tool_output_expanded(&app),
         "fixture should start collapsed"
@@ -157,7 +151,7 @@ fn clicking_a_message_in_the_viewport_expands_its_tool_output() {
     click(&mut app, area.x + 2, y);
     assert!(
         tool_output_expanded(&app),
-        "a click on a message must reach the expand handler"
+        "clicking the row owned by the tool call must expand it"
     );
 }
 

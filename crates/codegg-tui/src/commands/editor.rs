@@ -7139,9 +7139,7 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         // selected register's text. `space R` is the spelling that replaces
         // from the system clipboard.
         //
-        // `R` used to reload from disk. It does not any more: Helix gives `R`
-        // this meaning, and reload is still one `:e` away, so the capability
-        // survives the rebinding even though the keystroke does not.
+        // Reload remains available as `:e`.
         (m, KeyCode::Char('R')) if m == none || m == shift => BufferKey::Paste {
             verb: ClipboardVerb::Replace,
             register: RegisterName::Unnamed,

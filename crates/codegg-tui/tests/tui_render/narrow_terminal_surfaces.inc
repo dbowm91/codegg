@@ -197,8 +197,13 @@ fn task_error_and_footer_fit_the_inner_width_at_150x45() {
         rendered.contains(&compact(&format!("Error: {error}"))),
         "the complete wrapped error must be visible: {rows:#?}"
     );
-    assert!(
-        rendered.contains(&compact(footer)),
-        "the complete wrapped footer must be visible: {rows:#?}"
-    );
+    // Item-wise, because the footer wraps by whole verbs: a row break drops the
+    // separator it broke at, so a contiguous-substring check would fail on a
+    // footer that is entirely present. Every verb must still be on screen.
+    for item in footer.split(" · ") {
+        assert!(
+            rendered.contains(&compact(item)),
+            "every footer verb must be visible; {item:?} is missing: {rows:#?}"
+        );
+    }
 }

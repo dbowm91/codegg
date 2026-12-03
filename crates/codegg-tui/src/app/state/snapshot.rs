@@ -136,8 +136,6 @@ mod tests {
         tabs.add_tab(tab("b", Some("p2")));
         let s1 = snapshot_from_tabs(&tabs);
         let s2 = snapshot_from_tabs(&tabs);
-        // Two calls produce identical manifests (tab ids are stable
-        // within one process).
         assert_eq!(s1.manifest, s2.manifest);
     }
 

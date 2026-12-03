@@ -793,12 +793,44 @@ fn render_toasts_contain_text() {
     );
 }
 
+/// A toast is a planned strip, not an overlay; check its box from the rendered message row.
+fn assert_toast_shape(buffer: &Buffer, strip: ratatui::layout::Rect, message: &str) {
+    let message_y = (strip.y..strip.y.saturating_add(strip.height))
+        .find(|&y| text_row(buffer, y).contains(message))
+        .expect("toast message is inside its planned strip");
+    let top_y = message_y
+        .checked_sub(1)
+        .expect("toast has a top border row");
+    let bottom_y = message_y.saturating_add(1);
+    let strip_right = strip.x.saturating_add(strip.width);
+    let left_x = (strip.x..strip_right)
+        .find(|&x| buffer[(x, top_y)].symbol() == "┌")
+        .expect("toast top border has a left corner");
+    let right_x = (left_x..strip_right)
+        .find(|&x| buffer[(x, top_y)].symbol() == "┐")
+        .expect("toast top border has a right corner");
+
+    assert_eq!(buffer[(left_x, top_y)].symbol(), "┌", "top-left corner");
+    assert_eq!(buffer[(right_x, top_y)].symbol(), "┐", "top-right corner");
+    assert_eq!(
+        buffer[(left_x, bottom_y)].symbol(),
+        "└",
+        "bottom-left corner"
+    );
+    assert_eq!(
+        buffer[(right_x, bottom_y)].symbol(),
+        "┘",
+        "bottom-right corner"
+    );
+    assert_ne!(
+        buffer[(left_x, bottom_y.saturating_add(1))].symbol(),
+        "└",
+        "nothing may be drawn under the bottom border"
+    );
+}
+
 #[test]
 fn a_toast_is_only_its_message_and_a_border() {
-    // The progress bar under each toast spent a whole extra row per toast
-    // — up to three stacked toasts ate 25% of a 24-row terminal — to show
-    // a countdown the expiry already communicates. The box must be exactly
-    // `wrapped lines + 2 border rows`, with nothing under the message.
     let mut app = test_app();
     app.messages_state
         .toasts
@@ -809,35 +841,12 @@ fn a_toast_is_only_its_message_and_a_border() {
         !text.contains('█') && !text.contains('░'),
         "a toast must not draw a progress bar"
     );
-
-    // The live column starts at y=2 and occupies x 40..=99. A one-line
-    // message is therefore rows 2 (top border), 3 (message), 4 (bottom
-    // border), and nothing after that. Assert the box's own corners, not
-    // that the rows below are blank — this is an overlay, so the sidebar
-    // shows through underneath it.
-    assert_eq!(buf[(40, 2)].symbol(), "┌", "top-left corner");
-    assert_eq!(buf[(99, 2)].symbol(), "┐", "top-right corner");
-    assert!(
-        text_row(&buf, 3).contains("Build completed"),
-        "the message occupies the one interior row: {:?}",
-        text_row(&buf, 3)
-    );
-    assert_eq!(buf[(40, 4)].symbol(), "└", "bottom-left corner");
-    assert_eq!(buf[(99, 4)].symbol(), "┘", "bottom-right corner");
-    assert_ne!(
-        buf[(40, 5)].symbol(),
-        "└",
-        "the box must not extend below the bottom border (that row was the bar)"
-    );
+    let strip = app.frame_plan.toast.expect("toast claims a planned strip");
+    assert_toast_shape(&buf, strip, "Build completed successfully");
 }
 
 #[test]
 fn stacked_toasts_leave_the_live_column_less_occupied() {
-    // Two one-line toasts are three rows each plus a one-row gap: rows 2-4
-    // and 6-8, so 7 of the 10-row live column. With the progress bar each
-    // box was four rows and they ran 2-5 and 7-10 — 9 of 10 rows, with the
-    // third toast pushed off the bottom either way. The bar bought a
-    // countdown and cost two rows of the transcript behind it.
     let mut app = test_app();
     app.messages_state.toasts.info("first notification");
     app.messages_state.toasts.warning("second notification");
@@ -845,13 +854,13 @@ fn stacked_toasts_leave_the_live_column_less_occupied() {
     let text = text_in_buffer(&buf);
     assert!(text.contains("first notification"), "first toast visible");
     assert!(text.contains("second notification"), "second toast visible");
-    assert_eq!(buf[(40, 6)].symbol(), "┌", "second toast starts at row 6");
-    assert_eq!(buf[(40, 8)].symbol(), "└", "second toast closes at row 8");
-    assert_ne!(
-        buf[(40, 9)].symbol(),
-        "└",
-        "nothing may be drawn under the last box"
+    let strip = app.frame_plan.toast.expect("toasts claim a planned strip");
+    assert!(
+        strip.height < 10,
+        "short stacked toasts use fewer rows than the former full overlay"
     );
+    assert_toast_shape(&buf, strip, "first notification");
+    assert_toast_shape(&buf, strip, "second notification");
 }
 
 #[test]
