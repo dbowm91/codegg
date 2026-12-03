@@ -29,18 +29,30 @@ fn report_section_failure(app: &mut App, message: &str) {
     app.messages_state.toasts.warning(message);
 }
 
+// Empty roots make research reads cwd-relative and escape workspace scope.
+fn resolve_research_root(app: &mut App) -> Option<std::path::PathBuf> {
+    match app.active_workspace_root() {
+        Some(root) if !root.as_os_str().is_empty() => Some(root),
+        _ => {
+            report_section_failure(app, "Research access requires a resolved workspace root");
+            None
+        }
+    }
+}
+
 fn report_missing_research_section(app: &mut App) {
     report_section_failure(app, "Could not load section content");
 }
 
 pub(crate) fn start_research_list_runs(app: &mut App) {
+    let Some(project_dir) = resolve_research_root(app) else {
+        return;
+    };
     let request_id = app.dialog_state.research_request.begin();
 
     if let Some(ref mut browser) = app.dialog_state.research_browser {
         browser.loading = true;
     }
-
-    let project_dir = app.active_workspace_root().unwrap_or_default();
     let tx = app.tui_cmd_tx.clone();
 
     spawn_registered_tui_task(
@@ -97,13 +109,14 @@ pub(crate) fn apply_research_runs_loaded(
 }
 
 pub(crate) fn start_research_load_run(app: &mut App, run_id: String) {
+    let Some(project_dir) = resolve_research_root(app) else {
+        return;
+    };
     let request_id = app.dialog_state.research_request.begin();
 
     if let Some(ref mut browser) = app.dialog_state.research_browser {
         browser.loading = true;
     }
-
-    let project_dir = app.active_workspace_root().unwrap_or_default();
     let tx = app.tui_cmd_tx.clone();
 
     spawn_registered_tui_task(
@@ -165,9 +178,10 @@ pub(crate) fn apply_research_run_loaded(
 }
 
 pub(crate) fn start_research_load_section(app: &mut App, run_id: String, section: String) {
+    let Some(project_dir) = resolve_research_root(app) else {
+        return;
+    };
     let request_id = app.dialog_state.research_request.begin();
-
-    let project_dir = app.active_workspace_root().unwrap_or_default();
     let tx = app.tui_cmd_tx.clone();
 
     spawn_registered_tui_task(
@@ -405,5 +419,68 @@ pub(crate) fn dispatch_research_show(app: &mut App, argument: &str) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_refused_state(app: &App, expected_toasts: usize) {
+        assert_eq!(app.task_registry.active_count(), 0);
+        assert_eq!(app.dialog_state.research_request.request_id(), 0);
+        assert!(!app.dialog_state.research_request.is_loading());
+        assert!(
+            !app.dialog_state
+                .research_browser
+                .as_ref()
+                .expect("research browser is open")
+                .loading
+        );
+        let toasts: Vec<_> = app.messages_state.toasts.iter().collect();
+        assert_eq!(toasts.len(), expected_toasts);
+        assert!(toasts.iter().all(|toast| {
+            toast.level.label() == "warning" && toast.message.contains("workspace root")
+        }));
+    }
+
+    #[test]
+    fn research_starters_refuse_without_workspace_root() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.project_tabs
+            .active_mut()
+            .expect("test app has an active tab")
+            .workspace_root = None;
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        app.open_dialog(Dialog::ResearchBrowser);
+
+        start_research_list_runs(&mut app);
+        assert_refused_state(&app, 1);
+        start_research_load_run(&mut app, "run-1".into());
+        assert_refused_state(&app, 2);
+        start_research_load_section(&mut app, "run-1".into(), "Sources".into());
+        assert_refused_state(&app, 3);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn research_starters_register_tasks_with_workspace_root() {
+        let mut app = App::new_for_testing("/tmp".into());
+        assert!(app.active_workspace_root().is_some());
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        app.open_dialog(Dialog::ResearchBrowser);
+
+        start_research_list_runs(&mut app);
+        assert_eq!(app.task_registry.active_count(), 1);
+        assert!(app.dialog_state.research_request.is_loading());
+        assert!(app.dialog_state.research_browser.as_ref().unwrap().loading);
+
+        start_research_load_run(&mut app, "run-1".into());
+        assert_eq!(app.task_registry.active_count(), 2);
+        start_research_load_section(&mut app, "run-1".into(), "Sources".into());
+        assert_eq!(app.task_registry.active_count(), 3);
+        assert_eq!(app.dialog_state.research_request.request_id(), 3);
+        assert!(app.dialog_state.research_request.is_loading());
     }
 }
