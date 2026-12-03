@@ -2076,7 +2076,8 @@ pub(crate) enum TerminalNavAction {
 ///
 /// `d` and `C` are deliberately here rather than left to the global binding
 /// map: a focused panel is consulted *before* Normal-mode actions, so an
-/// unclaimed `d` would silently become `OpenDiff` and never delete anything.
+/// unclaimed `d` would silently run whatever the global map binds it to and
+/// never delete anything.
 ///
 /// Uppercase is bound with *and* without `SHIFT`, because terminals disagree on
 /// the encoding — the same rule the panel directionals already follow.
