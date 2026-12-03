@@ -756,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_logs_surface_paints_a_placeholder_not_a_read() {
+    fn the_pending_logs_body_names_the_read_that_has_not_finished() {
         let app = test_app();
         let pending = app.logs_window_lines(LogsView::All, LogTail::Pending);
         assert!(
@@ -768,6 +768,29 @@ mod tests {
         assert!(
             !pending.iter().any(|line| line.starts_with("(last ")),
             "the open body must not claim a tail it has not read: {pending:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn opening_the_logs_surface_mounts_the_placeholder_before_the_read_finishes() {
+        let mut app = test_app();
+        app.ensure_tui_cmd_channel();
+
+        app.open_logs_window(LogsView::All);
+
+        let body = dialog_body(&app);
+        assert!(
+            body.iter()
+                .any(|line| line.contains("reading the daemon log")),
+            "opening must paint the placeholder, not wait for the read: {body:?}"
+        );
+        assert!(
+            !body.iter().any(|line| line.starts_with("(last ")),
+            "opening cannot already know the tail it has not read: {body:?}"
+        );
+        assert!(
+            !body.iter().any(|line| line.contains("no command channel")),
+            "the channel is installed, so the read is in flight rather than refused: {body:?}"
         );
     }
 
