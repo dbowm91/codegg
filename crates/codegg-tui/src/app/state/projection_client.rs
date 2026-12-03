@@ -327,6 +327,18 @@ impl ProjectionClientState {
     /// Update the cursor info for a tab.
     pub fn set_cursor(&mut self, tab_id: &str, info: ProjectionCursorInfo) {
         self.cursors.insert(tab_id.to_string(), info);
+        if self.cursors.len() > MAX_TAB_PROJECTION_SUMMARIES {
+            let to_remove: Vec<String> = self
+                .cursors
+                .keys()
+                .filter(|key| Some(key.as_str()) != self.active_tab_id.as_deref())
+                .take(self.cursors.len() - MAX_TAB_PROJECTION_SUMMARIES)
+                .cloned()
+                .collect();
+            for key in to_remove {
+                self.cursors.remove(&key);
+            }
+        }
     }
 
     /// Read the inactive summary for a tab.
@@ -391,21 +403,19 @@ impl ProjectionClientState {
     /// Refresh a tab summary from the controller's snapshot for the
     /// matching stream.
     pub fn refresh_tab_summary_from_controller(&mut self, tab_id: &str) {
-        // Try every stream the controller holds; in practice the TUI
-        // uses one stream per active tab.
-        let mut snapshot: Option<(ProjectionStreamId, SessionProjectionSnapshot)> = None;
-        for (stream_id, snap) in self.controller.snapshots() {
-            if stream_id.as_str().ends_with(tab_id) {
-                snapshot = Some((stream_id.clone(), snap.clone()));
-                break;
-            }
-            snapshot = Some((stream_id.clone(), snap.clone()));
-        }
-        if let Some((_, snap)) = snapshot {
-            let mut summary = ProjectionTabSummary::from_snapshot(tab_id, &snap);
-            summary.last_resync_reason = self.controller.last_resync_reason();
-            self.upsert_tab_summary(summary);
-        }
+        let snapshot = self
+            .controller
+            .snapshots()
+            .iter()
+            .find(|(stream_id, _)| stream_id.as_str().ends_with(tab_id))
+            .map(|(_, snapshot)| snapshot.clone());
+        let Some(snapshot) = snapshot else {
+            tracing::warn!(tab_id, "no projection stream matches tab summary refresh");
+            return;
+        };
+        let mut summary = ProjectionTabSummary::from_snapshot(tab_id, &snapshot);
+        summary.last_resync_reason = self.controller.last_resync_reason();
+        self.upsert_tab_summary(summary);
     }
 
     /// Begin an artifact read for a tab. Returns the request id; the
@@ -870,6 +880,30 @@ mod tests {
     }
 
     #[test]
+    fn summary_refresh_without_a_matching_stream_keeps_previous_value() {
+        let mut state = ProjectionClientState::new();
+        state.upsert_tab_summary(ProjectionTabSummary {
+            tab_id: "requested".into(),
+            session_id: Some("previous-session".into()),
+            ..Default::default()
+        });
+        state.controller_mut().install_subscription(
+            subscription("other"),
+            descriptor("other"),
+            snapshot_for(),
+        );
+
+        state.refresh_tab_summary_from_controller("requested");
+
+        assert_eq!(
+            state
+                .tab_summary("requested")
+                .and_then(|summary| summary.session_id.as_deref()),
+            Some("previous-session")
+        );
+    }
+
+    #[test]
     fn resync_counter_advances_on_resync() {
         let mut state = ProjectionClientState::new();
         // Push an envelope for an unknown subscription to trigger a
@@ -909,6 +943,15 @@ mod tests {
         );
         let info = state.cursor("tab-1").expect("cursor");
         assert_eq!(info.last_delivered_seq, 10);
+    }
+
+    #[test]
+    fn cursors_bounded_to_summary_max() {
+        let mut state = ProjectionClientState::new();
+        for i in 0..(MAX_TAB_PROJECTION_SUMMARIES * 2) {
+            state.set_cursor(&format!("tab-{i}"), ProjectionCursorInfo::default());
+        }
+        assert!(state.cursors.len() <= MAX_TAB_PROJECTION_SUMMARIES);
     }
 
     fn handle_entry(id: &str) -> ArtifactHandleCacheEntry {
