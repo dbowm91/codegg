@@ -2035,12 +2035,17 @@ them, and its assistant branch `build_assistant_parts_lines` pushes a
 arm. `push_message` then translates the spans through the blank-collapse, so a
 part's recorded range is the range of what is **drawn**, not of what was
 emitted. `find_part_at_line` binary-searches `part_offsets` exactly as
-`find_message_at_line` does `message_offsets`, and the message-level
+`find_message_at_line` does `message_offsets`, then returns a part only when
+the target row falls within that candidate's recorded range; the message-level
 resolution is untouched.
 
-The resolution path is `MessagesWidget::part_at_viewport_line(line)` →
-`cache.find_part_at_line(scroll_position() + line)` →
-`Option<(msg_idx, RowPart)>`.
+Viewport lines first pass through `content_line_at_viewport_line`: rows reserved
+for search chrome have no content target, and content rows subtract
+`search_chrome_rows()` before adding `scroll_position()`. Rendering reserves the
+same search-chrome rows, so click coordinates stay aligned with the painted
+transcript. The resolution path is
+`MessagesWidget::part_at_viewport_line(line)` →
+`cache.find_part_at_line(content_line)` → `Option<(msg_idx, RowPart)>`.
 
 The **click handler** (`App::dispatch_click` → `on_click`, the viewport arm)
 resolves the **part** and toggles **that** part:
@@ -2420,13 +2425,9 @@ The rule that makes the table worth having is the **fallthrough rule**:
 > A claimed letter is consumed by the composer even when the composer's verb
 > is currently a no-op. It must not silently become an unrelated app action.
 
-The interactive terminal panel already solved the same problem on a
-non-document surface, and its dispatch comment records the failure mode
-verbatim — *"a focused panel is consulted before Normal-mode actions, so an
-unclaimed `d` would silently become `OpenDiff` and never delete anything."*
-The panel's answer is to claim `d` unconditionally, even with an empty
-selection. The composer takes the same answer, and takes it **before any verb
-exists**.
+The interactive terminal panel makes the same precedence explicit: it claims
+`d` even with an empty selection. The composer takes the same answer, and
+takes it **before any verb exists**.
 
 **Every verb is live now.** M004 (motion), M005 (selection and clipboard) and M006
 (undo, redo and the insert transitions) have all landed their behaviour, so the
@@ -2529,20 +2530,23 @@ and silently do nothing on another. A lowercase claim is the bare key only:
 the shifted spelling of a lowercase letter is a *different* character, and it
 is not the composer's.
 
-**Four app-level chords moved, and the capabilities did not.** The composer
-claimed the letters `x`, `d`, `i` and `a`, so the actions that owned them moved to
-chords that are not letters:
+**The composer claims four app-level letters.** `x`, `d`, `i` and `a` are
+consumed by the composer when claimed. The app-level actions with an existing
+chord spelling are:
 
-| Action | Was | Is |
+| Action | Claimed spelling | App-level chord |
 |---|---|---|
 | stop / resume the turn | `x` | `Ctrl+Alt+X` |
-| open diff | `d` (vim map) | `Ctrl+Alt+D` |
 | focus prompt | `i` (vim map) | `Ctrl+Alt+E` |
 | focus sidebar | `a` (vim map) | `Ctrl+Alt+S` |
 
-The `a` re-spelling is the one that **deleted** a binding rather than moving
-one. `FocusSidebar` already answered to `Ctrl+Alt+S` in **both** maps, so the
-vim map's bare `a` was a second spelling of an action that already had one; the
+The default `Ctrl+Alt+D` spelling for `OpenDiff` is gone. `OpenDiff` remains
+in the serialized action vocabulary, but its app-level dispatch arm is inert;
+this section does not imply a replacement chord.
+
+The `a` claim removed a redundant binding rather than moving an action.
+`FocusSidebar` already answered to `Ctrl+Alt+S` in **both** maps, so the vim
+map's bare `a` was a second spelling of an action that already had one; the
 bare spelling was the composer's to take, and nothing was lost with it. ADR-0042
 part 4's conflict table does not mention `a` — a gap in an accepted ADR, which
 is recorded in the roadmap's D6 row rather than papered over by editing the
@@ -2980,9 +2984,9 @@ evidence is that the panel's selection tests pass unmodified.
 **Selection and navigation are claimed by the panel before the global map.**
 `classify_nav_key` answers `j/k/h/l` and arrows, `Ctrl+u`/`Ctrl+d`, `e`/`b`,
 `v`, `x`, `d`, `space+y`, `C`, and `D`. `d` and `C` are deliberately in that table
-rather than left to the global bindings: a focused panel is consulted *before*
-Normal-mode actions, so an unclaimed `d` would fall through to `OpenDiff`. `d`
-is the **delete operator** and `C` took over the clear it used to be, because a
+rather than left to the global bindings: the focused panel owns its delete and
+clear actions while it is active. `d` is the **delete operator** and `C` took
+over the clear it used to be, because a
 key that means "clear the whole view" and a key that means "remove what I
 selected" cannot be the same key. A bare `d` with nothing selected is a no-op
 that is still *consumed*, for exactly the precedence reason above. `C` is bound
@@ -4207,18 +4211,16 @@ from `/files` are therefore `DocumentScope::Workspace`, and the editor's
 
 `TreeNode::depth` counts from **the walk's own root**, and
 `walk_directory(&root.join(prefix), prefix, ..)` gives a subtree walk a fresh
-count. So the top level of a listing scoped with `l` arrives at exactly the
-depth the workspace root's top level arrives at — the two are the same number,
-and both renderers used to draw it as the same thing. Entering a directory
-therefore made the listing look like the root again, which is the one thing
-re-rooting exists to stop doing.
+count. A scoped listing's top-level rows therefore have the same depth as
+workspace-root top-level rows. That is expected: the indent describes the
+listing **relative to its current scope**; the title breadcrumb carries the
+absolute path.
 
-`FileTreeState::display_depth` is the fix: `scope_depth() + row.depth`, clamped
-to `MAX_INDENT_DEPTH`. `scope_depth` is the component count of `root_prefix()`,
-so what the walk cannot know — how deep the pane itself is sitting — comes from
-the state that *did* know, and the walk is left alone. It is a read: it touches
-no expansion, no selection and no scroll, which is what keeps a presentation fix
-out of navigation.
+`FileTreeState::display_depth` clamps the relative `row.depth` to
+`MAX_INDENT_DEPTH`. It deliberately does not add the scope's workspace depth:
+doing so would make deeper scopes flatten against the indent cap. It is a read:
+it touches no expansion, no selection and no scroll, which keeps display
+arithmetic out of navigation.
 
 `FileTreeState::indent_for` pairs that depth with last-ness (`└─` over `├─`) in
 one place, because both renderers need them together. Last-ness reads the
@@ -6613,8 +6615,8 @@ and the App layer adopts `Insert` mode; a read-only attachment returns
 viewing mode, so the two surfaces share one set of instincts. vi's `dd`/`dw`
 are gone — `x` then `d` is the same gesture in Helix — and `D` stays as
 delete-to-end-of-line because it has no Helix meaning here. Bare `d` is
-**claimed even with nothing selected**: an unclaimed `d` escapes to the global
-`OpenDiff` binding. `space y` is remembered prefix state, not a chord, because
+**claimed even with nothing selected**, so an empty delete is consumed as a
+no-op. `space y` is remembered prefix state, not a chord, because
 legacy xterm encoding delivers it as two events.
 
 #### Key dispatch authority: ordered stages, one owner per chord
@@ -9572,3 +9574,11 @@ family forms match the catalog, and `is_observer_allowed_command` checks folded 
 by form. `read_only_policy_blocks_every_control_family` and
 `observer_insert_routes_to_chat_with_zero_control_requests` cover allowed chat forms,
 blocked shell/terminal/plugin mutations, and observer text routing without turn control.
+
+Re-verified 2026-12-03 against `crates/codegg-tui/src/input.rs`,
+`crates/codegg-tui/src/app/mod.rs`, `crates/codegg-tui/src/app/state/file_tree.rs`,
+`crates/codegg-tui/src/components/messages.rs`, and
+`crates/codegg-tui/src/components/messages/layout.rs`: the default `Ctrl+Alt+D`
+spelling is absent, `OpenDiff` dispatch is inert, tree indentation clamps row depth
+relative to its scope, and transcript click resolution checks part-row ranges after
+excluding rendered search chrome.

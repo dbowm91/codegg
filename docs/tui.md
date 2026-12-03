@@ -1082,8 +1082,8 @@ and which mode it is in.
 | `Esc` | leave insert mode, then drop buffer focus, then leave the view |
 | `Ctrl+S` | save the document through the controller |
 | `Ctrl+R` | resync the replica after a transport failure |
-| `Ctrl+R` (redo) | redo the last undone local edit |
-| `R` | reload from disk, discarding the local draft |
+| `U` | redo the last undone local edit |
+| `R` | replace the selection, or the character under the cursor, with the selected register's text |
 | `h` `j` `k` `l` | move by character or line |
 | `0` / `$` | start or end of line |
 | `gg` / `G` | start or end of buffer |
@@ -1091,8 +1091,9 @@ and which mode it is in.
 | `PgUp` / `PgDn` | move by half a page |
 | `i` `a` `I` `A` | enter insert mode at the cursor or line end |
 | `o` / `O` | open a line below or above |
-| `x` / `D` | delete a character, or to end of line |
-| `dd` / `dw` | delete a line or a word |
+| `x` | select the current line (repeat to extend by one line) |
+| `d` | delete the selected text |
+| `D` | delete to the end of the line |
 | `u` | undo the last local edit |
 
 ## Themes
@@ -1110,3 +1111,14 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 ## Source verification
 
 Checked 2026-11-23 against `crates/codegg-cli/src/main.rs`, `crates/codegg-tui/src/input.rs`, `crates/codegg-tui/src/command.rs`, `crates/codegg-core/src/command_catalog.rs`, and `crates/codegg-tui/src/commands/exit_control.rs`. Session store locations were checked against `crates/codegg-core/src/storage/mod.rs`.
+
+Re-verified 2026-12-03 against `crates/codegg-tui/src/editor.rs` and
+`crates/codegg-tui/src/commands/editor.rs`: `U` redoes the last local edit,
+`Ctrl+R` resyncs the replica, `R` replaces from the selected register, `x` selects
+a line, `d` deletes the selection, and `D` deletes to line end; editor history
+restores cursor and selection state.
+Also checked the panel placement/arrangement wording against
+`crates/codegg-tui/src/app/state/snapshot.rs` and `crates/codegg-tui/src/app/mod.rs`;
+no sidebar-visibility persistence claim was added. The file-tree guide's relative-scope
+indent was checked against `crates/codegg-tui/src/app/state/file_tree.rs`; no wording
+change was needed.
