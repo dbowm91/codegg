@@ -989,7 +989,7 @@ pub enum TuiCommand {
         model: Option<String>,
         error: Option<String>,
     },
-    /// Completion of a user-initiated new session (Ctrl+N, `/new`).
+    /// Completion of a user-initiated new session (`n` in Normal mode, `/new`).
     ///
     /// `NewSession` used to only clear `session_state.session`, which left the
     /// TUI permanently session-less: `/models`, `/sessions` and every

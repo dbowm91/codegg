@@ -1810,9 +1810,9 @@ impl App {
             Line::from(""),
             Line::from(Span::styled(
                 HintLine::from_items(&[
-                    ("Ctrl+N", "new session"),
+                    ("/new", "new session"),
                     ("Ctrl+L", "change model"),
-                    ("?", "help"),
+                    ("/help", "help"),
                 ])
                 .render(0),
                 Style::default().fg(self.ui_state.theme.muted),

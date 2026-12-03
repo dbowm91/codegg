@@ -423,7 +423,7 @@ fn render_empty_home_state_all_sizes() {
         );
         if w >= 100 {
             assert!(
-                buffer_contains(&buf, "Ctrl+N new session · Ctrl+L change model · ? help"),
+                buffer_contains(&buf, "/new new session · Ctrl+L change model · /help help"),
                 "the home row is not painted at {w}x{h}"
             );
         }
