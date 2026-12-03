@@ -4526,7 +4526,7 @@ impl App {
                     self.enter_plan_mode(None);
                 }
             }
-            Some(InputAction::OpenDiff) => self.open_dialog(Dialog::Review),
+            Some(InputAction::OpenDiff) => {}
             // `q` quits from Normal mode, and it is destructive: the exit is
             // gated behind a second press of the same key inside the arm
             // window, exactly like `Ctrl+C`. The first press arms and says so

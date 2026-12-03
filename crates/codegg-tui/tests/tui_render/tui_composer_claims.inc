@@ -454,7 +454,7 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
             "Ctrl+Alt+X must stop the turn in the {label} map"
         );
 
-        // Open the diff.
+        // The diff chord is retired: the key reaches no action.
         let mut app = test_app();
         app.ui_state.bindings = build_bindings(None, vim_mode);
         app.ensure_tui_cmd_channel();
@@ -470,8 +470,8 @@ fn the_re_spelled_chords_reach_their_actions_in_both_maps() {
             .expect("the command channel is installed")
             .try_recv();
         assert!(
-            matches!(queued, Ok(TuiCommand::OpenDiffDialog { .. })),
-            "Ctrl+Alt+D must open the diff in the {label} map, got {queued:?}"
+            queued.is_err(),
+            "Ctrl+Alt+D is retired and must open nothing in the {label} map, got {queued:?}"
         );
 
         // Focus the prompt.
@@ -498,7 +498,6 @@ fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
         let map = build_bindings(None, vim_mode);
         for (code, action) in [
             (KeyCode::Char('x'), InputAction::ToggleAgentRun),
-            (KeyCode::Char('d'), InputAction::OpenDiff),
             (KeyCode::Char('i'), InputAction::FocusPrompt),
         ] {
             assert_eq!(
@@ -530,6 +529,20 @@ fn the_old_letters_no_longer_reach_the_re_spelled_actions() {
                 "the {label} map has no chord for {action:?}"
             );
         }
+
+        // The retired chord's letter is still unbound, and the retired action
+        // has no binding left at all: the capability was removed, not
+        // re-spelled. This is the assertion that keeps a future map edit from
+        // restoring a chord whose action does nothing.
+        assert_eq!(
+            map.get(&(KeyModifiers::NONE, KeyCode::Char('d'))),
+            None,
+            "the {label} map still binds the retired letter d"
+        );
+        assert!(
+            !map.values().any(|bound| *bound == InputAction::OpenDiff),
+            "the {label} map still binds the retired OpenDiff action"
+        );
     }
 }
 

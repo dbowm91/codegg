@@ -629,7 +629,7 @@ impl ActionKey {
             Self::StopTts => "Stop TTS",
             Self::ToggleFullscreen => "Toggle fullscreen",
             Self::TogglePermissionMode => "Toggle permission mode",
-            Self::OpenDiff => "Review changes (Ctrl+Alt+D)",
+            Self::OpenDiff => "Open diff",
             Self::GoToTop => "Go to top",
             Self::GoToBottom => "Go to bottom",
             Self::OpenProjectPicker => "Open project picker (Shift+F)",
@@ -822,18 +822,6 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
             KeyCode::Char('x'),
         ),
         InputAction::ToggleAgentRun,
-    );
-    // `d` opens the diff view. The composer claims `d` for Helix
-    // delete-selection (ADR-0042), so the action moved to a chord that is
-    // not a letter. `Ctrl+Alt+D` keeps the letter, so the gesture stays
-    // recognisable, and the bare `Ctrl+D` twin keeps its own meaning
-    // (page down) rather than aliasing this one.
-    map.insert(
-        (
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-            KeyCode::Char('d'),
-        ),
-        InputAction::OpenDiff,
     );
     // `i` focuses the prompt. The composer claims `i` for Helix
     // insert-before-caret (ADR-0042), so the action moved to a chord that is
@@ -1306,17 +1294,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         InputAction::ToggleFullscreen,
     );
 
-    // The vim map's bare `d` (open diff) is gone: the composer claims `d`
-    // for Helix delete-selection (ADR-0042). The action moved to a chord
-    // that is not a letter, and the chord is bound in both maps.
-    map.insert(
-        (
-            KeyModifiers::CONTROL | KeyModifiers::ALT,
-            KeyCode::Char('d'),
-        ),
-        InputAction::OpenDiff,
-    );
-
     // \ also opens the project picker in vim normal mode.
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char('\\')),
@@ -1710,12 +1687,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             key: "q",
             action: "Quit",
             condition: Some("vim mode"),
-        },
-        HelpEntry {
-            mode: HelpMode::Normal,
-            key: "Ctrl+Alt+D",
-            action: "Open diff",
-            condition: None,
         },
         HelpEntry {
             mode: HelpMode::Normal,

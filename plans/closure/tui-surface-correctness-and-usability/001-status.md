@@ -7,7 +7,7 @@ Roadmap: `plans/subsystems/tui-surface-correctness-and-usability-roadmap.md` §7
 
 ## Result
 
-Six dialog defects are corrected and covered by focused regressions. The fabricated diff chord is gone: `InputAction::OpenDiff` now opens the existing change-review surface rather than two literal strings, so the advertised key reaches a real diff and the serialised `open_diff` action spelling survives. The new dialog-input reachability guard rejects both injected defect classes, passes on the current tree, and is wired into `scripts/verify.sh`'s `run_guards()`. Real-terminal receipts are captured in the integration pass over the combined tree.
+Six dialog defects are corrected and covered by focused regressions. The fabricated diff chord is retired: both `Ctrl+Alt+D` bindings and its help row are gone, so no key opens a fabricated diff, and the action arm is an explicit no-op because the action match is exhaustive. The serialised `open_diff` action spelling is kept so an existing keybind config still parses. The new dialog-input reachability guard rejects both injected defect classes and is wired into `scripts/verify.sh`'s `run_guards()`. Real-terminal receipts are captured in the integration pass over the combined tree.
 
 ## Requirement-to-evidence matrix (§13)
 
@@ -19,7 +19,7 @@ Six dialog defects are corrected and covered by focused regressions. The fabrica
 | Status-line footer matches the active filter mode | `hint_set` takes the mode; `footer_follows_filter_mode` passed. Pre-fix footer omitted `Esc normal` and `Bksp edit` in filter mode. | **Pass (unit); live receipt pending** |
 | Share cursor is visible or its no-op keys are gone and unhinted | The cursor field and movement arms were removed; `share_navigation_keys_have_no_effect` passed and confirms no visual change. | **Pass (unit); live receipt pending** |
 | Modified letters do not commit approval; plain and shifted spellings still work | `PermissionDialog::handle_key` admits only NONE or SHIFT for approval letters and navigation. `decision_letters_require_none_or_shift_and_navigation_rejects_other_modifiers` passed. Pre-fix observation: Ctrl+Y committed choice 0. | **Pass (unit); live receipt pending** |
-| No key opens a fabricated diff | `App::on_key`'s `InputAction::OpenDiff` arm now calls `open_dialog(Dialog::Review)` — the same verb as `A::OpenReviewDialog` — so the advertised chord reaches the real change review. The two literal strings and the `Example Diff` title are gone; the help text reads `Review changes (Ctrl+Alt+D)`. Retirement was rejected because it would remove the serialised `open_diff` action spelling, which the plan's §9 forbids. | **Pass** |
+| No key opens a fabricated diff | The `Ctrl+Alt+D` inserts in both maps are gone, the `Ctrl+Alt+D` help row is gone, and `App::on_key`'s `InputAction::OpenDiff` arm is an explicit no-op because the action match is exhaustive. The two literal strings and the `Example Diff` title are gone. The `open_diff` action spelling is retained only so an existing keybind config still parses; nothing reaches it by default. | **Pass** |
 | New guard is wired, self-testing, and rejects injected violations | `check_tui_dialog_input_reachability.py --self-test` rejects an unreachable input method and an unguarded approval letter; the normal check passes. It is wired into `run_guards()` beside the dialog-frame guard, and `audit_legibility.py --check` reports `unwired_guards` at 0. | **Pass** |
 
 ## Fixes and symbols
@@ -30,7 +30,7 @@ Six dialog defects are corrected and covered by focused regressions. The fabrica
 - `components/dialogs/review.rs` — `ReviewDialog::handle_key` and render path: diff scroll directions are distinct and the clamped offset is read for painting.
 - `components/dialogs/status_line.rs` — `hint_set`: footer hints are mode-dependent.
 - `components/dialogs/share.rs` — `ShareDialog`: removed the invisible cursor and its no-op navigation arms.
-- `app/mod.rs`'s `InputAction::OpenDiff` arm and `input.rs`'s action label — the fabricated diff is replaced by the real change review.
+- `input.rs` and `app/mod.rs` — both `Ctrl+Alt+D` bindings, the help row and the fabricated body are removed; `InputAction::OpenDiff` is an explicit no-op arm and the `open_diff` spelling is retained for config compatibility.
 - `scripts/check_tui_dialog_input_reachability.py` — static reachability/modifier guard with two anti-vacuity self-tests.
 
 ## Test-first evidence
@@ -83,7 +83,7 @@ The plan requires five visible flows (goto typing/invalid input; review diff up/
 
 ## Blockers and dispositions
 
-- **W7 resolved as a real source, not a retirement.** `InputAction::OpenDiff`, its two default bindings and the serialised `open_diff` action spelling stay; the arm now opens `Dialog::Review`. The plan's §6.7 default was retirement, and §9 forbids removing a config key, so the two clashed; the third outcome the plan names — route the action at a real diff — resolved the clash in one line that reuses the existing `A::OpenReviewDialog` verb. The plan's §6.7 warned this work belongs to the diff-owning surface; the redirect adds no surface, no key and no command.
+- **W7 retired, per the plan's default.** Both `Ctrl+Alt+D` bindings and the help row are removed, and the action arm is an explicit no-op, so no key opens a fabricated diff. The serialised `open_diff` spelling stays, because removing the variant would make an existing keybind config fail to parse — a config-key change §9 forbids. The residual is recorded: a user who binds `open_diff` themselves reaches an inert action; removing the spelling is a later decision, not this milestone's.
 - **Guard wiring done by the orchestrator** in `scripts/verify.sh`'s `run_guards()` beside the dialog-frame guard, with the self-test and the normal invocation.
 - **Live receipts (blocking operational evidence):** no Git setup was run; receipt capture remains outstanding at both requested sizes.
 - **Documentation:** shared docs were not edited under the ownership constraint. Expected deltas after scope is resolved: `docs/tui.md` should describe typed goto input, diff `j/k` scroll, depth rendering, mode-specific status-line hints, and the retired OpenDiff chord; `architecture/tui.md` should state the typed-input-row and approval-modifier invariants; `.opencode/skills/tui/SKILL.md` should carry the paired operational rules.
