@@ -24,14 +24,14 @@ direction = "max"
 why = "A comment states the rule the code obeys. A milestone id, a closure or a section symbol records the change that introduced the rule, which git already holds."
 
 [metric.history_narration_lines]
-measured = 1020
-ceiling = 1020
+measured = 964
+ceiling = 964
 direction = "max"
 why = "A history in a comment describes a tree that no longer exists. The sentence states the rule; the incident belongs in the architecture document that owns it."
 
 [metric.dead_code_allows]
-measured = 214
-ceiling = 214
+measured = 163
+ceiling = 163
 direction = "max"
 why = "An item with no caller is deleted, not silenced. The site count is the size of the suppression surface."
 
@@ -60,8 +60,8 @@ direction = "max"
 why = "The runtime hands an agent at most 32768 bytes of project instructions; everything past that is lost mid-sentence."
 
 [metric.rust_files_scanned]
-measured = 1581
-ceiling = 1581
+measured = 1582
+ceiling = 1582
 direction = "min"
 why = "A metric that fell because the scan read fewer files is not a reduction. The floor makes a partial scan fail."
 
@@ -72,12 +72,12 @@ direction = "max"
 why = "The registry is an index, not an archive. A row a reader cannot take in at a glance has stopped indexing anything, and the narrative it carried belongs in the document that owns the requirement."
 
 [secondary.comment_lines]
-measured = 143074
+measured = 142636
 direction = "target"
 why = "Context for the artifact share. Comment mass is gated by docs/comment-budget.toml, not here."
 
 [secondary.skill_bytes]
-measured = 312526
+measured = 312444
 direction = "target"
 why = "Recorded, not gated: what an agent needs is a judgement, not a ceiling."
 
