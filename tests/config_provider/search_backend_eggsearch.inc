@@ -271,7 +271,7 @@ mod real_build_tool_definitions_tests {
     }
 
     /// Build a real `AgentLoop` whose `mcp_service` contains the
-    /// eggsearch raw tools. M005: the resolved `SearchConfig` travels
+    /// eggsearch raw tools. The resolved `SearchConfig` travels
     /// in the loop's explicit `Config` (which `AgentLoop::new` turns
     /// into the loop-owned `SearchRuntimeContext`), so
     /// `build_tool_definitions` observes this runtime's config without

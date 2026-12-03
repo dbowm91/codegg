@@ -1,4 +1,4 @@
-//! C002 qualification: the durable checkout writer permit.
+//! Qualification: the durable checkout writer permit.
 //!
 //! These tests exercise the **store**, which is the permit's authority: the
 //! state machine, the compare-and-swap, the fence, the quarantine transitions,

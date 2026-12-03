@@ -1,6 +1,7 @@
 use crate::provider::{ChatRequest, ContentPart, Message, ToolDefinition};
 
 use super::artifact::stable_hash_hex;
+use super::canonicalize_json;
 
 /// Canonical field framing for every request-identity digest: a decimal byte
 /// length, a colon, the bytes, then a newline. Two different inputs can never
@@ -201,25 +202,6 @@ pub fn tool_definitions_hash(defs: &[ToolDefinition]) -> String {
     }
 
     stable_hash_hex(buf)
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_key(|(k, _)| (*k).clone());
-            let mut parts = Vec::new();
-            for (k, v) in sorted {
-                parts.push(format!("{}:{}", k, canonicalize_json(v)));
-            }
-            format!("{{{}}}", parts.join(","))
-        }
-        serde_json::Value::Array(arr) => {
-            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

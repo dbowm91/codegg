@@ -1,10 +1,10 @@
-//! M008 — the measured comparison for the agent-workstream blackboard.
+//! The measured comparison for the agent-workstream blackboard.
 //!
 //! The functional arms live in `tests/agent_loop/blackboard_trajectory_m008.inc`. This
-//! suite is the **measured** half of M008's work package D: it runs the same
+//! suite is the **measured** half of the work package D: it runs the same
 //! configurations over a fixed task set, publishes the per-task results with
 //! their denominators, and measures the Rust target-directory contention
-//! that M007's counted build quota exists to bound.
+//! that the counted build quota exists to bound.
 //!
 //! It is **opt-in**. The measurement takes real wall-clock time and spawns
 //! real cargo processes, and CI must not pay for a measurement nobody reads.
@@ -29,7 +29,7 @@
 //!
 //! ## The Rust target-directory contention
 //!
-//! M007 admits a counted number of build jobs into a workspace's canonical
+//! Admits a counted number of build jobs into a workspace's canonical
 //! scope. This suite measures what that bound is worth by running the same
 //! pair of cargo builds twice: once **serialized** (one at a time, which is
 //! what the quota admits) and once **concurrent** (both admitted, which is
@@ -438,7 +438,7 @@ fn measure_contention() -> Contention {
         .unwrap_or_else(|| "unknown".to_owned());
 
     // The serialized arm: the first build completes before the second
-    // starts. This is what M007's counted quota admits.
+    // starts. This is what the counted quota admits.
     let serialized_target = workspace.path().join("target-serialized");
     let first = run_build(&cargo, &crate_root, &serialized_target);
     let second = run_build(&cargo, &crate_root, &serialized_target);
@@ -576,7 +576,7 @@ async fn the_configuration_comparison_publishes_its_denominators() {
 /// The Rust target-directory contention measurement, published on its own so
 /// it can be read without the rest of the report.
 ///
-/// The claim M007 makes is that a counted build quota in a workspace does not
+/// The claim is that a counted build quota in a workspace does not
 /// silently amplify CPU or disk. This measurement is the evidence for the
 /// half of that claim a benchmark can answer: what does admitting a second
 /// build into one target directory actually cost?

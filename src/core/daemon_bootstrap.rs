@@ -1,4 +1,4 @@
-//! M003: `CoreDaemon` bootstrap and recovery ownership.
+//! `CoreDaemon` bootstrap and recovery ownership.
 //!
 //! `CoreDaemon` remains the single daemon composition/lifecycle authority.
 //! This module owns startup bootstrap and recovery only: workspace hydration,
@@ -13,7 +13,7 @@
 //!   2. start_event_bridge (spawn global-bus -> event-log forwarder)
 //!   3. recover_state (interrupted turns -> TurnFailed; stale perms/questions logged)
 //!   4. recover_jobs (prior-generation attempts -> Interrupted/requeue)
-//!   5. reconcile_git_index_publications (C007: unresolved index publications
+//!   5. reconcile_git_index_publications (unresolved index publications
 //!      -> committed / aborted / ambiguous, from the recorded evidence)
 //!
 //! Socket/daemon entry points (`crates/codegg-cli/src/main.rs`) currently run steps 2-4 without
@@ -318,20 +318,20 @@ impl CoreDaemon {
                     .await;
 
                 // Clear runtime state for this session and release
-                // the M004 controller lease (terminal wins: the failed
+                // the controller lease (terminal wins: the failed
                 // turn no longer has a controller).
                 self.release_turn_controller(session_id, turn_id).await;
             }
         }
 
-        // M004: reconcile the controller domain against terminal
+        // Reconcile the controller domain against terminal
         // state and trustworthy origin attribution (stale leases for
         // terminal turns are released; active turns without a lease
         // derive one only from trustworthy attribution, otherwise
         // control fails closed until explicit takeover).
         self.reconcile_session_controllers(&active_turns).await;
 
-        // M003 (ADR-0038): the bounded restart twin. Reconciling stranded
+        // The bounded restart twin. Reconciling stranded
         // `delivering` rows and delivering what is now claimable must run
         // **after** the controller reconciliation above, because delivery
         // requires the session to be free: the claim and the admission both
@@ -345,7 +345,7 @@ impl CoreDaemon {
         // receipt that had not yet been told the truth about itself.
         self.reconcile_stranded_queue_deliveries().await;
 
-        // M007 (ADR-0039): the bounded queue advance task, spawned once the
+        // The bounded queue advance task, spawned once the
         // restart twin has finished so the two never race over the same row.
         //
         // It parks on `queue_schedule_changed` with no timer armed while nothing
@@ -440,14 +440,14 @@ impl CoreDaemon {
                 }
             }
         }
-        // C004 crash-gap healing first: republish live hints lost between
+        // Crash-gap healing first: republish live hints lost between
         // the durable notice commit and the forwarder publish. Failure
         // only warns; job recovery below proceeds regardless.
         let hints = self.reconcile_idle_completion_hints().await;
         if hints > 0 {
             tracing::info!(hints, "idle completion hints republished during recovery");
         }
-        // C005 (ADR-0031) restart twin: re-evaluate delegated wakes for
+        // Restart twin: re-evaluate delegated wakes for
         // recent terminals that may have missed their fanout wake (crash
         // between commit and fanout, forwarder abort). CAS-gated and
         // bounded; missed wakes otherwise heal the same way on the next
@@ -531,7 +531,7 @@ impl CoreDaemon {
         }
     }
 
-    /// C004 crash-gap healing (ADR-0031 §Decision.5): republish persisted
+    /// Crash-gap healing (ADR-0031 Decision.5): republish persisted
     /// `BackgroundJobCompleted` hints for durable terminal notices that
     /// have no hint in `core_event_log`.
     ///
@@ -934,7 +934,7 @@ impl CoreDaemon {
         });
     }
 
-    /// C007: resolve the private Git index publications that a prior daemon
+    /// Resolve the private Git index publications that a prior daemon
     /// generation left unresolved.
     ///
     /// A publication is resolved from the **recorded evidence** — the gitdir

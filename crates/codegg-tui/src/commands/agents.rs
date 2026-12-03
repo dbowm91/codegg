@@ -25,7 +25,7 @@ pub(crate) fn start_refresh_assets(app: &mut crate::app::App) {
 
 /// Why the asset registry is being refreshed.
 ///
-/// The distinction is M007-D's: the `/reload` **command** is executed by
+/// The distinction matters: the `/reload` **command** is executed by
 /// the daemon's command executor, and the editor's save is an internal
 /// effect that is not a command at all. One shared helper serves both, so
 /// the trigger travels with it.
@@ -66,7 +66,7 @@ pub(crate) fn refresh_assets_for_session(
         return;
     };
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -84,7 +84,7 @@ pub(crate) fn refresh_assets_for_session(
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
-            // M007-D: the `/reload` command is executed by the daemon's
+            // The `/reload` command is executed by the daemon's
             // command executor; the editor's save is an internal effect and
             // keeps its own request.
             let request = match trigger {
@@ -801,7 +801,7 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
     if args.is_empty() {
         // Bare `/agents` opens the agents **management surface** — the side
         // panel — and does not select: selection is `Ctrl+A`, the composer's,
-        // and nothing here takes it over (M004 I1 / ADR-0078 / plan §6 D5).
+        // and nothing here takes it over.
         //
         // Panel *placement* stays on `/panels`, and switching on `Ctrl+A`: the
         // three are different questions and must not share an entry point.

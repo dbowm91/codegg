@@ -1,6 +1,6 @@
-//! M003: the chat and change-review row models, counted.
+//! The chat and change-review row models, counted.
 //!
-//! `tui_frame_cost.inc` measures the per-frame cost M001 removed from the
+//! `tui_frame_cost.inc` measures the per-frame cost removed from the
 //! frame composition; `tui_file_tree_cost.inc` measures the file tree's row
 //! model. This member measures the two surfaces whose cost scaled with
 //! **retained history** rather than with the viewport:

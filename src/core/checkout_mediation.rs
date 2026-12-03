@@ -1,11 +1,11 @@
-//! M005 C004 — mediation for CodeGG's non-broker checkout writers.
+//! Mediation for CodeGG's non-broker checkout writers.
 //!
-//! The C003 writer fence mediates the model's native writers. Everything
+//! The writer fence mediates the model's native writers. Everything
 //! else that CodeGG can point at a checkout — the document service, the
 //! change-review LSP applier, project initialization, checkpoint restore,
-//! the HTTP file routes — was an unmediated writer until C004.
+//! the HTTP file routes — used to be an unmediated writer.
 //!
-//! This module owns the daemon-side half of the C004 contract:
+//! This module owns the daemon-side half of the contract:
 //!
 //! * [`CheckoutWriterSink`] names each mediated entry point, so the
 //!   disposition manifest and the writer-sink guard can talk about the
@@ -125,7 +125,7 @@ pub struct CheckoutConflict {
 impl CheckoutConflict {
     /// The stable error code a client sees.
     ///
-    /// M005 corrective C008 (implementation review): a refusal that carries
+    /// A refusal that carries
     /// a **lookup failure** is not an observed reservation, and it does not
     /// get the reservation's code. The old code answered
     /// `"checkout_reserved"` for both, so a client could not tell "another
@@ -143,7 +143,7 @@ impl CheckoutConflict {
     /// write through, and the group's permit is never released on the
     /// caller's behalf.
     ///
-    /// M005 corrective C008 (implementation review): a lookup failure has no
+    /// A lookup failure has no
     /// group to wait for, so it gets its own recovery text. The old text
     /// pointed such a caller at "that group", which may not exist, and
     /// invited a retry loop that could never succeed.
@@ -250,7 +250,7 @@ impl CheckoutMediator {
 ///
 /// This is the live owner of the `checkout_writer_refusal` audit action.
 /// The event is attributed to the transport-bound principal, carries the
-/// M003 decision provenance, and names the sink and the group. It carries
+/// Decision provenance, and names the sink and the group. It carries
 /// no path and no file content.
 pub async fn emit_checkout_writer_refusal(
     emitter: &ExecutionAuditEmitter,
@@ -273,7 +273,7 @@ pub async fn emit_checkout_writer_refusal(
     emitter.emit(builder).await;
 }
 
-/// Declarative owner pins for the daemon-gate live audit hooks (M005 C004).
+/// Declarative owner pins for the daemon-gate live audit hooks.
 ///
 /// The audit coverage guard parses this table and fails closed if an owner
 /// file moves or an emit symbol disappears. Removing a row — or the hook it
@@ -298,7 +298,7 @@ pub const DAEMON_HOOK_OWNER_PINS: &[DaemonHookPin] = &[
         owner_file: "src/core/checkout_mediation.rs",
         emit_symbol: "emit_checkout_writer_refusal",
     },
-    // M005 C005: the process admission gate refuses a process launch
+    // The process admission gate refuses a process launch
     // before the process exists, so the refusal has no daemon operation
     // mapping either. The gate owns the live evidence.
     DaemonHookPin {
@@ -356,7 +356,7 @@ mod tests {
         assert!(!rendered.contains('/'));
     }
 
-    /// M005 corrective C008 (implementation review): a refusal that carries a
+    /// A refusal that carries a
     /// lookup failure is not an observed reservation, and it does not get the
     /// reservation's code or its recovery text.
     ///

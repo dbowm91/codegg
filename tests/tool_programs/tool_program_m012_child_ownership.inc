@@ -1,4 +1,4 @@
-//! M012 scheduler-owned descendant lineage and cancellation tests.
+//! Scheduler-owned descendant lineage and cancellation tests.
 //!
 //! Covers closure criteria C-12 through C-18:
 //! - C-12: Every child is durably correlated to parent program, job, attempt, call ID, and sequence.

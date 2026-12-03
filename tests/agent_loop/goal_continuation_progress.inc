@@ -1,4 +1,4 @@
-//! M001 Goal progress / verified-wait / no-progress qualification.
+//! Goal progress / verified-wait / no-progress qualification.
 //!
 //! Deterministic, store-backed coverage for the continuation contract without
 //! a live provider or a new CI lane. The autonomous loop itself is exercised

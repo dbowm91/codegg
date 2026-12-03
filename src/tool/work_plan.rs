@@ -1,4 +1,4 @@
-//! Bounded model-facing WorkPlan tools (long-horizon M003).
+//! Bounded model-facing WorkPlan tools.
 //!
 //! `work_plan_get` is the compact read surface: it defaults to the
 //! current/actionable slice and supports bounded pagination/lookup for larger
@@ -47,7 +47,7 @@ fn work_plan_snapshot(
         in_progress_count,
         assessment: assessment.reason_code().to_string(),
         updated_at_ms: plan.updated_at.timestamp_millis(),
-        // M007-H (D3): the daemon owns the plan and publishes it, so the
+        // The daemon owns the plan and publishes it, so the
         // published plan carries the items a frontend renders.
         items: items
             .iter()
@@ -172,7 +172,7 @@ impl Tool for WorkPlanGetTool {
             let lookup = WorkItemId(item_id.to_string());
             let summary = lookup_item_summary(&items, &lookup)
                 .ok_or_else(|| ToolError::Execution("work item not found".to_string()))?;
-            // M002: display reads go through engine selection; adapter
+            // Display reads go through engine selection; adapter
             // failures surface as tool errors (fail-closed display).
             let workspace_root =
                 crate::work_plan_eggplan::session_workspace_root(&self.pool, &self.session_id)
@@ -418,7 +418,7 @@ impl Tool for WorkPlanUpdateItemTool {
             }
             // A bound repository item is a canonical repository lifecycle
             // operation: the repository commits first and the CodeGG mirror
-            // follows (M003 §12/§15). Unbound items keep the M002 path.
+            // follows. Unbound items keep the path.
             let binding_service =
                 crate::work_plan_repository_binding::RepositoryBindingService::new(
                     self.pool.clone(),
@@ -531,7 +531,6 @@ impl Tool for WorkPlanUpdateItemTool {
         };
         // A bound item's blocker/next-action is repository-canonical, so it
         // routes through the same repository-first service as a status change
-        // (M003 §12: Todo feedback inherits this one-way service).
         let (updated_plan, updated_item) = if bound.is_some() {
             let workspace_root =
                 crate::work_plan_eggplan::session_workspace_root(&self.pool, &self.session_id)

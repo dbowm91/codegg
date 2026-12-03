@@ -1,7 +1,7 @@
 //! M002a (ADR-0035): durable user prompt queue storage — bounds, lazy
 //! deterministic expiry, restart durability, and schema `CHECK` backstops.
 //!
-//! Every test name carries the `user_prompt_queue` prefix so the plan's §11
+//! Every test name carries the `user_prompt_queue` prefix so the plan's
 //! filters (`cargo test -p codegg-core user_prompt_queue`) select them by test
 //! name rather than by module path.
 
@@ -206,14 +206,13 @@ async fn user_prompt_queue_v80_migration_creates_table_index_and_layout() {
         layout, STORAGE_LAYOUT_VERSION as i64,
         "layout constant must equal the highest wired migration"
     );
-    // M002b bumped the layout to 81 for the queue-owner binding; M007 took v82
-    // for the optional due time; managed-scratch M002 uses v83 for shared grants
-    // and attempt leases. The constant is asserted against the wired migration
-    // above, which is the durable relationship; this line is a **floor**, not an
-    // equality. A hard-coded equality here broke the build for C002 (v84) and
-    // again for M006 (v85) without testing anything: the constant is bumped by
-    // every later migration, and the assertion above already fails closed if the
-    // constant and the wired migration ever disagree.
+    // The queue-owner binding took v81, the optional due time took v82, and
+    // shared grants plus attempt leases took v83. The constant is asserted
+    // against the wired migration above, which is the durable relationship;
+    // this line is a **floor**, not an equality. A hard-coded equality here
+    // breaks the build on every later migration without testing anything: the
+    // constant is bumped by each one, and the assertion above already fails
+    // closed if the constant and the wired migration ever disagree.
     // The floor is asserted against the **durable** layout, not the
     // constant: a comparison between two constants has a value the
     // compiler folds away, and a folded assertion is not a test.
@@ -266,8 +265,8 @@ async fn user_prompt_queue_v80_migration_creates_table_index_and_layout() {
             "missing column {expected}; got {columns:?}"
         );
     }
-    // M002a's tripwire here used to be "`run_at_ms` must not ship in v80". It
-    // **cannot survive M007**, and the reason is structural rather than
+    // The tripwire here used to be "`run_at_ms` must not ship in v80". It
+    // **cannot survive**, and the reason is structural rather than
     // accidental: this pool is fully migrated, so `pragma_table_info` reports
     // the union of every migration's work. Once v82 legitimately adds
     // `run_at_ms`, nothing here can tell v80's DDL from v82's.
@@ -458,7 +457,7 @@ async fn user_prompt_queue_schema_check_rejects_over_bound_text_bytes() {
 }
 
 /// The status vocabulary is enforced by the schema too — including the three
-/// values that are accepted but unreachable until M003.
+/// values that are accepted but have no producer yet.
 #[tokio::test]
 async fn user_prompt_queue_schema_check_rejects_unknown_status() {
     let pool = isolated_pool().await;

@@ -138,12 +138,12 @@ fn readable_on(
 
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
-        // M002: adopt a finished asynchronous box into the panel that is
+        // Adopt a finished asynchronous box into the panel that is
         // waiting for it, before anything is painted, so the column never
         // shows a modal it is about to absorb.
         self.dock_waiting_panel();
         let area = frame.area();
-        // M007: the Workspace route is a whole view, not a viewport inside the
+        // The Workspace route is a whole view, not a viewport inside the
         // session frame. It owns every region and paints no sidebar, no
         // composer, no hint row and no model/agent badge; the ordinary frame is
         // restored, intact, when the route is left. A modal decision surface
@@ -635,14 +635,14 @@ impl App {
         } else {
             String::new()
         };
-        // Presence M002: daemon-owned collaborator count for the active
+        // Daemon-owned collaborator count for the active
         // project. `None` when unavailable/loading/unauthorized so hidden
         // projects never leak through the header.
         let presence_summary = self
             .active_project_id()
             .and_then(|pid| self.presence.header_summary(pid))
             .unwrap_or_default();
-        // Presence M003: explicit read-only observer banner. `None` when
+        // Explicit read-only observer banner. `None` when
         // not observing. Carries only the opaque session locator + coarse
         // status — never prompts, content, or secrets.
         let observer_banner = self.observer.banner_line().unwrap_or_default();
@@ -675,7 +675,7 @@ impl App {
                     format!("agent:{agent_name}  model:{model_short}"),
                     Style::default().fg(self.ui_state.theme.muted),
                 ),
-                // Project Work Orders M003: composer submission mode in
+                // Composer submission mode in
                 // the same semantic area as agent/model context. Session
                 // mode (the default) shows nothing extra; Task mode is
                 // explicit so a scheduled submit is never a surprise.
@@ -901,8 +901,8 @@ impl App {
 
     /// Draw the modal change review into the viewport rect.
     ///
-    /// M006-E: an open review takes over the viewport. It is a modal decision
-    /// surface — the user must accept or reject — so it is the one place M006
+    /// An open review takes over the viewport. It is a modal decision
+    /// surface — the user must accept or reject — so it is the one place the editor
     /// does not stay non-modal, and it is reachable only via an explicit
     /// `/review-change files`.
     fn render_change_review(&mut self, frame: &mut Frame, area: Rect) {
@@ -913,14 +913,14 @@ impl App {
         .render(frame, area);
     }
 
-    /// M006-A: non-modal document editor primary view. Reads the text
+    /// Non-modal document editor primary view. Reads the text
     /// from a scoped borrow of the controller replica and drops it with
     /// this call, so the frame holds no document buffer. The bottom
     /// composer and the sidebar are rendered separately and are
     /// unaffected.
     fn render_editor_view(&mut self, frame: &mut Frame, area: Rect) {
         let theme = Arc::clone(&self.ui_state.theme);
-        // M006-D: when the tree pane is visible the viewport splits. The tree
+        // When the tree pane is visible the viewport splits. The tree
         // is rendered first and borrows only its own state, so the editor's
         // controller replica is still borrowed and dropped inside its own
         // render below — the frame holds no document buffer either way.
@@ -1052,7 +1052,7 @@ impl App {
         }
     }
 
-    /// M006-D: render the project-scoped file tree beside the editor.
+    /// Render the project-scoped file tree beside the editor.
     ///
     /// Borrows only `file_tree_state` and the theme, and is a no-op when the
     /// pane is hidden or did not fit.
@@ -1093,7 +1093,7 @@ impl App {
             });
     }
 
-    /// M007: paint the Workspace whole view.
+    /// Paint the Workspace whole view.
     ///
     /// Paint the Workspace route's title, main body, route hints, and the
     /// existing shared composer. Chat remains the destination; no second
@@ -1653,7 +1653,7 @@ impl App {
         );
     }
 
-    /// M005: non-modal Workspace primary view. Reads the bounded
+    /// Non-modal Workspace primary view. Reads the bounded
     /// `WorkspaceDashboardState` projection; performs no I/O. The bottom
     /// composer stays editable (rendered separately) and the sidebar
     /// shows project chat for the same selection.
@@ -2786,7 +2786,7 @@ impl App {
         // One destination badge, naming the surface that currently has the
         // keyboard. See `App::composer_destination_title`.
         //
-        // C007 overrides it when a subagent addressee is armed. `[LLM]` beside a
+        // Overrides it when a subagent addressee is armed. `[LLM]` beside a
         // `[TO Sally]` badge would be two claims about one destination and the
         // wrong one: Enter does not start a turn, it hands text to the agent
         // that is already running. The badge names what Enter actually does.
@@ -2812,7 +2812,7 @@ impl App {
         // The agent only runs a prompt; naming it while chat is armed would
         // imply a delivery that is not going to happen.
         let agent_badge = match target {
-            // C007: an addressed reply is not run by the selected agent — it
+            // An addressed reply is not run by the selected agent — it
             // is read by the agent already running the turn. Naming the
             // selected one would imply this submission picks a runner.
             _ if addressee_badge.is_some() => String::new(),
@@ -3172,7 +3172,7 @@ impl App {
             .clone();
         activity.push(format!("agent:{agent_name}"));
 
-        // Provider reasoning control (M004): the daemon-owned extended-
+        // Provider reasoning control: the daemon-owned extended-
         // thinking selection, shown next to the daemon-resolved policy line
         // because it is the same kind of fact — a setting the daemon owns and
         // the frontend only displays. It is **content in an existing chip
@@ -3286,7 +3286,7 @@ impl App {
             activity.push("security".to_string());
         }
 
-        // M004: shared-session controller indicator (cached lease for
+        // Shared-session controller indicator (cached lease for
         // the active session; display only, refreshed via `/control`).
         let active_session = self.active_session_id().map(str::to_string);
         if let Some(indicator) =
@@ -4107,7 +4107,7 @@ mod subagent_row_chain_tests {
     //! The user-visible symptom is a subagent row that shows its agent type
     //! instead of `Sally`, with nothing failing.
     //!
-    //! C005 rides the same seam with the pool descriptors. They are asserted
+    //! Rides the same seam with the pool descriptors. They are asserted
     //! **in these tests rather than in parallel ones**: this chain has exactly
     //! one snapshot→row derivation, and a second suite for the second pair of
     //! fields would be a second thing to keep in step rather than a second
@@ -4180,7 +4180,7 @@ mod subagent_row_chain_tests {
     /// A node recorded before names existed still renders — as its agent type,
     /// never as a blank row.
     ///
-    /// C005: the same holds for the descriptors. A pre-milestone node has no
+    /// The same holds for the descriptors. A pre-milestone node has no
     /// descriptor, so the row must fall back to its task description rather
     /// than leaving an empty column.
     #[test]

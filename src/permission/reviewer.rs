@@ -1,4 +1,4 @@
-//! Automatic approval reviewer (M006).
+//! Automatic approval reviewer.
 //!
 //! Dedicated, fast, bounded, read-only authorization helper invoked **only**
 //! while the effective mode is `Automatic`, and only for actions that
@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use super::approval::{source, ApprovalDecision, ApprovalRequest, ExecutionPolicySnapshot};
 use codegg_core::approval::SandboxProfile;
 
-/// Short stable approval-review system prompt (plan §6).
+/// Short stable approval-review system prompt.
 ///
 /// Exact wording may be tuned, but keep it short/stable and test schema
 /// behavior rather than prose aesthetics.
@@ -52,7 +52,7 @@ pub const REVIEWER_SYSTEM_PROMPT: &str = "Review one proposed agent action. Deci
 /// (`status`/`diff`/`log`/`branches`), never shell.
 pub const REVIEWER_ALLOWED_TOOLS: &[&str] = &["read", "glob", "grep", "list", "diff", "git_read"];
 
-/// Hard cap on investigation calls per review (plan §5: default 2, cap 3).
+/// Hard cap on investigation calls per review.
 pub const REVIEWER_HARD_MAX_INVESTIGATION_CALLS: usize = 3;
 /// Default investigation calls when config is absent.
 pub const REVIEWER_DEFAULT_INVESTIGATION_CALLS: usize = 2;

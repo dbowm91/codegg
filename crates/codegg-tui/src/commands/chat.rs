@@ -1,7 +1,7 @@
-//! Project chat commands (Project Collaboration M002).
+//! Project chat commands.
 //!
 //! The TUI owns no chat truth. Every operation performs an explicit
-//! `chat.v1` round-trip through the daemon-owned `CoreClient` (M001
+//! `chat.v1` round-trip through the daemon-owned `CoreClient` (the
 //! contract): capability negotiation, then channel ensure / history /
 //! sync / send / edit / redact / read-marker / composing. Results land
 //! back on the event loop as `TuiCommand::Chat*` completions guarded by
@@ -21,7 +21,7 @@
 //! module never invents authorship and never infers permission
 //! client-side. Daemon denials (`project_not_found`) render cleanly as
 //! the generic unavailable panel. Free text sent here has no execution
-//! semantics (M003 owns structured actions separately).
+//! semantics (structured actions are owned separately).
 
 use crate::app::state::chat::extract_mentions;
 use crate::app::App;
@@ -151,7 +151,7 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -218,7 +218,7 @@ pub(crate) fn start_chat_history(app: &mut App, project_id: String) {
             // paging with no anchor is the "newest N" query the window
             // actually wants. Older daemons keep the forward path.
             if backward_paging {
-                // M007-D: the daemon owns the effect. The channel travels
+                // The daemon owns the effect. The channel travels
                 // as the command's argument and the newest window is an
                 // unanchored cursor.
                 let argument = channel_id.clone();
@@ -390,7 +390,7 @@ pub(crate) fn apply_chat_history_loaded(
             false,
             reconnect_epoch,
         );
-        // M005: Workspace revocation is fail-closed across both surfaces:
+        // Workspace revocation is fail-closed across both surfaces:
         // drop the dashboard row/expansion so denied projects vanish from
         // the list and never linger under another selection.
         if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
@@ -433,7 +433,7 @@ pub(crate) fn apply_chat_history_loaded(
 }
 
 /// Incremental sync from the cached cursor (`next_cursor`). Resumes the
-/// M001 cursor on reconnect; an expired cursor receives a bounded resync
+/// Cursor on reconnect; an expired cursor receives a bounded resync
 /// page with `resync_required` set.
 pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
     let Some(channel_id) = active_channel_for(app, &project_id) else {
@@ -461,7 +461,7 @@ pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
     let reconnect_epoch = app.chat.reconnect_epoch;
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -499,7 +499,7 @@ pub(crate) fn start_chat_sync(app: &mut App, project_id: String) {
                     reconnect_epoch,
                 });
             }
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // channel and the cursor the frontend holds.
             let argument = format!("{channel_id} {from_seq}");
             match crate::command_route::send_command(&core_client, scope, "chat", "sync", &argument)
@@ -1146,7 +1146,7 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
     let cid = channel_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -1162,7 +1162,7 @@ pub(crate) fn start_chat_read(app: &mut App, project_id: String) {
                     error: Some("Core unavailable".to_string()),
                 });
             };
-            // M007-D: the argument carries the channel and the sequence the
+            // The argument carries the channel and the sequence the
             // frontend marked.
             let argument = format!("{cid} {last_seq}");
             match crate::command_route::send_command(&core_client, scope, "chat", "read", &argument)
@@ -1572,7 +1572,7 @@ pub(crate) fn apply_chat_history_older_loaded(
 
 /// Route observer-mode insert text to project chat.
 ///
-/// This is the M002 collaboration seam: while observing another session,
+/// This is the collaboration seam: while observing another session,
 /// bare insert-mode input (Enter) targets the observed project's chat
 /// instead of the read-only session. Only `Chat*` core requests are
 /// issued here — turn submit/steer/cancel and permission/question answers
@@ -1652,7 +1652,7 @@ pub(crate) fn on_chat_message_committed(app: &mut App, message: ChatMessageDto) 
     if app.chat.apply_event_committed(&message) {
         refresh_chat_panel(app);
     } else if app.chat.note_hint(&message.project_id) {
-        // M005: Workspace selection owns the chat target while the view
+        // Workspace selection owns the chat target while the view
         // is active; otherwise the active tab.
         let is_target =
             app.chat_target_project_id().as_deref() == Some(message.project_id.as_str());
@@ -1701,7 +1701,7 @@ pub(crate) fn on_chat_message_redacted(
 /// authorized composing-list path only when the chat panel is showing
 /// (no polling storm from background typing).
 pub(crate) fn on_chat_composing_hint(app: &mut App, project_id: String, channel_id: String) {
-    // M005: the Workspace side panel counts as showing when the view is
+    // The Workspace side panel counts as showing when the view is
     // active and bound to this project; otherwise the modal dialog.
     let workspace_showing = crate::commands::workspace_dashboard::is_workspace_view_active(app)
         && app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -1779,7 +1779,7 @@ fn start_chat_composing_refresh(app: &mut App, project_id: String) {
     );
 }
 
-// ── M003: Structured chat action projection ─────────────────────────
+// ── Structured chat action projection ───────────────────────────────
 
 use codegg::protocol::core::ChatActionDto;
 
@@ -1815,7 +1815,7 @@ pub(crate) fn start_chat_action_list(
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let pid = project_id.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -1866,7 +1866,7 @@ pub(crate) fn start_chat_action_list(
                     }
                 },
             };
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // channel and the optional message id, in that order.
             let argument = match &message_id {
                 Some(id) => format!("{channel_id} {id}"),
@@ -1966,7 +1966,7 @@ pub(crate) fn on_chat_action_updated(app: &mut App, action: ChatActionDto) {
 
 pub(crate) fn dispatch_chat(app: &mut App) {
     close_command_mode(app);
-    // M005: Workspace side panel owns chat while the view is
+    // Workspace side panel owns chat while the view is
     // active (explicit focus, no modal); otherwise the modal.
     if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
         crate::commands::workspace_dashboard::focus_workspace_chat(app);

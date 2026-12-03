@@ -1,4 +1,4 @@
-//! Project Work Orders M004: global Workspace dashboard state.
+//! Global Workspace dashboard state.
 //!
 //! Frontend-only projection/controller state for the global Workspace
 //! dashboard. Durable truth stays daemon-side behind the single bounded
@@ -55,7 +55,7 @@ impl WorkspaceDashboardRow {
     }
 }
 
-/// M005: explicit input focus while the Workspace primary view is
+/// Explicit input focus while the Workspace primary view is
 /// active. The ordinary bottom composer stays editable in `Composer`
 /// (Session/Task input); `Chat` focuses the side-panel chat draft for
 /// the selected project. List navigation (Up/Down/PgUp/PgDn/Home/End)
@@ -72,7 +72,7 @@ pub enum WorkspaceFocus {
 /// refresh generation, return-to-prior-view identity, and one lazily
 /// fetched inline expansion for the selected project.
 ///
-/// M005: this state backs the non-modal `Route::Workspace` primary view
+/// This state backs the non-modal `Route::Workspace` primary view
 /// (not a `Dialog::WorkspaceDashboard` modal). The selected project is
 /// an explicit routing locator guarded by `generation` + `reconnect_epoch`;
 /// it never activates heavy project services and never confers authority.
@@ -112,7 +112,7 @@ pub struct WorkspaceDashboardState {
     pub expanded_error: Option<String>,
     /// Async request state for dashboard load/expand operations.
     pub request: AsyncUiRequestState,
-    /// M007-M011: the whole view's own mode, filter, tree caches, inline
+    /// The whole view's own mode, filter, tree caches, inline
     /// detail and launch sheet. A projection of daemon answers only.
     pub view: crate::app::state::workspace_view::WorkspaceViewState,
 }
@@ -232,7 +232,7 @@ impl WorkspaceDashboardState {
             .and_then(|&i| self.rows.get(i))
     }
 
-    /// M005: canonical selected-project locator for composer/chat routing.
+    /// Canonical selected-project locator for composer/chat routing.
     /// `None` when no row is selected. Callers must resolve execution
     /// context through an open project tab and fail visibly when the
     /// project has no tab/root — never fall back to cwd or the hidden
@@ -241,7 +241,7 @@ impl WorkspaceDashboardState {
         self.selected().map(|row| row.summary.project_id.clone())
     }
 
-    /// M005: selected project display name for the chat side panel.
+    /// Selected project display name for the chat side panel.
     pub fn selected_display_name(&self) -> Option<String> {
         self.selected().map(|row| row.summary.display_name.clone())
     }

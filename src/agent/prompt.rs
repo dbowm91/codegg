@@ -83,7 +83,7 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
     ));
     // F5: the output contract is written for a run that *returns* a result, so a
     // primary subject must not receive it — the session agent has no parent to
-    // return one to. The follow-up contract keeps the role gate (plan §6.2):
+    // return one to. The follow-up contract keeps the role gate:
     // "treat a follow-up as the current task direction" is true for any agent, and
     // gating it on the subject would drop guidance from every primary turn.
     let output_contract_role = ctx
@@ -234,7 +234,7 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
 /// Versioned, deterministic prompt-compilation result.  Blocks retain their
 /// identity for the context-plan/cache milestone while `text` remains a
 /// provider-compatible flattened representation for today's request model.
-/// Prompt block ownership (M002 §6.9).
+/// Prompt block ownership.
 ///
 /// Precedence when several blocks describe overlapping work state:
 ///
@@ -253,7 +253,7 @@ fn build_base_prompt_blocks(ctx: PromptContext<'_>) -> Vec<PromptBlock> {
 /// must not emit a contradictory duplicate objective/progress projection.
 /// The continuation block is `required` so a future active packer cannot
 /// silently omit the state required to resume after an installed
-/// compaction (M004 owns durable rollover activation).
+/// compaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PromptBlockKind {
     HarnessContract,
@@ -597,7 +597,7 @@ pub fn websearch_contract() -> &'static str {
 /// `lsp_preview_apply` is deferred/direct-only (preview, never auto-apply);
 /// `lsp` is unavailable under constrained profiles without a pool service —
 /// the registry installs a disabled stub explaining the isolation instead of
-/// a live server (see tool/mod.rs M004 gating).
+/// a live server.
 pub fn lsp_tool_contract() -> &'static str {
     "**LSP contract**: `lsp_preview_apply` is deferred/direct-only — preview the edit, never auto-apply without an explicit apply step. `lsp` is unavailable under constrained profiles without a pool service; when the profile cannot provide filesystem containment with a scoped pool the tool is a disabled stub explaining the isolation rather than a live server."
 }
@@ -1091,7 +1091,7 @@ mod tests {
         assert!(prompt.contains("Output contract: Return a compact summary"));
     }
 
-    /// Plan §6.2's split, pinned so a later refactor cannot collapse the two
+    /// Plan's split, pinned so a later refactor cannot collapse the two
     /// gates into one and drop guidance from every primary turn.
     #[test]
     fn follow_up_contract_is_present_for_both_subjects() {

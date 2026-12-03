@@ -49,7 +49,7 @@ pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<Core
 /// High-value events: turn lifecycle, tool lifecycle, permissions, questions,
 /// subagent lifecycle, errors. Deltas and snapshots are excluded.
 ///
-/// M006-B decision: `LspDiagnosticsUpdated` is deliberately **absent**, so
+/// Decision: `LspDiagnosticsUpdated` is deliberately **absent**, so
 /// diagnostics are not persisted. It is a per-file replace-set that the
 /// authoritative `LspDiagnosticsGet` can always re-derive, and ADR-0008's
 /// ruling that preview and diagnostic state stay bounded and non-durable
@@ -236,7 +236,7 @@ impl EventLog {
     /// Returns `false` for pool-less logs. A `false` result is advisory:
     /// two daemons may still race to publish; duplicates carry the
     /// identical notice id/status and consumers dedupe by notice id, so
-    /// the race is benign (see ADR-0031 §Decision.4/5).
+    /// the race is benign (see ADR-0031 Decision.4/5).
     pub async fn has_persisted_background_completion(&self, notice_id: &str) -> bool {
         let Some(ref pool) = self.pool else {
             return false;

@@ -15,7 +15,7 @@ pub(crate) fn dispatch_status(app: &mut App) {
             .next_back()
             .unwrap_or(&app.agent_state.current_model)
     );
-    // M007: daemon-resolved effective policy alongside the
+    // Daemon-resolved effective policy alongside the
     // legacy status line (observers can read policy here;
     // /policy itself stays control-gated).
     if let Some(line) = app.policy_ui.status_line() {
@@ -43,7 +43,7 @@ pub(crate) fn dispatch_usage(app: &mut App) {
 }
 
 pub(crate) fn dispatch_plan(app: &mut App, argument: &str) {
-    // M007-H (D3): the plan is the daemon's durable work-plan
+    // The plan is the daemon's durable work-plan
     // state, so the daemon publishes it and this arm renders
     // that answer. The local checklist is **gone**: a second
     // copy of the plan is a second source of truth.

@@ -39,7 +39,7 @@ pub struct GitTool {
     read_only_only: bool,
     /// Agent name for the refusal message. Never used for routing.
     agent_label: String,
-    /// C007: the private index publication backend.
+    /// The private index publication backend.
     ///
     /// `None` means the `Add` mutation is refused rather than downgraded to
     /// the legacy in-place `git add` route.
@@ -89,7 +89,7 @@ impl GitTool {
         self
     }
 
-    /// Inject the C007 private index publication backend.
+    /// Inject the private index publication backend.
     pub fn with_publication(
         mut self,
         publication: std::sync::Arc<crate::git_publication::GitIndexPublisher>,
@@ -349,8 +349,8 @@ impl Tool for GitTool {
 
 impl GitTool {
     /// Shared execution body for [`Tool::execute`] (no audit context,
-    /// pre-M002 silent behavior) and [`Tool::execute_structured`]
-    /// (threads the M001 trusted context plus the M002 shared emitter
+    /// older silent behavior) and [`Tool::execute_structured`]
+    /// (threads the trusted context plus the shared emitter
     /// into the executor so each executed mutation emits the single
     /// `git_operation` event; read-only paths never emit).
     async fn execute_inner(
@@ -506,7 +506,7 @@ impl GitTool {
             Ok(Ok(output)) => Ok(output),
             Ok(Err(e)) => Err(ToolError::Execution(e.to_string())),
             Err(_) => {
-                // M002: spawned then reaped by the deadline. Mutating
+                // Spawned then reaped by the deadline. Mutating
                 // subcommands describe the timeout once; read-only
                 // subcommands stay silent.
                 if mutating {
@@ -560,7 +560,7 @@ impl GitTool {
             output.status.code().unwrap_or(-1)
         ));
 
-        // M002: the raw fallback executes real mutations outside the
+        // The raw fallback executes real mutations outside the
         // typed executor, so it owns their single `git_operation`
         // event here. Read-only subcommands never emit.
         if !Self::invocation_is_read_only(subcommand, &args) {
@@ -583,7 +583,7 @@ impl GitTool {
     /// the threaded audit pair, the executor emits the single
     /// `git_operation` event for the executed transition.
     ///
-    /// M005 C003: a mutating action takes the checkout writer permit
+    /// A mutating action takes the checkout writer permit
     /// immediately before the dispatch and holds it until the effect
     /// settles, so a checkout this run does not own is refused *before* the
     /// first index, worktree, ref or config effect. A read-only action
@@ -681,7 +681,7 @@ impl GitTool {
         let exec = GitMutationExecutor::new()
             .with_env_policy(GitEnvPolicy::default())
             .with_timeout(Duration::from_secs(timeout_secs.max(1)));
-        // M002: thread the daemon-built audit pair so the executed
+        // Thread the daemon-built audit pair so the executed
         // mutation emits the single executor-owned `git_operation`
         // event. Absent in legacy/harness callers (silent).
         let exec = match audit_ctx.and_then(|ctx| ctx.live_audit_hook()) {
@@ -694,7 +694,7 @@ impl GitTool {
             Some(authorization) => exec.with_execution_authorization(authorization),
             None => exec,
         };
-        // C007: the `Add` mutation publishes the repository index through the
+        // The `Add` mutation publishes the repository index through the
         // private index publication backend.
         let exec = match self.publication.clone() {
             Some(publication) => exec.with_publication(publication),
@@ -1121,7 +1121,7 @@ impl GitTool {
         let exec = GitMutationExecutor::new()
             .with_env_policy(GitEnvPolicy::default())
             .with_timeout(Duration::from_secs(timeout_secs.max(1)));
-        // M002: same audit pairing as mutations; the recovery
+        // Same audit pairing as mutations; the recovery
         // transition emits one `git_operation` event.
         let exec = match audit_ctx.and_then(|ctx| ctx.live_audit_hook()) {
             Some((audit, emitter)) => exec
@@ -1181,7 +1181,7 @@ fn require_mutation_param<T>(value: Option<T>, label: &str) -> Result<T, GitDisp
 }
 
 // ---------------------------------------------------------------------------
-// M005 C003 — the checkout writer fence
+// The checkout writer fence
 // ---------------------------------------------------------------------------
 
 /// The outcome of one typed Git mutation.
@@ -1254,7 +1254,7 @@ fn resolve_repo_root_path(workdir: &std::path::Path) -> std::path::PathBuf {
         .unwrap_or_else(|_| workdir.to_path_buf())
 }
 
-/// M002: emit one structural `git_operation` event for a raw-fallback
+/// Emit one structural `git_operation` event for a raw-fallback
 /// mutation, or stay silent.
 ///
 /// The raw path executes without snapshots, so there is no post-state

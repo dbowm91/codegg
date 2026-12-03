@@ -1,4 +1,4 @@
-//! M006-E: bounded unified-diff parsing for the agent change-review surface.
+//! Bounded unified-diff parsing for the agent change-review surface.
 //!
 //! The LSP preview registry stores each candidate's change as a standard
 //! unified diff (`crates/egglsp/src/edit.rs::generate_unified_patch`). The

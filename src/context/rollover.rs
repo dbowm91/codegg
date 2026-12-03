@@ -1,4 +1,4 @@
-//! Transactional context rollover sequencing (M004).
+//! Transactional context rollover sequencing.
 //!
 //! `src/context/compaction.rs` remains the single production owner of
 //! reduction policy. This module owns the host-controlled transaction
@@ -24,7 +24,7 @@
 //!
 //! This module performs no provider/model calls. Store I/O is bounded to the
 //! two async helpers below (`prepare_candidate`, `install_prepared`), which
-//! call only the M001 store and the existing artifact store — no second
+//! call only the store and the existing artifact store — no second
 //! history service, no model calls. Diagnostics never include checkpoint
 //! bodies or evidence content — IDs, digests, sizes, and state transitions
 //! only.
@@ -34,7 +34,7 @@ use crate::context::compaction::{
 };
 use crate::provider::Message;
 
-/// Bounded diagnostics for one rollover attempt (M004 §6.10).
+/// Bounded diagnostics for one rollover attempt.
 ///
 /// Never carries checkpoint bodies or evidence content.
 #[derive(Debug, Clone, Default)]
@@ -89,7 +89,7 @@ impl RolloverDiagnostics {
     }
 }
 
-/// Captured host-owned revisions for stale-source validation (M004 §6.3).
+/// Captured host-owned revisions for stale-source validation.
 ///
 /// Only fields that would make a checkpoint misleading are compared. Unrelated
 /// telemetry changes never reject installation.
@@ -101,7 +101,7 @@ pub struct RolloverSourceRevisions {
     pub todo_revision: u64,
     pub previous_installed_id: Option<String>,
     pub source_history_digest: String,
-    /// Durable WorkPlan identity/revision (M004). `None` for legacy
+    /// Durable WorkPlan identity/revision. `None` for legacy
     /// sessions without an active plan; presence requires exact match.
     pub work_plan_id: Option<String>,
     pub work_plan_revision: Option<i64>,
@@ -128,7 +128,7 @@ impl RolloverSourceRevisions {
         }
     }
 
-    /// Capture including durable WorkPlan provenance (M004 work package A).
+    /// Capture including durable WorkPlan provenance.
     pub fn capture_with_work_plan(
         goal_id: Option<String>,
         goal_revision: Option<i64>,
@@ -221,7 +221,7 @@ impl RolloverSourceRevisions {
         }
     }
 
-    /// Rebuild with WorkPlan overrides (M004 revalidation at install).
+    /// Rebuild with WorkPlan overrides.
     pub fn into_with_work_plan_overrides(
         self,
         goal_id: Option<String>,
@@ -614,7 +614,6 @@ pub fn source_history_digest(messages: &[Message]) -> String {
 }
 
 /// Validate replacement-message invariants before durable installation
-/// (M004 §6.2 step D).
 ///
 /// Checks, in order:
 /// - tool-call/result pairing, ordering, and IDs remain valid;
@@ -661,16 +660,16 @@ pub fn validate_replacement_messages(
 }
 
 /// True when sending unchanged history would exceed the provider's safe
-/// capacity (M004 §6.6). Ordinary threshold pressure defers rollover;
+/// capacity. Ordinary threshold pressure defers rollover;
 /// hard-capacity pressure permits the explicit degraded fallback.
 pub fn is_hard_capacity(tokens_before: usize, capacity: ContextCapacity) -> bool {
     tokens_before > capacity.available_context_tokens
 }
 
 /// Build the durable checkpoint payload body from an enriched snapshot plus
-/// verified evidence refs (M004 §6.1).
+/// verified evidence refs.
 ///
-/// The snapshot body is the M002 typed projection; verified M003 refs are
+/// The snapshot body is the typed projection; verified refs are
 /// attached under `evidence_refs` with checkpoint-scoped stable identity.
 /// Summary-only refs (no handle) remain usable. No persistence happens here.
 pub fn build_checkpoint_payload_body(
@@ -710,7 +709,7 @@ pub fn build_checkpoint_payload_body(
     body
 }
 
-/// Outcome of restart/turn-start checkpoint validation (M004 §6.5).
+/// Outcome of restart/turn-start checkpoint validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestartValidation {
     /// No installed checkpoint; behavior remains current.
@@ -727,8 +726,8 @@ pub enum RestartValidation {
 /// Checks supported schema version, payload digest, session ID, lineage
 /// self-consistency, and optional goal/plan provenance shape. `Prepared` and
 /// `Aborted` rows are never passed here — callers load only
-/// `latest_installed`. A missing optional M003 artifact handle does not block
-/// turn start; that degrades per-ref at read time. Pre-M004 checkpoints
+/// `latest_installed`. A missing optional artifact handle does not block
+/// turn start; that degrades per-ref at read time. older checkpoints
 /// without `work_plan` remain usable; a present but malformed `work_plan`
 /// fails closed so a misleading handoff never becomes resume authority.
 pub fn validate_installed_for_restart(
@@ -761,7 +760,7 @@ pub fn validate_installed_for_restart(
     if checkpoint.sequence <= 0 {
         return RestartValidation::CorruptFallback("invalid epoch sequence".to_string());
     }
-    // M004: bounded WorkPlan provenance, when present, must decode.
+    // Bounded WorkPlan provenance, when present, must decode.
     if let Err(reason) = codegg_core::work_plan::provenance_from_body(&checkpoint.payload.body) {
         return RestartValidation::CorruptFallback(format!(
             "work plan provenance decode: {reason}"
@@ -781,13 +780,13 @@ pub fn work_plan_provenance_of(
 }
 
 /// Render the model-visible continuation projection for an installed
-/// checkpoint (M004 §6.5).
+/// checkpoint.
 ///
 /// The projection prioritizes objective/current work/constraints/decisions/
 /// next action and provides exact recovery handles rather than embedding
-/// evidence. It is bounded by the M002 frame cap. When the active goal is
+/// evidence. It is bounded by the frame cap. When the active goal is
 /// newer than the checkpoint, the caller supplies the overriding objective
-/// and current task (M002 precedence) instead of hiding the newer goal.
+/// and current task instead of hiding the newer goal.
 pub fn render_installed_projection(
     checkpoint: &codegg_core::session::continuation::ContinuationCheckpoint,
     goal_override: Option<(String, Option<String>)>,
@@ -846,7 +845,7 @@ pub fn render_installed_projection(
     let commands = get_list(&["commands"]);
     let tests = get_list(&["tests"]);
     let errors = get_list(&["errors"]);
-    // M004 WorkPlan provenance: bounded handoff, never the full plan.
+    // WorkPlan provenance: bounded handoff, never the full plan.
     // Legacy checkpoints without `work_plan` render exactly as before.
     let work_plan_footer: Option<String> = match codegg_core::work_plan::provenance_from_body(body)
     {
@@ -966,7 +965,7 @@ pub fn render_installed_projection(
     text
 }
 
-/// Strip earlier CodeGG-owned frames and report the removed count (M004 §6.8).
+/// Strip earlier CodeGG-owned frames and report the removed count.
 ///
 /// The prior checkpoint's rendered continuation frame is stripped before new
 /// semantic input construction except where its typed fields are supplied
@@ -999,10 +998,10 @@ pub struct PreparedCandidate {
     pub diagnostics: RolloverDiagnostics,
 }
 
-/// Prepare one continuation candidate (M004 §6.2 steps C-F + D).
+/// Prepare one continuation candidate.
 ///
-/// - `candidate` is the in-memory M002 merge + raw evidence index from the
-///   canonical engine (only verified M003 refs are installed);
+/// - `candidate` is the in-memory merge + raw evidence index from the
+///   canonical engine (only verified refs are installed);
 /// - `compacted_messages` is the engine's replacement history (validated
 ///   here, installed by the caller after verification);
 /// - `existing_tool_handles` is the bounded ledger projection for
@@ -1165,8 +1164,8 @@ pub async fn prepare_candidate(
         continuity: String::from("prepared"),
         reason: String::from("threshold"),
     };
-    // Silence unused-mut while keeping the binding extensible for M004
-    // follow-ups that enrich the snapshot after verification.
+    // Silence unused-mut: the binding stays extensible for follow-ups that
+    // enrich the snapshot after verification.
     let _ = &mut enriched;
     Ok(PreparedCandidate {
         checkpoint: read_back,
@@ -1180,7 +1179,7 @@ pub async fn prepare_candidate(
 }
 
 /// Atomically mark a prepared checkpoint Installed with its durable
-/// `ContextCompacted` commit marker (M004 §6.2 step I).
+/// `ContextCompacted` commit marker.
 ///
 /// The caller must have already replaced in-memory history (step H) after
 /// [`prepare_candidate`] verification. `Prepared` rows are never resume
@@ -1210,7 +1209,7 @@ pub async fn install_prepared(
         .map_err(|e| format!("checkpoint install: {e}"))
 }
 
-/// Hard-capacity degraded fallback (M004 §6.6).
+/// Hard-capacity degraded fallback.
 ///
 /// Uses pair-safe emergency compaction to keep the turn operable, injects
 /// the best current host-owned frame in memory, sets a degraded reason, and

@@ -446,7 +446,7 @@ pub struct TaskTool {
     max_wall_clock_secs: Option<u64>,
     convergence_store: Option<Arc<dyn ConvergenceStore>>,
     orchestration_config: crate::config::schema::OrchestrationConfig,
-    /// M005 corrective C009: the parent's checkout writer fence.
+    /// The parent's checkout writer fence.
     ///
     /// A nested subagent must write under the same fence its parent writes
     /// under. The containment-only fallback the worker used to substitute
@@ -462,7 +462,7 @@ pub struct TaskTool {
     /// notice row is the authoritative channel for the child's terminal
     /// state — the in-band push is only a fast path.
     job_notifications: Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// The durable delegated-run transcript (ADR-0051, C002).
+    /// The durable delegated-run transcript.
     ///
     /// A continuation seeds its child from the transcript **as it was
     /// recorded**: the rows are read back from this store, never rebuilt from
@@ -1612,7 +1612,7 @@ impl TaskTool {
         self
     }
 
-    /// M005 corrective C009: bind the parent's checkout writer fence.
+    /// Bind the parent's checkout writer fence.
     ///
     /// The nested dispatch inherits the parent's fence, so the child writes
     /// under the same authority the parent writes under. The fence the
@@ -2792,7 +2792,7 @@ impl TaskTool {
                 ),
             };
             if matches!(action, "spawn_many" | "create_group") {
-                // M005 corrective C006: the group's identity is settled
+                // The group's identity is settled
                 // **before** any child is spawned, because a child placed on
                 // the shared checkout names that group in its own durable
                 // payload, and the payload is written before the job is
@@ -2823,13 +2823,13 @@ impl TaskTool {
                             ToolError::Execution("each spawn_many request must be an object".into())
                         })?;
                         object.insert("action".into(), serde_json::Value::String("spawn".into()));
-                        // M005 corrective C006: a child's placement is the
+                        // A child's placement is the
                         // request's own placement, falling back to the
                         // group's placement. A shared child is bound to the
                         // group that this call is about to create, so the
                         // group identity travels with the child.
                         //
-                        // M005 corrective C007: the effective placement must
+                        // The effective placement must
                         // reach the child **object**, not only the
                         // `group_id` decision. It used to be computed here
                         // and then discarded, so the nested spawn re-read
@@ -2853,7 +2853,7 @@ impl TaskTool {
                         ) {
                             Ok(placement) => placement,
                             Err(error) => {
-                                // C007 §6.4: an unhonourable placement is
+                                // An unhonourable placement is
                                 // reported as a rejected child, never as an
                                 // accepted one, and never leaves the group
                                 // half-created.
@@ -3318,14 +3318,14 @@ impl TaskTool {
                 .map(ToOwned::to_owned)
                 .or_else(|| self.parent_model.clone());
 
-            // M005 corrective C006: the placement decides how this child is
+            // The placement decides how this child is
             // bound to a checkout.
             //
             // A shared placement is refused outright on a platform with no
             // native containment evidence, and it **narrows the child's
             // effective tool profile**: every process-capable tool is denied
             // for the child before it runs, which is the profile-level half
-            // of the C005 process deny contract. The other half — the
+            // of the process deny contract. The other half — the
             // admission authority — still refuses the launch at execution.
             let placement = parse_run_placement(
                 input["placement"].as_str(),
@@ -3715,7 +3715,7 @@ impl TaskTool {
                 .await;
 
             if let Some(ref spawner) = self.spawner {
-                // M005: parent sandbox ceiling comes from the captured batch
+                // Parent sandbox ceiling comes from the captured batch
                 // snapshot threaded through ToolExecutionContext. Approval
                 // mode never mutates it; unknown/missing defaults to
                 // WorkspaceWrite (never FullHost).
@@ -3756,11 +3756,11 @@ impl TaskTool {
                     // Inherit parent by default; worker narrows for
                     // read-only/shared paths and enforces the ceiling.
                     sandbox_profile: None,
-                    // M005 corrective C005: a nested subagent inherits the
+                    // A nested subagent inherits the
                     // parent's process admission policy, so it can never be
                     // handed a wider profile than its parent.
                     process_admission: ctx.and_then(|c| c.process_admission.clone()),
-                    // M005 corrective C009: forward the parent's checkout
+                    // Forward the parent's checkout
                     // writer fence. The nested child inherits the parent's
                     // workspace root, which for a delegated run IS the
                     // managed checkout; dropping the fence here left the
@@ -3768,7 +3768,7 @@ impl TaskTool {
                     // taking the writer permit, overlapping the group
                     // sibling that holds it.
                     writer_fence: self.inherited_writer_fence(ctx),
-                    // M005 corrective C009: the nested child runs on behalf of
+                    // The nested child runs on behalf of
                     // the same actor as this execution, so it carries the
                     // same trusted attribution. The nested child has no turn
                     // of its own to resolve an actor from.
@@ -3837,7 +3837,7 @@ fn parse_join_policy(value: &str) -> Result<RunJoinPolicy, ToolError> {
     }
 }
 
-/// Parse the M005 C006 placement request.
+/// Parse the placement request.
 ///
 /// The shared profile is opt-in and platform-gated. A platform with no
 /// native containment evidence refuses it here, before any child runs, and
@@ -3845,7 +3845,7 @@ fn parse_join_policy(value: &str) -> Result<RunJoinPolicy, ToolError> {
 /// to a profile that was never qualified.
 /// The placement a child request runs with.
 ///
-/// M005 corrective C007 §6.1. The effective placement is the **child's own**
+/// The effective placement is the **child's own**
 /// when it has one, and the **group's** otherwise, and it is returned in the
 /// **parsed** form — so the caller writes back a canonical value, the shared
 /// narrowing is applied, and the nested spawn reads exactly what the parser
@@ -4122,7 +4122,7 @@ fn authority_digest(denied_tools: &[String], allowed_paths: &[String]) -> String
 mod tests {
     use super::*;
 
-    /// M005 corrective C009: the nested dispatch inherits the parent's fence.
+    /// The nested dispatch inherits the parent's fence.
     ///
     /// The containment-only fence the worker used to substitute can never take
     /// the writer permit, so a nested child that inherited the parent's
@@ -4161,7 +4161,7 @@ mod tests {
         );
     }
 
-    /// M005 corrective C007 §6.1: the group-level placement must reach the
+    /// The group-level placement must reach the
     /// child.
     ///
     /// It used to be computed and then discarded, so the nested spawn re-read
@@ -4255,7 +4255,7 @@ mod tests {
         ));
     }
 
-    /// M005 corrective C007 §6.1: the shared placement the group asked for
+    /// The shared placement the group asked for
     /// reaches the child as the **parsed** form, carrying the group's
     /// identity.
     ///
@@ -4628,7 +4628,7 @@ mod tests {
         );
     }
 
-    // ── C001: the delegated run's durable terminal notice ──────────────────
+    // ── The delegated run's durable terminal notice ────────────────────────
 
     use crate::scheduler::job_notifications::{JobCompletionDisposition, JobNotificationService};
     use codegg_core::jobs::JobId;

@@ -328,7 +328,7 @@ enum Commands {
     },
     /// Launch a session in an isolated worktree
     ///
-    /// M006. Starts a new session, or forks an existing one, in a managed
+    /// Starts a new session, or forks an existing one, in a managed
     /// checkout. The launch is durable and idempotent: a retry with the
     /// same `--idempotency-key` converges on the original launch instead
     /// of allocating a second checkout.
@@ -853,7 +853,7 @@ enum DaemonCommand {
         #[arg(long, default_value = "50")]
         lines: usize,
     },
-    /// Show the daemon-owned scratch usage (M006)
+    /// Show the daemon-owned scratch usage
     ///
     /// Measures the daemon's disposable scratch cache: tree count, total
     /// size, age, and whether the reclaim path would accept each tree.
@@ -868,7 +868,7 @@ enum DaemonCommand {
         #[arg(long)]
         refresh: bool,
     },
-    /// Dispose of one daemon-owned scratch tree (M007)
+    /// Dispose of one daemon-owned scratch tree
     ScratchReclaim {
         /// The opaque digest of the tree
         #[arg(long)]
@@ -904,7 +904,7 @@ fn resolve_endpoint(endpoint: Option<String>) -> String {
     codegg::core::instance::DaemonPaths::resolve_for_endpoint(endpoint.as_deref()).endpoint_uri()
 }
 
-/// The bounded wait for a daemon scratch report (M006).
+/// The bounded wait for a daemon scratch report.
 ///
 /// The socket client applies no timeout of its own, so the CLI applies one.
 /// A report is a bounded measurement; a daemon that cannot answer inside the
@@ -2463,7 +2463,7 @@ async fn main() -> Result<(), AppError> {
                                             s.status
                                         );
                                     }
-                                    // M006: the scratch summary is one line,
+                                    // The scratch summary is one line,
                                     // because this is the command an operator
                                     // already runs. A daemon that cannot
                                     // answer is not a reason to fail the
@@ -2725,7 +2725,7 @@ async fn cmd_sessions(archived: bool) -> Result<(), AppError> {
     Ok(())
 }
 
-/// M006: launch a session in an isolated managed checkout.
+/// Launch a session in an isolated managed checkout.
 ///
 /// The launch goes through the daemon, because the daemon owns the
 /// durable launch record, the worktree service and the workspace
@@ -4003,7 +4003,7 @@ fn print_deterministic_tools_report(config: &Config) {
     }
 }
 
-/// Secret-free installation/runfile report (self-contained-installation M002).
+/// Secret-free installation/runfile report.
 ///
 /// Covers the CodeGG executable location/version, expected sibling names
 /// and present/missing/invalid state, managed eggsearch version probe,
@@ -4160,7 +4160,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
     .with_active_mode(&config);
     // Bootstraps the search backend (eggsearch by default) before the agent
     // loop starts. Idempotent if already bootstrapped. The explicit
-    // runtime context (M005) flows into the registry so wrappers never
+    // runtime context flows into the registry so wrappers never
     // consult the deprecated process-global slots at execution time.
     let (search_runtime, _report) =
         codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
@@ -4176,7 +4176,7 @@ async fn run_single_shot(prompt: &str, cli: &Cli) -> Result<(), AppError> {
         .map(|tool| tool.name().to_string())
         .collect();
     available_tools.sort();
-    // M005 C003: the CLI holds no managed checkout, so the fence contains
+    // The CLI holds no managed checkout, so the fence contains
     // native writers inside the project directory and mints no permit.
     let writer_fence: Option<codegg::tool::writer_fence::SharedWriterFence> =
         Some(std::sync::Arc::new(
@@ -4683,7 +4683,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     // forever, even when the turn had already failed.
     app.attach_core_client(core_client);
 
-    // M007-G (ADR-0057): the daemon is the single authority for the plugin
+    // The daemon is the single authority for the plugin
     // catalogue, so the TUI builds a plugin manager only when no daemon is
     // attached. This runs after `attach_core_client` so it sees the daemon.
     app.init_plugin_manager().await;
@@ -4909,7 +4909,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
                 project_dir: project_dir.clone(),
             }
         } else {
-            // M005: a plain launch opens a draft tab, not a durable session.
+            // A plain launch opens a draft tab, not a durable session.
             // The first prompt creates the row; see App::ensure_launch_session.
             InitialSessionRequest::None
         };
@@ -4954,7 +4954,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
         }
     }
 
-    // M007: kick off the runtime-policy restore snapshot. The completion
+    // Kick off the runtime-policy restore snapshot. The completion
     // announces the daemon-restored approval/sandbox preference (and any
     // ceiling narrowing) once; the TUI manifest model hint stays
     // display-only and the daemon selection remains authoritative.
@@ -5316,9 +5316,9 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
         daemon_id.clone(),
         guard.generation.clone(),
     ));
-    // C005 (ADR-0031): the serving daemon owns its delegated idle wake.
+    // The serving daemon owns its delegated idle wake.
     daemon.attach_idle_wake();
-    // M013: the serving daemon owns the LSP diagnostics cadence. Without it
+    // The serving daemon owns the LSP diagnostics cadence. Without it
     // nothing ever calls the publisher, so the push stream stays permanently
     // cold and every client reads that as "no diagnostics yet".
     daemon.start_lsp_diagnostics_driver();
@@ -5330,7 +5330,7 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
             "durable job recovery produced no report; previously scheduled work may not be recovered"
         );
     }
-    // C007: resolve any private Git index publication a prior daemon
+    // Resolve any private Git index publication a prior daemon
     // generation left in flight.
     daemon.reconcile_git_index_publications().await;
 
@@ -5616,9 +5616,9 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
                 .unwrap_or(false),
         ),
     ));
-    // C005 (ADR-0031): the serving daemon owns its delegated idle wake.
+    // The serving daemon owns its delegated idle wake.
     daemon.attach_idle_wake();
-    // M013: the serving daemon owns the LSP diagnostics cadence. Without it
+    // The serving daemon owns the LSP diagnostics cadence. Without it
     // nothing ever calls the publisher, so the push stream stays permanently
     // cold and every client reads that as "no diagnostics yet".
     daemon.start_lsp_diagnostics_driver();
@@ -5630,7 +5630,7 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
             "durable job recovery produced no report; previously scheduled work may not be recovered"
         );
     }
-    // C007: resolve any private Git index publication a prior daemon
+    // Resolve any private Git index publication a prior daemon
     // generation left in flight.
     daemon.reconcile_git_index_publications().await;
 

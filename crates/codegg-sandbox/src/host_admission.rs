@@ -1,4 +1,4 @@
-//! M005/C002: the machine-readable Linux supported-host admission manifest.
+//! The machine-readable Linux supported-host admission manifest.
 //!
 //! Four facts, kept deliberately apart because they answer different
 //! questions and have different owners:
@@ -224,7 +224,7 @@ fn derive_can_launch(discovered: &DiscoveredHost) -> CanLaunch {
     // namespace and no helper.
     let filesystem_containment = landlock_state;
 
-    // Process isolation additionally needs the M004 Landlock ABI 6 signal
+    // Process isolation additionally needs the Landlock ABI 6 signal
     // and abstract-socket scopes, plus a trusted helper to apply them.
     let process_scopes = crate::landlock::probe_process_scopes();
     let process_isolation = match (process_scopes.is_ok(), bubblewrap_state, userns_state) {
@@ -234,7 +234,7 @@ fn derive_can_launch(discovered: &DiscoveredHost) -> CanLaunch {
     };
 
     // Network isolation needs a trusted helper, a user namespace, and a
-    // network namespace. It is the dimension the M004 ABI 6 scopes extend to
+    // network namespace. It is the dimension the ABI 6 scopes extend to
     // the abstract-socket and signal domains.
     let network_isolation = match (bubblewrap_state, userns_state, netns_state) {
         (Capability::Available, Capability::Available, Capability::Available) => {

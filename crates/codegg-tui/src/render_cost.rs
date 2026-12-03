@@ -45,37 +45,37 @@ thread_local! {
     static STATUS_SUMMARY_BUILDS: Cell<u64> = const { Cell::new(0) };
     /// Transcript watermark scans.
     static WATERMARK_SCANS: Cell<u64> = const { Cell::new(0) };
-    /// File-tree row vocabularies rebuilt (M002).
+    /// File-tree row vocabularies rebuilt.
     static FILE_TREE_ROW_BUILDS: Cell<u64> = const { Cell::new(0) };
-    /// File-tree row lists filtered (M002).
+    /// File-tree row lists filtered.
     static FILE_TREE_FILTER_PASSES: Cell<u64> = const { Cell::new(0) };
-    /// Chat row models rebuilt (M003).
+    /// Chat row models rebuilt.
     static CHAT_ROW_BUILDS: Cell<u64> = const { Cell::new(0) };
-    /// Chat message bodies wrapped (M003).
+    /// Chat message bodies wrapped.
     static CHAT_WRAP_PASSES: Cell<u64> = const { Cell::new(0) };
-    /// Chat unread counts derived by scanning the window (M003).
+    /// Chat unread counts derived by scanning the window.
     static CHAT_UNREAD_SCANS: Cell<u64> = const { Cell::new(0) };
-    /// Parsed hunks copied by the change review (M003).
+    /// Parsed hunks copied by the change review.
     static REVIEW_HUNK_COPIES: Cell<u64> = const { Cell::new(0) };
-    /// Re-assemblies of the streaming tail's rows (M004).
+    /// Re-assemblies of the streaming tail's rows.
     static TAIL_ROW_COPIES: Cell<u64> = const { Cell::new(0) };
-    /// Message-part rows copied into the transcript (M004).
+    /// Message-part rows copied into the transcript.
     static PART_ROW_COPIES: Cell<u64> = const { Cell::new(0) };
-    /// Payload parses that build a tool call's displayed body (M004).
+    /// Payload parses that build a tool call's displayed body.
     static TOOL_BODY_BUILDS: Cell<u64> = const { Cell::new(0) };
-    /// Spans emitted by the code-block wrapper (M004).
+    /// Spans emitted by the code-block wrapper.
     static CODE_BLOCK_SPANS: Cell<u64> = const { Cell::new(0) };
-    /// Content reads of a visible editor row (M005).
+    /// Content reads of a visible editor row.
     static EDITOR_ROW_READS: Cell<u64> = const { Cell::new(0) };
-    /// Content bytes those reads examined (M005).
+    /// Content bytes those reads examined.
     static EDITOR_ROW_BYTES: Cell<u64> = const { Cell::new(0) };
-    /// Steps the editor's semantic-token scan took (M005).
+    /// Steps the editor's semantic-token scan took.
     static EDITOR_TOKEN_SCAN_STEPS: Cell<u64> = const { Cell::new(0) };
-    /// Lines the highlight cache's prefix check re-read (M005).
+    /// Lines the highlight cache's prefix check re-read.
     static HIGHLIGHT_PREFIX_LINES: Cell<u64> = const { Cell::new(0) };
-    /// Spans the styled wrap's lookup examined (M006).
+    /// Spans the styled wrap's lookup examined.
     static WRAP_SPAN_RESCANS: Cell<u64> = const { Cell::new(0) };
-    /// Display-width passes the styled wrap's item builder made (M006).
+    /// Display-width passes the styled wrap's item builder made.
     static WRAP_WIDTH_MEASURES: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -113,30 +113,30 @@ pub struct RenderCost {
     /// surface's filter.
     pub file_tree_filter_passes: u64,
     /// Chat row models rebuilt: one per miss of a chat surface's row cache,
-    /// which is one full rebuild of that channel's wrapped rows (M003).
+    /// which is one full rebuild of that channel's wrapped rows.
     pub chat_row_builds: u64,
     /// Chat message bodies wrapped: one per non-redacted body a row-model
-    /// build passes through the shared wrap engine (M003).
+    /// build passes through the shared wrap engine.
     pub chat_wrap_passes: u64,
-    /// Chat unread counts derived by scanning the message window (M003).
+    /// Chat unread counts derived by scanning the message window.
     /// The count is memoized on the window and the read marker, so a frame
     /// that applied nothing derives none.
     pub chat_unread_scans: u64,
-    /// Parsed hunks copied by the change review (M003): one per `DiffHunk`
+    /// Parsed hunks copied by the change review: one per `DiffHunk`
     /// clone. The review borrows its state's patch, so a frame copies none.
     pub review_hunk_copies: u64,
-    /// Re-assemblies of the streaming tail's rows (M004): one per assembly of
+    /// Re-assemblies of the streaming tail's rows: one per assembly of
     /// the blocks a change could have touched. The rows an unchanged tail
     /// serves are the rows the last assembly produced, so a frame that extended
     /// nothing assembles none; a token re-assembles the suffix from the block
     /// it grew, not the whole response.
     pub tail_row_copies: u64,
-    /// Message-part rows copied into the transcript (M004): one per part a
+    /// Message-part rows copied into the transcript: one per part a
     /// rebuild appends, from the part cache's borrow. It was two — the cache
     /// cloned the rows and the caller copied them again — and three under a
     /// search match.
     pub part_row_copies: u64,
-    /// Tool-call **bodies** built for the transcript (M004). The body is built
+    /// Tool-call **bodies** built for the transcript. The body is built
     /// only under the disclosure's `expanded` gate, so a collapsed call — the
     /// default — builds none.
     ///
@@ -148,11 +148,11 @@ pub struct RenderCost {
     /// deliberately outside this counter; the name says so rather than
     /// claiming a parse-free collapsed path the code does not have.
     pub tool_body_builds: u64,
-    /// Spans emitted by the code-block wrapper (M004): one per **style run**
+    /// Spans emitted by the code-block wrapper: one per **style run**
     /// per row. It was one per character, which is what made an 80x100 code
     /// block eight thousand spans.
     pub code_block_spans: u64,
-    /// Content reads of a visible editor row (M005): one per row the draw
+    /// Content reads of a visible editor row: one per row the draw
     /// path asks the replica for its bytes.
     ///
     /// Two passes read the visible window — the viewport's horizontal clamp
@@ -161,7 +161,7 @@ pub struct RenderCost {
     /// so a frame that changed neither the revision, the first line, the
     /// height nor the width reads each row once.
     pub editor_row_reads: u64,
-    /// Content bytes those reads examined (M005).
+    /// Content bytes those reads examined.
     ///
     /// The per-row read is the horizontal window's bytes, not the logical
     /// line's: a minified line is read as far as the columns the reader can
@@ -169,7 +169,7 @@ pub struct RenderCost {
     /// `MAX_FRAME_SOURCE_BYTES` still caps the frame, so this counter
     /// measures the reduction and not the bound.
     pub editor_row_bytes: u64,
-    /// Steps the editor's semantic-token scan took (M005): the binary
+    /// Steps the editor's semantic-token scan took: the binary
     /// search's probes plus the tokens it visited on the row.
     ///
     /// The scan is `O(log tokens + tokens on the row)`. It was
@@ -177,7 +177,6 @@ pub struct RenderCost {
     /// vector for **every** visible row.
     pub editor_token_scan_steps: u64,
     /// Lines the highlight cache's prefix check re-read and re-hashed
-    /// (M005).
     ///
     /// The check starts at the first line an edit could have touched rather
     /// than at line 0, so editing line 4,900 of a 5,000-line document
@@ -186,7 +185,7 @@ pub struct RenderCost {
     /// change above the edit is a wrong colour, because the cache is the
     /// only source of a row's spans.
     pub highlight_prefix_lines: u64,
-    /// Spans the styled wrap's span lookup examined (M006).
+    /// Spans the styled wrap's span lookup examined.
     ///
     /// One per span the lookup looked at while resolving a word's parts or a
     /// separator's style. The lookup advances a cursor over the source's
@@ -196,7 +195,7 @@ pub struct RenderCost {
     /// which was `O(words x spans)`.
     pub wrap_span_rescans: u64,
     /// Display-width passes the styled item builder made over a word's
-    /// pieces (M006).
+    /// pieces.
     ///
     /// One per piece, which is one per word when a word is a single span.
     /// `chunk_word` used to measure each piece again — and again for every
@@ -447,7 +446,7 @@ pub(crate) fn count_review_hunk_copy() {
 /// The producer sits in the tail cache's **assembly** — the step that folds
 /// the rendered blocks into the rows a message draws — and not at the call site
 /// that appends them into the transcript. That call site's copy is the single
-/// materialization into the row index, and it is what remains after M004; the
+/// materialization into the row index, and it is what remains; the
 /// work this counter measures is the assembly the fast path used to repeat on
 /// every rebuild and no longer does.
 pub(crate) fn count_tail_row_copy() {
@@ -481,8 +480,8 @@ pub(crate) fn count_tool_body_build() {
 /// Count the spans a call to the code-block wrapper emitted.
 ///
 /// The producer takes the count rather than incrementing once, because the
-/// quantity the milestone is about is spans per block: one per style run per
-/// row after M004, one per **character** before it.
+/// quantity that matters is spans per block: one per style run per row, one
+/// per **character** before the change.
 pub(crate) fn count_code_block_spans(spans: u64) {
     CODE_BLOCK_SPANS.with(|count| count.set(count.get() + spans));
 }
@@ -490,7 +489,7 @@ pub(crate) fn count_code_block_spans(spans: u64) {
 /// Count one content read of a visible editor row, and the bytes it examined.
 ///
 /// The producer takes the read's byte length rather than incrementing once,
-/// because the two quantities answer different halves of M005: a frame's
+/// because the two quantities answer two different questions: a frame's
 /// read *count* is what the clamp cache removes, and a row's read *size* is
 /// what the window-bounded read removes. One call site cannot report the
 /// second without the first.

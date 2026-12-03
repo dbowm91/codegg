@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -18,7 +19,6 @@ use codegg::util::truncate::truncate_prefix;
 use codegg::research::service::ResearchRunSummary;
 use codegg::research::types::{Confidence, ResearchBundle, RunStatus};
 
-/// The verbs `ResearchBrowserMode::RunsList` delivers, for the panel host.
 fn runs_list_hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -27,7 +27,6 @@ fn runs_list_hint() -> HintLine {
     hint
 }
 
-/// The verbs `ResearchBrowserMode::RunDetail` delivers.
 fn run_detail_hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move").push("enter", "section");
@@ -91,32 +90,37 @@ pub enum ReportSection {
 #[derive(Clone)]
 pub struct ResearchBrowserDialog {
     pub runs: Vec<ResearchRunSummary>,
-    pub selected: usize,
+    /// One cursor for the run list: it owns the highlighted row and the
+    /// window, so the run a user sees and the run Enter opens cannot drift.
+    pub cursor: ListCursor,
     pub mode: ResearchBrowserMode,
     pub detail: Option<ResearchBundle>,
     pub detail_selected: usize,
     pub content_scroll: usize,
     pub report_content: Option<(ReportSection, String)>,
     pub loading: bool,
+    /// The run list's painted height, read by the cursor's window arithmetic.
+    visible_height: usize,
 }
 
 impl ResearchBrowserDialog {
     pub fn new() -> Self {
         Self {
             runs: Vec::new(),
-            selected: 0,
+            cursor: ListCursor::new(),
             mode: ResearchBrowserMode::RunsList,
             detail: None,
             detail_selected: 0,
             content_scroll: 0,
             report_content: None,
             loading: false,
+            visible_height: 10,
         }
     }
 
     pub fn set_runs(&mut self, runs: Vec<ResearchRunSummary>) {
         self.runs = runs;
-        self.selected = 0;
+        self.cursor.reset();
         self.mode = ResearchBrowserMode::RunsList;
     }
 
@@ -133,15 +137,11 @@ impl ResearchBrowserDialog {
     }
 
     fn select_up(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
-        }
+        self.cursor.up(self.runs.len(), self.visible_height);
     }
 
     fn select_down(&mut self) {
-        if self.selected + 1 < self.runs.len() {
-            self.selected += 1;
-        }
+        self.cursor.down(self.runs.len(), self.visible_height);
     }
 
     fn detail_select_up(&mut self) {
@@ -157,7 +157,7 @@ impl ResearchBrowserDialog {
     }
 
     fn selected_run(&self) -> Option<&ResearchRunSummary> {
-        self.runs.get(self.selected)
+        self.runs.get(self.cursor.index(self.runs.len()))
     }
 
     fn available_report_sections(&self) -> Vec<(&'static str, ReportSection)> {
@@ -344,14 +344,9 @@ impl Component for ResearchBrowserDialog {
 }
 
 impl ResearchBrowserDialog {
-    /// One body routine for all three modes and both render paths.
-    ///
-    /// The three footers are the reason it is one routine. Each mode had its
-    /// own footer naming `Esc` and `↑/↓`, and a docked column destroyed all
-    /// three — while the only copy a docked reader could see was the host's
-    /// generic `"j/k scroll · i act"`, which is wrong for two of the three
-    /// modes. The verbs moved to [`Component::keymap_hint`]; what stayed
-    /// behind is a border and a title per mode, and both go with the host's.
+    /// One body routine for all three modes and both render paths: the verbs
+    /// live in [`Component::keymap_hint`], and what stays behind — one border
+    /// and one title per mode — the host owns on the docked path.
     ///
     /// The report's scroll clamp is the other thing this routine exists to
     /// own. `content_scroll` was passed to `Paragraph::scroll` unclamped, so
@@ -411,20 +406,23 @@ impl ResearchBrowserDialog {
                     return;
                 }
 
-                let visible_height = inner.height as usize;
-                let scroll = if self.selected >= visible_height.saturating_sub(1) {
-                    self.selected - visible_height + 2
-                } else {
-                    0
-                };
+                // The window belongs to the cursor: a box that re-derived its
+                // own scroll from the selection could leave the highlighted run
+                // off screen, with nothing to say why.
+                self.visible_height = inner.height as usize;
+                self.cursor.place(
+                    self.cursor.index(self.runs.len()),
+                    self.runs.len(),
+                    self.visible_height,
+                );
 
                 let items: Vec<ListItem> = self
                     .runs
                     .iter()
                     .enumerate()
-                    .skip(scroll)
+                    .skip(self.cursor.offset())
                     .map(|(i, run)| {
-                        let is_selected = i == self.selected;
+                        let is_selected = i == self.cursor.index(self.runs.len());
                         let style = if is_selected {
                             Style::default()
                                 .bg(theme.selection)
@@ -727,8 +725,7 @@ impl ResearchBrowserDialog {
     }
 }
 
-/// These constructors lost their theme parameter when the render body stopped
-/// caching one, which leaves `new()` shaped like `Default` — so it has one.
+/// `new()` is shaped like `Default`, so the type has one.
 impl Default for ResearchBrowserDialog {
     fn default() -> Self {
         Self::new()

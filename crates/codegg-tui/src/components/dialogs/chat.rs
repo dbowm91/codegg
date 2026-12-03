@@ -117,7 +117,7 @@ pub struct ChatDialog {
     theme: Arc<Theme>,
     project_id: String,
     snapshot: ChatSnapshot,
-    /// M003: bumped every time a snapshot is applied.
+    /// Bumped every time a snapshot is applied.
     ///
     /// The window is handed a bounded snapshot rather than reading the
     /// reducer, so this stands in for `ProjectChat::sequence`: it is the

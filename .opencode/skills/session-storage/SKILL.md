@@ -108,7 +108,7 @@ into a second source of truth.
    is true, so the row is immediately due) while rendering every pre-existing row
    as scheduled — a claim that is *correct in the query* and *wrong to the user*.
    The v82 column is nullable, which is what gives "no due time" a
-   representation; `crates/codegg-core/tests/user_prompt_queue.rs:288-299`
+   representation; `crates/codegg-core/tests/user_prompt_queue.rs` (`user_prompt_queue_v80_migration_creates_table_index_and_layout`)
    asserts that nullability directly. Note that the specifically-named
    upgrade test `v81_to_v82_adds_run_at_ms_as_null_not_a_sentinel`, cited by a
    comment in that file and by the M007 closure record, is **not present in
@@ -152,99 +152,4 @@ concurrency/subprocesses.
 
 ## Source verification
 
-Verified 2026-10-06 against `crates/codegg-core/src/session/{mod,store,models,message,row,status,state,schema,events,import,checkpoint}.rs`,
-`crates/codegg-core/src/storage/{mod,paths,preferences}.rs`,
-`crates/codegg-core/src/{project_catalog,project_storage,identity,run_store}.rs`,
-`src/run_rerun.rs`, `src/core/daemon_refresh.rs`, `tests/common/pool.rs`,
-`scripts/check-core-boundary.sh`,
-`scripts/check_project_catalog_invariants.py`, and
-`tests/core_daemon/checked_restore_integration.inc`. Corrected the schema row, which
-claimed each migration runs in `BEGIN IMMEDIATE` (it runs in a plain
-`pool.begin()` transaction in `migrate_and_record`); the pool rule, which
-called deprecated `init()` tests-only when it has no in-tree callers at
-all, and omitted `init_pool_at_for_migration`; the checkpoint rule, which
-implied `CheckpointStore` verifies checksums on restore (it does not, and
-nothing in-tree calls `verify_file`); the workspace-binding rule, which
-included `ModelSelect` among the unbound-rejecting requests; and the
-`isolated_pool()` rule, which named only one of the two helpers in
-`tests/common/pool.rs`. Confirmed accurate as written: `STORAGE_LAYOUT_VERSION`
-= 68 tracking `migrate_v68`, migration v22 as the workspace-table
-migration, all seven store types, `SessionEvent`/`EventMeta`,
-`ProjectCatalog`, `ProjectStorage`, the `typed_identity!` macro,
-`validate_import_size`/`redact_for_export`, `RunStore`, the rerun linkage
-marker, and all three `cargo test` targets. Claims without a traceable
-source were removed rather than guessed.
-
-Third pass: added `init_migrated_legacy_project_store` to the pool rule and
-recorded why the non-migrating initializer is deliberately kept separate —
-`migrate_legacy_project_database` calls `init_legacy_project_store` to probe
-whether a file is a genuine legacy DB, so migrating there would make the probe
-self-fulfilling. All six canonical entry points verified present in
-`crates/codegg-core/src/storage/mod.rs` (`:126`, `:137`, `:151`, `:170`,
-`:182`, `:233`); `init()` at `:304` confirmed to have no in-tree callers; and
-`verify_file` confirmed to be defined and re-exported
-(`session/mod.rs:27`) but never called in-tree. Normalized `.skills/` skill
-cross-references to `.opencode/skills/`.
-
-Fourth pass (2026-10-23): re-verified against
-`crates/codegg-core/src/session/{schema,store,models,message,row,status,state,events,import,checkpoint,user_prompt_queue,mod}.rs`,
-`crates/codegg-core/src/storage/{mod,paths,preferences}.rs`,
-`crates/codegg-core/src/{project_catalog,project_storage,identity,run_store}.rs`,
-`src/run_rerun.rs`, `src/core/daemon_refresh.rs`, `tests/common/pool.rs`,
-`crates/codegg-core/tests/user_prompt_queue.rs`,
-`tests/core_daemon/checked_restore_integration.inc`,
-`scripts/check-core-boundary.sh`, and
-`scripts/check_project_catalog_invariants.py`.
-
-Corrected 2026-10-27: the migration chain runs to `migrate_v91`
-(`crates/codegg-core/src/session/schema.rs:437`), and
-`STORAGE_LAYOUT_VERSION` is **91**
-(`crates/codegg-core/src/storage/mod.rs:56`). Migration 91 adds the
-session-relative working-directory store (`SessionWorkingDirectory`,
-ADR-0055); the session's launch placement type is `RunPlacement`
-(`crates/codegg-core/src/run_placement.rs`), and the build quotas are dual
-(`Build` required per-workspace + `RepositoryBuild` opt-in per-repository) —
-see `architecture/overview.md` §"Verified counts" and the scheduler skill for
-the current figures. `bind_runtime_for_session` is at
-`src/core/daemon_refresh.rs:1201`.
-
-Confirmed unchanged: the migration chain runs to `migrate_v87`, and
-`STORAGE_LAYOUT_VERSION` is **87** (`crates/codegg-core/src/storage/mod.rs:48`)
-— it tracks the highest migration, which is exactly what
-`scripts/check_project_catalog_invariants.py` enforces. (The 2026-10-23
-pass confirmed the chain at `migrate_v87` / version 87; superseded by the
-2026-10-27 correction above.) Also confirmed:
-`migrate_v22` (the workspace-table migration), `migrate_v79` (workstream
-claims), and `migrate_v82` (`run_at_ms`) all exist; `shared_pool()`
-(`tests/common/pool.rs:37`) and `isolated_pool()` (`:52`) are the two pool
-helpers; `bind_runtime_for_session` lives in `src/core/daemon_refresh.rs:1201`;
-and the body deliberately copies no schema, migration, table, or event totals
-— it points at `architecture/overview.md` instead.
-
-Corrected: the layout version in this note was `68` tracking `migrate_v68`; it
-is **87** tracking `migrate_v87`. The six pool entry-point line references
-had drifted by 7–9 lines (`:119, :130, :144, :163, :175, :226` → `:126,
-:137, :151, :170, :182, :233`), `init()` moved `:297` → `:304`, and the
-`verify_file` re-export moved `session/mod.rs:25` → `:27`. The integration
-test command named a target that does not exist — `checked_restore_integration.inc`
-is a member of the `core_daemon` family, so `cargo test --test
-checked_restore_integration` selected zero tests and exited 0.
-
-Corrected a claim that named a test that does not exist: the body said "The
-v81 -> v82 upgrade test asserts `NULL` for exactly this reason." The test
-`v81_to_v82_adds_run_at_ms_as_null_not_a_sentinel` is referenced by a comment
-at `crates/codegg-core/tests/user_prompt_queue.rs:273` and by
-`plans/closure/user-prompt-queue/007-status.md:221`, but there is **no**
-`crates/codegg-core/tests/storage_migrations.rs` in the tree and the function
-name appears nowhere else. The substantive invariant *is* asserted, but by a
-different test: `crates/codegg-core/tests/user_prompt_queue.rs:288-299`
-asserts `pragma_table_info('user_prompt_queue_entry').notnull == 0` for
-`run_at_ms`. The body now names that test and flags the missing one, so a
-reader does not assume an upgrade test ran that did not.
-
-Reported, not fixed (outside this skill's ownership): the dangling reference
-to `v81_to_v82_adds_run_at_ms_as_null_not_a_sentinel` and to the absent
-`crates/codegg-core/tests/storage_migrations.rs` lives in
-`crates/codegg-core/tests/user_prompt_queue.rs` and in the M007 closure
-record. Both are source-side, not skill-side.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

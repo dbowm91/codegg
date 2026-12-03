@@ -1,4 +1,4 @@
-//! M006-D: project-scoped file-tree view state.
+//! Project-scoped file-tree view state.
 //!
 //! This holds *view* state only. The walk itself lives in
 //! [`crate::file_tree`], and opening a selected entry is the caller's
@@ -73,7 +73,7 @@ pub enum FileTreeStatus {
     Idle,
     /// A walk is in flight.
     Loading,
-    /// C004: a rebuild is queued behind an in-flight blocking scan. The
+    /// A rebuild is queued behind an in-flight blocking scan. The
     /// newest request is coalesced as the single pending intent; no new
     /// blocking work spawns until the active worker exits. The event loop
     /// stays responsive; this is not an empty workspace.
@@ -255,7 +255,7 @@ pub struct FileTreeState {
     /// costs no copy on an unchanged frame and cannot be forgotten.
     pub revision: u64,
     /// Whether the pane is rendered. `Default` is hidden so every pre-existing
-    /// TUI test and the whole M006-A surface are unaffected until the user
+    /// TUI test and the whole surface are unaffected until the user
     /// explicitly opens the tree.
     pub visible: bool,
     /// The workspace root the current listing belongs to, captured at request
@@ -280,7 +280,7 @@ pub struct FileTreeState {
     pub generation: u64,
     /// Cooperative cancellation for the in-flight blocking walk.
     ///
-    /// C002: set on every rebuild and project reset, checked by
+    /// Set on every rebuild and project reset, checked by
     /// `build_tree_with_cancel` on every entry. Shared with the spawned
     /// blocking task, so it is deliberately not part of equality or debug
     /// output beyond the pointer.
@@ -2419,14 +2419,14 @@ mod tests {
         );
     }
 
-    // ── M002: the row cache ────────────────────────────────────────────
+    // ── The row cache ──────────────────────────────────────────────────
     //
     // The cache holds **paths**, so it is the one piece of derived state in
     // this module whose invalidation is a correctness obligation rather than
     // a cost one. The matrix below is per invalidation source: each test
     // asserts that the *next read* does not hold a path the tree no longer
-    // does — the stale path C006 stopped short of, and the reason this
-    // milestone exists.
+    // does — the stale path the sweep stopped short of, and the reason the
+    // matrix exists.
 
     /// A read is not a build: the second and later reads of an unchanged
     /// state reuse the cache.

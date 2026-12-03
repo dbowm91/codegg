@@ -1,4 +1,4 @@
-//! One-way WorkPlan-to-Todo projection contract (long-horizon M003).
+//! One-way WorkPlan-to-Todo projection contract.
 //!
 //! WorkPlan is the authoritative detailed plan state; TodoState is a bounded
 //! projection. This module maps the current/actionable slice into Todo items

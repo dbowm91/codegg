@@ -428,7 +428,7 @@ pub struct TransportLifecycleObserver {
 }
 
 /// One observation per `critical_send` / `staged_critical_send` call. Used
-/// by M011 evidence-correctness fixtures to attribute a timeout to the exact
+/// by evidence-correctness fixtures to attribute a timeout to the exact
 /// production operation that produced it.
 #[derive(Debug, Clone)]
 pub struct CriticalSendObservation {
@@ -880,7 +880,7 @@ impl ConnectionTaskSet {
     }
 
     /// Test-only public wrapper around the production teardown
-    /// [`Self::join_after_first_exit`]. M011 evidence-correctness tests
+    /// [`Self::join_after_first_exit`]. evidence-correctness tests
     /// require every task-owner case to exercise the production cancel +
     /// abort + await path. The wrapper has no behavior of its own: it
     /// forwards the `cancellation` token and connection id and returns
@@ -1520,7 +1520,7 @@ async fn upgrade_ws(
 
     if let Some(ref daemon) = state.daemon {
         daemon.clients.unregister(&connection_id);
-        // Presence M001: disconnect expires the connection's contributions.
+        // Disconnect expires the connection's contributions.
         daemon.note_client_disconnected(&connection_id);
     }
 
@@ -1530,7 +1530,7 @@ async fn upgrade_ws(
 /// Legacy JSON-RPC handler for /ws endpoint.
 /// Delegates to CoreDaemon when available, falls back to direct DB access.
 ///
-/// M001 convergence: `/ws` is LocalOwner-only compatibility. It carries no
+/// Convergence: `/ws` is LocalOwner-only compatibility. It carries no
 /// projection authority and has no per-project scope, so team principals
 /// fail closed here and must use `/core` (which enforces the canonical
 /// daemon gate). LocalOwner broad policy still passes through the
@@ -2245,7 +2245,7 @@ async fn upgrade_tui(
             unsubscribe_tui_daemon_subscription(&daemon, &subscription_id, &connection_id).await;
         }
         daemon.clients.unregister(&connection_id);
-        // Presence M001: disconnect expires the connection's contributions.
+        // Disconnect expires the connection's contributions.
         daemon.note_client_disconnected(&connection_id);
     }
 
@@ -4319,7 +4319,7 @@ async fn upgrade_core_ws(
             .await;
     }
     daemon.clients.unregister(&connection_id);
-    // Presence M001: disconnect expires the connection's contributions.
+    // Disconnect expires the connection's contributions.
     daemon.note_client_disconnected(&connection_id);
 
     info!("[{}] CoreFrame WebSocket connection closed", addr);
@@ -4349,7 +4349,7 @@ async fn handle_core_frame(
                 });
                 return responses;
             }
-            // M006: the daemon-owned scratch tree is local-owner state. A
+            // The daemon-owned scratch tree is local-owner state. A
             // remote client is authenticated to the server, not to this
             // machine's owner, so it never reaches these operations.
             if envelope.payload.is_local_only() {

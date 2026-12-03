@@ -54,7 +54,7 @@ impl OriginAttribution {
         }
     }
 
-    /// Explicit legacy provenance for pre-M003 records that carry no
+    /// Explicit legacy provenance for older records that carry no
     /// canonical principal.
     ///
     /// The provenance marker is the literal `"legacy-local"` principal
@@ -170,7 +170,7 @@ fn validate_attribution_scope(scope_kind: &str, scope_id: &str) -> Result<(), St
         "worktree",
         "provider",
         "work_order",
-        // C005 (ADR-0031): host-approved idle-continuation grants carry
+        // Host-approved idle-continuation grants carry
         // immutable server-resolved origin. First-write-wins, like every
         // other scope: a grant row without a stored origin is
         // non-autonomous and can never admit a delegated turn.

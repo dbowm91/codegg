@@ -38,36 +38,36 @@ const NOT_FOUND_CODE: &str = "user_prompt_queue_not_found";
 const NOT_OWNER_CODE: &str = "user_prompt_queue_not_owner";
 const UNOWNED_CODE: &str = "user_prompt_queue_unowned";
 const OWNER_REVISION_CODE: &str = "user_prompt_queue_owner_revision_conflict";
-/// M005. The permutation the client sent named a different live set than the
+/// The permutation the client sent named a different live set than the
 /// one the daemon has — nearly always a stale projection, because another
 /// frontend mutated the queue between this box's read and its write.
 const ORDER_MISMATCH_CODE: &str = "user_prompt_queue_order_mismatch";
-/// M005. The session already holds the maximum number of retained entries.
+/// The session already holds the maximum number of retained entries.
 const TOO_MANY_ENTRIES_CODE: &str = "user_prompt_queue_too_many_entries";
-/// M005. The text exceeded `USER_PROMPT_QUEUE_MAX_ENTRY_BYTES`.
+/// The text exceeded `USER_PROMPT_QUEUE_MAX_ENTRY_BYTES`.
 const ENTRY_TOO_LARGE_CODE: &str = "user_prompt_queue_entry_too_large";
-/// M005. A field failed validation — blank text is the one a user can hit.
+/// A field failed validation — blank text is the one a user can hit.
 const INVALID_CODE: &str = "user_prompt_queue_invalid";
-/// M006. No session is bound, so there is no turn to steer. Raised before the
+/// No session is bound, so there is no turn to steer. Raised before the
 /// request is built rather than by the daemon.
 pub(super) const SESSION_NOT_FOUND_CODE: &str = "session_not_found";
-/// M006. The session has no active turn. The daemon is the authority for this
+/// The session has no active turn. The daemon is the authority for this
 /// one; the box's own pre-flight only avoids a pointless round trip.
 pub(super) const NO_ACTIVE_TURN_CODE: &str = "no_active_turn";
-/// M006. The turn ended between the box reading its id and the daemon reaching
+/// The turn ended between the box reading its id and the daemon reaching
 /// the runtime, so the prompt was never handed over.
 pub(super) const TURN_ID_MISMATCH_CODE: &str = "turn_id_mismatch";
-/// M006. The steering channel's receiver is gone — the turn is finishing.
+/// The steering channel's receiver is gone — the turn is finishing.
 pub(super) const STEER_UNAVAILABLE_CODE: &str = "steer_unavailable";
-/// M006. The steering channel is saturated; the turn is not accepting more.
+/// The steering channel is saturated; the turn is not accepting more.
 pub(super) const STEER_QUEUE_FULL_CODE: &str = "steer_queue_full";
-/// M006. This turn was started without a steering channel at all.
+/// This turn was started without a steering channel at all.
 pub(super) const STEER_NOT_SUPPORTED_CODE: &str = "steer_not_supported";
-/// M006. Another principal holds this session's turn controller (ADR-0007).
+/// Another principal holds this session's turn controller (ADR-0007).
 pub(super) const NOT_CONTROLLER_CODE: &str = "session_control_not_controller";
-/// M006. The turn controller is held by someone else at the claimed revision.
+/// The turn controller is held by someone else at the claimed revision.
 pub(super) const CONTROL_CONFLICT_CODE: &str = "session_control_conflict";
-/// M006. The session has no durable queue to steer out of.
+/// The session has no durable queue to steer out of.
 pub(super) const QUEUE_UNAVAILABLE_CODE: &str = "user_prompt_queue_unavailable";
 
 /// The tone for a send-now outcome: informational when the user's press did
@@ -78,7 +78,7 @@ pub enum SendNowTone {
     Warning,
 }
 
-/// M006: the sentence for a send-now that produced no request.
+/// The sentence for a send-now that produced no request.
 ///
 /// Split from the daemon's answers because these two never reached it: a
 /// `delivering` row and an idle session are both facts this box already holds.
@@ -96,7 +96,7 @@ pub fn send_now_refusal_message(
     }
 }
 
-/// M006: the sentence for a reorder that produced no mutation.
+/// The sentence for a reorder that produced no mutation.
 ///
 /// Chosen here rather than in the dialog for the same reason as
 /// [`send_now_refusal_message`]: the input layer owns the notification, and
@@ -127,11 +127,11 @@ pub fn reorder_refusal_message(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SteerConsequence {
     /// The running turn takes it as its next instruction, and the session's
-    /// durable prompt queue still holds it if refused. M006 send-now.
+    /// durable prompt queue still holds it if refused. send-now.
     DurableQueue,
     /// The **controlling parent agent** takes it as an instruction about one
     /// subagent, and nothing durable holds it if refused — the text is still in
-    /// the composer and the user must press Enter again themselves. C007.
+    /// the composer and the user must press Enter again themselves.
     ComposerOnly,
 }
 
@@ -176,7 +176,7 @@ impl SteerConsequence {
     }
 }
 
-/// M006/C007: the sentence for what the daemon did with a steering payload.
+/// The sentence for what the daemon did with a steering payload.
 ///
 /// **Every sentence says what was accepted, never what the model will do.** A
 /// payload that reaches a turn's steering channel has been *handed over*;
@@ -186,8 +186,8 @@ impl SteerConsequence {
 /// that was full has been lied to, and a user told the same for a closed channel
 /// cannot tell that their message did not go anywhere.
 ///
-/// One vocabulary, two callers. `TurnSteer` (C007, an addressed reply) and
-/// send-now (M006, a queued prompt) fail identically, so they must not render
+/// One vocabulary, two callers. `TurnSteer` and
+/// send-now fail identically, so they must not render
 /// identically-with-a-different-consequence: `consequence` supplies the clauses
 /// that actually differ, rather than a second thinner function that could drift
 /// on the codes this one already gets right.
@@ -266,8 +266,8 @@ pub fn send_now_outcome_message(
                         SendNowTone::Warning,
                     );
                 }
-                // The queue's own vocabulary, reusing the sentences M004/M005
-                // already own rather than restating them differently.
+                // The queue's own vocabulary, reusing the sentences the box
+                // already owns rather than restating them differently.
                 DELIVERING_CODE => {
                     return (
                         "That prompt is being delivered right now — a turn is already \
@@ -545,7 +545,7 @@ pub fn apply_queue_delete_finished(
     adopt_queue_projection(app, session_id, entries);
 }
 
-// ── M005: add, edit, reorder ───────────────────────────────────────────
+// ── Add, edit, reorder ─────────────────────────────────────────────────
 //
 // All three share one shape, and the shape is the point:
 //
@@ -836,7 +836,7 @@ pub fn apply_queue_reorder_finished(
     adopt_queue_projection(app, session_id, entries);
 }
 
-/// M006: ask the daemon to hand one queued prompt to the running turn.
+/// Ask the daemon to hand one queued prompt to the running turn.
 ///
 /// The request names the entry and nothing else — no text, no turn id. The
 /// daemon loads the stored prompt and resolves the active turn itself, so this
@@ -1011,7 +1011,7 @@ pub(super) fn apply_refusal(
 /// Unpack a mutation response into `(projection, code, error)`.
 ///
 /// One place so the three paths cannot disagree about what a refusal looks
-/// like — which is how M004's first draft shipped a wire code that did not
+/// like — which is how the first draft shipped a wire code that did not
 /// exist.
 fn queue_mutation_answer(
     answer: Result<CoreResponse, codegg::error::AppError>,
@@ -1140,7 +1140,7 @@ mod tests {
     /// Non-vacuity for the pin above: the codes the TUI does *not* map fall
     /// through, and must still produce an honest sentence rather than nothing.
     ///
-    /// M005 mapped `order_mismatch`, `too_many_entries`, `entry_too_large`, and
+    /// Mapped `order_mismatch`, `too_many_entries`, `entry_too_large`, and
     /// `invalid`, so this list shrank when it did. What is left must still be
     /// reported verbatim — a code this build has never heard of is the case
     /// that matters, because it is the one that will arrive after a daemon

@@ -34,7 +34,7 @@ pub struct DiffHunk {
 }
 
 /// Cloning a hunk is a **whole-patch copy**, which is the cost the change
-/// review paid on every frame before M003.
+/// review paid on every frame before the borrowed path existed.
 ///
 /// The impl is written out rather than derived so the counter is attached to
 /// the operation itself: a render path that reintroduces
@@ -314,7 +314,7 @@ impl DiffViewer {
 
     /// Draw `hunks` into `area` for **this viewer's** mode, scroll and title.
     ///
-    /// The borrowed path, added by M003 so the change review stops cloning its
+    /// The borrowed path exists so the change review stops cloning its
     /// parsed patch: the review state already owns the hunks, and a
     /// `Vec<DiffHunk>` built here would copy up to
     /// `MAX_REVIEW_PATCH_BYTES` on every frame. Scrolling, the side-by-side
@@ -475,7 +475,7 @@ mod tests {
     /// The borrowed path draws byte-identically to the owned one, in both
     /// modes and at every scroll offset the review can reach.
     ///
-    /// This is the property M003 must not trade away: the review stopped
+    /// This is the property the borrowed path must not trade away: the review
     /// copying its patch, not stopped rendering it.
     #[test]
     fn the_borrowed_render_draws_what_the_owned_one_draws() {

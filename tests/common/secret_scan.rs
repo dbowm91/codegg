@@ -12,8 +12,8 @@
 //! declared by eight root test families, they were compiled into all
 //! eight and ran forty times — of which only one family had any use
 //! for the helper. They now live in that one family, as
-//! `tests/command_git/secret_scan_self_tests.inc` (M007, work package
-//! D), and the assertions are unchanged.
+//! `tests/command_git/secret_scan_self_tests.inc`, and the assertions are
+//! unchanged.
 
 // `tests/common/` is declared by eight root test families, and only one of
 // them — `command_git` — uses this helper. The other seven compile it and
@@ -22,7 +22,7 @@
 //
 // That is no longer the case, and it is worth saying why. Each family
 // declares `common` as a **public** module (`pub mod common;`), which is
-// what M004's family consolidation needed: a member that used to be its
+// what the family consolidation needed: a member that used to be its
 // own test executable was a crate root, where its `pub` items were
 // reachable, and a private module is not — so the consolidation exposed
 // latent dead code across every family and the hosted clippy step failed

@@ -688,7 +688,7 @@ async fn handle_client(
                                 // the live lifecycle untouched. Re-running
                                 // activation here would trip
                                 // InvalidLifecycle(Live) and destroy the
-                                // healthy subscription (M004 live-turn:
+                                // healthy subscription ( live-turn:
                                 // cursor resume ~1s after subscribe cleaned
                                 // up the desktop session subscription, going
                                 // deaf to permission/turn events).
@@ -843,7 +843,7 @@ async fn handle_client(
                                 hello.client_kind,
                                 client_id
                             );
-                            // M002: trusted local transport binds LocalOwner
+                            // Trusted local transport binds LocalOwner
                             // with no login ceremony. The Unix socket lives in
                             // the user-scoped runtime directory; per-connection
                             // SO_PEERCRED UID validation is future hardening
@@ -961,7 +961,7 @@ async fn handle_client(
     }
 
     daemon.clients.unregister(&client_id);
-    // Presence M001: disconnect shortens/expires the connection's
+    // Disconnect shortens/expires the connection's
     // contributions without touching session history.
     daemon.note_client_disconnected(&client_id);
 
@@ -1134,7 +1134,7 @@ async fn cleanup_projection_state(
     // connection removes nothing; cancelling here would permanently break
     // `bounded_critical_delivery` for that connection, so clients that
     // truthfully declare no session-projection support (e.g. the desktop
-    // GUI before M004) could handshake but never complete a request.
+    // GUI) could handshake but never complete a request.
     // Connection teardown already cancels through its own token before
     // calling this helper, so skipping the redundant fire when empty
     // changes nothing there. Each removed subscription is still
@@ -1466,7 +1466,7 @@ mod tests {
 
     #[tokio::test]
     async fn hello_downgrade_cleanup_preserves_live_connection() {
-        // Regression for the desktop C001 live-qualification finding: a
+        // Regression for the desktop live-qualification finding: a
         // hello-time capability downgrade on a fresh connection removed no
         // subscriptions, but `cleanup_projection_state` still fired the
         // connection-level cancellation. Every later critical response
@@ -1503,7 +1503,7 @@ mod tests {
         }
     }
 
-    /// C006: a bounded-broadcast lag must reach the consumer as a fact.
+    /// A bounded-broadcast lag must reach the consumer as a fact.
     ///
     /// Before the change the forwarder's lag arm was a bare `tracing::warn!`:
     /// the events were dropped and the consumer's stream simply continued as

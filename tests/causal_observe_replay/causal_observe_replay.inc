@@ -1,9 +1,9 @@
-//! Causal frontier M004 replay qualification: deterministic
+//! Causal frontier replay qualification: deterministic
 //! request-preparation replay fixtures.
 //!
 //! Each fixture resolves a `ResolvedToolSurface` (the production authority
 //! ceiling) and evaluates the observe-mode frontier over a scripted
-//! host-owned state. The suite grades the M004 invariants:
+//! host-owned state. The suite grades the invariants:
 //!
 //! - definitions identical with observe off/on (evaluation borrows);
 //! - resolved surface fingerprint identical across evaluations;
@@ -13,7 +13,7 @@
 //!   causal set (zero authority violations);
 //! - 100% fallback preservation for uncontracted tools;
 //! - p95 frontier computation within the 5 ms budget;
-//! - the evaluated catalog is the qualified M002 catalog.
+//! - the evaluated catalog is the qualified catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;

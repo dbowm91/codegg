@@ -131,28 +131,4 @@ that adds guidance.
 
 ## Source verification
 
-Verified 2026-10-23 against `AGENTS.md`, `README.md`,
-`architecture/overview.md`, `architecture/testing.md`, `architecture/skills.md`,
-`codegg.example.jsonc`, `crates/codegg-config/src/schema.rs`,
-`assets/agents/*.toml`, `assets/prompts/agents/`, `docs/validation/`,
-`docs/dependency-maintenance.md`, `docs/security-semantics.md`,
-`plans/registry.md`, `plans/closure/`, `plans/archive/`, and
-`scripts/generate_builtin_agents.py`. Confirmed: the `codegg validate
---config` subcommand (`src/main.rs:384,1811`); the generated-agent pipeline
-(`assets/agents/*.toml` → `src/agent/builtins/generated.rs`); the
-`docs/validation/`, `plans/closure/`, and `plans/archive/` frozen-evidence
-directories; and the README's "No GitHub release has been published yet"
-callout, which is still present at `README.md:21` and still true.
-
-Corrected: the hard-failure config example named `lsp.servers.<id>.command`
-as "a string instead of an object". There is no `servers` level — `LspConfig`
-is an untagged enum whose `Rules` variant is a flat `HashMap<String, LspRule>`
-(`crates/codegg-config/src/schema.rs:1906-1911`) — and `command` is a
-`Vec<String>` (`:1992`), not an object. The example now reads
-`lsp.<id>.command` as a string instead of an array of strings. The other two
-failure-mode examples were checked and are accurate as written: `permission`
-is per-tool (`read`/`edit`/`glob`/`grep`/`list`/`bash`/`task`/…,
-`schema.rs:1612-1632`) and `mcp` is a flat `HashMap<String, McpEntry>`
-(`schema.rs:245`), so a `servers` key registers one phantom server named
-`servers`.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

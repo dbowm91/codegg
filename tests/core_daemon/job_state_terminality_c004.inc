@@ -1,4 +1,4 @@
-//! C004 — the domain's terminality authority, and the session projection
+//! The domain's terminality authority, and the session projection
 //! that has to agree with it.
 //!
 //! `JobState::is_terminal()` in `crates/codegg-core/src/jobs/mod.rs` is the

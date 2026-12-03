@@ -1,6 +1,6 @@
 //! Turn completion, goal accounting, and run-boundary reporting.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): terminal event
+//! Physical decomposition of [`super::r#loop`]: terminal event
 //! publication, per-turn goal budget accounting with bounded continuation,
 //! execution-limit checks, and durable run-boundary journaling. Cancellation,
 //! scheduler, and goal-store authority are unchanged; this module only moves

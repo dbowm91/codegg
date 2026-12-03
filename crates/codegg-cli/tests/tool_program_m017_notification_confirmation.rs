@@ -1,7 +1,7 @@
-//! M017 Work Package D: real three-process regression for Tool
+//! Real three-process regression for Tool
 //! Program notification recovery with durable state inspection.
 //!
-//! Reproduces the post-M016 defect at the daemon boundary: process A
+//! Reproduces the later defect at the daemon boundary: process A
 //! records a terminal notification, drives
 //! `inject_recoverable_notifications`, and dies between the
 //! parent-session event append and `mark_injected`. Process B starts
@@ -300,7 +300,7 @@ fn crashed_inject_loop_recovers_with_durable_state_confirmation() {
     first.kill();
 
     // ── Process B: fresh daemon, same workspace + catalog.
-    // M017: recovery must semantically confirm the event.
+    // Recovery must semantically confirm the event.
     let mut second = CoreClient::start_recovery(&workspace, &catalog, None);
     let _ = second.request(json!({
         "type": "workspace_register",
@@ -331,7 +331,7 @@ fn crashed_inject_loop_recovers_with_durable_state_confirmation() {
 
     let expected_event_id = format!("tp-event:tp-inject:{program_id}:session-{program_id}");
 
-    // M017: Inspect durable state directly.
+    // Inspect durable state directly.
     let inspect = second.request(json!({
         "type": "tool_program_recovery_debug_inspect",
         "session_id": session_id,

@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(projection.owner_turn_id.as_deref(), Some("turn"));
     }
 
-    /// M002: a page read answers with the store's own cursor.
+    /// A page read answers with the store's own cursor.
     #[tokio::test]
     async fn a_page_reads_from_the_cursor_and_answers_with_the_next_cursor() {
         let store = InMemoryAgentRunTranscriptStore::new();
@@ -715,7 +715,7 @@ mod tests {
         );
     }
 
-    /// M002: a negative cursor reads from the beginning.
+    /// A negative cursor reads from the beginning.
     #[tokio::test]
     async fn a_negative_cursor_is_clamped_to_the_beginning() {
         let store = InMemoryAgentRunTranscriptStore::new();
@@ -740,7 +740,7 @@ mod tests {
         );
     }
 
-    /// M002: the byte ceiling cuts the page at a row boundary and the
+    /// The byte ceiling cuts the page at a row boundary and the
     /// cursor still says where it stopped.
     #[tokio::test]
     async fn a_page_is_cut_at_the_byte_ceiling_and_still_advances_the_cursor() {
@@ -780,7 +780,7 @@ mod tests {
         );
     }
 
-    /// M002: a run that recorded nothing is absent, and a run whose
+    /// A run that recorded nothing is absent, and a run whose
     /// recording stopped says so separately from `has_more`.
     #[tokio::test]
     async fn an_absent_run_and_a_stopped_recording_are_different_answers() {

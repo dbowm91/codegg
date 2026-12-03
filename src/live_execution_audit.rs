@@ -1,9 +1,9 @@
-//! Live execution audit hooks (identity/audit corrective M002).
+//! Live execution audit hooks.
 //!
 //! Canonical ownership for single-host live `command_execute` events:
 //!
 //! Every helper emits at most one structural event per real dispatched
-//! execution and only when the M001 trusted context plus the shared
+//! execution and only when the trusted context plus the shared
 //! bounded emitter are both present. Digests are SHA-256 hex over
 //! normalized command/argv bytes; command text, argv, terminal input,
 //! URLs, and tool output never enter audit metadata. Retries of one

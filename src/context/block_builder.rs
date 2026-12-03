@@ -1,5 +1,6 @@
 use super::artifact::stable_hash_hex;
 use super::block::{ContextBlock, ContextBlockKind, Lossiness};
+use super::canonicalize_json;
 use super::tool_hash::tool_definitions_hash;
 use crate::agent::context_frame::ContextFrame;
 use crate::provider::ToolDefinition;
@@ -11,25 +12,6 @@ fn schema_hash(params: &serde_json::Value) -> String {
         full[..16].to_string()
     } else {
         full
-    }
-}
-
-fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_key(|(k, _)| (*k).clone());
-            let mut parts = Vec::new();
-            for (k, v) in sorted {
-                parts.push(format!("{}:{}", k, canonicalize_json(v)));
-            }
-            format!("{{{}}}", parts.join(","))
-        }
-        serde_json::Value::Array(arr) => {
-            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => other.to_string(),
     }
 }
 

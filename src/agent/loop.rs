@@ -278,7 +278,7 @@ pub struct AgentLoop {
     /// rebuilding the prompt at the dispatch seam. `None` means the loop was
     /// built without a compiled-prompt identity.
     pub(super) prompt_section_digests: Option<std::collections::BTreeMap<String, String>>,
-    /// M005 corrective C009: the actor this loop's writes run on behalf of,
+    /// The actor this loop's writes run on behalf of,
     /// when the loop has no turn of its own.
     ///
     /// A delegated child has no daemon-owned turn: the actor that admitted
@@ -304,7 +304,7 @@ pub struct AgentLoop {
         Option<Arc<codegg_core::workspace_services::WorkspacePathPolicy>>,
     pub(super) checkpoint_batch_seq: u64,
     pub(super) recent_findings: Vec<crate::security::finding::SecurityFinding>,
-    /// M006: equivalent-denial backstop counts keyed by
+    /// Equivalent-denial backstop counts keyed by
     /// `reviewer::denial_key_for`. Bounds repeated reviewer denials of the
     /// same normalized action so Automatic cannot loop unboundedly.
     pub(super) reviewer_denial_counts: HashMap<String, usize>,
@@ -313,7 +313,7 @@ pub struct AgentLoop {
         Option<Result<Option<crate::advisor::ResolvedAdvisor>, crate::advisor::AdvisorError>>,
     pub(super) original_user_prompt: Option<String>,
     pub(super) current_user_prompt: Option<String>,
-    /// C001 exact ingress identity and fail-closed provenance state.
+    /// Exact ingress identity and fail-closed provenance state.
     pub(super) incoming_prefix_identities:
         Vec<crate::context::rollover::ProviderVisiblePrefixIdentity>,
     pub(super) peer_observations_present_this_turn: bool,
@@ -554,7 +554,7 @@ impl AgentLoop {
                 context_tracker,
                 progress_recovery: RecoveryController::default(),
                 mcp_service: mcp_service.clone(),
-                // Explicit search/MCP runtime context (M005): owned
+                // Explicit search/MCP runtime context: owned
                 // immutable config snapshot plus the daemon-owned shared
                 // MCP handle. Derived from the same inputs, so loop-level
                 // capability gates agree with the tool registry's
@@ -598,10 +598,10 @@ impl AgentLoop {
                 tool_advisor_schema_budget,
                 runtime_asset_pin: None,
                 tool_broker,
-                // M005 C003: the loop's checkout writer fence, handed to
+                // The loop's checkout writer fence, handed to
                 // every tool execution context it builds.
                 writer_fence,
-                // M005 C005: the loop's process admission policy, handed to
+                // The loop's process admission policy, handed to
                 // every tool execution context it builds.
                 process_admission,
                 notification_service: None,
@@ -789,7 +789,7 @@ impl AgentLoop {
         self.services.notification_service = Some(service);
     }
 
-    /// Set the generic job notification service (M001).
+    /// Set the generic job notification service.
     pub fn set_job_notification_service(
         &mut self,
         service: Arc<crate::scheduler::job_notifications::JobNotificationService>,
@@ -797,7 +797,7 @@ impl AgentLoop {
         self.services.job_notification_service = Some(service);
     }
 
-    /// Set the GitHub Actions watch service (M004).
+    /// Set the GitHub Actions watch service.
     pub fn set_ci_watch_service(
         &mut self,
         service: Arc<crate::scheduler::ci_watch::CiWatchService>,
@@ -1023,7 +1023,7 @@ impl AgentLoop {
 
     /// Install the dispatching turn's trusted execution-audit context.
     ///
-    /// M005 corrective C009. A delegated child runs under the authority of
+    /// A delegated child runs under the authority of
     /// the turn that dispatched it, so the child needs that turn's actor.
     /// The context is the daemon's own record of the actor, carried in by
     /// the dispatch site; it is never synthesized here.
@@ -1097,7 +1097,7 @@ impl AgentLoop {
 
     /// Bind this turn to a concrete durable provider connection so the
     /// terminal inference outcome can feed connection credential
-    /// qualification (M010). Set by the daemon from the session's selected
+    /// qualification. Set by the daemon from the session's selected
     /// connection *and revision*; `None` means the turn is not bound to a
     /// durable connection and no credential inference happens.
     pub fn set_credential_observer(
@@ -1107,7 +1107,7 @@ impl AgentLoop {
         self.services.credential_observer = Some(observer);
     }
 
-    /// Bind a pending compaction request to this turn (C002, ADR-0060).
+    /// Bind a pending compaction request to this turn.
     pub fn set_compaction_requested(
         &mut self,
         requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -1234,7 +1234,7 @@ impl AgentLoop {
         self.services.execution_policy = Some(policy);
     }
 
-    /// M003: explicit approval mode for escalation routing. Separate from
+    /// Explicit approval mode for escalation routing. Separate from
     /// sandbox profile and built-in permission modes. Daemon turns resolve
     /// the persisted principal preference before construction; frontends
     /// change it via the approval protocol (next turn boundary).
@@ -1246,8 +1246,8 @@ impl AgentLoop {
         self.services.approval_mode
     }
 
-    /// M003: explicit sandbox profile preference. Separate from approval
-    /// mode; production enforcement wiring lands in M005.
+    /// Explicit sandbox profile preference. Separate from approval
+    /// mode; production enforcement wiring is not yet connected.
     pub fn set_sandbox_profile(&mut self, profile: codegg_core::approval::SandboxProfile) {
         self.services.sandbox_profile = profile;
     }
@@ -1260,7 +1260,7 @@ impl AgentLoop {
         self.services.network_intent = intent;
     }
 
-    /// M003: capture the immutable effective execution-policy snapshot for
+    /// Capture the immutable effective execution-policy snapshot for
     /// the turn/accepted-tool-batch boundary. Mode changes after capture
     /// apply on the next boundary and cannot retroactively bless pending
     /// actions.
@@ -1532,11 +1532,11 @@ impl AgentLoop {
         self.inject_pending_notifications(&mut request.messages)
             .await;
 
-        // M004 turn-start recovery: load the latest installed continuation
+        // Turn-start recovery: load the latest installed continuation
         // checkpoint and inject its bounded projection before the current
         // user turn. Prepared/Aborted rows are ignored; corrupt rows fall
         // back to durable goal/todo/session state with a diagnostic. A newer
-        // active goal revision is merged with M002 precedence, never hidden.
+        // active goal revision is merged with precedence, never hidden.
         self.inject_installed_continuation_for_turn(&mut request.messages, &model_profile)
             .await;
 
@@ -1929,7 +1929,7 @@ impl AgentLoop {
             self.apply_context_plan(&mut request)?;
             self.lifecycle.set_phase(TurnPhase::ProviderInvocation);
 
-            // M002: one retry chain per logical turn bounds provider + tool
+            // One retry chain per logical turn bounds provider + tool
             // retries below. The provider consumes from it; tool execution
             // derives narrower children from the same chain.
             let turn_retry = crate::provider::RetryContext::for_operation();
@@ -1981,7 +1981,7 @@ impl AgentLoop {
                         .resolve_adapter(Some(self.services.provider.id()), &request.model);
                 if let Some(profile) = adapter.text_tool_repair.as_deref() {
                     if !autonomy.adapter_repair_allowed() {
-                        // Repair budget exhausted: M002 permits at most one
+                        // Repair budget exhausted: the policy permits at most one
                         // bounded textual adapter repair.
                     } else {
                         match repair_text_as_tool_calls(
@@ -2067,7 +2067,7 @@ impl AgentLoop {
                     processor.reset();
                     return Err(AppError::Agent(crate::error::AgentError::Invalid(message)));
                 }
-                // M003 WorkPlan completion arbiter: before accepting a terminal
+                // WorkPlan completion arbiter: before accepting a terminal
                 // answer, check the active plan. Required actionable work
                 // injects one bounded control message and continues within the
                 // existing turn/tool/time/token limits; other assessments end
@@ -2596,7 +2596,7 @@ impl AgentLoop {
         self.close_follow_up_intake().await;
         self.drain_follow_up(&mut request, &mut all_events, &mut processor)
             .await?;
-        // M003 ordinary turn-scoped WorkPlan close: only after the host
+        // Ordinary turn-scoped WorkPlan close: only after the host
         // arbiter passes, never on budget expiry. Goal-bound plans close
         // through Goal verification, not here. Remaining state is preserved
         // for resume when budgets expire first.
@@ -2617,7 +2617,7 @@ impl AgentLoop {
                 Ok(Some((plan, _items, backed))) if plan.goal_id.is_none() => {
                     let budget_expired = self.check_limits().is_some();
                     // A bound repository plan closes only through Eggplan
-                    // guarded finalization (M003 §16): the repository is the
+                    // guarded finalization: the repository is the
                     // closure authority and the CodeGG mirror follows.
                     let completed = if budget_expired {
                         Ok(false)

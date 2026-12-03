@@ -1,4 +1,4 @@
-//! Identity M003 — daemon authorization and originating-principal attribution.
+//! Daemon authorization and originating-principal attribution.
 //!
 //! Boundary proof for the plan: the daemon gate denies unauthorized team
 //! requests with zero side effect, enumeration is privacy-filtered,
@@ -1481,9 +1481,9 @@ fn user_prompt_queue_mutation_operations_are_instrumented_as_prompt_submit() {
 /// reachable from it — omission is the correct default and this pins it.
 #[test]
 fn user_prompt_queue_no_mutation_is_observer_allowed() {
-    // No `/queue` command exists yet (M004 owns registration), so this asserts
+    // No `/queue` command exists yet, so this asserts
     // the negative: nothing queue-mutating is allowlisted. The assertion would
-    // still hold after M004 adds `/queue`, because a mutating command must be
+    // still hold once `/queue` exists, because a mutating command must be
     // gated by `ControllerScope`, not by the observer allowlist -- so this test
     // documents the invariant rather than the current absence.
     for command in [
@@ -1502,7 +1502,7 @@ fn user_prompt_queue_no_mutation_is_observer_allowed() {
 }
 
 // ---------------------------------------------------------------------------
-// M003 (ADR-0038, accepted — Option B): delivery authority.
+// Delivery authority.
 //
 // The headline case is not "does delivery work" — it is **as whom**. A turn
 // admitted under a synthetic daemon identity would take the controller lease as
@@ -1681,13 +1681,13 @@ fn user_prompt_queue_delivery_submission_id_is_a_pure_function_of_the_entry_id()
 }
 
 // ---------------------------------------------------------------------------
-// M007 (ADR-0039, accepted — Option A): the bounded queue advance tick.
+// The bounded queue advance tick.
 //
 // ## What these tests can and cannot see
 //
 // No test in this tree reaches `QueueDeliveryOutcome::Delivered`: the daemon
 // fixture has no provider selection, so composition fails closed and every
-// delivery attempt *releases*. That is the correct refusal, and M003's own
+// delivery attempt *releases*. That is the correct refusal, and the
 // authority test above asserts exactly that.
 //
 // So these tests do not assert "a turn started". They assert the narrower and

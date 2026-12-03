@@ -1,6 +1,6 @@
 //! Bounded per-tab cache for a delegated run's recorded transcript.
 //!
-//! The cache is the TUI's half of the M003 live follow. It holds exactly
+//! The cache is the TUI's half of the live follow. It holds exactly
 //! what the daemon authorized for **one** durable run:
 //!
 //! - the canonical durable run id, the session that claims it, and the

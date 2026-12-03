@@ -1,5 +1,5 @@
 //! Durable, revision-scoped writer for provider connection credential
-//! qualification (M010).
+//! qualification.
 //!
 //! Catalog discovery can never validate a credential for most providers, so
 //! the first real verdict comes from an authenticated inference request. This

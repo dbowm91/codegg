@@ -1,4 +1,4 @@
-//! M006-B trajectory: the native LSP read surface, and the properties
+//! Trajectory: the native LSP read surface, and the properties
 //! ADR-0012 says must hold rather than merely be intended.
 //!
 //! Four things are proven here, and three of them are properties that a
@@ -223,7 +223,7 @@ fn authoritative(files: Vec<LspFileDiagnosticsDto>) -> LspDiagnosticsResultDto {
 
 #[test]
 fn a_missed_envelope_is_detected_and_repaired_by_a_re_pull() {
-    // The property ADR-0012 §2 exists for. The client saw sequence 1; the
+    // The property ADR-0012 exists for. The client saw sequence 1; the
     // daemon moved to 3, meaning an envelope was dropped somewhere between
     // them. The client must notice and re-pull rather than render a stale set
     // as if it were current.
@@ -294,7 +294,7 @@ fn the_streamed_and_authoritative_payloads_are_the_same_type() {
 
 #[test]
 fn the_diagnostics_subscription_is_its_own_gated_request() {
-    // ADR-0012 §4 requires `file.read` for content-bearing reads. The generic
+    // ADR-0012 requires `file.read` for content-bearing reads. The generic
     // `ProjectionSubscribe` is `Opaque + project.observe` and cannot express
     // that, so the diagnostics stream is a *separate* request rather than a
     // flag on the generic one. This asserts the split exists: if someone later

@@ -1755,7 +1755,7 @@ mod tests {
         environment_block.push(0);
         let cwd = super::wide_os(stage.as_os_str());
 
-        // C044 used CreateRestrictedToken flags=0. Change only this flag for
+        // The first attempt uses CreateRestrictedToken flags=0. Change only this flag for
         // the second child; both attempts share the same host, source token,
         // SID, image, environment, stage and Job-before-resume path.
         for (label, flags) in [

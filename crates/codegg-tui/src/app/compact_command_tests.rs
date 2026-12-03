@@ -1,7 +1,7 @@
-//! The `/compact` command's truthfulness (C001, re-cut for C002).
+//! The `/compact` command's truthfulness.
 //!
-//! C001 stopped the command claiming a compaction it did not cause. C002
-//! (ADR-0060) gives it a **sender**: it asks the daemon to compact, and it
+//! The command no longer claims a compaction it did not cause. ADR-0060
+//! gives it a **sender**: it asks the daemon to compact, and it
 //! reports the daemon's answer — a refusal included, as a refusal.
 
 use super::App;

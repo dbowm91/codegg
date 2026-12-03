@@ -1,4 +1,4 @@
-//! M007-D: the declared frontend-action set.
+//! The declared frontend-action set.
 //!
 //! ADR-0052 (accepted 2026-10-24) gives the frontend one bounded set of actions it
 //! may dispatch locally; every **frontend-effect** form resolves to exactly one.
@@ -394,7 +394,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("terminal", "focus")],
     },
-    // The six forms M007-017 reclassified from daemon effects to frontend
+    // The six forms reclassified from daemon effects to frontend
     // effects. Each arm performs its own effect, so each gets its own
     // action. `terminal_show` is **not** `focus_terminal`: it opens the
     // terminal box on a handle; `/terminal-focus` only takes the keyboard.
@@ -413,7 +413,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("tool", "contracts")],
     },
-    // M003 (D1, D2): the two new parents' bare forms are placeholders. They
+    // The two new parents' bare forms are placeholders. They
     // are frontend effects because the whole of what they do is print the
     // family's verbs, and they are declared here because a frontend-effect
     // form with no action could not be classified at all.
@@ -447,7 +447,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("terminal", "show")],
     },
-    // M007-G (ADR-0057): the three read-only plugin forms each read the
+    // The three read-only plugin forms each read the
     // daemon's published catalogue, and each gets its own action.
     FrontendActionDeclaration {
         action: FrontendAction::ShowPlugins,
@@ -464,16 +464,16 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("plugin", "doctor")],
     },
-    // M007-H (D6): the log tail is permanently frontend-local — the daemon
+    // The log tail is permanently frontend-local — the daemon
     // discloses no log contents to a frontend. The compact form moved in
-    // C002 (ADR-0060): the daemon owns compaction, so no frontend action
+    // The daemon owns compaction, so no frontend action
     // serves it.
     FrontendActionDeclaration {
         action: FrontendAction::ShowLogs,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("logs", "")],
     },
-    // M005 (notification surface): /toast reads the retained history, which
+    // (Notification surface): /toast reads the retained history, which
     // lives in the TUI process. It sends no CoreRequest, so the action is a
     // non-mutating frontend effect and the form is declared here rather than
     // left to the catalogue alone.
@@ -527,7 +527,7 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("new", "")],
     },
-    // M003: the `/review-change files` dialog form. It mounts the change-review
+    // The `/review-change files` dialog form. It mounts the change-review
     // dialog over the state the frontend already holds and writes nothing,
     // so it is non-mutating like the other dialog openers.
     FrontendActionDeclaration {

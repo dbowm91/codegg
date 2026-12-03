@@ -1,7 +1,7 @@
-//! C005 — the Git read-consistency fence's **runtime** half, as a standalone
+//! The Git read-consistency fence's **runtime** half, as a standalone
 //! integration target.
 //!
-//! C005's §6.4 fenced the security review's two diff reads through
+//! The fenced the security review's two diff reads through
 //! `admit_generation_bound`. The **static** half of that contract belongs to
 //! `scripts/check_git_consistency_consumers.py`, which can see a call site
 //! this target cannot. This target owns the **runtime** half: that an
@@ -13,7 +13,6 @@
 //! one that merely exists.
 //!
 //! Ownership: `plans/closure/linux-sandbox-admission-follow-up-corrective/005-status.md`
-//! (§14, A9).
 
 use std::path::{Path, PathBuf};
 

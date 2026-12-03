@@ -91,7 +91,7 @@ impl Tool for DisabledTool {
 /// conservative default contract made every workspace tool look
 /// non-program-callable, which would have rejected legitimate Tool Programs.
 ///
-/// Constructing the wrapped tool is free of process state: since W001 its
+/// Constructing the wrapped tool is free of process state: its
 /// `allowed_root` seeds [`crate::tool::util::unresolved_workspace_root`]
 /// rather than `std::env::current_dir()`, so the inner tool can never observe
 /// the daemon's launch directory — and even if it somehow executed, the shared

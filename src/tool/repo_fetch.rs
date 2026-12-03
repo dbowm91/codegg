@@ -96,7 +96,7 @@ impl Tool for RepoFetchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist fetch variant is deferred; discover via `tool_search`.
+    /// Specialist fetch variant is deferred; discover via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }

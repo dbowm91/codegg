@@ -1,4 +1,4 @@
-//! Async-background-jobs M004: GitHub Actions completion watching.
+//! GitHub Actions completion watching.
 //!
 //! All GitHub API evidence comes from an in-process loopback fixture; no
 //! public-network CI, no credential-provisioning service, no webhook

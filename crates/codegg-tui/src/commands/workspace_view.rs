@@ -1,4 +1,4 @@
-//! M007-M011: the Workspace whole view.
+//! The Workspace whole view.
 //!
 //! One route-owned surface: a project -> workspace -> worktree tree on the
 //! left, a chat viewer on the right, its own NOR/INS mode, an inline detail,

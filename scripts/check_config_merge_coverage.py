@@ -63,6 +63,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_SRC_DIR = REPO_ROOT / "crates" / "codegg-config" / "src"
 SCHEMA_MODULE = CONFIG_SRC_DIR / "schema.rs"
@@ -74,44 +78,16 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _strip_comments(source: str) -> str:
-    """Remove line and block comments, preserving string literals.
+def _strip_comments(source: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Merge coverage is read from code, so a commented-out arm must not count
-    as coverage and a commented-out field must not count as a field.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    out: list[str] = []
-    i = 0
-    in_string = False
-    while i < len(source):
-        ch = source[i]
-        if in_string:
-            if ch == "\\":
-                out.append(source[i : i + 2])
-                i += 2
-                continue
-            if ch == '"':
-                in_string = False
-            out.append(ch)
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        if source.startswith("//", i):
-            while i < len(source) and source[i] != "\n":
-                i += 1
-            continue
-        if source.startswith("/*", i):
-            end = source.find("*/", i + 2)
-            i = len(source) if end == -1 else end + 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
+    return rust_test_scan.strip_comments(source)
 
 def _braced_block(source: str, header: re.Match[str]) -> str:
     """Return the text inside the braces of a block found by `header`."""

@@ -1,4 +1,4 @@
-//! Durable, generation-fenced checkout writer permits (M005 corrective C002).
+//! Durable, generation-fenced checkout writer permits.
 //!
 //! # What a permit is
 //!
@@ -8,8 +8,8 @@
 //! - a model-visible tool, and not a tool-adjacent capability at all;
 //! - an admission scheduler, or a job-queue slot;
 //! - a project-level global mutex — two different checkouts write in parallel;
-//! - a claim that any particular writer has been mediated. C002 builds the
-//!   *authority*; C003 and C004 are what route writers through it.
+//! - a claim that any particular writer has been mediated. This is the
+//!   *authority*; routing writers through it is a separate step.
 //!
 //! # The state machine
 //!

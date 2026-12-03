@@ -36,7 +36,6 @@ pub struct ProfileConfig {
 }
 
 pub struct ProfileRunner {
-    #[allow(dead_code)]
     config: ProfileConfig,
 }
 

@@ -71,7 +71,7 @@ pub(crate) fn stop(app: &mut App) {
         return;
     };
 
-    // M007-D: the daemon owns the effect. The turn id travels as the
+    // The daemon owns the effect. The turn id travels as the
     // command's argument; the session travels in the scope.
     let scope = crate::command_route::scope_for(app);
 

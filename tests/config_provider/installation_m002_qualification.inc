@@ -1,4 +1,4 @@
-//! Self-contained-installation M002 qualification.
+//! Self-contained-installation qualification.
 //!
 //! Covers the plan regression guards in one narrow integration target:
 //! - absent eggsearch command resolves the managed sibling while an

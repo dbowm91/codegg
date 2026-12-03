@@ -461,9 +461,9 @@ mod tests {
         assert_eq!(candidate_names, catalog_names);
         // 88 in main's hierarchy plus the two commands that line added
         // (`/advisor`, `/toast`), less the `/models-refresh` identity folded
-        // into `/models refresh` (90 before the fold); M003 then retired ten
-        // command identities (sixteen spellings) and added the two parents
-        // `/edit` and `/tool`, and M007 added `/statusline` (89 - 10 + 3); the
+        // into `/models refresh` (90 before the fold); the catalog then retired
+        // ten command identities (sixteen spellings) and added the two parents
+        // `/edit` and `/tool`, and later added `/statusline` (89 - 10 + 3); the
         // count is the catalog's, so it moves with the catalog rather than
         // being a second source of truth.
         assert_eq!(top_level().len(), 82);
@@ -601,7 +601,7 @@ mod tests {
         ));
     }
 
-    /// M003: each retired spelling reaches no command. The eight that are not
+    /// Each retired spelling reaches no command. The eight that are not
     /// a prefix of a surviving name are `Unknown`; `/agent` and `/task` are
     /// proper prefixes of `/agents` and `/tasks`, so they narrow to the
     /// surviving parent and dispatch nothing — no catalog identity answers

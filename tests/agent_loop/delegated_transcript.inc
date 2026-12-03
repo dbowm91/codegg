@@ -1030,7 +1030,7 @@ fn chatting_reading_provider(call_id: &str, path: &str) -> ScriptedProvider {
     )
 }
 
-/// C001: the daemon publishes the advance while the child is still blocked.
+/// The daemon publishes the advance while the child is still blocked.
 ///
 /// The child is inside a tool that cannot return until the test releases
 /// it. Its rows are committed before the tool runs, and the advisory that

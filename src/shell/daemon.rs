@@ -60,7 +60,7 @@ struct RegistryInner {
 pub struct HumanShellRunService {
     inner: tokio::sync::Mutex<RegistryInner>,
     admission: Arc<crate::scheduler::admission::AdmissionController>,
-    /// M005 corrective C005: the daemon's process admission authority. A
+    /// The daemon's process admission authority. A
     /// human-originated shell command is a process launch, refused under
     /// the restricted shared profile; `None` means no durable authority.
     process_admission: Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>,
@@ -80,7 +80,7 @@ impl HumanShellRunService {
         }
     }
 
-    /// M005 corrective C005: install the daemon's process admission
+    /// Install the daemon's process admission
     /// authority.
     pub fn set_process_admission(
         &mut self,
@@ -230,7 +230,7 @@ impl HumanShellRunService {
             env_policy: crate::shell::types::ShellEnvPolicy::Clean,
         };
         let (event_tx, mut event_rx) = mpsc::channel(128);
-        // M005 corrective C005: the restricted shared-checkout profile
+        // The restricted shared-checkout profile
         // refuses a human-originated shell command before the process
         // exists, exactly as it refuses a model tool's shell.
         // c005-denial: human-shell-gate
@@ -257,7 +257,7 @@ impl HumanShellRunService {
         if let Some(spec) = sandbox {
             runtime = runtime.with_sandbox(spec);
         }
-        // M005 corrective C005: the runtime carries the gate's policy too.
+        // The runtime carries the gate's policy too.
         if let Some(service) = self.process_admission.as_ref() {
             if let Some(policy) = crate::tool::process_admission::build_process_admission(
                 Some(service.clone()),
@@ -271,7 +271,7 @@ impl HumanShellRunService {
             Ok(handle) => handle,
             Err(message) => return error("human_shell_start_failed", &message),
         };
-        // M005 corrective C005: a persistent shell started under an older
+        // A persistent shell started under an older
         // authority must block a later shared reservation of its checkout.
         let process_id = format!("human_shell:{run_id}");
         if let Some(service) = self.process_admission.as_ref() {
@@ -314,7 +314,7 @@ impl HumanShellRunService {
             run_id.clone(),
         );
         inner.runs.insert(run_id.clone(), record.clone());
-        // M005 corrective C005: the registry entry is released when the run ends.
+        // The registry entry is released when the run ends.
         let release_registry = self
             .process_admission
             .as_ref()
@@ -455,7 +455,7 @@ impl HumanShellRunService {
     /// The human-shell evidence for one run, assembled from the daemon's
     /// **own** run bytes.
     ///
-    /// M007-I (work package E): the frontend no longer assembles the
+    /// The frontend no longer assembles the
     /// evidence from its own mirror of the run. The daemon reads its own
     /// bytes, renders the digest and returns the assembled text; the
     /// promotion staging then redacts it. The bytes and the redaction are

@@ -1,8 +1,8 @@
-//! M005 corrective C005 — the process deny contract.
+//! The process deny contract.
 //!
 //! The restricted shared-checkout profile admits no unqualified process.
 //! These tests drive that refusal through the real seams: a real reserved
-//! checkout (the C004 fixture), the real broker, the real scheduler
+//! checkout, the real broker, the real scheduler
 //! submission boundary, the real human-shell service and the real
 //! reservation preflight.
 //!

@@ -311,7 +311,7 @@ impl ProjectionReplayService {
         // stream's row sequence here. The source envelope carries the
         // daemon-global log sequence, which diverges from every
         // stream-local row sequence as soon as unrelated events exist
-        // (M004 live-turn: a fresh session stream held rows 1-4 whose
+        // (live-turn: a fresh session stream held rows 1-4 whose
         // envelopes read 3-6, so every post-snapshot event looked like a
         // history gap and the driver resynced forever). The same rewritten
         // envelope feeds live delivery below so replay and live agree.

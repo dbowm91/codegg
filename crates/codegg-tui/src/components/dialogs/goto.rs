@@ -111,42 +111,6 @@ impl GotoDialog {
     }
 }
 
-impl ratatui::widgets::Widget for &GotoDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
-        if area.height < 3 {
-            return;
-        }
-
-        let hint = HintLine::from_items(&[("Esc", "close"), ("Enter", "go")]);
-        let inner = Section::new("Go to Message", &self.theme)
-            .focused(true)
-            .hint(&hint.render(0))
-            .draw(area, buf);
-
-        let input_display = if self.input.is_empty() {
-            Span::raw("Enter message number...")
-        } else {
-            Span::raw(&self.input)
-        };
-
-        let status = if let Some(ref err) = self.error {
-            Span::styled(err, Style::default().fg(self.theme.error))
-        } else if let Some(idx) = self.target_index {
-            Span::raw(format!(" → message {}", idx + 1))
-        } else {
-            Span::raw("")
-        };
-
-        let lines = vec![Line::from(input_display), Line::from(status)];
-
-        let paragraph = Paragraph::new(lines)
-            .style(Style::default().fg(self.theme.foreground))
-            .wrap(ratatui::widgets::Wrap { trim: true });
-
-        paragraph.render(inner, buf);
-    }
-}
-
 impl Component for GotoDialog {
     fn preferred_area(&self, available: Rect) -> Rect {
         crate::components::dialog_size::preferred_rows(

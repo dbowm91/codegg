@@ -288,7 +288,7 @@ typed_identity!(
 typed_identity!(
     /// Stable identity for one durable project-chat message.
     ///
-    /// Project Collaboration M001 owns the channel/message contract.
+    /// The channel/message contract has its own module.
     /// Message IDs are opaque, idempotent under client-supplied
     /// idempotency keys, and never derived from paths.
     ChatMessageId,
@@ -297,7 +297,7 @@ typed_identity!(
 typed_identity!(
     /// Stable identity for one durable project-level work order.
     ///
-    /// Project Work Orders M001 owns the work-order contract. A
+    /// The work-order contract has its own module. A
     /// `WorkOrder` is project intent (when a normal session may be
     /// born), never scheduler execution authority and never a
     /// speculative session row. Distinct from `AgentTaskId` (delegated
@@ -326,7 +326,7 @@ typed_identity!(
     /// Stable public locator for one narrowly scoped external task
     /// trigger.
     ///
-    /// Project Work Orders M005 owns the trigger capability contract. A
+    /// The trigger capability contract has its own module. A
     /// `TaskTriggerId` names the trigger row (and the bearer locator
     /// segment `cggtr_<id>.<secret>`) but never authenticates alone: the
     /// high-entropy secret segment is verified against the stored

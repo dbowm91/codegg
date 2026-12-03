@@ -1,9 +1,8 @@
-//! M004: the `/queue` box on the real key path.
+//! The `/queue` box on the real key path.
 //!
-//! M004 is this workstream's **first user-operable** milestone, so the tests
-//! here are about reachability and honesty rather than about internal wiring:
-//! a key the box advertises must reach its action through `App::on_key`, and
-//! the box must not say anything it does not do.
+//! These tests are about reachability and honesty rather than internal
+//! wiring: a key the box advertises must reach its action through
+//! `App::on_key`, and the box must not say anything it does not do.
 //!
 //! Every interaction below goes through the **command registry and the real key
 //! path**, never a direct handler call. That distinction is load-bearing — an
@@ -55,19 +54,19 @@ struct FakeQueueClient {
     projection: Mutex<Vec<UserPromptQueueEntryDto>>,
     /// When set, `Delete` answers with this error code instead of succeeding.
     delete_error: Mutex<Option<String>>,
-    /// M006. When set, send-now answers `Refused { code }` and leaves the row
+    /// When set, send-now answers `Refused { code }` and leaves the row
     /// where it was — which is what every channel refusal looks like from the
     /// box's side.
     send_now_refusal: Mutex<Option<String>>,
-    /// M006. When set, send-now answers `AcceptedNotSettled`: the turn took the
+    /// When set, send-now answers `AcceptedNotSettled`: the turn took the
     /// prompt but the queue could not record it, so the row stays live.
     send_now_unsettled: Mutex<bool>,
-    /// M006. When set, send-now answers `EntryNotFound`.
+    /// When set, send-now answers `EntryNotFound`.
     send_now_missing: Mutex<bool>,
-    /// M006. When set, send-now answers `Accepted` *and* removes the row, which
+    /// When set, send-now answers `Accepted` *and* removes the row, which
     /// is the whole point of the feature.
     send_now_accepted: Mutex<bool>,
-    /// C007. When set, `TurnSteer` answers `CoreResponse::Error` with this code
+    /// When set, `TurnSteer` answers `CoreResponse::Error` with this code
     /// — the shape every channel refusal takes.
     steer_refusal: Mutex<Option<String>>,
 }
@@ -146,7 +145,7 @@ impl CoreClient for FakeQueueClient {
                 run_at_ms,
                 ..
             } => {
-                // M007: the due time is part of what leaves the box, so it is
+                // The due time is part of what leaves the box, so it is
                 // part of what this fake records. Without it a test could only
                 // assert that *a* request went out, not that the schedule did.
                 self.record(&format!("add:{entry_id}:{text}:{run_at_ms:?}"));
@@ -240,7 +239,7 @@ impl CoreClient for FakeQueueClient {
                     entries: self.projection.lock().unwrap().clone(),
                 })
             }
-            // M007-H: the addressed reply goes through the daemon's command
+            // The addressed reply goes through the daemon's command
             // executor, so the frontend names the **command**, the session and
             // the text; the daemon resolves the turn. The record is therefore
             // the frontend's request, and the turn is absent from it.
@@ -272,7 +271,7 @@ impl CoreClient for FakeQueueClient {
                     },
                 })
             }
-            // C007: the addressed reply. Recorded in full because the
+            // The addressed reply. Recorded in full because the
             // identity in the request is the thing under test — a steer naming
             // anything other than the parent turn's id is the dead join the
             // roadmap already records, and it would be invisible here unless
@@ -364,7 +363,7 @@ async fn settle_until_either(client: &FakeQueueClient, first: &str, second: &str
 
 /// Drive the two-step composer to an actual commit.
 ///
-/// M007 makes `a`/`e` two steps — text, then duration — so one `Enter` now only
+/// `a`/`e` are two steps — text, then duration — so one `Enter` only
 /// advances. Every test that means "submit this" needs both, and collecting the
 /// second `Enter` here means a future step change is a one-line change here
 /// rather than eleven scattered edits that each read as a magic keystroke.
@@ -375,7 +374,7 @@ fn commit_compose(app: &mut codegg_tui::app::App) {
 
 /// The same, for requests recorded under a prefix.
 ///
-/// `count` is exact equality, and an M005 mutation is recorded as
+/// `count` is exact equality, and an mutation is recorded as
 /// `add:<id>:<text>` or `reorder:<a,b,c>` because the id and the permutation
 /// are the thing under test. Waiting on the bare `"add:"` therefore waits for a
 /// kind that can never be recorded — which is a timeout that looks exactly like
@@ -605,9 +604,9 @@ fn user_prompt_queue_box_keymap_hint_names_only_real_verbs() {
     for named in ["j", "k", "r", "d", "a", "e", "[", "]", "s"] {
         assert!(hint.contains(named), "hint is missing {named}: {hint:?}");
     }
-    // M005 added `a`/`e`/`[`/`]`; M006 added `s`, so "add", "edit", and "send
-    // now" are now truthful. What must stay out is everything still unimplemented:
-    // timers (M007) and adoption/transfer (ADR-0037, outside the box). "steer"
+    // `a`/`e`/`[`/`]` and `s` are implemented, so "add", "edit", and "send
+    // now" are truthful. What must stay out is everything still unimplemented:
+    // timers and adoption/transfer (ADR-0037, outside the box). "steer"
     // stays out on purpose even though `s` steers — the box calls it sending,
     // which is the promise ADR-0036 actually makes.
     for forbidden in ["Esc", "Enter", "steer", "timer", "adopt"] {
@@ -622,12 +621,11 @@ fn user_prompt_queue_box_keymap_hint_names_only_real_verbs() {
 /// name `queue-add`/`queue-edit`/`queue-reorder` as if they were commands,
 /// because no such slash command exists.
 ///
-/// Revisions are recorded rather than rewritten. M005 dropped "send now" and
-/// "steer" once it added `a`/`e`/`[`/`]`; M006 dropped them again once it added
-/// `s`. What remains is exactly what M007 and ADR-0037 still own. A hint that
-/// teaches a dead key is the specific dishonesty the milestone plan forbids, and
-/// this test has now caught the box advertising a verb twice — which is the
-/// whole reason it exists.
+/// Revisions are recorded rather than rewritten: the list dropped "send now"
+/// and "steer" once `a`/`e`/`[`/`]` were added, and dropped them again once `s`
+/// was. What remains is exactly what the duration step and ADR-0037 still own.
+/// A hint that teaches a dead key is the specific dishonesty this test forbids,
+/// and it has caught the box advertising a verb twice — its whole reason to exist.
 #[test]
 fn user_prompt_queue_box_advertises_nothing_it_does_not_do() {
     let mut app = app_with_queue(Vec::new());
@@ -663,7 +661,7 @@ fn user_prompt_queue_is_never_observer_allowed() {
         "an observer can view a session but must never author or discard its \
          queued input; the command must stay absent from the fail-closed allowlist"
     );
-    // The subcommands M005 will add must not slip in either.
+    // The subcommands a later `/queue` surface may add must not slip in either.
     for command in ["queue-add", "queue-edit", "queue-delete", "queue-reorder"] {
         assert!(
             !is_observer_allowed_command(command),
@@ -956,7 +954,7 @@ fn user_prompt_queue_projection_from_another_session_is_dropped() {
     assert_eq!(app.session_state.user_prompt_queue, before);
 }
 
-/// The M003 push path and the read path share one applier, so a pushed and a
+/// The push path and the read path share one applier, so a pushed and a
 /// read projection cannot diverge — and an open box follows the push.
 #[test]
 fn user_prompt_queue_push_updates_an_open_box() {
@@ -1222,7 +1220,7 @@ fn user_prompt_queue_second_open_keeps_the_open_box() {
     );
 }
 
-/// M004 introduces a `TuiCommand` variant, so the dispatch entry point must
+/// The queue introduces a `TuiCommand` variant, so the dispatch entry point must
 /// still compile and the variant must be reachable. This asserts the wiring
 /// exists by constructing the variant, which a removed dispatch arm would
 /// still allow — the real evidence is that `verify.sh quick` compiles.
@@ -1242,14 +1240,14 @@ fn user_prompt_queue_delete_completion_is_a_constructible_tui_command() {
     );
 }
 
-// ── M005: add, edit, reorder on the real key path ────────────────────
+// ── Add, edit, reorder on the real key path ──────────────────────────
 //
 // Everything below goes through `App::on_key` on a mounted box, because the
 // milestone's whole risk is reachability: a key that never reaches the widget,
 // or reaches it and is swallowed, looks fine in the source and wrong in front
 // of a user.
 //
-// Two harness shapes, both from M004:
+// Two harness shapes:
 //   * request counts need the real transport and `settle_until`, because the
 //     write happens on a worker task;
 //   * apply-path assertions call `apply_*_finished` directly with a
@@ -1316,7 +1314,7 @@ fn count_prefix(kinds: &[String], prefix: &str) -> usize {
 /// The plan's central hazard, driven through the real key path.
 ///
 /// Typing a prompt that *contains* the action letters must not delete, edit,
-/// add, navigate, refresh, or reorder anything. This is the test M005 exists
+/// add, navigate, refresh, or reorder anything. This is the test exists
 /// to make pass.
 #[tokio::test]
 async fn user_prompt_queue_typing_action_letters_produces_text_not_actions() {
@@ -1867,7 +1865,7 @@ async fn user_prompt_queue_a_completion_after_close_changes_nothing() {
 
 // ── WP-E: honesty ─────────────────────────────────────────────────────
 
-/// The host-first keymap rule, applied to the M005 keys.
+/// The host-first keymap rule, applied to the keys.
 ///
 /// `App::handle_dialog_key` intercepts `Shift+←/→/↑/↓` before the widget sees
 /// them, gated on `top_docks_as_viewer() && dock_target().is_some()`. This box
@@ -1937,7 +1935,7 @@ async fn user_prompt_queue_the_hint_advertises_nothing_the_box_cannot_do() {
         composing.contains("Enter"),
         "a composer must advertise its confirm key: {composing:?}"
     );
-    // M006: `s` is an action key and must be inert here too — this is the arm
+    // `S` is an action key and must be inert here too — this is the arm
     // whose inversion the milestone's mandatory injection targets.
     for inert in ["delete", "reorder", "refresh", "move", "send now"] {
         assert!(
@@ -1973,7 +1971,7 @@ fn user_prompt_queue_no_m005_action_is_observer_allowed() {
     }
 }
 
-// ── M006: send-now ─────────────────────────────────────────────────────
+// ── Send-now ───────────────────────────────────────────────────────────
 //
 // ADR-0036's promise, measured at the boundary the box owns: `s` reaches the
 // daemon naming an entry and nothing else; an accepted prompt leaves the live
@@ -2318,7 +2316,7 @@ async fn user_prompt_queue_typing_s_in_a_composer_is_text_not_an_action() {
     );
 }
 
-/// The M005 stale-guard shape, on M006's own slot: a completion that arrives
+/// The stale-guard shape, on the queue's own slot: a completion that arrives
 /// after the box closed writes nothing and says nothing.
 #[test]
 fn user_prompt_queue_a_stale_send_now_after_close_changes_nothing() {
@@ -2484,7 +2482,7 @@ async fn user_prompt_queue_send_now_is_inert_with_nothing_selected() {
     );
 }
 
-/// `DialogType::Queue` still has no `dock_target` arm after M006 added a key.
+/// `DialogType::Queue` has no `dock_target` arm, even though the box claims a key.
 /// The omission is what keeps the whole docking-steal branch dead for this box.
 #[test]
 fn user_prompt_queue_the_host_does_not_steal_the_send_now_key_either() {
@@ -2518,7 +2516,7 @@ fn user_prompt_queue_send_now_is_never_observer_allowed() {
     }
 }
 
-// ── M007 (ADR-0039): delayed delivery over the wire ─────────────────
+// ── Delayed delivery over the wire ──────────────────────────────────
 //
 // These assert the *request*, not the box. The store tests prove a due time is
 // honoured; these prove one leaves the TUI at all, with the value the user
@@ -2602,7 +2600,7 @@ async fn user_prompt_queue_an_unparseable_duration_sends_no_request_at_all() {
 }
 
 // The box refuses to promise a time. Delivery is a floor the daemon keeps when
-// it can, never a guarantee — the plan's §3.5 copy rule, asserted where the
+// it can, never a guarantee — the plan's copy rule, asserted where the
 // user meets it.
 #[tokio::test]
 async fn user_prompt_queue_copy_never_promises_a_promised_delivery_time() {
@@ -2641,7 +2639,7 @@ async fn user_prompt_queue_copy_never_promises_a_promised_delivery_time() {
     }
 }
 
-// ── C007: the addressed reply reaches the parent turn ──────────────
+// ── The addressed reply reaches the parent turn ────────────────────
 
 /// Put the app in the socket-daemon frontend shape: `RemoteCore` **without**
 /// a `remote_send_tx`, which is exactly what `App::send_prompt` branches on to
@@ -2855,7 +2853,7 @@ async fn a_slash_command_typed_while_addressed_is_not_steered() {
 /// The decision about the turn moved to the daemon, so the frontend delegates
 /// it.
 ///
-/// Before M007-H the TUI read its own `active_turn_id` and refused a reply
+/// Before the TUI read its own `active_turn_id` and refused a reply
 /// **locally** when nothing was running. It no longer reads a turn id at all,
 /// so the reply is handed to the daemon either way, and what the daemon makes
 /// of a session that runs no turn is the daemon's answer.

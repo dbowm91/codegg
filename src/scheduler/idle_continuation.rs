@@ -1,4 +1,4 @@
-//! C002 explicitly authorized idle owner continuation.
+//! Explicitly authorized idle owner continuation.
 //!
 //! When an authorized user/task explicitly requests "run the build/watch CI
 //! and continue once it finishes," the daemon may start one bounded **normal**
@@ -19,7 +19,7 @@
 //!   Without a valid grant, `resume_owner` is notify-only for idle. Legacy
 //!   rows without a grant never auto-resume after upgrade.
 //! - A completion event is untrusted data until matched to final `JobStore`
-//!   state or validated C001 watch state. Only host-authored compact
+//!   state or validated watch state. Only host-authored compact
 //!   status/result refs enter authorized prompt context; remote CI titles,
 //!   logs, and action names stay inert.
 //! - At most one admitted continuation turn per notice/grant (DB CAS,
@@ -293,7 +293,7 @@ pub struct NewGrant {
     pub ttl_ms: Option<i64>,
 }
 
-/// C005 (ADR-0031): server-resolved origin for one host-approved grant.
+/// Server-resolved origin for one host-approved grant.
 ///
 /// Every identity field here MUST be resolved server-side by the grant
 /// handler (transport authority + gate decision + owning session row),
@@ -441,7 +441,7 @@ impl ContinuationService {
         Ok(grant)
     }
 
-    /// C005 (ADR-0031): create one host-approved grant from
+    /// Create one host-approved grant from
     /// server-resolved origin.
     ///
     /// The caller MUST supply [`HostGrantInput`] built from the transport

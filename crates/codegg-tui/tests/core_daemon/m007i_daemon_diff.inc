@@ -1,4 +1,4 @@
-//! M007-I (work package A): the daemon's own diff read.
+//! The daemon's own diff read.
 //!
 //! The diff view used to be a frontend that spawned `git` and read the
 //! working tree itself. It is now a daemon effect: the daemon resolves the
@@ -236,7 +236,7 @@ async fn a_diff_invocation_opens_a_canonical_run() {
                     workspace_id: "m007i-workspace".to_owned(),
                     session_id: None,
                 },
-                // M003 made the diff read `review`'s `patch` form; the id
+                // The diff read now uses `review`'s `patch` form; the id
                 // and form that named it are gone.
                 command_id: "review".to_owned(),
                 form: "patch".to_owned(),

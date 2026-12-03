@@ -1,7 +1,7 @@
 //! Modal and focus lifecycle integration.
 //!
 //! Modal construction, project-picker opening, and info-surface promotion all
-//! use the M007 FocusManager owner. The compatibility Dialog discriminator is
+//! use the FocusManager owner. The compatibility Dialog discriminator is
 //! updated only as a projection of that live modal stack.
 
 use super::{App, Dialog};
@@ -278,7 +278,7 @@ impl App {
     /// own listing, so it opens where a previous browse left off and both
     /// surfaces agree about the current workspace.
     ///
-    /// The listing itself is daemon-owned (ADR-0022, C005) — the TUI never
+    /// The listing itself is daemon-owned — the TUI never
     /// walks its own filesystem.
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;

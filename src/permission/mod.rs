@@ -52,7 +52,7 @@ fn compute_signature(
     if let Some(p) = path {
         mac.update(p.as_bytes());
     }
-    // M007: the capability scope is part of the signed material so a
+    // The capability scope is part of the signed material so a
     // stored narrow grant cannot be tampered into a broader one by
     // dropping the scope. Unscoped (legacy-shaped) decisions sign the
     // empty scope.
@@ -76,7 +76,7 @@ fn verify_signature(decision: &PersistentDecision, key: &[u8; 32]) -> bool {
     if expected == decision.signature {
         return true;
     }
-    // Pre-M007 signed decisions carry no scope material. Unscoped rows
+    // Decisions signed before capability scopes carry no scope material. Unscoped rows
     // keep verifying against the legacy shape so existing persisted
     // broad grants remain readable; scoped rows never fall back.
     if decision.scope.is_none() {
@@ -418,11 +418,11 @@ impl Default for PermissionRuleset {
 pub struct PersistentDecision {
     pub tool: String,
     pub path: Option<String>,
-    /// M007 additive capability scope (for example `cmd:cargo` or
+    /// Additive capability scope (for example `cmd:cargo` or
     /// `git:commit`). `None` is the legacy broad shape: it matches every
     /// command family for the tool/path. `Some` narrows the grant to one
     /// deterministic command family; it never matches a request with a
-    /// different scope. Missing in pre-M007 JSON (`#[serde(default)]`),
+    /// different scope. Missing in older JSON (`#[serde(default)]`),
     /// so legacy persisted decisions stay readable.
     #[serde(default)]
     pub scope: Option<String>,
@@ -766,7 +766,7 @@ impl PermissionStore {
         self.add_decision_scoped(tool, path, None, level, session_id)
     }
 
-    /// Record a capability-scoped decision (M007).
+    /// Record a capability-scoped decision.
     ///
     /// `Some(scope)` narrows the grant to one deterministic command
     /// family; `None` is the legacy broad shape. A scoped row coexists
@@ -817,11 +817,11 @@ impl PermissionStore {
         self.get_decision_scoped(tool, path, None, session_id)
     }
 
-    /// Scoped lookup (M007): exact-scope rows first (session, then
+    /// Scoped lookup: exact-scope rows first (session, then
     /// global), then legacy broad rows (session, then global) when the
     /// request carries a scope. A scoped row never matches a different
     /// scope; a broad row (scope `None`) still matches every scope, so
-    /// pre-M007 grants keep working.
+    /// older grants keep working.
     pub fn get_decision_scoped(
         &self,
         tool: &str,
@@ -1095,7 +1095,6 @@ impl PermissionChecker {
         self
     }
 
-    /// Carry the selected agent's resolved authority through the tool boundary.
     pub fn with_agent_authority(mut self, authority: ResolvedAgentAuthority) -> Self {
         self.agent_capability = authority.capability;
         self.agent_rules = authority.permission_ruleset;
@@ -1104,7 +1103,6 @@ impl PermissionChecker {
         self
     }
 
-    /// Capability available to argv-aware checks such as `check_with_args`.
     pub fn agent_capability(&self) -> AgentCapability {
         self.agent_capability
     }
@@ -1119,8 +1117,6 @@ impl PermissionChecker {
         if let Some(mode_map) = &config.mode {
             for (mode_name, mode_cfg) in mode_map {
                 if let Some(mode_def) = modes::get_builtin_mode(mode_name) {
-                    // Apply the user customization (if any) on top of the
-                    // built-in definition.
                     let customized =
                         modes::ModeDefinition::from_config(mode_cfg, Some(&mode_def.to_ruleset()));
                     let rules = customized.to_ruleset();
@@ -1137,7 +1133,7 @@ impl PermissionChecker {
     /// Configure for exec mode (CI/CD) where no TUI is available to respond
     /// to permission requests. All destructive tools are auto-allowed.
     ///
-    /// M007 compatibility note: this is the legacy permissive headless
+    /// Compatibility note: this is the legacy permissive headless
     /// path, retained so existing CI keeps working. New headless callers
     /// should prefer the explicit `ApprovalMode`/`SandboxProfile` contract
     /// (`AgentLoop::set_approval_mode`/`set_sandbox_profile`, or the
@@ -1429,7 +1425,6 @@ impl PermissionChecker {
         Some(message)
     }
 
-    /// True when the target resolves under one of the authorized roots.
     fn is_under_any_root(&self, requested: &Path, allowed_roots: &[&Path]) -> bool {
         allowed_roots.iter().any(|root| {
             let Ok(candidate) = crate::tool::util::validate_target_path(requested, root) else {
@@ -1704,7 +1699,7 @@ impl PermissionChecker {
         self.always_allow_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-allow decision (M007). `scope`
+    /// Record a capability-scoped always-allow decision. `scope`
     /// comes from [`decision_scope_for_tool_call`] at the persist seam;
     /// `None` keeps the legacy broad shape.
     pub async fn always_allow_scoped(
@@ -1738,7 +1733,7 @@ impl PermissionChecker {
         self.always_deny_scoped(tool, path, None, session_id).await
     }
 
-    /// Record a capability-scoped always-deny decision (M007). See
+    /// Record a capability-scoped always-deny decision. See
     /// [`Self::always_allow_scoped`].
     pub async fn always_deny_scoped(
         &self,
@@ -2800,6 +2795,9 @@ impl DoomLoopDetector {
         format!("{}:{:x}", tool_name, hasher.finish())
     }
 
+    /// Injective canonical form (quoted keys) for a doom-loop key; deliberately
+    /// not the shared context helper, which cannot tell a key containing the
+    /// entry separators from two entries.
     fn canonicalize_json(value: &serde_json::Value) -> String {
         match value {
             serde_json::Value::Object(map) => {
@@ -3022,7 +3020,7 @@ mod tests {
         }
     }
 
-    /// M005: the redirect offer exists so the model can be answered before the
+    /// The redirect offer exists so the model can be answered before the
     /// human is asked. It is issued once per (session, tool, target): the
     /// second identical attempt is the model insisting, and it reaches the
     /// human.
@@ -3080,7 +3078,7 @@ mod tests {
             .is_some());
     }
 
-    /// M005: the offer replaces the *implicit default* `Ask` only. An
+    /// The offer replaces the *implicit default* `Ask` only. An
     /// operator decision keeps its authority and the human is asked directly.
     #[tokio::test]
     async fn temp_root_redirect_offer_requires_the_implicit_default() {
@@ -3154,7 +3152,7 @@ mod tests {
             .is_none());
     }
 
-    /// M005: the offer covers exactly one shape — a structured write of a
+    /// The offer covers exactly one shape — a structured write of a
     /// recognized host temp root that is outside every authorized root.
     #[tokio::test]
     async fn temp_root_redirect_offer_only_covers_an_unauthorized_temp_root() {
@@ -3417,7 +3415,7 @@ mod tests {
 
     #[test]
     fn codesearch_alias_matches_canonical_category() {
-        // M001 compatibility parity: retained `codesearch` must map to the
+        // Compatibility parity: retained `codesearch` must map to the
         // same effective category as canonical `repo_search`, and the other
         // read-only evidence tools must agree.
         let alias = tool_category_for_name("codesearch");
@@ -3792,7 +3790,7 @@ mod tests {
     #[test]
     fn legacy_signed_broad_decisions_verify_under_new_scheme() {
         let key = [7u8; 32];
-        // Simulate a pre-M007 signed row: legacy signature, no scope.
+        // Simulate a row signed before capability scopes: legacy signature, no scope.
         let legacy_sig = compute_legacy_signature("bash", None, &PermissionLevel::Allow, 42, &key);
         let legacy = PersistentDecision {
             tool: "bash".to_string(),

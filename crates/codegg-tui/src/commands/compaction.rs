@@ -1,6 +1,6 @@
 //! The `/compact` command: the frontend asks, the daemon compacts.
 //!
-//! C002 (ADR-0060): the daemon owns compaction. The command **asks** the
+//! The daemon owns compaction. The command **asks** the
 //! daemon to compact and reports the daemon's answer — a refusal included.
 //! The frontend never claims a compaction it did not cause.
 //!

@@ -1,8 +1,8 @@
-//! M006: the shared wrap engines, counted.
+//! The shared wrap engines, counted.
 //!
-//! `tui_render_cost.inc` measures the caches C006 introduced,
-//! `tui_frame_cost.inc` the frame composition M001 removed, and the M002–M005
-//! members the surfaces above them. This member measures the **wrap engines**
+//! `tui_render_cost.inc` measures the content caches, `tui_frame_cost.inc`
+//! the frame composition, and the other members the surfaces above them. This
+//! member measures the **wrap engines**
 //! themselves — `wrap_styled_spans_by_word_rows` and `wrap_to_strings`, which
 //! the composer, the main buffer and the chat body all share:
 //!
@@ -19,7 +19,7 @@
 //! work and not whatever else ran on the thread.
 //!
 //! The tests are written against the *after* state, and each failure message
-//! prints the count it measured, so on the pre-M006 engine the failure output
+//! prints the count it measured, so on the pre- engine the failure output
 //! is the before-count.
 
 use std::sync::Arc;
@@ -110,7 +110,7 @@ fn one_span_costs_one_examination_per_word_and_separator() {
 
 /// Twenty spans are examined once each, not once per word.
 ///
-/// The pre-M006 lookup started at index 0 for every word and every separator,
+/// The pre- lookup started at index 0 for every word and every separator,
 /// so word `i` examined `i + 1` spans and the wrap examined 420 of them. The
 /// cursor advances with the segments, so the same wrap examines 59.
 #[test]
@@ -135,7 +135,7 @@ fn twenty_spans_are_examined_once_each() {
 /// A hundred spans are examined once each: the lookup is linear in the span
 /// list, not quadratic in it.
 ///
-/// The counted failure on the pre-M006 engine is `10100` examinations for
+/// The counted failure on the pre- engine is `10100` examinations for
 /// this fixture — `words x spans` with the separators counted too.
 #[test]
 fn a_hundred_spans_are_examined_once_each() {

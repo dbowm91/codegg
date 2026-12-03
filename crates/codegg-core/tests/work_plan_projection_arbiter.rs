@@ -1,4 +1,4 @@
-//! Long-horizon M003 integration: projection and completion arbitration.
+//! Long-horizon integration: projection and completion arbitration.
 //!
 //! Covers the assessment state matrix, bounded/paginated projection,
 //! WorkPlan-to-Todo policy for all Todo modes, invalid/stale mutations,

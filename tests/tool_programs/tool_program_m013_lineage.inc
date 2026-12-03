@@ -1,4 +1,4 @@
-//! M013 durable descendant lineage schema and round-trip tests.
+//! Durable descendant lineage schema and round-trip tests.
 //!
 //! Covers closure criteria related to F04 / D1-D5:
 //! - D1: Migration adds parent_job_id, parent_attempt_id, parent_call_id columns and indexes.

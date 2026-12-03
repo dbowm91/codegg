@@ -48,7 +48,7 @@ pub struct SessionRuntime {
     /// starts empty after daemon restart, so dead workers cannot reappear live.
     pub subagents: RwLock<std::collections::HashMap<String, AgentTreeNodeProjection>>,
     pub subagent_overflow: AtomicUsize,
-    /// C002 (ADR-0060): a pending compaction request for this session.
+    /// A pending compaction request for this session.
     ///
     /// Shared with the turn's loop, so a request that arrives mid-turn
     /// reaches it; spent when the daemon attempts the compaction.
@@ -120,7 +120,7 @@ pub struct TurnHandle {
     /// Immutable runtime-asset identity captured when this turn started.
     pub asset_pin:
         Option<std::sync::Arc<std::sync::Mutex<crate::agent::asset_snapshot::RuntimeAssetPin>>>,
-    /// M004 controller lease (ADR-0007): principal that submitted the
+    /// Controller lease (ADR-0007): principal that submitted the
     /// turn plus originating client and lease revision. `None` means no
     /// controller is tracked (pool-less legacy path still gates on the
     /// in-memory principal when present; durable daemons always set it).

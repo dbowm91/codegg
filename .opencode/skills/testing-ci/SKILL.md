@@ -112,33 +112,4 @@ scan reads `&'a T` as a character literal and undercounts `tests/` by 76%.
 
 ## Source verification
 
-Verified 2026-10-23 against `scripts/verify.sh`, `scripts/scoped_selection.py`,
-`scripts/check_test_ownership.py`, `scripts/check_test_target_references.py`,
-`scripts/check_test_assertion_quality.py`, `scripts/check_test_duplication.py`,
-`scripts/rust_test_scan.py`, `docs/test-ownership.toml`,
-`docs/test-assertion-quality.toml`, `docs/test-duplication.toml`, and
-`architecture/testing.md`.
-
-Confirmed: the `quick` / `full` / `scoped` modes and their guard sets
-(`scripts/verify.sh:40-41,459`); the scoped mode's default base
-`origin/main` (`scripts/verify.sh:383`, `scripts/scoped_selection.py:80`);
-its merge-base comparison point (`scoped_selection.py:108`); that
-uncommitted work is included — unstaged, staged, and untracked files are all
-folded into the changed set (`scoped_selection.py:122-129`); that the
-ownership manifest is the scoped mode's input (`verify.sh:377-378,398`); and
-that `scripts/check_test_target_references.py` checks `.config/nextest.toml`,
-`.github/workflows/ci.yml`, and `architecture/overview.md`'s recorded
-integration-test count — **not** the skill docs, which is why the stale
-`--test <member>` examples this pass corrected elsewhere were not caught by
-the guard.
-
-Dropped: the "456 groups where the true figure is 89" pair. Neither number
-is traceable to any file in the tree — `docs/test-duplication.toml` records
-364 historical `[[groups]]` entries, and the guard reports the current tree
-as clean — so the figures were unverifiable historical notes. The
-substantive claim (the detector is content-preserving, and blanking literals
-over-reports) was kept.
-
-Confirmed by execution, not by reading: `python3 scripts/check_test_duplication.py
---self-test` passes all seven cases, including "the real tree passes".
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

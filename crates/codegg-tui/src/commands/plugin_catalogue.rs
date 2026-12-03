@@ -1,4 +1,4 @@
-//! M007-G (ADR-0057): the TUI's half of the daemon's plugin catalogue. With a
+//! The TUI's half of the daemon's plugin catalogue. With a
 //! daemon attached it is the **single authority**, so the three read-only
 //! forms render the catalogue the daemon published, and the four mutating
 //! forms travel to the daemon as `command.execute` requests.

@@ -1,4 +1,4 @@
-//! Consolidated the agent loop, context and compaction, subagents, and skills integration test family (M004).
+//! Consolidated the agent loop, context and compaction, subagents, and skills integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.

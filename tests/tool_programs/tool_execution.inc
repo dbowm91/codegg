@@ -104,7 +104,7 @@ async fn test_bash_tool_missing_command() {
 // ---------------------------------------------------------------------------
 // Shell policy (ADR-0028): advisory risk, explicit configured deny.
 //
-// Accepted ADR-0028 and command-auth M001 C002 establish the contract pinned
+// Accepted ADR-0028 and command-auth establish the contract pinned
 // here:
 //
 //   * Built-in catastrophic shapes are *advisory* risk metadata
@@ -121,9 +121,9 @@ async fn test_bash_tool_missing_command() {
 //     Real process tests use only benign `printf`/`echo` sentinels writing a
 //     temporary-file marker, with a zero-dispatch assertion for denials.
 //
-// Historical shell C001 (`plans/closure/shell-command-policy-ci-corrective/001-status.md`)
-// asserted a built-in hard-deny tier and executed catastrophic spellings
-// through the tool. That contract is superseded; this file is the successor.
+// An earlier shell-policy contract asserted a built-in hard-deny tier and
+// executed catastrophic spellings through the tool. That contract is
+// superseded; this file is the successor.
 // ---------------------------------------------------------------------------
 
 /// Catastrophic spellings as inert classifier data (ADR-0028 successor).

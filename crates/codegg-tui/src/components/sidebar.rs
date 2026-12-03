@@ -2439,7 +2439,7 @@ mod tests {
         );
     }
 
-    /// The agent tree keeps resolving to the run-detail dialog after M004.
+    /// The agent tree keeps resolving to the run-detail dialog.
     ///
     /// This is the boundary note from the roadmap made executable: the new
     /// `Subagents` section sits beside `AgentRuns`, so the tempting shortcut
@@ -2665,7 +2665,7 @@ mod tests {
     /// on every click of a todo row.
     ///
     /// The assertions are properties, not identities: the walk's shape is
-    /// P003's business, and a test that hard-coded it would fail for the
+    /// another test's business, and a test that hard-coded it would fail for
     /// wrong reason the moment another section changed.
     #[test]
     fn clicking_a_hovered_todo_leaves_a_valid_focus() {

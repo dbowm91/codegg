@@ -1,10 +1,10 @@
-//! Project Work Orders M003: Task composer, scheduling sheet, and Task view.
+//! Task composer, scheduling sheet, and Task view.
 //!
 //! Frontend projection/controller for project Task mode. Durable
 //! WorkOrder truth stays in daemon/core stores; this module never
 //! creates sessions or jobs directly — a Task confirm sends exactly one
 //! `CoreRequest::WorkOrderCreate` through the canonical WorkOrder
-//! service, and materialization stays daemon-owned (M002).
+//! service, and materialization stays daemon-owned.
 //!
 //! Async discipline mirrors `prompt.rs`: every completion carries the
 //! captured [`UiRouteToken`] plus request/generation identity and is
@@ -222,7 +222,7 @@ pub(crate) fn open_task_sheet_for_prompt(app: &mut App, prompt_text: String) {
     if prompt_text.trim().is_empty() {
         return;
     }
-    // M005: Workspace selection owns Task routing while the view is
+    // Workspace selection owns Task routing while the view is
     // active; otherwise the active tab. Fail visibly, never cwd/active
     // fallback when the selection has no tab/root.
     let context = match crate::commands::workspace_dashboard::composer_execution_context(app) {
@@ -460,7 +460,7 @@ pub(crate) fn apply_sheet_prefetched(
         draft.lane_id = Some(first.lane_id.clone());
         draft.lane_label = first.label.clone();
     }
-    // C001: trigger capability hint. Current daemons bundle M005 with
+    // Trigger capability hint. Current daemons bundle with
     // WorkOrders; older servers leave the row disabled. No protocol
     // change: `supported` is the existing capability flag.
     draft.external_trigger_capable = data.capabilities_supported;
@@ -496,7 +496,7 @@ fn open_task_schedule_dialog(
         .as_ref()
         .and_then(|lane_id| lanes.iter().position(|lane| &lane.lane_id == lane_id))
         .unwrap_or(0);
-    // C001 queue preview: per-lane order + revision + pinned head from
+    // Queue preview: per-lane order + revision + pinned head from
     // the Task-view cache when available (running/claimed head is a
     // frontend pin hint; durable safety stays CAS-guarded).
     let mut queue_orders: Vec<Vec<String>> = Vec::with_capacity(lanes.len());
@@ -891,7 +891,7 @@ pub(crate) fn apply_work_order_created(
     // settings service (best-effort; warn-only on failure, like the
     // session model-preference path).
     persist_task_model_best_effort(app, work_order.requested_model.clone());
-    // C001 §6.2: honor the focused queue insertion position. The
+    // Honor the focused queue insertion position. The
     // WorkOrder was appended by creation; move it to the selected
     // position best-effort via the existing lane CAS contract. Stale
     // revisions refresh with `queue changed; retry` instead of a
@@ -901,7 +901,7 @@ pub(crate) fn apply_work_order_created(
     }
     // A visible Task view for this project refreshes in place.
     refresh_task_view_if_open(app, &project_id);
-    // C001 §6.4: chain exactly one trigger create when the draft
+    // Chain exactly one trigger create when the draft
     // requested an external gate. The WorkOrder stands regardless;
     // trigger failure surfaces setup-incomplete with a retry path.
     if wants_trigger {
@@ -944,7 +944,7 @@ fn fallback_pending(
     }
 }
 
-// ── Focused queue placement (C001 §6.2) ─────────────────────────────
+// ── Focused queue placement ─────────────────────────────────────────
 
 /// Best-effort placement of a newly created WorkOrder at the sheet's
 /// focused insertion position. Creation appends; this moves the new
@@ -1123,7 +1123,7 @@ fn place_new_work_order_in_lane(
     }
 }
 
-// ── External trigger (C001 §6.3–§6.6, §7) ───────────────────────────
+// ── External trigger ────────────────────────────────────────────────
 
 /// Start one project-authorized `WorkOrderTriggerCreate` bound to the
 /// WorkOrder's single external gate (`trigger_ref: None` binds
@@ -1269,7 +1269,7 @@ pub(crate) fn apply_trigger_created(
             .trigger_create_request
             .fail(request_id, error.clone())
         {
-            // C001 case C/D: transient/authorization error without commit
+            // Case C/D: transient/authorization error without commit
             // keeps the WorkOrder intact and offers idempotent retry.
             // Ambiguous timeouts should reconcile first; this path is for
             // explicit errors, so record setup-incomplete directly.
@@ -1401,10 +1401,10 @@ fn selected_trigger_target(app: &App) -> Option<(String, String)> {
     Some((project_id, row.work_order.work_order_id.clone()))
 }
 
-/// C001 §7 + §6.6 case D: list metadata first, then decide. If an active
-/// trigger exists but the bearer is unavailable, require explicit rotate.
-/// If none exists, retry creation with the original key. Never blindly
-/// mint a second credential.
+/// Case D: list metadata first, then decide. If an active trigger exists
+/// but the bearer is unavailable, require explicit rotate. If none exists,
+/// retry creation with the original key. Never blindly mint a second
+/// credential.
 pub(crate) fn setup_trigger_for_selected(app: &mut App) {
     let Some((project_id, work_order_id)) = selected_trigger_target(app) else {
         return;
@@ -1771,7 +1771,7 @@ pub(crate) fn apply_trigger_revoked(
     );
 }
 
-/// Explicit rotation (C001 §7): revoke the old trigger (idempotent)
+/// Explicit rotation: revoke the old trigger (idempotent)
 /// then create a replacement bound to the same external gate, showing
 /// only the new bearer. The human must choose it; lost responses never
 /// auto-revoke.
@@ -2240,9 +2240,9 @@ fn start_task_view_refresh(app: &mut App, project_id: String, command_id: &'stat
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope = task_scope(&route);
-    // M007-D: the daemon owns the effect. The listing is the catalog's
+    // The daemon owns the effect. The listing is the catalog's
     // `tasks` command, and the bound travels as the command's argument.
-    // M003 retired the `/task` spelling; the daemon serves `tasks` alone.
+    // Retired the `/task` spelling; the daemon serves `tasks` alone.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
         project_id: project_id.clone(),
@@ -3297,7 +3297,7 @@ fn capture_route(app: &App, request_id: u64) -> Option<UiRouteToken> {
     // `composer_execution_context` validates explicit project scope
     // (never process cwd); the token carries the same scope plus tab,
     // session, view-epoch, and reconnect identity for stale guards.
-    // M005: Workspace selection owns routing while the view is active.
+    // Workspace selection owns routing while the view is active.
     let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
     let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app)?;
     Some(UiRouteToken::new(
@@ -3708,7 +3708,7 @@ mod tests {
         use crate::input::{default_bindings, vim_bindings, InputAction};
         use crossterm::event::{KeyCode, KeyModifiers};
         for bindings in [default_bindings(), vim_bindings()] {
-            // C001: bare Tab owns the composer cycle at root prompt focus.
+            // Bare Tab owns the composer cycle at root prompt focus.
             assert_eq!(
                 bindings.get(&(KeyModifiers::NONE, KeyCode::Tab)),
                 Some(&InputAction::ToggleComposerMode)

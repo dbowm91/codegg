@@ -424,10 +424,8 @@ impl ProjectStorage {
     /// The inverse of [`Self::project_repository`], and the answer a worktree
     /// list needs: a managed worktree records the workspace its launch started
     /// *from*, never the checkout's own, so its rows cannot be selected by the
-    /// workspace a caller is standing in
-    /// (`plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`,
-    /// finding F1). The project is the identity that does not move when the
-    /// caller switches checkout.
+    /// workspace a caller is standing in. The project is the identity that does
+    /// not move when the caller switches checkout.
     ///
     /// `None` when the workspace has no resolved binding: a checkout the catalog
     /// does not know belongs to no project, which is an empty list rather than
@@ -451,7 +449,7 @@ impl ProjectStorage {
         Ok(ProjectId::parse(&project_id).ok())
     }
 
-    /// M006: resolve a project's primary repository and the workspace it
+    /// Resolve a project's primary repository and the workspace it
     /// is bound to.
     ///
     /// The repository identity is not a field of the project record: it
@@ -492,7 +490,7 @@ impl ProjectStorage {
         Ok(Some((workspace_id, repository_id, root)))
     }
 
-    /// M006: record which managed checkout a workspace belongs to.
+    /// Record which managed checkout a workspace belongs to.
     ///
     /// The `workspace_project_binding.worktree_id` column existed but was
     /// never written: every binder stored `NULL`, and the upsert omitted
@@ -529,7 +527,7 @@ impl ProjectStorage {
         Ok(())
     }
 
-    /// M006: bind a managed checkout's workspace to the project that owns
+    /// Bind a managed checkout's workspace to the project that owns
     /// the checkout's repository.
     ///
     /// The catalog's auto-provisioning rule gives every previously unseen

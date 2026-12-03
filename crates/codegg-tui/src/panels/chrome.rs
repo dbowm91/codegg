@@ -18,8 +18,8 @@
 //! applied it unconditionally, and a style that is always on cannot mark a
 //! difference.
 //!
-//! [`ChromeStyles::resolve`] is public because the dialog frame (`Section`,
-//! M003) reuses this resolution rather than restating it. A second copy is how
+//! [`ChromeStyles::resolve`] is public because the dialog frame (`Section`)
+//! reuses this resolution rather than restating it. A second copy is how
 //! the panel edge and the dialog edge drift apart.
 //!
 //! ## The chrome predicate

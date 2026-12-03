@@ -102,6 +102,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import rust_test_scan  # noqa: E402  (path is set above)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import check_tui_editor_key_authority as key_authority  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -196,42 +200,16 @@ def decode_char_literal(contents: str) -> str:
     raise ParseError(f"unknown char escape: {escape!r}")
 
 
-def strip_comment(line: str) -> str:
-    """Drop a trailing `//` comment, respecting string and char literals.
+def strip_comments(text: str):
+    """Comment-free Rust, through the shared scanner.
 
-    The leaf tables are full of char literals — `'\''` contains a slash — so a
-    naive scan would read one as the start of a comment.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    in_string = False
-    in_char = False
-    escaped = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        if escaped:
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif in_string:
-            if char == '"':
-                in_string = False
-        elif in_char:
-            if char == "'":
-                in_char = False
-        elif char == '"':
-            in_string = True
-        elif char == "'":
-            in_char = True
-        elif char == "/" and line[index : index + 2] == "//":
-            return line[:index]
-        index += 1
-    return line
-
-
-def strip_comments(text: str) -> str:
-    """Comment-free text with the line count preserved, so lines stay true."""
-    return "\n".join(strip_comment(line) for line in text.splitlines())
-
+    return rust_test_scan.strip_comments(text)
 
 def parse_tables(text: str) -> dict[str, list[Leaf]]:
     """Every leaf table in the source, with its rows."""
@@ -279,7 +257,7 @@ def parse_prefix_bindings(text: str) -> list[tuple[str, str | None]]:
         base, body = key_authority.function_body(lines, "leaves")
     except StopIteration as error:
         raise ParseError("`fn leaves(` not found in crates/codegg-tui/src/editor.rs") from error
-    body = [strip_comment(line) for line in body]
+    body = [rust_test_scan.strip_comments(line) for line in body]
     bindings: list[tuple[str, str | None]] = []
     pending: list[str] = []
     for offset, raw in enumerate(body):

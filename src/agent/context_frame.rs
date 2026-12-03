@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
-/// Maximum artifact handles carried into a continuation frame (M002 §6.6).
+/// Maximum artifact handles carried into a continuation frame.
 /// The ledger itself remains unbounded; projection into model-visible state
 /// retains the most recent N handles in recency order, deduplicated.
 pub const MAX_CONTINUATION_ARTIFACT_HANDLES: usize = 32;
@@ -94,14 +94,14 @@ impl ContextLedgerState {
     }
 }
 
-/// Versioned marker for the M002 authoritative continuation frame.
+/// Versioned marker for the authoritative continuation frame.
 ///
 /// New frames render with this marker. The unversioned
 /// [`LEGACY_COMPACTION_MARKER`] is recognized for migration/cleanup only
 /// and must not be rendered by new code.
 pub const CONTINUATION_STATE_MARKER_V1: &str = "[codegg continuation state v1]";
 
-/// Pre-M002 compaction marker. Recognized as a superseded CodeGG-owned
+/// Older compaction marker. Recognized as a superseded CodeGG-owned
 /// frame during transition; never rendered by new code.
 pub const LEGACY_COMPACTION_MARKER: &str = "[codegg compacted session state]";
 
@@ -116,7 +116,7 @@ pub fn is_continuation_frame(content: &str) -> bool {
         .starts_with(CONTINUATION_STATE_MARKER_V1)
 }
 
-/// True when `content` is a pre-M002 CodeGG compaction frame.
+/// True when `content` is a older CodeGG compaction frame.
 pub fn is_legacy_compaction_frame(content: &str) -> bool {
     content.trim_start().starts_with(LEGACY_COMPACTION_MARKER)
 }
@@ -142,7 +142,7 @@ pub struct ContextFrame {
     pub security_findings: Vec<String>,
     pub next_steps: Vec<String>,
     /// Bounded recoverable artifact references carried into continuation
-    /// state (M002 §6.6). Additive field; old serialized frames decode with
+    /// state. Additive field; old serialized frames decode with
     /// an empty list.
     #[serde(default)]
     pub artifact_handles: Vec<String>,
@@ -208,7 +208,7 @@ impl ContextFrame {
         lines.join("\n")
     }
 
-    /// Render the current authoritative continuation frame (M002).
+    /// Render the current authoritative continuation frame.
     ///
     /// Uses the versioned [`CONTINUATION_STATE_MARKER_V1`] marker. Old
     /// `[codegg compacted session state]` text is never emitted here; it is

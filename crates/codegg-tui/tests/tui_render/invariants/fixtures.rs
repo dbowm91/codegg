@@ -990,7 +990,7 @@ pub fn hosted_box(theme: &Arc<Theme>, panel: SidePanelId) -> Box<dyn Component> 
 /// keeps the property checkable in both directions — a *new* decliner fails
 /// the comparison, and so does a recorded one that starts painting (its guard
 /// was removed and this row is now stale). Whether the minimum should be one
-/// uniform size belongs to M002's panel chrome, not to M001.
+/// uniform size belongs to the panel chrome, not to this test.
 pub fn small_size_decliners() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Diff", "DiffDialog::render returns when area.height < 7"),

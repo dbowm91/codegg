@@ -9,7 +9,7 @@
 //! Project resolution order for the chat panel is deliberate:
 //!
 //! 1. the Workspace dashboard's selected row, when that view is open —
-//!    this preserves the existing M005 behaviour, where the side column
+//!    this preserves the existing behaviour, where the side column
 //!    always shows the project the user highlighted;
 //! 2. otherwise the active tab's explicit project id.
 //!
@@ -316,7 +316,7 @@ pub(crate) enum SelectOutcome {
 /// from. A panel with content already (or a bespoke panel) is untouched.
 ///
 /// Returns `true` for every outcome, so the caller always selects `id`:
-/// M002 keeps the column even for an asynchronous filler, because the *panel*
+/// Keeps the column even for an asynchronous filler, because the *panel*
 /// is what the user asked to look at. An asynchronous fill paints its
 /// placeholder and records `App::dock_on_open`, so the finished box is adopted
 /// into this column instead of flashing as a modal — and a box that belongs to
@@ -328,7 +328,7 @@ fn materialize_hosted_panel(app: &mut App, id: SidePanelId) -> bool {
     if app.panel_host.hosted_panel_has_content(id) != Some(false) {
         return true;
     }
-    // M009: the Workspace picker is a real list the host adopts directly. It
+    // The Workspace picker is a real list the host adopts directly. It
     // needs no modal and no async box: the catalog is already cached, so the
     // walk lands on content on the first frame.
     if id == SidePanelId::Workspace {
@@ -380,7 +380,7 @@ fn materialize_hosted_panel(app: &mut App, id: SidePanelId) -> bool {
         PanelFill::StillLoading => {
             app.panel_host
                 .set_placeholder_state(id, PlaceholderState::Loading);
-            // M002: the load is live but its box is not built yet. The walk
+            // The load is live but its box is not built yet. The walk
             // keeps the column, and the box is docked into it the moment it
             // lands — a modal over the column the user just chose is the defect
             // this replaces.
@@ -614,7 +614,7 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             crate::commands::work_orders::open_task_view(app, "tasks");
             PanelFill::StillLoading
         }
-        // M003: the daemon already answers a bare diff with the whole
+        // The daemon already answers a bare diff with the whole
         // working tree, so selecting the panel reads that change set. The
         // panel used to refuse for a file while the aggregate sat unrendered
         // on the wire.
@@ -1386,7 +1386,7 @@ pub(crate) fn dispatch_panels(app: &mut App) {
 mod tests {
     use super::*;
 
-    /// M002: the walk never refuses the column. Every selectable panel keeps
+    /// The walk never refuses the column. Every selectable panel keeps
     /// the selection, whatever its fill did, because the *panel* is what the
     /// user asked to look at.
     #[tokio::test]
@@ -1401,7 +1401,7 @@ mod tests {
         }
     }
 
-    /// M002: a box that arrives for the panel the walk selected is docked into
+    /// A box that arrives for the panel the walk selected is docked into
     /// it, so the box never sits over the column as a modal.
     #[tokio::test]
     async fn a_box_for_a_waiting_panel_is_docked_instead_of_mounted() {
@@ -1427,7 +1427,7 @@ mod tests {
         );
     }
 
-    /// M002: a box belonging to a *different* panel is left alone, because
+    /// A box belonging to a *different* panel is left alone, because
     /// adopting it would put one panel's content in another's column.
     #[tokio::test]
     async fn a_box_for_another_panel_is_left_mounted() {

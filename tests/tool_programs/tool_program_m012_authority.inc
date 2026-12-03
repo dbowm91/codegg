@@ -1,4 +1,4 @@
-//! M012 authority grant and broker verification tests.
+//! Authority grant and broker verification tests.
 //!
 //! Covers closure criteria C-01 through C-06:
 //! - C-01: No production code creates a verified authority grant from a constant.

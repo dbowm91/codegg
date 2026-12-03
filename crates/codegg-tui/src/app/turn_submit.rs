@@ -1,4 +1,4 @@
-//! Typed classification of one `turn.submit` outcome (user prompt queue M001).
+//! Typed classification of one `turn.submit` outcome.
 //!
 //! The daemon already distinguishes why a submit was refused, and the frontend
 //! used to flatten every refusal into one formatted string that was handed to
@@ -32,7 +32,7 @@
 //! [`TurnSubmitOutcome`] is about one submission's fate. It is unrelated to
 //! the agent-loop's `drain_follow_up`, which is an agent-internal,
 //! turn-boundary prompt drain, and unrelated to any durable user prompt queue
-//! (roadmap M002+). Neither of those exists on this path yet.
+//! Neither of those exists on this path yet.
 
 use codegg::protocol::core::{CoreRequest, CoreResponse, RequestEnvelope};
 

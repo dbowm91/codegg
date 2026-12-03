@@ -71,7 +71,7 @@ impl App {
                 self.enqueue_tui_command(TuiCommand::OpenTreeDialog);
             }
             TuiMsg::OpenThemeDialog => self.open_dialog(Dialog::Theme),
-            // M007: the footer's element picker. The commit owns both halves - the row repaint and the fire-and-forget preference write.
+            // The footer's element picker. The commit owns both halves - the row repaint and the fire-and-forget preference write.
             TuiMsg::StatusLineCommit { segments } => {
                 crate::commands::appearance::commit_status_line(self, &segments);
                 self.close_dialog();
@@ -120,7 +120,7 @@ impl App {
                 if let Some(tab) = self.project_tabs.active_mut() {
                     tab.model = model.clone();
                 }
-                // M004: the level picked in the box travels in the *same*
+                // The level picked in the box travels in the *same*
                 // durable request as the model. Writing it separately bumped
                 // the preference row before the reasoning write compared its
                 // own cached revision, so the user's selection conflicted
@@ -334,7 +334,7 @@ impl App {
                     self.dialog_state.pending_bulk_archive_ids = None;
                     self.dialog_state.pending_shell_command = None;
                     self.dialog_state.pending_connection_lifecycle = None;
-                    // M007: cancelling a mode-change dialog changes nothing.
+                    // Cancelling a mode-change dialog changes nothing.
                     let _ = self.dialog_state.pending_policy_confirm.take();
                 }
             }
@@ -518,7 +518,7 @@ impl App {
                     let _ = send_tui(tx, TuiCommand::ForkSession { session_id });
                 }
             }
-            // M006: launch a session into an isolated checkout.
+            // Launch a session into an isolated checkout.
             TuiMsg::LaunchSession {
                 parent_session_id,
                 worktree_id,
@@ -536,7 +536,7 @@ impl App {
                 };
                 self.launch_placement(parent_session_id, placement);
             }
-            // M005: `/worktree new [name]`. The same launch path, with the
+            // `/Worktree new [name]`. The same launch path, with the
             // placement chosen for the caller — one creation path, not two.
             TuiMsg::WorktreeCreate { name } => {
                 let placement =
@@ -717,7 +717,7 @@ impl App {
             } => {
                 crate::commands::queue::start_queue_edit(self, entry_id, text, run_at_ms);
             }
-            // M007: refused in the box, so the user is still sitting in the
+            // Refused in the box, so the user is still sitting in the
             // duration step with their input intact. Keep the usage result in
             // the retained history rather than making it a transient alert.
             TuiMsg::QueueScheduleRejected { input } => {
@@ -740,7 +740,7 @@ impl App {
                     .toasts
                     .warning(crate::commands::queue::reorder_refusal_message(reason));
             }
-            // M006. The one refusal this layer makes for itself is "nothing is
+            // The one refusal this layer makes for itself is "nothing is
             // running": `active_turn_id` is a snapshot of the session's turn
             // state, and pressing `s` into a definite no would be a round trip to
             // learn what the box already knows. A *stale* snapshot is the safe
@@ -1065,7 +1065,7 @@ impl App {
                 }
             }
             TuiMsg::ReviewOpenDiff { path } => {
-                // M007-I (work package A): the daemon owns the diff read.
+                // The daemon owns the diff read.
                 crate::commands::diff::start_diff(self, path);
             }
             TuiMsg::ResearchOpenRun { run_id } => {
@@ -1407,7 +1407,7 @@ default = false
             .build()
             .unwrap();
         let registry = AgentRegistry::load_for_context(&Config::default(), &context).unwrap();
-        // The projections are the contract: the panel reads `list_managed`, the cycle and picker read `list_selectable`, `task` reads `list_spawnable`, so a spawn-only agent must be visible to the panel and invisible to the other two (WP1 of M004).
+        // The projections are the contract: the panel reads `list_managed`, the cycle and picker read `list_selectable`, `task` reads `list_spawnable`, so a spawn-only agent must be visible to the panel and invisible to the other two.
         let managed: Vec<&str> = registry
             .list_managed()
             .iter()

@@ -350,7 +350,7 @@ pub fn audit_metadata_for_message(message: &ChatMessage) -> BTreeMap<String, Str
     metadata
 }
 
-// ── M003: action input validation ────────────────────────────────────
+// ── Action input validation ──────────────────────────────────────────
 
 /// Validate an optional action title: bounded, no NUL/control, no
 /// credential-like material (fail closed, no side effect). Returns the

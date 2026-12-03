@@ -1,4 +1,4 @@
-//! M004: the transcript's rebuild cost, counted.
+//! The transcript's rebuild cost, counted.
 //!
 //! `tui_frame_cost.inc` measures the frame composition, `tui_file_tree_cost.inc`
 //! the file tree's row model and `tui_chat_cost.inc` the chat and the change

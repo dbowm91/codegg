@@ -2,7 +2,7 @@
 
 use codegg::protocol::core::CoreResponse;
 // The test-only handlers below still build the request directly; the live
-// handlers go through the daemon's command executor (M007-D).
+// handlers go through the daemon's command executor.
 use crate::app::send_tui;
 use crate::app::App;
 use crate::app::TuiCommand;
@@ -288,7 +288,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
     let workspace_root = app.active_workspace_root();
     let project_namespaces =
         project_memory_namespaces(app.active_project_id(), workspace_root.as_deref());
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -307,7 +307,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
                 });
             };
 
-            // M007-D: the daemon owns the effect. The memory list is
+            // The daemon owns the effect. The memory list is
             // executed as the catalog's `memory` command, and the response
             // the presentation reads is the one the daemon produced.
             let prefs = match crate::command_route::send_command(
@@ -406,7 +406,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -425,7 +425,7 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the query travels as the
+            // The daemon owns the effect; the query travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,
@@ -501,7 +501,7 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -520,7 +520,7 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the text travels as the
+            // The daemon owns the effect; the text travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,
@@ -563,7 +563,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     }
 
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
@@ -582,7 +582,7 @@ pub(crate) fn start_memory_forget(app: &mut App, id: String) {
                 });
             };
 
-            // M007-D: the daemon owns the effect; the id travels as the
+            // The daemon owns the effect; the id travels as the
             // command's argument.
             match crate::command_route::send_command(
                 &core_client,

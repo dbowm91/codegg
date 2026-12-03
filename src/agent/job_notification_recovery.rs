@@ -1,11 +1,10 @@
-//! Generic job terminal notification recovery (async-background-jobs M001/M003).
+//! Generic job terminal notification recovery.
 //!
-//! Mirrors the verified Tool Program M017 recovery loop without mutating its
+//! Mirrors the verified Tool Program recovery loop without mutating its
 //! tables: Pending / Claimed notices are driven to Delivered by appending
 //! the parent-session event, marking injected, and acknowledging.
 //!
-//! M003 adds typed completion dispositions on top of the M001 durable
-//! notice:
+//! Typed completion dispositions sit on top of the durable notice:
 //!
 //! - `notify_only` (default): persist a redacted attention event; the next
 //!   model turn may inspect and consume it. No model tokens are spent by

@@ -1043,6 +1043,37 @@ def template_counts(root: Path = REPO_ROOT) -> dict[str, int]:
     return counts
 
 
+# ---------------------------------------------------------------------------
+# The shared comment stripper
+# ---------------------------------------------------------------------------
+
+
+def strip_comments(text: str) -> str:
+    """`text` with every comment blanked, literals kept, offsets preserved.
+
+    This is the one comment stripper the repository's Rust source guards share.
+    It is `scan_source(text).code()`: the lexer distinguishes a character
+    literal from a lifetime, handles raw strings, and skips Rust's nestable
+    block comments whole, so a `//` inside a string is not a comment and a
+    `/*` inside one is not a comment either.
+
+    Two properties a guard may rely on:
+
+    - **length and newline count are unchanged** -- every blanked character
+      becomes a space except the newlines inside a blanked span. A line number
+      computed on the result is the original's.
+    - **multi-line call structure survives** -- a call whose receiver and
+      arguments span several lines keeps every line break, which is what a
+      guard matching the receiver and the call on separate lines depends on.
+
+    A guard must not use this to reason about *structure* (where a block ends,
+    whether a brace is structural): use `mask()` or `production_mask()` for
+    that. This view keeps literals, so a brace spelled in a string is still a
+    brace here.
+    """
+    return scan_source(text).code()
+
+
 def newline_count(text: str) -> int:
     return text.count("\n")
 
@@ -1621,6 +1652,50 @@ pub fn production() -> u8 { 1 }
     check(
         "a file without a test module has an empty test view",
         "production" not in test_view("pub fn production() -> u8 { 1 }\n"),
+    )
+
+    # The shared comment stripper: comments blanked, literals kept, offsets
+    # preserved, and the multi-line call structure a guard may match across.
+    stripper_source = """fn f() {
+    // a comment
+    let url = "http://example.com/a"; // trailing
+    /* block
+       comment */
+    self.toasts
+        .error("boom");
+}
+"""
+    stripped = strip_comments(stripper_source)
+    check(
+        "strip_comments blanks a line comment",
+        "// a comment" not in stripped,
+        f"got {stripped!r}",
+    )
+    check(
+        "strip_comments blanks a block comment",
+        "block" not in stripped,
+        f"got {stripped!r}",
+    )
+    check(
+        "strip_comments keeps a literal that contains ./",
+        '"http://example.com/a"' in stripped,
+        f"got {stripped!r}",
+    )
+    check(
+        "strip_comments keeps length and newline count",
+        len(stripped) == len(stripper_source)
+        and newline_count(stripped) == newline_count(stripper_source),
+        f"got {len(stripped)} vs {len(stripper_source)}",
+    )
+    check(
+        "strip_comments keeps the multi-line call structure",
+        "self.toasts\n        .error(" in stripped,
+        f"got {stripped!r}",
+    )
+    check(
+        "strip_comments does not read a slash in a literal as a comment",
+        '"a // b"' in strip_comments('let s = "a // b";\n'),
+        f"got {strip_comments('let s = "a // b";\n')!r}",
     )
 
     if failures:

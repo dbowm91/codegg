@@ -1,4 +1,4 @@
-//! C003: hostile Git configuration metadata.
+//! Hostile Git configuration metadata.
 //!
 //! A Git *read* can execute code. `git status` consults the clean/smudge
 //! filter machinery, and a repository that declares `filter.<name>.process`

@@ -1,6 +1,6 @@
-//! M005 C004 — the authoritative checkout reservation check.
+//! The authoritative checkout reservation check.
 //!
-//! The C003 writer fence mediates the **model's** native writers. It is a
+//! The writer fence mediates the **model's** native writers. It is a
 //! run-scoped contract: a request names the run that holds the checkout
 //! lease, and the fence authorizes that run to write. CodeGG has many
 //! writers that are *not* model tools — the document service, the LSP
@@ -27,7 +27,7 @@
 //!
 //! The service deliberately takes **no locks and holds no permit**. It is a
 //! read-only pre-effect check. That is what keeps it free of the lock-order
-//! inversion the C003 closure record warned about: a non-broker writer that
+//! inversion the writer permit is designed to avoid: a non-broker writer that
 //! already holds a document revision lease or the repository lock asks this
 //! service a question, it never waits on the writer permit.
 
@@ -63,12 +63,10 @@ pub enum CheckoutReservation {
 }
 
 impl CheckoutReservation {
-    /// Whether a live group currently reserves this checkout.
     pub fn is_reserved(&self) -> bool {
         matches!(self, CheckoutReservation::Reserved(_))
     }
 
-    /// The reservation claim, when the checkout is reserved.
     pub fn claim(&self) -> Option<&CheckoutReservationClaim> {
         match self {
             CheckoutReservation::Reserved(claim) => Some(claim),
@@ -109,7 +107,7 @@ pub enum CheckoutReservationError {
     Lookup(String),
     /// The path could not be given an absolute identity.
     ///
-    /// M005 corrective C008: a relative path has no identity this crate may
+    /// A relative path has no identity this crate may
     /// derive. Resolving it against the process working directory would
     /// target an unrelated tree, because a user-scoped daemon's working
     /// directory is wherever it was launched.
@@ -192,7 +190,7 @@ impl CheckoutReservationService {
     /// the worktree's canonical root. A path outside every managed checkout
     /// is not a managed checkout at all, so it is never reserved.
     ///
-    /// M005 corrective C008: the candidate set is the **unbounded** authority
+    /// The candidate set is the **unbounded** authority
     /// read, not the capped `list` surface. The catalog is user-scoped — one
     /// database holds every project the user ever opened — and archived rows
     /// never leave the non-removed set, so the capped list eventually drops
@@ -212,7 +210,7 @@ impl CheckoutReservationService {
             .map_err(|error| CheckoutReservationError::Lookup(error.to_string()))?;
         let mut best: Option<(usize, WorktreeRecord)> = None;
         for record in records {
-            // M005 corrective C008 (implementation review): a record whose
+            // A record whose
             // path is relative is a corrupt row, and it is **not** skipped.
             // The old `canonical_identity` anchored a relative path at the
             // process's current directory, so the record never matched the
@@ -237,7 +235,6 @@ impl CheckoutReservationService {
         Ok(best.map(|(_, record)| record))
     }
 
-    /// The reservation derived from a worktree record.
     async fn reservation_for_record(
         &self,
         record: &WorktreeRecord,
@@ -292,7 +289,7 @@ impl CheckoutReservationService {
 /// and redundant `..` components collapse, so two spellings of the same
 /// checkout resolve to one identity.
 ///
-/// M005 corrective C008: this never consults the process working directory.
+/// This never consults the process working directory.
 /// A relative path is anchored at the filesystem root instead — a
 /// user-scoped daemon's working directory is wherever it was launched, so
 /// resolving a relative path against it would silently retarget the lookup
@@ -309,7 +306,7 @@ pub fn canonical_identity(path: &Path) -> PathBuf {
     canonicalize_existing_prefix(&normalized)
 }
 
-/// M005 corrective C008: the canonical identity of a path that must be
+/// The canonical identity of a path that must be
 /// absolute.
 ///
 /// A relative path is refused with a typed error instead of being resolved
@@ -356,7 +353,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 /// A file that does not exist yet still resolves to the identity of its
 /// existing parent, so a write target and the checkout that contains it
 /// agree even before the write lands.
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+///
+/// The one definition: the root package's writer fence calls it too. It does
+/// no containment checking and cannot fail.
+pub fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     let mut existing = path.to_path_buf();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
@@ -399,9 +399,47 @@ mod tests {
         assert!(canonical_identity(&missing).ends_with("file.txt"));
     }
 
-    /// M005 corrective C008: a relative path has no identity this crate may
-    /// derive. Resolving it against the process working directory would
-    /// target an unrelated tree — the daemon's working directory is wherever
+    #[test]
+    fn canonicalize_existing_prefix_keeps_a_multi_segment_missing_tail() {
+        let base = std::env::temp_dir();
+        let path = base
+            .join("codegg-q003-missing")
+            .join("nested")
+            .join("file.txt");
+        let resolved = canonicalize_existing_prefix(&path);
+        assert!(
+            resolved.ends_with("file.txt"),
+            "the missing tail must survive, got {}",
+            resolved.display()
+        );
+        let resolved_parent = resolved.parent().expect("a resolved path has a parent");
+        assert!(
+            resolved_parent.ends_with("nested"),
+            "every missing segment must survive in order, got {}",
+            resolved.display()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalize_existing_prefix_resolves_a_symlinked_parent() {
+        let root = tempfile::TempDir::new().expect("temp dir");
+        let real = root.path().join("real");
+        std::fs::create_dir_all(&real).expect("create the real directory");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("create the symlink");
+        let resolved = canonicalize_existing_prefix(&link.join("missing.txt"));
+        let expected = real.canonicalize().expect("canonical real directory");
+        assert_eq!(
+            resolved,
+            expected.join("missing.txt"),
+            "the symlinked parent must resolve and the tail must be re-appended"
+        );
+    }
+
+    /// A relative path has no identity this crate may derive. Resolving it
+    /// against the process working directory would target an unrelated tree —
+    /// the daemon's working directory is wherever
     /// it was launched — so the authority refuses it.
     #[test]
     fn a_relative_path_is_refused_by_the_authority() {
@@ -413,7 +451,6 @@ mod tests {
         );
     }
 
-    /// M005 corrective C008: the refusal is inert for correct callers.
     #[test]
     fn an_absolute_path_still_resolves() {
         let base = std::env::temp_dir();
@@ -422,7 +459,7 @@ mod tests {
         assert_eq!(resolved, canonical_identity(&base.join("a")));
     }
 
-    /// M005 corrective C008: the deepest containing root still wins, so a
+    /// The deepest containing root still wins, so a
     /// linked worktree inside a managed root resolves to itself.
     #[tokio::test(flavor = "current_thread")]
     async fn the_deepest_containing_root_wins() {
@@ -478,7 +515,7 @@ mod tests {
         );
     }
 
-    /// M005 corrective C008 (implementation review): a record whose path is
+    /// A record whose path is
     /// relative is a corrupt row, and the authority fails closed on it.
     ///
     /// The lookup used to canonicalize the record's path against the

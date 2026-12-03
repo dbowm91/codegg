@@ -190,10 +190,10 @@ fn completion_enter_narrows_parents_runs_leaves_and_reports_required_arguments()
 /// `/pr` and `/stop` each share their prefix with at least one other
 /// top-level name, so each one is unreachable from the composer unless the
 /// exact-match arm wins first. `/agent` and `/task` were on this list until
-/// M003 retired them; `/edit` is the spelling that proves the consolidated
-/// parent keeps the arm working. `/models` left the list when M002 folded
-/// `/models-refresh` into `/models refresh`: it now names a single candidate,
-/// and its dispatch is covered by
+/// the consolidation retired them; `/edit` is the spelling that proves the
+/// consolidated parent keeps the arm working. `/models` left the list when
+/// `/models-refresh` was folded into `/models refresh`: it now names a single
+/// candidate, and its dispatch is covered by
 /// `an_exact_name_dispatches_its_own_dialog_from_the_composer`.
 #[test]
 fn an_exact_name_selects_its_own_identity_despite_a_shared_prefix() {
@@ -252,7 +252,7 @@ fn an_exact_name_dispatches_its_own_dialog_from_the_composer() {
     }
 }
 
-/// M003: `/edit` and `/tool` are parents that exist to name their verbs.
+/// `/Edit` and `/tool` are parents that exist to name their verbs.
 ///
 /// The catalog declares each bare form `argument_required`, so Enter on the
 /// bare spelling prints that form's own hint and returns. The assertions are

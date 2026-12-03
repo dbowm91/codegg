@@ -1,6 +1,6 @@
 //! Typed causal contracts, host-owned state projection, the frozen
 //! stateful benchmark, and the offline causal-admissibility frontier for the
-//! tool-selection advisor causal-frontier experiment (M001/M002).
+//! tool-selection advisor causal-frontier experiment.
 //!
 //! This module is the smallest trustworthy substrate for causal tool-menu
 //! experiments. It changes **no runtime disclosure behavior**: nothing here
@@ -59,13 +59,13 @@ use std::collections::{BTreeMap, BTreeSet};
 // ─── Versions ─────────────────────────────────────────────────────────────
 
 /// Causal fact/outcome ontology version. Bumped only by a new experiment
-/// version; frozen for M001/M002 by the preregistration receipt.
+/// version; frozen by the preregistration receipt.
 pub const CAUSAL_ONTOLOGY_VERSION: u16 = 1;
 /// Schema version for [`ToolCausalContract`].
 pub const CAUSAL_CONTRACT_SCHEMA_VERSION: u16 = 1;
 /// Schema version for [`CausalStateSnapshot`].
 pub const CAUSAL_SNAPSHOT_SCHEMA_VERSION: u16 = 1;
-/// Schema version for benchmark cases and the M001 preregistration.
+/// Schema version for benchmark cases and the preregistration.
 pub const CAUSAL_BENCHMARK_SCHEMA_VERSION: u16 = 1;
 
 /// Maximum characters retained for any typed id carried in a snapshot.
@@ -268,8 +268,8 @@ impl CausalOutcome {
 
 /// Why a native causal contract exists and what justifies it.
 ///
-/// Both fields are required and bounded. Native M001 contracts use the
-/// source `static:M001-pilot-native`; inferred or LLM-generated contracts
+/// Both fields are required and bounded. Native contracts use the
+/// pilot-native `static:` source tag; inferred or LLM-generated contracts
 /// are out of scope for this workstream and must never use that source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CausalContractProvenance {
@@ -346,7 +346,7 @@ impl std::error::Error for CausalContractError {}
 ///
 /// The boolean language is intentionally small: conjunctive `requires_all`,
 /// disjunctive `requires_any` groups, and a `forbids` set. No arbitrary
-/// expression DSL in M001.
+/// expression DSL.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCausalContract {
     pub schema_version: u16,
@@ -519,7 +519,7 @@ fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
 
 // ─── Native pilot contracts ───────────────────────────────────────────────
 
-/// Canonical native tools carrying a static M001 causal contract, sorted.
+/// Canonical native tools carrying a static causal contract, sorted.
 pub const NATIVE_PILOT_TOOLS: &[&str] = &[
     "commit",
     "context_read",
@@ -749,7 +749,7 @@ pub fn native_causal_contract(tool_name: &str) -> Option<ToolCausalContract> {
     }
 }
 
-/// Name-keyed catalog of every native M001 pilot contract.
+/// Name-keyed catalog of every native pilot contract.
 pub fn causal_catalog() -> BTreeMap<String, ToolCausalContract> {
     NATIVE_PILOT_TOOLS
         .iter()
@@ -764,7 +764,7 @@ pub fn causal_catalog() -> BTreeMap<String, ToolCausalContract> {
 
 /// Fingerprint over the frozen pilot catalog: canonical tool names, the
 /// causal ontology version, and every contract payload. Recorded in the
-/// M001 preregistration receipt; any contract edit changes it and requires
+/// Preregistration receipt; any contract edit changes it and requires
 /// a new experiment version.
 pub fn causal_catalog_fingerprint() -> String {
     let catalog = causal_catalog();
@@ -1107,8 +1107,8 @@ impl CausalStateSnapshot {
         STRUCTURED.iter().any(|fact| self.facts.contains(fact))
     }
 
-    /// Whether M002 must abstain on this state: no structured signal means
-    /// no causal promotion claim is justified.
+    /// Whether the advisor must abstain on this state: no structured signal
+    /// means no causal promotion claim is justified.
     pub fn is_insufficient_state(&self) -> bool {
         !self.has_structured_signal()
     }
@@ -1133,7 +1133,7 @@ pub const CAUSAL_BENCHMARK_FAMILIES: &[&str] = &[
     "unknown_uncontracted",
 ];
 
-/// Optional structured desired outcome for later M003 effect-path work.
+/// Optional structured desired outcome for later effect-path work.
 /// Present only when derivable from typed acceptance/evidence demand.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CausalDesiredOutcome {
@@ -1168,8 +1168,8 @@ pub struct CausalBenchmarkCase {
     pub withheld: Vec<String>,
     #[serde(default)]
     pub desired_outcome: Option<CausalDesiredOutcome>,
-    /// True when the state carries no structured signal and M002 must
-    /// abstain to the fallback universe.
+    /// True when the state carries no structured signal and the advisor
+    /// must abstain to the fallback universe.
     #[serde(default)]
     pub insufficient_state: bool,
     pub rationale: String,
@@ -1429,9 +1429,9 @@ pub fn load_causal_benchmark(jsonl: &str) -> Result<Vec<CausalBenchmarkCase>, St
     Ok(cases)
 }
 
-// ─── M001 preregistration ─────────────────────────────────────────────────
+// ─── Preregistration ──────────────────────────────────────────────────────
 
-/// Frozen M002 selection gates. Recorded before any frontier is measured.
+/// Frozen selection gates. Recorded before any frontier is measured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalM002Gates {
     /// Pooled gold current-step tool preservation over qualification.
@@ -1462,9 +1462,9 @@ impl CausalM002Gates {
     }
 }
 
-/// Frozen M001 preregistration receipt: benchmark identity, contract
+/// Frozen preregistration receipt: benchmark identity, contract
 /// catalog identity, family-aware dev/qualification split, exact metric
-/// formulas with tie-breaking, and the M002 gates.
+/// formulas with tie-breaking, and the gates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalM001Preregistration {
     pub schema_version: u16,
@@ -1563,11 +1563,11 @@ impl CausalM001Preregistration {
     }
 }
 
-// ─── M002 offline causal-admissibility frontier ────────────────────────────
+// ─── Offline causal-admissibility frontier ─────────────────────────────────
 //
-// M002 evaluates deterministic precondition filtering over the already
+// Evaluates deterministic precondition filtering over the already
 // resolved eligible surface. It changes no runtime behavior: the frontier is
-// a visibility recommendation computed offline against the frozen M001
+// a visibility recommendation computed offline against the frozen
 // benchmark, compared against frozen baselines, and frozen into a
 // machine-readable receipt. Uncontracted tools never enter the promotion
 // frontier and remain in the fallback discovery universe; required and
@@ -1579,13 +1579,13 @@ pub const CAUSAL_FRONTIER_SCHEMA_VERSION: u16 = 1;
 /// Schema version of [`CausalM002Report`].
 pub const CAUSAL_M002_REPORT_SCHEMA_VERSION: u16 = 1;
 
-/// Checked-in machine-readable M002 result, relative to the workspace root.
+/// Checked-in machine-readable result, relative to the workspace root.
 pub const CAUSAL_M002_RESULT_ASSET: &str = "assets/tool-advisor/causal-frontier-m002-result.json";
 
-/// Frozen M001 benchmark asset, relative to the workspace root.
+/// Frozen benchmark asset, relative to the workspace root.
 pub const CAUSAL_BENCHMARK_ASSET: &str = "assets/tool-advisor/causal-frontier-v1.jsonl";
 
-/// Frozen M001 preregistration asset, relative to the workspace root.
+/// Frozen preregistration asset, relative to the workspace root.
 pub const CAUSAL_PREREG_ASSET: &str =
     "assets/tool-advisor/causal-frontier-m001-preregistration.json";
 
@@ -1593,14 +1593,14 @@ pub const CAUSAL_PREREG_ASSET: &str =
 pub const CAUSAL_RELEVANCE_ASSET: &str = "assets/tool-advisor/retrieval-relevance-v1.json";
 
 /// Pure frontier-evaluation iterations per qualification surface for the p95
-/// latency gate (M001 prereg formula `pure_frontier_eval_p95_ms`).
+/// latency gate.
 pub const CAUSAL_M002_LATENCY_ITERATIONS: usize = 1001;
 
 /// Whether a canonical tool name is deferred from the immediately visible
 /// palette. Backed live by [`crate::tool::disclosure::CORE_PALETTE`]: names
 /// outside the core palette are promotion candidates, names inside it are
 /// already visible so promoting them is meaningless. The receipt records a
-/// palette fingerprint so later palette edits invalidate M002 evidence
+/// palette fingerprint so later palette edits invalidate evidence
 /// loudly instead of silently shifting the promotion scope.
 pub fn is_palette_deferred(tool_name: &str) -> bool {
     !crate::tool::disclosure::CORE_PALETTE.contains(&tool_name)
@@ -1785,7 +1785,7 @@ impl CausalFrontier {
     /// Causally admissible deferred promotion set: admissible contracted
     /// tools that are deferred from the immediately visible palette and not
     /// in the required bypass. This is the offline promotion domain for
-    /// M002/M004 analysis; M005 active disclosure instead intersects the
+    /// Analysis; active disclosure instead intersects the
     /// admissible contracted set with the resolution-time deferred universe
     /// (a palette-core tool can still be deferred in a given preparation).
     /// Required tools are excluded from reduction accounting per the frozen
@@ -1867,7 +1867,7 @@ pub fn evaluate_benchmark_case(
     CausalFrontier::evaluate(&inputs)
 }
 
-/// Per-case M002 evidence row.
+/// Per-case evidence row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalCaseRow {
     pub case_id: String,
@@ -1888,7 +1888,7 @@ pub struct CausalCaseRow {
     pub core_projection_premature: usize,
 }
 
-/// Per-family M002 evidence row. Promotion medians cover structured-signal
+/// Per-family evidence row. Promotion medians cover structured-signal
 /// cases only; families without structured signal report no median.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalFamilyRow {
@@ -1903,7 +1903,7 @@ pub struct CausalFamilyRow {
     pub max_promotion_structured: usize,
 }
 
-/// Pooled M002 metrics for one benchmark partition.
+/// Pooled metrics for one benchmark partition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalPartitionReport {
     pub cases: usize,
@@ -1930,8 +1930,8 @@ pub struct CausalPartitionReport {
     pub rows: Vec<CausalCaseRow>,
 }
 
-/// Lower median of an ascending size list (index `(n-1)/2`). All M002
-/// partitions have odd structured-case counts, so lower and upper medians
+/// Lower median of an ascending size list (index `(n-1)/2`). All
+/// qualification partitions have odd structured-case counts, so lower and upper medians
 /// coincide; the convention is frozen here for determinism regardless.
 fn lower_median_ascending(sorted: &[usize]) -> usize {
     debug_assert!(!sorted.is_empty());
@@ -1939,7 +1939,7 @@ fn lower_median_ascending(sorted: &[usize]) -> usize {
 }
 
 /// Score one benchmark partition: evaluate the frontier per case and pool
-/// the M001-preregistered metrics. Pure measurement — no tuning, no
+/// the metrics. Pure measurement — no tuning, no
 /// contract edits, no threshold fitting.
 pub fn score_partition(
     cases: &[&CausalBenchmarkCase],
@@ -2168,11 +2168,11 @@ pub fn measure_frontier_latency_ms(
     samples
 }
 
-/// M002 selection disposition over a scored qualification partition.
+/// Selection disposition over a scored qualification partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CausalM002Disposition {
-    /// All frozen gates pass: M004 observe integration unblocks, and M003
-    /// may run as the optional effect-path experiment.
+    /// All frozen gates pass: observe integration unblocks, and the
+    /// optional effect-path experiment may run.
     Positive,
     /// Correctness holds but reduction/menu-quality gates fail: the
     /// workstream closes negative; no semantic rescue permitted.
@@ -2199,7 +2199,7 @@ impl CausalM002Disposition {
     }
 }
 
-/// Decide the M002 disposition from scored qualification metrics and the
+/// Decide the disposition from scored qualification metrics and the
 /// measured p95 latency. Correctness gates use exact integer accounting, so
 /// no float threshold ambiguity can flip D/E; the reduction gate compares
 /// the recorded ratio against the frozen minimum.
@@ -2323,7 +2323,7 @@ pub fn diagnose_retrieval_labels(
     }
 }
 
-/// Machine-readable M002 offline-qualification result.
+/// Machine-readable offline-qualification result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalM002Report {
     pub schema_version: u16,
@@ -2350,11 +2350,11 @@ pub struct CausalM002Report {
     pub retrieval_label_diagnostic: RetrievalLabelDiagnostic,
 }
 
-/// Run the full M002 offline qualification: verify the frozen M001 inputs,
-/// score dev (baselines + M002 arm) and qualification (M002 arm, once),
+/// Run the full offline qualification: verify the frozen inputs,
+/// score dev score dev (baselines + arm)score dev and qualification,
 /// measure pure-evaluation latency, run the historical-label diagnostic,
 /// and decide the disposition. No tunable parameters exist — contract
-/// semantics are frozen in M001 — so dev inspection cannot leak into
+/// semantics are frozen — so dev inspection cannot leak into
 /// qualification: both partitions are scored by the same deterministic
 /// evaluation in one pass, and contracts are never edited afterward.
 pub fn qualify_m002(
@@ -2442,7 +2442,7 @@ pub fn qualify_m002(
         qualification.abstention_violations == 0,
     );
     let candidates = historical_label_candidates(relevance_json)?;
-    // W001: a registry built with `workspace_root: None` registers
+    // A registry built with `workspace_root: None` registers
     // fail-closed stubs, so contract snapshots need a real root.
     let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
         workspace_root: Some(std::env::temp_dir()),
@@ -2480,15 +2480,15 @@ pub fn qualify_m002(
     })
 }
 
-// ─── M003 structured effect-path frontier ────────────────────────────────────
+// ─── Structured effect-path frontier ─────────────────────────────────────────
 //
-// Bounded effect-path refinement over the positive M002 admissibility
-// frontier. M003 runs ONLY when CodeGG already holds an explicit structured
+// Bounded effect-path refinement over the positive admissibility
+// frontier. The step runs ONLY when CodeGG already holds an explicit structured
 // desired outcome (a typed WorkPlan acceptance/evidence demand frozen in
 // the benchmark, an unmet-acceptance demand derived from live host state,
 // or explicitly armed preview-apply state). It never parses free-form
 // prompts into goals: without a typed demand it returns `NoStructuredDemand`
-// and the caller uses the M002 frontier unchanged.
+// and the caller uses the frontier unchanged.
 //
 // The planner treats admissible contracted tools as directed transitions
 // from current facts to declared outcomes, enumerated breadth-first with
@@ -2496,7 +2496,7 @@ pub fn qualify_m002(
 // deterministic lexicographic tie-break after path length, and no
 // probabilistic score. A path is advisory: it does not execute tools and
 // does not claim effects have already occurred. Unknown/uncontracted tools
-// are outside the graph and remain fallback-discoverable through M002.
+// are outside the graph and remain fallback-discoverable.
 
 /// Schema version of [`EffectPathFrontier`].
 pub const CAUSAL_EFFECT_PATH_SCHEMA_VERSION: u16 = 1;
@@ -2504,7 +2504,7 @@ pub const CAUSAL_EFFECT_PATH_SCHEMA_VERSION: u16 = 1;
 /// Schema version of [`CausalM003Report`].
 pub const CAUSAL_M003_REPORT_SCHEMA_VERSION: u16 = 1;
 
-/// Checked-in machine-readable M003 result, relative to the workspace root.
+/// Checked-in machine-readable result, relative to the workspace root.
 pub const CAUSAL_M003_RESULT_ASSET: &str = "assets/tool-advisor/causal-frontier-m003-result.json";
 
 /// Maximum effect-path length (plan section 3).
@@ -2512,12 +2512,12 @@ pub const CAUSAL_M003_MAX_PATH_DEPTH: usize = 3;
 
 /// Pure effect-path computation iterations per structured-demand surface
 /// for the p95 latency gate. State projection and I/O are excluded, as in
-/// M002: only typed demand handling plus bounded path search are timed.
+/// Only typed demand handling plus bounded path search are timed.
 pub const CAUSAL_M003_LATENCY_ITERATIONS: usize = 1001;
 
-/// Frozen M003 selection gates. The median gate (`2`) is the largest
-/// integer at least 25% below the M002 median promotion (`3`) measured on
-/// the same frozen structured-demand qualification subset (M002 receipt:
+/// Frozen selection gates. The median gate (`2`) is the largest
+/// integer at least 25% below the median promotion (`3`) measured on
+/// the same frozen structured-demand qualification subset ( receipt:
 /// qual structured-demand median 3, preservation 1.00, premature
 /// remaining 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2530,14 +2530,14 @@ pub struct CausalM003Gates {
     /// Uncontracted gold tools retained in the fallback universe.
     pub uncontracted_fallback_preservation: f64,
     /// Maximum median caller-visible promoted size over qualification
-    /// structured-demand cases (25%-below-M002 reduction gate).
+    /// structured-demand cases.
     pub median_used_max_structured_demand: usize,
     /// Maximum p95 pure effect-path computation latency in milliseconds.
     pub pure_effect_path_p95_ms_max: f64,
 }
 
 impl CausalM003Gates {
-    /// Frozen gate values for the M003 selection decision.
+    /// Frozen gate values for the selection decision.
     pub const fn m003_frozen() -> Self {
         Self {
             gold_current_step_preservation: 1.0,
@@ -2549,7 +2549,7 @@ impl CausalM003Gates {
     }
 }
 
-/// Why no structured demand exists. The caller must use the M002
+/// Why no structured demand exists. The caller must use the
 /// admissibility frontier unchanged; no promotion claim is made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2578,7 +2578,7 @@ impl NoStructuredDemandReason {
 
 /// Derive the structured demand for one frozen benchmark case.
 ///
-/// Reads ONLY the typed `desired_outcome` field frozen in M001 and checks
+/// Reads ONLY the typed `desired_outcome` field and checks
 /// it against the allowed host-owned demand mapping (plan section 2):
 /// unmet `TestJob` -> `TestEvidenceProduced`, unmet `Commit` ->
 /// `CommitEvidenceProduced`, unmet `Artifact` -> `ArtifactExpanded`, unmet
@@ -2630,9 +2630,9 @@ pub fn derive_structured_demand(
 /// `SchedulerJob` refs have no outcome mapping and are skipped, matching
 /// the snapshot projection. Results follow [`CausalOutcome::all`]
 /// canonical order, so simultaneous demands are deterministic. An empty
-/// result means the caller must use the M002 frontier unchanged.
+/// result means the caller must use the frontier unchanged.
 ///
-/// Note: the M001 snapshot projects only `DelegatedRun`-typed refs into
+/// Note: the snapshot projects only `DelegatedRun`-typed refs into
 /// `unmet_delegated_run_acceptance`; `AgentRun`-typed refs never set that
 /// fact, so a live `AgentRun` demand cannot arise through this helper
 /// until the projection covers it. The benchmark mapping accepts both
@@ -2692,9 +2692,9 @@ pub fn derive_preview_demand(preview_armed_for_apply: bool) -> Option<CausalDesi
 /// shortest-then-lexicographic minimum. No probabilistic score exists.
 ///
 /// `fact_enablement` maps a produced outcome to extra facts it makes
-/// available to later steps. M003 passes an empty map: the M001 pilot
+/// available to later steps. passes an empty map: the pilot
 /// ontology declares no outcome-to-fact enablement (every `requires_*`
-/// fact is host state that no tool produces), so every M003 path under
+/// fact is host state that no tool produces), so every path under
 /// the frozen catalog is a single direct-producer step. The bound
 /// machinery (depth cap, no repeats, no cycle expansion) is implemented
 /// generically and pinned by synthetic tests, so a future ontology with
@@ -2762,15 +2762,15 @@ pub fn find_minimal_effect_path(
     None
 }
 
-/// Plan the minimal effect path for one structured demand over the M002
+/// Plan the minimal effect path for one structured demand over the
 /// admissible contracted set.
 ///
 /// Only admissible contracted tools enter the graph. Unknown and
 /// uncontracted tools are outside the graph by construction (they are not
 /// in `catalog`), as are inadmissible contracted tools (they are not in
 /// `admissible_contracted`); both stay fallback-discoverable through the
-/// M002 frontier. Returns `None` when no admissible path covers the
-/// demand; the caller then uses the M002 frontier unchanged.
+/// Frontier. Returns `None` when no admissible path covers the
+/// demand; the caller then uses the frontier unchanged.
 pub fn plan_effect_path(
     demand: &CausalDesiredOutcome,
     facts: &BTreeSet<CausalStateFact>,
@@ -2813,7 +2813,7 @@ fn effect_binding_registry() -> crate::tool::ToolRegistry {
             None
         };
     let _context_guard = owned_runtime.as_ref().map(|runtime| runtime.enter());
-    // W001: a registry built with `workspace_root: None` registers
+    // A registry built with `workspace_root: None` registers
     // fail-closed stubs, so contract snapshots need a real root.
     let lsp_service = crate::lsp::service::LspService::new_arc(crate::lsp::config_lsp_to_egglsp(
         crate::config::schema::LspConfig::default(),
@@ -2869,7 +2869,7 @@ fn effect_binding_registry() -> crate::tool::ToolRegistry {
 /// id/version and input-schema fingerprint (see
 /// [`bind_causal_contract`]). Unlike [`causal_catalog_fingerprint`]
 /// (payload-only), this fingerprint goes stale when a tool implementation
-/// or schema drifts, failing closed to the M002 fallback instead of
+/// or schema drifts, failing closed to the fallback instead of
 /// planning against outdated effects. Tools that do not resolve in the
 /// live registry bind under an explicit `unresolved-tool` marker so the
 /// gap is visible in the fingerprint rather than silently skipped.
@@ -2961,7 +2961,7 @@ impl EffectPathFrontier {
 }
 
 /// Fail-closed effect-path construction failures. Every other outcome is
-/// an [`EffectPathStatus`] telling the caller to keep the M002 frontier.
+/// an [`EffectPathStatus`] telling the caller to keep the frontier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectPathError {
     /// A withheld (hidden/denied/unavailable) tool reached frontier input.
@@ -2987,16 +2987,16 @@ impl std::error::Error for EffectPathError {}
 
 /// Caller disposition for one case. Only [`EffectPathStatus::Path`]
 /// narrows the promotion frontier; every other status means the caller
-/// uses the M002 admissibility frontier unchanged.
+/// uses the admissibility frontier unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectPathStatus {
     /// A minimal effect path covers the structured demand.
     Path(EffectPathFrontier),
-    /// No typed demand exists; M003 abstains without looking at prose.
+    /// No typed demand exists; the step abstains without looking at prose.
     NoStructuredDemand(NoStructuredDemandReason),
     /// A typed demand exists but no admissible contracted path covers it
     /// (every producer is inadmissible under current facts); hiding the
-    /// M002 frontier would be a false exclusion, so M003 abstains.
+    /// Frontier would be a false exclusion, so the step abstains.
     NoAdmissiblePath { demand: CausalDesiredOutcome },
     /// The live effect catalog differs from the expected fingerprint;
     /// planning against stale contracts is refused.
@@ -3015,7 +3015,7 @@ impl EffectPathStatus {
     }
 
     /// Caller-visible promoted size: the path length when a path exists,
-    /// otherwise the M002 promotion size (the caller keeps M002).
+    /// otherwise the promotion size.
     pub fn used_size(&self, m002_promotion_size: usize) -> usize {
         match self {
             Self::Path(frontier) => frontier.path.len(),
@@ -3028,7 +3028,7 @@ impl EffectPathStatus {
 
 /// Evaluate the structured effect path for one frozen benchmark case.
 ///
-/// Returns the M003 status together with the underlying M002 frontier so
+/// Returns the status together with the underlying frontier so
 /// scoring can compare both arms on identical inputs. Fails closed only
 /// on authority errors (withheld/required); stale contracts and missing
 /// or uncovered demands are abstention statuses, not errors.
@@ -3105,7 +3105,7 @@ pub fn evaluate_effect_path(
     }
 }
 
-/// Per-case M003 evidence row over structured-demand cases.
+/// Per-case evidence row over structured-demand cases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectPathCaseRow {
     pub case_id: String,
@@ -3121,7 +3121,7 @@ pub struct EffectPathCaseRow {
     pub gold_current_total: usize,
     pub gold_current_visible_m002: usize,
     pub gold_current_visible_m003: usize,
-    /// Gold tools the M002 frontier keeps visible but M003 would hide.
+    /// Gold tools the frontier keeps visible but the refinement would hide.
     pub false_exclusions: Vec<String>,
     pub premature_baseline: usize,
     pub premature_m002_remaining: usize,
@@ -3130,7 +3130,7 @@ pub struct EffectPathCaseRow {
     pub uncontracted_gold_retained: usize,
 }
 
-/// Per-family M003 evidence row over structured-demand cases.
+/// Per-family evidence row over structured-demand cases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectPathFamilyRow {
     pub family: String,
@@ -3144,7 +3144,7 @@ pub struct EffectPathFamilyRow {
     pub max_m003_used: usize,
 }
 
-/// Pooled M003 metrics for one structured-demand benchmark partition.
+/// Pooled metrics for one structured-demand benchmark partition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EffectPathPartitionReport {
     pub cases: usize,
@@ -3160,10 +3160,10 @@ pub struct EffectPathPartitionReport {
     pub gold_current_visible_m003: usize,
     pub gold_current_step_preservation_m002: f64,
     pub gold_current_step_preservation_m003: f64,
-    /// Gold tools the M002 frontier keeps visible but M003 would hide.
+    /// Gold tools the frontier keeps visible but the refinement would hide.
     pub false_causal_exclusions: usize,
     /// Families where at least one gold current-step tool leaves the
-    /// caller-visible set under M003, in canonical family order.
+    /// caller-visible set under the refinement, in canonical family order.
     pub families_losing_gold_tool: Vec<String>,
     pub premature_baseline: usize,
     pub premature_m002_remaining: usize,
@@ -3176,11 +3176,10 @@ pub struct EffectPathPartitionReport {
     pub uncontracted_gold_retained: usize,
     pub uncontracted_fallback_preservation: f64,
     pub authority_violations: u64,
-    /// M002 used-promotion sizes over the same cases, ascending.
+    /// Used-promotion sizes over the same cases, ascending.
     pub m002_promotion_sizes: Vec<usize>,
     pub median_m002_promotion: usize,
-    /// Caller-visible M003 promoted sizes over the same cases, ascending
-    /// (path length when a path exists, else the M002 size).
+    /// Caller-visible promoted sizes over the same cases, ascending
     pub m003_used_sizes: Vec<usize>,
     pub median_m003_used: usize,
     pub max_m003_used: usize,
@@ -3188,8 +3187,8 @@ pub struct EffectPathPartitionReport {
     pub rows: Vec<EffectPathCaseRow>,
 }
 
-/// Score one structured-demand benchmark partition: evaluate the M003
-/// status per case against the M002 reference arm on identical inputs and
+/// Score one structured-demand benchmark partition: evaluate the
+/// status per case against the reference arm on identical inputs and
 /// pool the plan metrics. Pure measurement — no tuning, no contract
 /// edits, no threshold fitting.
 pub fn score_effect_partition(
@@ -3542,20 +3541,20 @@ pub fn measure_effect_path_latency_ms(
     samples
 }
 
-/// M003 selection disposition over a scored qualification partition.
+/// Selection disposition over a scored qualification partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CausalM003Disposition {
-    /// All frozen gates pass: M004 observe integration selects M003.
+    /// All frozen gates pass: observe integration selects the refinement.
     Positive,
-    /// Correctness holds but preservation/reduction gates fail: M003
-    /// closes negative and M004 uses the positive M002 frontier.
+    /// Correctness holds but preservation/reduction gates fail: this
+    /// refinement closes negative and the positive frontier is used.
     Negative,
     /// Correctness failure: stop and register a corrective.
     ContractFailure,
 }
 
 impl CausalM003Disposition {
-    /// Stable single-letter code, shared with the M002 disposition
+    /// Stable single-letter code, shared with the disposition
     /// vocabulary under a different protocol string.
     pub const fn code(self) -> &'static str {
         match self {
@@ -3576,11 +3575,11 @@ impl CausalM003Disposition {
     }
 }
 
-/// Decide the M003 disposition from scored qualification metrics and the
+/// Decide the disposition from scored qualification metrics and the
 /// measured p95 latency. Correctness uses exact integer accounting, so no
 /// float threshold ambiguity can flip D/E; the reduction gate additionally
 /// requires the frozen median cap and an exact integer 25% comparison
-/// (`4 * m003 <= 3 * m002`) against the M002 reference median on the same
+/// (`4 * m003 <= 3 * m002`) against the reference median on the same
 /// structured-demand subset.
 pub fn decide_m003_disposition(
     metrics: &EffectPathPartitionReport,
@@ -3609,7 +3608,7 @@ pub fn decide_m003_disposition(
     }
 }
 
-/// Machine-readable M003 structured-effect-path qualification result.
+/// Machine-readable structured-effect-path qualification result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CausalM003Report {
     pub schema_version: u16,
@@ -3642,9 +3641,9 @@ pub struct CausalM003Report {
     pub disposition_summary: String,
 }
 
-/// Run the full M003 offline qualification: verify the frozen M001 inputs,
-/// score the structured-demand dev and qualification subsets (M003 arm
-/// against the M002 reference arm on identical inputs), measure
+/// Run the full offline qualification: verify the frozen inputs,
+/// score the structured-demand dev and qualification subsets ( arm
+/// against the reference arm on identical inputs), measure
 /// pure-computation latency, and decide the disposition. No tunable
 /// parameters exist — the planner has no scores or thresholds — so dev
 /// inspection cannot leak into qualification.
@@ -4545,7 +4544,7 @@ mod tests {
         // first-class state that implies nothing about authorization.
         let tool = crate::tool::bash::BashTool::new();
         assert!(crate::tool::Tool::causal_contract(&tool).is_none());
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so contract snapshots need a real root.
         let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
@@ -4560,7 +4559,7 @@ mod tests {
     async fn registry_seam_matches_native_table() {
         // Every tool in the default registry agrees with the native table:
         // overrides cannot silently disagree with the frozen catalog.
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so snapshots need a real root and an LSP service.
         let lsp_service = crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
@@ -4589,7 +4588,7 @@ mod tests {
         // pool never connects: construction alone exercises the seam.
         let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:")
             .expect("lazy pool connects without I/O");
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so contract snapshots need a real root.
         let mut gated = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
@@ -4744,7 +4743,7 @@ mod tests {
         }
     }
 
-    // ─── M002 regression tests ───────────────────────────────────────────
+    // ─── Regression tests ────────────────────────────────────────────────
 
     fn m002_test_contract(
         requires_all: &[CausalStateFact],
@@ -4984,7 +4983,7 @@ mod tests {
     #[test]
     fn m002_dev_baselines_report() {
         // Dev baselines (arm 1 core-palette projection, arm 2 full eligible
-        // universe) plus the M002 arm reproduce the frozen expectations:
+        // universe) plus the arm reproduce the frozen expectations:
         // full gold preservation, full premature reduction, median deferred
         // promotion 3.
         let (cases, catalog, fingerprint) = m002_benchmark_inputs();
@@ -5075,7 +5074,7 @@ mod tests {
         let candidates =
             historical_label_candidates(RELEVANCE_JSON).expect("relevance view parses");
         assert!(!candidates.is_empty());
-        // W001: a registry built with `workspace_root: None` registers
+        // A registry built with `workspace_root: None` registers
         // fail-closed stubs, so contract snapshots need a real root.
         let registry = crate::tool::ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
             workspace_root: Some(std::env::temp_dir()),
@@ -5191,7 +5190,7 @@ mod tests {
         assert!(fresh.latency_p95_ms <= fresh.gates.pure_frontier_eval_p95_ms_max);
     }
 
-    /// Regenerate the checked-in M002 receipt.
+    /// Regenerate the checked-in receipt.
     ///
     /// The receipt is a checked-in repository asset, so a routine
     /// `cargo test -- --ignored` must not rewrite it — that invocation is
@@ -5237,7 +5236,7 @@ mod tests {
         eprintln!("regenerated {}", path.display());
     }
 
-    // ─── M003 structured effect-path frontier ────────────────────────────
+    // ─── Structured effect-path frontier ─────────────────────────────────
 
     fn m003_structured_cases() -> Vec<CausalBenchmarkCase> {
         load_causal_benchmark(BENCHMARK_JSONL)
@@ -5340,7 +5339,7 @@ mod tests {
     #[test]
     fn m003_demand_ignores_free_text() {
         // The no-goal/plan rationale mentions a "test surface", but without
-        // a typed demand M003 must abstain: prose never creates a demand.
+        // a typed demand means abstention: prose never creates a demand.
         let case = load_causal_benchmark(BENCHMARK_JSONL)
             .expect("frozen benchmark loads")
             .into_iter()
@@ -5356,7 +5355,7 @@ mod tests {
 
     #[test]
     fn m003_frozen_demands_all_validate() {
-        // Every frozen structured demand in the M001 benchmark carries a
+        // Every frozen structured demand in the benchmark carries a
         // consistent typed outcome/evidence pair.
         let cases = m003_structured_cases();
         assert_eq!(cases.len(), 54);
@@ -5671,7 +5670,7 @@ mod tests {
     #[test]
     fn m003_no_admissible_producer_falls_back() {
         // A typed commit demand with a recorded unresolved error makes the
-        // only producer inadmissible: M003 abstains instead of hiding M002.
+        // only producer inadmissible: the step abstains instead of hiding the frontier.
         let catalog = causal_catalog();
         let mut case = m003_structured_cases()
             .into_iter()
@@ -5770,7 +5769,7 @@ mod tests {
         // structured demand finds a length-1 path, the caller-visible
         // median drops from 3 to 1, premature exposure stays at zero, but
         // narrowing to demand producers hides plan/goal-state gold tools,
-        // so M003 closes negative and M004 keeps the M002 frontier.
+        // so the refinement closes negative and the positive frontier stands.
         let report = qualify_m003(BENCHMARK_JSONL, PREREG_JSON, CAUSAL_M003_LATENCY_ITERATIONS)
             .expect("m003 qualifies");
         assert_eq!(report.structured_dev_cases, 36);
@@ -5848,7 +5847,7 @@ mod tests {
         let mut historical_schemas = BTreeMap::new();
 
         // Workstream coordination and managed scratch extended TaskTool
-        // after the M003 receipt was frozen. Reconstruct the original action
+        // after the receipt was frozen. Reconstruct the original action
         // set and remove only those added input fields; the receipt remains
         // immutable.
         let mut historical_task_schema = registry
@@ -5861,7 +5860,7 @@ mod tests {
         task_properties.remove("scratch_alias");
         task_properties.remove("scratch_id");
         task_properties.remove("shared_scratch");
-        // Remove the post-M003 shared-checkout fields from this frozen schema.
+        // Remove the later shared-checkout fields from this frozen schema.
         assert!(
             task_properties.remove("placement").is_some(),
             "expected post-M003 task input field placement"
@@ -5873,7 +5872,7 @@ mod tests {
         let task_action = task_properties
             .get_mut("action")
             .expect("task action schema");
-        // Remove the post-M003 `continue` action from this frozen enum.
+        // Remove the later `continue` action from this frozen enum.
         let task_action_enum = task_action["enum"]
             .as_array_mut()
             .expect("task action enum array");
@@ -5882,7 +5881,7 @@ mod tests {
             "expected post-M003 task action continue"
         );
         task_action_enum.retain(|action| action != "continue");
-        // Remove the post-M003 claim-board actions from this frozen enum.
+        // Remove the later claim-board actions from this frozen enum.
         for action in ["complete_claim", "block_claim", "unblock_claim"] {
             assert!(
                 task_action_enum.iter().any(|candidate| candidate == action),
@@ -5918,7 +5917,7 @@ mod tests {
             ]),
             "unexpected post-M003 task action schema"
         );
-        // Remove the post-M003 continuation wording from this frozen description.
+        // Remove the later continuation wording from this frozen description.
         const CONTINUE_SENTENCE: &str =
             "; continue starts one new attempt of a failed durable child through run_id";
         let live_action_description = task_action["description"]
@@ -5930,7 +5929,7 @@ mod tests {
         );
         let frozen_action_description = live_action_description.replace(CONTINUE_SENTENCE, "");
         task_action["description"] = serde_json::json!(frozen_action_description);
-        // The action description carries two independent post-M003 edits and
+        // The action description carries two independent later edits and
         // the merged wording is their union: the scratch workstream named the
         // scratch actions, the `main` side named the run_id/task_id/group_id
         // addressing rules.
@@ -5976,7 +5975,7 @@ mod tests {
                 "expected post-M003 task input field {field}"
             );
         }
-        // Shared-scratch grants were added to spawn_many after M003. Restore
+        // The fixture predates the shared-scratch grants on spawn_many. Restore
         // the frozen request description and opaque item schema while
         // asserting the live extension, so the receipt remains immutable.
         let live_spawn_many_description = task_properties["requests"]["description"]
@@ -6000,7 +5999,7 @@ mod tests {
         );
         task_properties["requests"]["items"] = serde_json::json!({"type": "object"});
         // The `main` side also reworded the three identifier properties after
-        // the M003 receipt was frozen, and widened `task_id` from a bare
+        // the receipt was frozen, and widened `task_id` from a bare
         // description to an `anyOf` of string-or-integer. None of those edits
         // are scratch changes, so restore the frozen shapes here as well:
         // the receipt stays immutable and the live schema keeps the newer,
@@ -6039,8 +6038,8 @@ mod tests {
         task_properties["group_id"]["description"] =
             serde_json::json!("Durable AgentRunGroupId for group actions");
         // The agentfindings workstream documented the wait clamp and solo-issue
-        // guidance on `timeout_ms` after the M003 receipt was frozen. It is a
-        // post-M003 edit like the rest, so restore the frozen wording here.
+        // guidance on `timeout_ms` after the receipt was frozen. It is a
+        // later edit like the rest, so restore the frozen wording here.
         let live_timeout_description = task_properties["timeout_ms"]["description"]
             .as_str()
             .expect("timeout_ms description");
@@ -6053,7 +6052,7 @@ mod tests {
         historical_schemas.insert("task".to_string(), historical_task_schema);
 
         // Reconstruct the frozen test-tool schema. These two fields were
-        // added after M003 and must not rewrite its immutable receipt.
+        // added later and must not rewrite its immutable receipt.
         let mut historical_test_schema = registry
             .get("test")
             .expect("test tool remains registered")
@@ -6072,7 +6071,7 @@ mod tests {
                 || observed_post_m003_test_fields == ["execution_mode", "on_complete"],
             "unexpected test-tool input-schema changes: {observed_post_m003_test_fields:?}"
         );
-        // The `workdir` description was corrected after M003. It read
+        // The `workdir` description was corrected after the frozen set. It read
         // "Defaults to current working directory", which under a daemon is
         // actively wrong advice: the process cwd is wherever the daemon was
         // launched, so a model following that description pointed test runs at
@@ -6096,8 +6095,8 @@ mod tests {
         );
         historical_schemas.insert("test".to_string(), historical_test_schema);
 
-        // Agent-loop reliability M001 added a hard page maximum to
-        // `context_read.max_bytes`. Reconstruct the pre-M003 schema for this
+        // A hard page maximum was added to
+        // `context_read.max_bytes`. Reconstruct the older schema for this
         // immutable receipt without changing its stored fingerprint.
         let mut historical_context_read_schema = registry
             .get("context_read")
@@ -6116,7 +6115,7 @@ mod tests {
         // Search-backend retirement intentionally narrowed explicit provider
         // selectors and added an explicit remote-provider list to repo_search.
         // Reconstruct only those v0.4.3-era schema deltas when validating the
-        // frozen M003 effect-catalog fingerprint.
+        // frozen effect-catalog fingerprint.
         let mut historical_websearch_schema = registry
             .get("websearch")
             .expect("websearch tool remains registered")
@@ -6170,14 +6169,14 @@ mod tests {
         historical_schemas.insert("websearch".to_string(), historical_websearch_schema);
 
         // The agent-tool-use operability workstream widened two more tool
-        // schemas after the M003 receipt was frozen: `apply_patch` learned to
+        // schemas after the receipt was frozen: `apply_patch` learned to
         // create a file from whole contents, and `verify` gained a package
-        // scope. Both are post-M003 changes, so reconstruct the M003-era
+        // scope. Both are later changes, so reconstruct the earlier
         // schemas here and keep the immutable receipt matching — assert the
         // live values first, so the override cannot silently stop working.
         // Later agentfindings batches also added mode=overwrite, reworded
         // mode/path descriptions, and clarified relative-path resolution;
-        // restore those to the M003-era shapes the same way.
+        // restore those to the shapes the same way.
         let mut historical_apply_patch_schema = registry
             .get("apply_patch")
             .expect("apply_patch tool remains registered")
@@ -6241,7 +6240,7 @@ mod tests {
         );
         // 3.5 made `patch` optional so `mode: delete` takes path only
         // (delete ignores the body; callers may pass an empty string for
-        // compat). The M003-era schema required both fields, so restore it
+        // compat). The schema required both fields, so restore it
         // here and fail loudly if the live schema drifts again.
         assert_eq!(
             historical_apply_patch_schema["required"],
@@ -6297,7 +6296,7 @@ mod tests {
             "unexpected post-M003 repo_search schema"
         );
         // The search workstream reworded two `repo_search` property
-        // descriptions after M003; restore the frozen wording.
+        // descriptions after the frozen set; restore the frozen wording.
         for (property, live_description, historical_description) in [
             (
                 "detail",
@@ -6328,7 +6327,7 @@ mod tests {
         historical_schemas.insert("repo_search".to_string(), historical_repo_search_schema);
 
         // The agentfindings workstream (F1 integer coercion + F11 compact
-        // projection) extended several pilot-tool schemas after M003;
+        // projection) extended several pilot-tool schemas after the frozen set;
         // reconstruct the frozen shapes so the receipt keeps matching.
         for tool in ["work_plan_get", "work_plan_update_item", "webfetch"] {
             let mut schema = registry
@@ -6384,7 +6383,7 @@ mod tests {
                         "expected post-M003 webfetch.detail"
                     );
                     // Agentfindings paging added `offset` and reworded
-                    // `max_length` after M003; restore the frozen shape.
+                    // `max_length` after the frozen set; restore the frozen shape.
                     assert_eq!(
                         props.remove("offset"),
                         Some(serde_json::json!({
@@ -6562,7 +6561,7 @@ mod tests {
         }
 
         // Integer parameters were re-declared as `"integer"` (with a
-        // `minimum`) after M003; they were `"number"`, so a model emitted
+        // `minimum`) after the frozen set; they were `"number"`, so a model emitted
         // `500.0` and the call failed to deserialize.
         for (tool, property, minimum) in [
             ("list", "max_files", 1),
@@ -6594,7 +6593,7 @@ mod tests {
             historical_schemas.insert(tool.to_string(), schema);
         }
 
-        // The `path` description for the tree tools was corrected after M003.
+        // The `path` description for the tree tools was corrected after the frozen set.
         // It read "default: current directory", which under a daemon points at
         // whatever tree the daemon was launched from — the wrong advice, and
         // the reason these tools looked like they had no working directory.
@@ -6639,7 +6638,7 @@ mod tests {
         }
 
         // The discovery tools gained a gitignore-aware `include_ignored`
-        // switch after M003; remove that post-M003 property from their
+        // switch after the frozen set; remove that later property from their
         // historical schemas.
         for tool in ["glob", "grep", "list"] {
             let mut schema = match historical_schemas.remove(tool) {
@@ -6664,7 +6663,7 @@ mod tests {
         }
 
         // Agentfindings operability added write modes / large-overwrite
-        // confirmation and commit dry-run after M003. Strip those live
+        // confirmation and commit dry-run after the frozen set. Strip those live
         // fields and restore the frozen content description so the receipt
         // fingerprint stays immutable.
         {
@@ -6815,7 +6814,7 @@ mod tests {
         assert!(fresh.latency_p95_ms <= fresh.gates.pure_effect_path_p95_ms_max);
     }
 
-    /// Regenerate the checked-in M003 receipt.
+    /// Regenerate the checked-in receipt.
     ///
     /// The receipt is a checked-in repository asset, so a routine
     /// `cargo test -- --ignored` must not rewrite it. The write path is

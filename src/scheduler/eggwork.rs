@@ -65,11 +65,11 @@ const REQUIRED_EXEC_FEATURE: &str = "exec.argv.v1";
 const REQUIRED_ISOLATION_FEATURE: &str = "isolation.landlock.workspace-rw.v1";
 const NETWORK_DISABLED_FEATURE: &str = "network.disabled.v1";
 const NETWORK_UNRESTRICTED_FEATURE: &str = "network.unrestricted.v1";
-/// Eggwork feature advertising derived-workspace materialization (M003).
+/// Eggwork feature advertising derived-workspace materialization.
 const DERIVE_FEATURE: &str = "workspace.derive.v1";
-/// Typed server signal for an unknown/expired retained base (M003 fallback).
+/// Typed server signal for an unknown/expired retained base.
 const BASE_MANIFEST_MISSING_CODE: &str = "base_manifest_missing";
-/// Bound on acknowledged bases retained per node (M003 optimization cache).
+/// Bound on acknowledged bases retained per node.
 const MAX_DERIVED_BASES_PER_NODE: usize = 8;
 /// Global bound on acknowledged bases across all nodes.
 const MAX_DERIVED_BASES_TOTAL: usize = 64;
@@ -92,7 +92,7 @@ pub struct ResolvedEggworkNode {
     pub network_policy: codegg_config::schema::EggworkNetworkPolicy,
     /// Operator ceiling for the resource limits this node may be asked to
     /// enforce. Absent means "no limits configured", which preserves the
-    /// pre-M003 behavior of running remote work unconstrained.
+    /// older behavior of running remote work unconstrained.
     pub resource_limits: Option<codegg_config::schema::RemoteResourceLimits>,
 }
 
@@ -337,7 +337,7 @@ impl RemoteAdmissionOutcome {
     }
 }
 
-/// M001: host-boundary admission for a job that targets a remote node.
+/// Host-boundary admission for a job that targets a remote node.
 ///
 /// This is the single policy for "can this job run remotely". The
 /// executor calls it too, so a job that is refused here can never be
@@ -356,7 +356,7 @@ pub fn validate_remote_job(
 ) -> Result<(), RemoteJobRejection> {
     use codegg_core::jobs::{JobKind, JobPayload};
 
-    let argv: Option<&Vec<String>> = match (kind, payload) {
+    let argv: Option<&[String]> = match (kind, payload) {
         (
             JobKind::Build
             | JobKind::Lint
@@ -448,7 +448,7 @@ pub fn validate_remote_job(
 pub trait EggworkNodeClient: Send + Sync {
     async fn capabilities(&self) -> Result<NodeCapabilities, EggworkClientError>;
     async fn status(&self) -> Result<NodeStatus, EggworkClientError>;
-    /// Read the node's authenticated host telemetry (Eggwork M002).
+    /// Read the node's authenticated host telemetry.
     ///
     /// `expected` is the node identity the caller asked for. An
     /// implementation MUST refuse a document addressed to a different node
@@ -475,7 +475,7 @@ pub trait EggworkNodeClient: Send + Sync {
         handle: &ExecutionHandle,
         manifest: &WorkspaceManifest,
     ) -> Result<eggwork_client::WorkspaceReady, EggworkClientError>;
-    /// Derived materialization against a retained base manifest (M003).
+    /// Derived materialization against a retained base manifest.
     /// Only called when the node advertises [`DERIVE_FEATURE`]; the caller
     /// owns base selection, size comparison, and `base_manifest_missing`
     /// fallback. The returned digest MUST be verified against the local
@@ -696,7 +696,7 @@ struct CachedNodePosture {
 }
 
 /// One server-acknowledged full manifest usable as a derived-transfer base
-/// (M003). The manifest itself stays the local optimization hint: execution
+/// The manifest itself stays the local optimization hint: execution
 /// input and provenance authority always remain the freshly constructed
 /// full current manifest. No file bodies, TLS paths, or secrets are stored.
 #[derive(Clone)]
@@ -1385,7 +1385,7 @@ impl EggworkExecutor {
             )
             .await;
         let workspace_id = deterministic_workspace_id(&ctx.job.job_id, &ctx.attempt_id);
-        // Transfer planning (M003): the full current manifest stays the
+        // Transfer planning: the full current manifest stays the
         // correctness authority; derived mode only reuses an acknowledged
         // base as a transfer optimization under the fresh preflight probe.
         let transfer = match self
@@ -1896,7 +1896,7 @@ async fn preflight(
 struct ExecutionPolicy {
     isolation: IsolationRequirement,
     network: NetworkRequirement,
-    /// The fresh preflight probe advertised `workspace.derive.v1` (M003).
+    /// The fresh preflight probe advertised `workspace.derive.v1`.
     /// Capability is never inferred from version strings.
     derive_supported: bool,
     /// The fresh, mutually-consistent advertised feature set.
@@ -2267,7 +2267,7 @@ fn is_base_manifest_missing(error: &EggworkClientError) -> bool {
     )
 }
 
-/// Bounded transfer facts for operator diagnostics (M003 §13). Counts and
+/// Bounded transfer facts for operator diagnostics. Counts and
 /// byte sizes only: no manifest contents, paths, bodies, or secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TransferFacts {
@@ -3039,7 +3039,7 @@ mod tests {
             handle: &ExecutionHandle,
             _workspace_id: &EggworkWorkspaceId,
         ) -> Result<BoxEventStream, EggworkClientError> {
-            // Mirror the real node's fail-closed admission (C001): only
+            // Mirror the real node's fail-closed admission: only
             // unrestricted specs are accepted. A restricted spec here means
             // the executor drifted from the qualified contract.
             let admitted = matches!(spec.command.isolation, IsolationRequirement::None)
@@ -3400,7 +3400,7 @@ mod tests {
         assert!(exec.validate(&job).is_ok());
     }
 
-    /// C001 regression: the live handle and the durable record must carry
+    /// Regression: the live handle and the durable record must carry
     /// one identical lease token. The pre-corrective implementation minted
     /// two independent random tokens, so this equality fails against it.
     #[test]
@@ -3657,7 +3657,7 @@ mod tests {
         assert!(fake.cancelled.lock().unwrap().is_empty());
     }
 
-    // ── M003: content-aware derived workspace transfer ────────────────────
+    // ── Content-aware derived workspace transfer ──────────────────────────
 
     fn manifest_file(path: &str, content: &[u8], executable: bool) -> WorkspaceEntry {
         WorkspaceEntry::File {

@@ -1,4 +1,4 @@
-//! M003 (ADR-0038, accepted — Option B): delivering a queued user prompt into an
+//! Delivering a queued user prompt into an
 //! ordinary turn admission.
 //!
 //! Delivery is **not** a second admission path. [`CoreDaemon::submit_queued_prompt_turn`]
@@ -127,7 +127,7 @@ const REASON_SESSION_BUSY: &str = "session_busy";
 const REASON_COMPOSITION_REFUSED: &str = "composition_refused";
 const REASON_TRANSIENT: &str = "transient";
 
-/// M007: the shortest gap between two attempts at the **same** due instant.
+/// The shortest gap between two attempts at the **same** due instant.
 ///
 /// Not a poll interval and not a delivery retry policy — it is a damper on one
 /// specific failure shape. An entry whose due time has passed but which cannot
@@ -143,7 +143,7 @@ const REASON_TRANSIENT: &str = "transient";
 const SAME_DUE_RETRY_FLOOR_MS: i64 = 30_000;
 
 impl CoreDaemon {
-    /// M003 (ADR-0038): claim the next due entry for `session_id` and deliver it
+    /// Claim the next due entry for `session_id` and deliver it
     /// as the queue owner.
     ///
     /// This is the single daemon-internal delivery entry. Exactly two callers are
@@ -323,7 +323,7 @@ impl CoreDaemon {
             (owner, provenance, chain, bytes)
         };
 
-        // Provider reasoning control M002: resolve the daemon-owned
+        // Resolve the daemon-owned
         // selection **at delivery time**, not at enqueue time. The model
         // chosen at delivery may differ from the one at enqueue, and a
         // selection captured in the queue entry would be stale against it.
@@ -488,7 +488,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M003 (ADR-0038): the bounded startup sweep.
+    /// The bounded startup sweep.
     ///
     /// Two passes, both bounded, both before the daemon accepts traffic:
     ///
@@ -552,7 +552,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M007 (ADR-0039): permitted caller 3 of
+    /// Permitted caller 3 of
     /// [`submit_queued_prompt_turn`](CoreDaemon::submit_queued_prompt_turn) — the
     /// bounded queue advance tick.
     ///
@@ -599,14 +599,14 @@ impl CoreDaemon {
         }
     }
 
-    /// M007 (ADR-0039): the advance **loop** — a scheduler over its own work.
+    /// The advance **loop** — a scheduler over its own work.
     ///
     /// Each pass asks one question: when is the next thing I have to do? If
     /// nothing is scheduled the answer is `None` and the task parks on
     /// [`Self::queue_schedule_changed`] with no timer at all. If something is
     /// scheduled, the task sleeps exactly until that instant. There is no fixed
-    /// interval anywhere in this loop, which is the property M003 refused to
-    /// give up and the one acceptance criterion 7 asks for.
+    /// interval anywhere in this loop, which is the property this loop must
+    /// not give up.
     ///
     /// ## Why a notification, not a shorter poll
     ///

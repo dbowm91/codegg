@@ -455,7 +455,7 @@ pub enum SidePanelId {
     /// The interactive terminal, driven from the side column with the same
     /// Viewing/Focused split the box uses.
     Terminal,
-    /// M009: the project catalog, so a project can be switched without
+    /// The project catalog, so a project can be switched without
     /// leaving the session or opening the whole Workspace view.
     Workspace,
     /// The keybinding reference. Hosts the same [`HelpDialog`] the box does,
@@ -2647,7 +2647,7 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------- panel keymaps (M001)
+    // ---------------------------------------------- panel keymaps
 
     /// A widget that says nothing about its keys, so the host's generic
     /// fallback is what shows. Stands in for the boxes that have not yet

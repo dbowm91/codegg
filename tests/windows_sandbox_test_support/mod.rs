@@ -1,4 +1,4 @@
-//! Consolidated the Windows sandbox and ACL lease integration test family (M004).
+//! Consolidated the Windows sandbox and ACL lease integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — 2 executables for 2 files.

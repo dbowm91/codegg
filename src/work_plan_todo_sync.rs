@@ -1,4 +1,4 @@
-//! WorkPlan-to-Todo one-way sync helpers (long-horizon M003).
+//! WorkPlan-to-Todo one-way sync helpers.
 //!
 //! WorkPlan selects current/actionable items; TodoState projects a small
 //! subset per the resolved `TaskStatePolicy`. Permitted Todo status changes

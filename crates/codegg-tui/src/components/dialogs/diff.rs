@@ -295,7 +295,7 @@ impl DiffDialog {
     }
 }
 
-/// M003: the aggregate working-tree diff, one file at a time.
+/// The aggregate working-tree diff, one file at a time.
 ///
 /// The daemon sends the change set already split into per-file sections, so
 /// this surface is an index plus one patch: choose a file with `j`/`k`, take

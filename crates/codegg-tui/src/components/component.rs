@@ -77,7 +77,7 @@ pub enum DialogType {
     TriggerSecret,
     WorkspaceDashboard,
     PolicySelector,
-    /// M004: the session's waiting prompts (`/queue`).
+    /// The session's waiting prompts (`/queue`).
     Queue,
     /// `/statusline`: the footer's element picker; see `components/dialogs/status_line.rs`.
     StatusLine,

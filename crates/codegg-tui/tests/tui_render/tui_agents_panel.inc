@@ -34,7 +34,7 @@ fn type_command(app: &mut App, command: &str) {
 }
 
 /// Bare `/agents` pops out a **box**; it does not take the column, and it does
-/// not select an agent (M004 I1).
+/// not select an agent.
 #[test]
 fn bare_agents_opens_the_agents_box() {
     let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().to_string());
@@ -65,11 +65,11 @@ fn bare_agents_opens_the_agents_box() {
 // `Dialog::Help` left it green.
 //
 // It is deleted rather than rewritten here. The assertion that *should* exist —
-// that `/agent <name>` changes the selected agent — is not C003's to settle:
+// that `/agent <name>` changes the selected agent — is not this file's to settle:
 // it is a different command (`B::AgentSelect`), and driving it from an
 // integration test runs into completion-popup routing that is a product
 // question rather than a missing assertion. See
-// `plans/closure/tui-subagent-and-job-visibility-convergence/006-status.md` §7.
+// `plans/closure/tui-subagent-and-job-visibility-convergence/006-status.md`.
 
 /// Selecting the Agents *panel* is still a real thing; it just lives on the
 /// panel manager now. The panel is hosted, so selecting it adopts the box.

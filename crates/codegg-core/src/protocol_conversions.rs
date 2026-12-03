@@ -189,7 +189,7 @@ pub fn managed_worktree_to_dto(
     }
 }
 
-// ── Project Catalog M004 conversion helpers ─────────────────────────────
+// ── Project Catalog conversion helpers ──────────────────────────────────
 
 fn bounded_wire_text(value: &str, max: usize) -> String {
     if value.len() <= max {
@@ -973,7 +973,7 @@ fn failure_class_to_str(c: crate::jobs::FailureClass) -> String {
     .to_string()
 }
 
-// ── Edit Checkpoint M012: checked undo/reapply conversions ───────────
+// ── Edit checkpoint: checked undo/reapply conversions ────────────────
 
 pub fn checkpoint_summary_to_dto(
     s: &crate::snapshot::checked_restore::CheckpointSummary,

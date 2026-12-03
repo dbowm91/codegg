@@ -1,4 +1,4 @@
-//! Authorized read-only session observation (Presence M003).
+//! Authorized read-only session observation.
 //!
 //! Concurrency: `start_*` bumps the reducer generation via
 //! `ObserverState::begin_observe` / `begin_resume` and `apply_*` drops stale
@@ -64,7 +64,7 @@ pub(crate) fn start_observe(app: &mut App, project_id: String, session_id: Strin
     let reconnect_epoch = app.observer.reconnect_epoch;
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The subscription is the
+    // The daemon owns the effect. The subscription is the
     // catalog's `observe` command, and the session it follows is the one
     // the caller named — so it travels as the command's argument.
     let scope = crate::command_route::scope_for(app);
@@ -558,7 +558,7 @@ fn stop_subscription_best_effort(
         return;
     };
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -566,7 +566,7 @@ fn stop_subscription_best_effort(
         TuiTaskKind::Command,
         "observe_unsubscribe",
         async move {
-            // M007-D: the subscription id the daemon issued travels as the
+            // The subscription id the daemon issued travels as the
             // command's argument.
             if let Err(e) = crate::command_route::send_command(
                 &core_client,

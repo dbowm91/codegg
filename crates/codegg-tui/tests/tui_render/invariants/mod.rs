@@ -1,6 +1,6 @@
 //! The TUI render invariants (I1–I6), executable in one place.
 //!
-//! `plans/subsystems/tui-modularity-and-render-invariants-roadmap.md` §2 names
+//! `plans/subsystems/tui-modularity-and-render-invariants-roadmap.md` names
 //! six presentation invariants; this module is where each one runs. Three
 //! assert and pass today and live here as tests:
 //!
@@ -16,12 +16,11 @@
 //! `docs/tui-render-invariant-baseline.toml`, which may shrink and may not
 //! grow:
 //!
-//! * **I4** — every advertised key is handled (M006).
+//! * **I4** — every advertised key is handled.
 //! * **I5** — every rendered foreground clears `MIN_DERIVED_TEXT_RATIO`
-//!   (M007).
-//! * **I6** — a hint line never loses its exit key (M005).
+//! * **I6** — a hint line never loses its exit key.
 //!
-//! [`docked`] is M003's addition: a dialog adopted into a panel column must
+//! [`docked`] is the addition: a dialog adopted into a panel column must
 //! leave the host's border, title and `●` alone, and a modal must never paint
 //! a marker on its own frame.
 //!

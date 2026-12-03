@@ -1197,7 +1197,7 @@ impl CanonicalPathCheck for Path {
 }
 
 // ---------------------------------------------------------------------------
-// Measurement: the read-only scratch census (M006).
+// Measurement: the read-only scratch census.
 //
 // The census is a measurement, never a lifecycle event. It creates nothing,
 // renames nothing, unlinks nothing, opens no file for reading, and never
@@ -1726,7 +1726,7 @@ mod tests {
         tree
     }
 
-    // ── The record-less tree (M008) ───────────────────────────────────
+    // ── The record-less tree ──────────────────────────────────────────
     //
     // A daemon killed between `create_new` and the owner record reaching
     // disk leaves a tree with no record. A daemon killed mid-`remove_dir_all`
@@ -1861,7 +1861,7 @@ mod tests {
 
     /// A record another user can read is the same refusal as one owned by
     /// somebody else. This is a **Unix** property: the owner-only half of the
-    /// check is `#[cfg(unix)]` — POSIX mode bits carry it. See closure §4.4.
+    /// check is `#[cfg(unix)]` — POSIX mode bits carry it. See closure.
     #[cfg(unix)]
     #[test]
     fn a_tree_with_an_owner_record_that_is_not_owner_only_is_refused() {

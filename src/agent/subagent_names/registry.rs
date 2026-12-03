@@ -288,7 +288,7 @@ impl SubagentNameLease {
     /// The descriptor has to be the entry the name was leased from, so the
     /// lookup is bound to `self.name` rather than to a name the caller passes
     /// in: a second lookup keyed on anything else is exactly the attribution
-    /// defect C001 already recorded once, where a row's name and its identity
+    /// defect already recorded once, where a row's name and its identity
     /// could come from different sources.
     ///
     /// `None` for a name that did not come from the pool is the honest answer
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn a_lease_yields_the_entry_behind_its_own_name() {
-        // C005: the publisher has no other source for a descriptor, so this is
+        // The publisher has no other source for a descriptor, so this is
         // the assertion that the descriptor a subagent row shows belongs to
         // the name that subagent was actually given.
         let registry = registry();

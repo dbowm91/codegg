@@ -432,9 +432,9 @@ pub struct Config {
     pub agent: Option<HashMap<String, AgentConfig>>,
     pub mcp: Option<HashMap<String, McpEntry>>,
     pub permission: Option<PermissionConfig>,
-    /// M006 automatic approval reviewer preferences (additive, all optional).
+    /// Automatic approval reviewer preferences (additive, all optional).
     /// When absent or when `model` is absent, `Automatic` escalations safely
-    /// defer to the human (M003 behavior preserved).
+    /// defer to the human.
     pub approval_reviewer: Option<ApprovalReviewerConfig>,
     /// Optional bounded second-model consultation. It grants no tool authority.
     pub advisor: Option<AdvisorConfig>,
@@ -479,7 +479,7 @@ pub struct Config {
     pub hooks: Option<Vec<HookConfigEntry>>,
     pub notifications: Option<NotificationConfig>,
     pub daemon: Option<DaemonConfig>,
-    /// The daemon-owned scratch retention policy (M007).
+    /// The daemon-owned scratch retention policy.
     pub scratch: Option<ScratchConfig>,
     pub scheduler: Option<SchedulerConfig>,
     pub catalog: Option<CatalogConfig>,
@@ -494,7 +494,7 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
-    /// The footer's element selection (M007).
+    /// The footer's element selection.
     pub statusline: Option<StatusLineConfig>,
     pub search: Option<SearchConfig>,
     /// Per-domain tool backend selection (Phase 3 of the native tool
@@ -704,7 +704,7 @@ pub struct RemoteResourceLimit {
 /// A set of remote resource limits across the three supported dimensions.
 ///
 /// An absent dimension means the dimension is *not requested* — the node
-/// applies no limit for it. This preserves the pre-M003 behavior (no
+/// applies no limit for it. This preserves the older behavior (no
 /// remote limits) unless an operator configures one.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default)]
@@ -1009,7 +1009,7 @@ pub struct EggworkNodeProfile {
     pub network_policy: Option<EggworkNetworkPolicy>,
     /// Operator ceiling for the resource limits this node may be asked to
     /// enforce. Absent means "no limits configured", which preserves the
-    /// pre-M003 behavior of running remote work unconstrained.
+    /// older behavior of running remote work unconstrained.
     pub resource_limits: Option<RemoteResourceLimits>,
     /// Maximum number of remote executions CodeGG will admit for this node
     /// at once. Absent falls back to the controller's local process-slot
@@ -1870,7 +1870,7 @@ pub struct PermissionConfig {
     pub approval_timeout_secs: Option<u64>,
 }
 
-/// M006 automatic approval reviewer preferences.
+/// Automatic approval reviewer preferences.
 ///
 /// All fields are optional and bounded. This config selects the fast/cheap
 /// reviewer model and its safety bounds; it never grants authority, changes
@@ -2416,7 +2416,7 @@ impl DaemonConfig {
     }
 }
 
-/// The daemon-owned scratch retention policy (M007).
+/// The daemon-owned scratch retention policy.
 ///
 /// The daemon owns one disposable scratch tree per session. Scratch contents
 /// are disposable by contract, so the tree is reclaimed once its session has
@@ -2543,7 +2543,7 @@ pub struct SchedulerConfig {
     pub resources: Option<SchedulerResourceConfig>,
     pub queue: Option<SchedulerQueueConfig>,
     pub fairness: Option<SchedulerFairnessConfig>,
-    /// M007: keyed quota limits. The limit belongs to the
+    /// Keyed quota limits. The limit belongs to the
     /// configuration, never to the job request.
     pub quota: Option<SchedulerQuotaConfig>,
 }
@@ -2626,7 +2626,7 @@ pub struct SchedulerFairnessConfig {
     pub aging_secs: Option<u64>,
 }
 
-/// M007: keyed quota limits.
+/// Keyed quota limits.
 ///
 /// A quota is a *count* of weighted slots per scope, where the scope is
 /// a canonical workspace. The limit is configuration-owned: a job may
@@ -2638,11 +2638,11 @@ pub struct SchedulerQuotaConfig {
     /// Maximum concurrent build-class jobs per canonical workspace.
     ///
     /// Must be greater than zero. Defaults to one, which preserves the
-    /// pre-M007 behaviour of one build-class job at a time within a
+    /// older behaviour of one build-class job at a time within a
     /// workspace while letting unrelated workspaces build concurrently.
     pub max_concurrent_builds_per_workspace: Option<u32>,
     /// Optional aggregate build-class ceiling per canonical repository.
-    /// Absent disables repository-wide admission and preserves the M007 policy.
+    /// Absent disables repository-wide admission and preserves the policy.
     pub max_concurrent_builds_per_repository: Option<u32>,
 }
 
@@ -3224,7 +3224,7 @@ pub struct ToolAdvisorConfig {
     pub max_disclosure_schema_bytes: Option<usize>,
     pub training_data: Option<ToolAdvisorTrainingDataConfig>,
     pub remote: Option<ToolAdvisorRemoteConfig>,
-    /// Causal-frontier observe-mode integration (M004). Default off.
+    /// Causal-frontier observe-mode integration. Default off.
     pub causal_frontier: Option<ToolAdvisorCausalFrontierConfig>,
 }
 
@@ -3252,10 +3252,10 @@ impl Default for ToolAdvisorConfig {
 #[serde(default)]
 pub struct ToolAdvisorCausalFrontierConfig {
     /// Causal-frontier request-preparation integration: "off" (default,
-    /// behaviorally identical to main), "observe" (evaluate the M002
+    /// behaviorally identical to main), "observe" (evaluate the
     /// frontier after `ResolvedToolSurface` resolution and record bounded
     /// local diagnostics without changing provider definitions, deferral,
-    /// or authority), or "active" (opt-in M005 bounded promotion: at most
+    /// or authority), or "active" (opt-in bounded promotion: at most
     /// two causally admissible deferred tools promoted within a 16 KiB
     /// schema budget; everything else unchanged).
     pub mode: Option<String>,
@@ -5633,7 +5633,7 @@ mod tests {
         );
     }
 
-    /// M001: an absent allowlist approves no node. This is the
+    /// An absent allowlist approves no node. This is the
     /// fail-closed default for client-driven remote targeting.
     #[test]
     fn eggwork_target_allowlist_is_empty_by_default() {
@@ -5642,7 +5642,7 @@ mod tests {
         assert!(cfg.allowed_target_nodes.is_none());
     }
 
-    /// M001: an allowlist entry that names no configured node is a
+    /// An allowlist entry that names no configured node is a
     /// configuration error, not a silently ignored line.
     #[test]
     fn eggwork_validation_rejects_unknown_allowed_target_node() {
@@ -5664,7 +5664,7 @@ mod tests {
         );
     }
 
-    /// M001: an allowlist entry that names a configured node validates.
+    /// An allowlist entry that names a configured node validates.
     #[test]
     fn eggwork_validation_accepts_known_allowed_target_node() {
         let mut nodes = std::collections::HashMap::new();
@@ -5680,7 +5680,7 @@ mod tests {
         cfg.validate().expect("known node validates");
     }
 
-    /// M001: the targeting keys merge by whole-value replacement, so a
+    /// The targeting keys merge by whole-value replacement, so a
     /// later layer can narrow the allowlist without touching the node
     /// table.
     #[test]
@@ -5720,7 +5720,7 @@ mod tests {
         assert!(eggwork.node("node-2").is_some(), "nodes survive");
     }
 
-    // ── M003: remote resource limits ────────────────────────────────────
+    // ── Remote resource limits ──────────────────────────────────────────
 
     fn limit(value: u64, enforcement: RemoteLimitEnforcement) -> RemoteResourceLimit {
         RemoteResourceLimit { value, enforcement }

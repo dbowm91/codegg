@@ -1,7 +1,6 @@
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
 use codegg::config::schema::SessionTemplate;
-use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
@@ -10,8 +9,13 @@ use std::sync::Arc;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
 use super::super::scroll::ListCursor;
 use super::super::section::Section;
+
+/// The frame's two border rows. The verbs ride the bottom border, so they cost
+/// no body row of their own.
+const TEMPLATE_CHROME_ROWS: u16 = 2;
 
 pub struct TemplateDialog {
     pub theme: Arc<Theme>,
@@ -140,86 +144,6 @@ impl Default for TemplateDialog {
     }
 }
 
-impl Widget for &TemplateDialog {
-    fn render(self, area: Rect, buf: &mut ratatui::prelude::Buffer) {
-        let mut lines: Vec<Line> = Vec::new();
-
-        if !self.filter.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("filter: ", Style::default().fg(self.theme.muted)),
-                Span::raw(&self.filter),
-            ]));
-            lines.push(Line::from(""));
-        }
-
-        let filtered = self.filtered();
-        let scroll = self.cursor.offset();
-        let selected = self.cursor.index(filtered.len());
-        for (i, (_key, template)) in filtered.iter().enumerate() {
-            if i < scroll {
-                continue;
-            }
-            let is_selected = i == selected;
-            let style = if is_selected {
-                Style::default()
-                    .fg(self.theme.primary)
-                    .bg(self.theme.selection)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(self.theme.foreground)
-            };
-
-            lines.push(Line::from(vec![
-                Span::styled("  ", style),
-                Span::styled(&template.name, style),
-            ]));
-
-            if let Some(desc) = &template.description {
-                lines.push(Line::from(vec![
-                    Span::styled("      ", Style::default()),
-                    Span::styled(desc, Style::default().fg(self.theme.muted)),
-                ]));
-            }
-
-            let details = [
-                template.agent.as_deref().unwrap_or("-"),
-                template.model.as_deref().unwrap_or("-"),
-                template
-                    .tags
-                    .as_ref()
-                    .map(|t| t.join(", "))
-                    .unwrap_or_else(|| "-".to_string())
-                    .as_str(),
-            ]
-            .join(" | ");
-
-            lines.push(Line::from(vec![
-                Span::styled("      ", Style::default()),
-                Span::styled(details, Style::default().fg(self.theme.muted)),
-            ]));
-            lines.push(Line::from(""));
-        }
-
-        if filtered.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("  ", Style::default()),
-                Span::styled("No templates found", Style::default().fg(self.theme.muted)),
-            ]));
-        }
-
-        let hint_text = self
-            .hint()
-            .render(usize::from(area.width.saturating_sub(4)).max(1));
-        let inner = Section::new("Select Template", &self.theme)
-            .focused(true)
-            .hint(&hint_text)
-            .draw(area, buf);
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .render(inner, buf);
-    }
-}
-
 impl Component for TemplateDialog {
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         match key.code {
@@ -299,52 +223,58 @@ impl Component for TemplateDialog {
         }
 
         let filtered = self.filtered();
-        let scroll = self.cursor.offset();
-        let selected = self.cursor.index(filtered.len());
-        for (i, (_key, template)) in filtered.iter().enumerate() {
-            if i < scroll {
-                continue;
-            }
-            let is_selected = i == selected;
-            let style = if is_selected {
-                Style::default()
-                    .fg(theme.primary)
-                    .bg(theme.selection)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.foreground)
-            };
-
-            lines.push(Line::from(vec![
-                Span::styled("  ", style),
-                Span::styled(&template.name, style),
-            ]));
-
-            if let Some(desc) = &template.description {
-                lines.push(Line::from(vec![
-                    Span::styled("      ", Style::default()),
-                    Span::styled(desc, Style::default().fg(theme.muted)),
+        // One painter for the window: it skips the scrolled rows, marks the
+        // cursor row exactly once, and stops before the body's budget. This
+        // box carried the loop twice — once per render path — which is how a
+        // scroll fix could land in one of them and not the other.
+        let styles = RowStyles::new(theme).selected(
+            Style::default()
+                .fg(theme.primary)
+                .bg(theme.selection)
+                .add_modifier(Modifier::BOLD),
+        );
+        paint_list_rows(
+            filtered.len(),
+            ListPaint::new(
+                self.cursor.offset(),
+                self.cursor.index(filtered.len()),
+                row_budget(area.height, TEMPLATE_CHROME_ROWS),
+            ),
+            &styles,
+            |index, style, out| {
+                let template = &filtered[index].1;
+                out.push(Line::from(vec![
+                    Span::styled("  ", style),
+                    Span::styled(&template.name, style),
                 ]));
-            }
 
-            let details = [
-                template.agent.as_deref().unwrap_or("-"),
-                template.model.as_deref().unwrap_or("-"),
-                template
+                if let Some(desc) = &template.description {
+                    out.push(Line::from(vec![
+                        Span::styled("      ", Style::default()),
+                        Span::styled(desc, Style::default().fg(theme.muted)),
+                    ]));
+                }
+
+                let tags = template
                     .tags
                     .as_ref()
                     .map(|t| t.join(", "))
-                    .unwrap_or_else(|| "-".to_string())
-                    .as_str(),
-            ]
-            .join(" | ");
+                    .unwrap_or_else(|| "-".to_string());
+                let details = [
+                    template.agent.as_deref().unwrap_or("-"),
+                    template.model.as_deref().unwrap_or("-"),
+                    tags.as_str(),
+                ]
+                .join(" | ");
 
-            lines.push(Line::from(vec![
-                Span::styled("      ", Style::default()),
-                Span::styled(details, Style::default().fg(theme.muted)),
-            ]));
-            lines.push(Line::from(""));
-        }
+                out.push(Line::from(vec![
+                    Span::styled("      ", Style::default()),
+                    Span::styled(details, Style::default().fg(theme.muted)),
+                ]));
+                out.push(Line::from(""));
+            },
+            &mut lines,
+        );
 
         if filtered.is_empty() {
             lines.push(Line::from(vec![

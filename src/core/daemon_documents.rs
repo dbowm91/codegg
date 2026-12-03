@@ -26,7 +26,7 @@ use crate::core::global_agent_authority as global_agent;
 mod project_agent_authority;
 use self::project_agent_authority as project_agent;
 
-/// C006: deterministic blocking-worker admission probe.
+/// Deterministic blocking-worker admission probe.
 ///
 /// Counts **actual** `spawn_blocking` worker entry/exit, not Tokio
 /// task/handler counts or `Semaphore::available_permits()`. `active`
@@ -219,7 +219,7 @@ impl DirectoryListingGate {
 
 /// Which publication policy a managed-document push uses.
 ///
-/// ADR-0065 §3 separates these: the publication that gates an interactive
+/// ADR-0065 separates these: the publication that gates an interactive
 /// `didOpen` must not wait for a diagnostic that this open has not caused,
 /// while qualification, restart, and the document-change paths keep the
 /// profile policy they already had.
@@ -288,7 +288,7 @@ impl ManagedPublisher {
     /// Clear the sync witness for this revision, unless a newer revision has
     /// already superseded it.
     ///
-    /// M006 §4: a failed or cancelled push clears the witness for the
+    /// A failed or cancelled push clears the witness for the
     /// revision it did not deliver; it does not clear a newer revision that a
     /// later push already recorded.
     fn clear_witness_if_current(&self, snapshot: &codegg_protocol::document::DocumentSnapshotDto) {
@@ -302,7 +302,7 @@ impl ManagedPublisher {
 
     /// Push `snapshot`'s text to the server that owns it.
     ///
-    /// M003's sync witness is preserved exactly: a revision is recorded only
+    /// The sync witness is preserved exactly: a revision is recorded only
     /// when the push below succeeds, and every other exit clears the witness,
     /// so a revision that never reached a server can never later read as
     /// synchronized. Eviction clears it too (see `DocumentService`),
@@ -411,7 +411,7 @@ impl CoreDaemon {
 
     /// Await one managed-document publication and report whether it failed.
     ///
-    /// The change, save, and reload arms use this one. ADR-0065 §7 did not
+    /// The change, save, and reload arms use this one. ADR-0065 did not
     /// make those asynchronous, so their `lsp_degraded` keeps the meaning it
     /// had: the sync this response waited for did not succeed.
     async fn sync_managed_document(
@@ -437,7 +437,7 @@ impl CoreDaemon {
 
     /// Schedule managed publication and return without awaiting it.
     ///
-    /// ADR-0065 §1: the workspace `DocumentOpen` response deadline is
+    /// ADR-0065: the workspace `DocumentOpen` response deadline is
     /// document authority — authorization, the open, and the disk refresh.
     /// Publication continues here, on its own task, because the interactive
     /// editor must paint the snapshot it was just handed.
@@ -586,7 +586,7 @@ impl CoreDaemon {
         snapshot
     }
 
-    /// M005 corrective C008: `request_id`, `authority` and `authz_decision`
+    /// `Request_id`, `authority` and `authz_decision`
     /// are carried into the handler so the under-lock re-check can record a
     /// refusal with the same durable evidence the pre-dispatch gate records.
     pub(crate) async fn handle_document_request(
@@ -597,7 +597,7 @@ impl CoreDaemon {
         authority: codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
-        // M005 corrective C008: the under-lock re-check records the refusal
+        // The under-lock re-check records the refusal
         // against the request that asked for the write.
         let audit_request = request.clone();
         match request {
@@ -731,7 +731,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held. The window between the gate and
                 // the write is the lock wait, not the instruction gap.
@@ -855,7 +855,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held. The window between the gate and
                 // the write is the lock wait, not the instruction gap.
@@ -1063,7 +1063,7 @@ impl CoreDaemon {
                     .acquire_repository(&workspace.canonical_root)
                     .await;
 
-                // M005 corrective C008: the gate's answer is a fast
+                // The gate's answer is a fast
                 // pre-filter; the answer that counts is the one taken with
                 // the repository lock held. The window between the gate and
                 // the write is the lock wait, not the instruction gap.
@@ -1346,8 +1346,8 @@ impl CoreDaemon {
         }
     }
 
-    /// C005 (ADR-0022, accepted): daemon-owned workspace directory listing.
-    /// C006: worker-owned single-flight admission + full-response budget.
+    /// Daemon-owned workspace directory listing.
+    /// Worker-owned single-flight admission + full-response budget.
     ///
     /// Server-side authorization already passed in
     /// `handle_request_with_client` before dispatch (`DirectProject` +
@@ -1383,7 +1383,7 @@ impl CoreDaemon {
             Ok(prefix) => prefix,
             Err(reason) => return doc_error("document_invalid_path", reason),
         };
-        // Single-flight admission, worker-owned (C006 F1): acquire here,
+        // Single-flight admission, worker-owned: acquire here,
         // move into the blocking closure below. An aborted async waiter
         // cannot free the worker; a second request while the worker lives
         // answers `busy`. No await sits between acquire and spawn, so an
@@ -1556,7 +1556,7 @@ fn combined_wire_reason(walker_reason: Option<&str>, max_bytes: usize) -> String
     }
 }
 
-/// C006 (F2): enforce the wire cap on the **full serialized
+/// Enforce the wire cap on the **full serialized
 /// `CoreResponse::WorkspaceDirectoryList**, not the nodes vector alone.
 ///
 /// Policy (ADR-0022 frozen): trim trailing whole top-level nodes,

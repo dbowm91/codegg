@@ -1,9 +1,9 @@
-//! Project team administration commands (Team Collaboration Corrective M003).
+//! Project team administration commands.
 //!
 //! The TUI owns no team truth. Every operation performs an explicit
 //! `team.v1` round-trip through the daemon-owned `CoreClient`:
 //! capability negotiation, then membership list/add/update/revoke,
-//! principal list/create/status, token list/create/revoke, and the M002
+//! principal list/create/status, token list/create/revoke, and the
 //! chat-policy get/set operations for the same project. Results land back
 //! on the event loop as `TuiCommand::Team*` completions guarded by the
 //! team request id + active project + reconnect epoch, so stale
@@ -329,7 +329,7 @@ fn channel_flag(rest: &[&str]) -> Option<String> {
 
 // ── Membership view (bare /team) ───────────────────────────────────────────
 
-/// Fetch the bounded member list plus the M002 chat-policy summary for
+/// Fetch the bounded member list plus the chat-policy summary for
 /// the requested project, then render the FocusManager-backed `/team`
 /// administration dialog. `/collaborators` stays the presence surface.
 pub(crate) fn start_show_team(app: &mut App, project_id: String) {
@@ -388,7 +388,7 @@ pub(crate) fn start_show_team(app: &mut App, project_id: String) {
     let reconnect_epoch = epoch_of(app);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. A Workspace-view reveal names the
+    // The daemon owns the effect. A Workspace-view reveal names the
     // row's project/workspace pair even without a session; absent workspace
     // identity stays empty so the daemon can return its typed refusal.
     let scope = crate::command_route::scope_for(app);
@@ -475,7 +475,7 @@ pub(crate) fn start_show_team(app: &mut App, project_id: String) {
                     ),
                     Err(e) => (None, false, Some(format!("Team list failed: {e}")), false),
                 };
-            // M002 chat-policy summary rides along when the caller holds
+            // Chat-policy summary rides along when the caller holds
             // `member.manage`; denials render as the generic unavailable
             // line rather than a second error panel.
             let policy_request = codegg::core::new_request(
@@ -1016,7 +1016,7 @@ fn start_principals_list(app: &mut App) {
     let reconnect_epoch = epoch_of(app);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The principal listing is the
+    // The daemon owns the effect. The principal listing is the
     // catalog's `collaborators` command.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
@@ -1623,7 +1623,7 @@ fn start_token_revoke(app: &mut App, token_id: String) {
     );
 }
 
-// ── M002 chat-policy integration ───────────────────────────────────────────
+// ── Chat-policy integration ────────────────────────────────────────────────
 
 /// Render the project chat-policy summary inside the `/team` surface
 /// (revision-safe administration lives in the override subcommands).
@@ -1712,7 +1712,7 @@ fn start_chat_policy_view(app: &mut App, project_id: String) {
     );
 }
 
-/// Set or clear one project/channel chat override (M002 operations
+/// Set or clear one project/channel chat override (operations
 /// surfaced through `/team`). Channel overrides resolve the owning
 /// project server-side; unknown channels fail closed.
 fn start_chat_override(
@@ -1820,8 +1820,8 @@ fn start_channel_mode(
 
 pub(crate) fn dispatch_team(app: &mut App, argument: &str) {
     close_command_mode(app);
-    // M003: durable project-team administration. Bare `/team`
-    // shows the bounded member list plus the M002 chat-policy
+    // Durable project-team administration. Bare `/team`
+    // shows the bounded member list plus the chat-policy
     // summary for the active project; subcommands mutate
     // membership, principals/tokens (LocalOwner), and chat
     // overrides. `/collaborators` stays the presence view.

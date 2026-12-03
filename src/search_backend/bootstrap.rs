@@ -113,7 +113,6 @@ pub async fn bootstrap_search_backend(
 
 /// Bootstrap the search backend and return an explicit runtime-owned
 /// [`super::context::SearchRuntimeContext`] plus the diagnostic report
-/// (M005).
 ///
 /// Production turn/session construction must use this instead of
 /// `bootstrap_search_backend`: the returned context carries the freshly
@@ -177,7 +176,7 @@ pub async fn bootstrap_eggsearch(config: &Config) -> BootstrapReport {
     report.server_name = Some(server_name.clone());
 
     // Step 2: build the McpService and connect.
-    // Resolution contract (M002):
+    // Resolution contract:
     // 1. explicit [mcp.eggsearch] remains authoritative (handled below);
     // 2. explicit [search.eggsearch].command remains an advanced override;
     // 3. otherwise the installation-owned codegg-eggsearch sibling wins;
@@ -628,7 +627,7 @@ impl BootstrapReport {
                     lines.push(format!("  Missing required: {}", missing.join(", ")));
                 }
             }
-            // Ten-tool bundled surface (M002 closure expectation for the
+            // Ten-tool bundled surface ( closure expectation for the
             // pinned sidecar). MCP discovery stays authoritative.
             if let Some(complete) = self.bundled_surface_complete {
                 if complete {

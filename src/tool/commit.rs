@@ -29,7 +29,7 @@ pub struct CommitTool {
     workdir: PathBuf,
     run_store: Option<std::sync::Arc<dyn codegg_core::run_store::RunStore>>,
     provider: Option<std::sync::Arc<dyn Provider>>,
-    /// C007: the private index publication backend.
+    /// The private index publication backend.
     ///
     /// `None` means the `Add` mutation is refused rather than downgraded to
     /// the legacy in-place `git add` route.
@@ -59,7 +59,7 @@ impl CommitTool {
         self
     }
 
-    /// Inject the C007 private index publication backend.
+    /// Inject the private index publication backend.
     pub fn with_publication(
         mut self,
         publication: std::sync::Arc<crate::git_publication::GitIndexPublisher>,
@@ -78,7 +78,7 @@ impl CommitTool {
     /// Build a `GitMutationExecutor` rooted at this tool's workdir.
     fn executor(&self) -> GitMutationExecutor {
         let exec = GitMutationExecutor::new().with_env_policy(GitEnvPolicy::default());
-        // C007: the `Add` mutation publishes the repository index through the
+        // The `Add` mutation publishes the repository index through the
         // private index publication backend.
         match self.publication.clone() {
             Some(publication) => exec.with_publication(publication),
@@ -363,7 +363,7 @@ impl Tool for CommitTool {
         ToolCategory::Mutating
     }
 
-    /// M002: message-generation helper overlaps `git`; `git` stays core
+    /// Message-generation helper overlaps `git`; `git` stays core
     /// while this helper remains discoverable.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
@@ -434,7 +434,7 @@ impl CommitTool {
             }
         };
 
-        // M005 C004: a commit stages paths and moves a branch, so it is a
+        // A commit stages paths and moves a branch, so it is a
         // checkout writer exactly like the typed Git mutations. The permit
         // is taken after the input validation and before the first staging,
         // and is held through the commit. It is settled on every exit

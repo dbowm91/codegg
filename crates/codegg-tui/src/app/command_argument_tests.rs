@@ -1,4 +1,4 @@
-//! The slash-command argument contract (C003).
+//! The slash-command argument contract.
 //!
 //! A slash command's argument is extracted **once**, where the typed line is
 //! resolved to a registry entry. A handler receives the argument and nothing
@@ -57,7 +57,7 @@ fn search_receives_the_argument_without_the_command_name() {
     );
 }
 
-/// M003: `/edit` is a parent whose verbs take the argument, so the
+/// `/Edit` is a parent whose verbs take the argument, so the
 /// checkpoint id has to survive both extractions — the command spelling and
 /// the verb — and reach the handler alone.
 #[test]
@@ -192,7 +192,7 @@ fn loop_receives_the_interval_without_the_command_name() {
     );
 }
 
-/// M007-H (D4): the review reads its candidate from the daemon, so an
+/// The review reads its candidate from the daemon, so an
 /// empty id is refused with the usage and a real id reaches the daemon path.
 #[test]
 fn review_change_without_an_id_reports_the_usage() {

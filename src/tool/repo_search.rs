@@ -140,7 +140,7 @@ impl RepoSearchTool {
         input
     }
 
-    /// M002 output schema for the programmatic read seam.
+    /// Output schema for the programmatic read seam.
     ///
     /// The value is the upstream eggsearch `repo_search` JSON in
     /// its `detail='full'` envelope, or the compact canonical_name/path/
@@ -246,7 +246,7 @@ impl Tool for RepoSearchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002 programmatic read contract (expansion of the M001 eligibility
+    /// Programmatic read contract (expansion of the eligibility
     /// matrix to an explicitly nondeterministic external read).
     ///
     /// Admission rationale, per work package A:
@@ -357,7 +357,7 @@ mod tests {
             crate::tool::contract::ToolEffectClass::ReadOnly
         );
         assert_eq!(contract.idempotency, IdempotencyClass::Idempotent);
-        // M002: external nondeterministic read — cache disabled (no
+        // External nondeterministic read — cache disabled (no
         // in-run memoization implying determinism) and no broker retries.
         assert!(
             !contract.cache_policy.enabled,

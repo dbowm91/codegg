@@ -1,4 +1,4 @@
-//! C001 daemon-owned idle CI-watch coordinator.
+//! Daemon-owned idle CI-watch coordinator.
 //!
 //! One daemon-lifecycle-owned cancellable wake loop drives the existing
 //! `CiWatchService` admission and durable watch state. It is the canonical
@@ -13,7 +13,7 @@
 //!   (Subagent templates with overlap/missed-run policies). A CI watch is a
 //!   *finite* observation sequence with per-watch adaptive state (ETag,
 //!   exponential backoff with Retry-After, attempt budget, TTL) and terminal
-//!   reconciliation into exactly one M001 notice. Forcing watches through
+//!   reconciliation into exactly one notice. Forcing watches through
 //!   recurring schedules would clutter the schedule namespace and
 //!   misrepresent short bounded network reads as compute jobs.
 //! - `JobScheduler` remains the only durable machine-execution authority for
@@ -21,7 +21,7 @@
 //!   executed inline under the persisted per-watch lease (one active
 //!   observation per due occurrence, at most a handful per driver tick).
 //!   The remote wait holds no process/CPU permit; terminal delivery reuses
-//!   the scheduler-owned M001 notification authority
+//!   the scheduler-owned notification authority
 //!   (`JobNotificationService::record_terminal_for_watch`).
 //! - An empty due queue sleeps without busy polling: the driver waits on a
 //!   `Notify` (woken by watch creation/updates) or a timer until the

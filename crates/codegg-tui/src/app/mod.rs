@@ -357,7 +357,7 @@ pub struct App {
     /// never leak input to the composer. `sidebar` remains the Session
     /// panel's projection, not the region's owner.
     pub panel_host: crate::panels::SidePanelHost,
-    /// M002: the panel the walk is filling asynchronously. A box that arrives
+    /// The panel the walk is filling asynchronously. A box that arrives
     /// for it is docked into the column instead of mounting over it.
     pub(crate) dock_on_open: Option<crate::panels::SidePanelId>,
     /// A one-shot body view for the next Logs open, set by `/toast` and taken
@@ -365,7 +365,7 @@ pub struct App {
     /// into a later panel selection.
     pub(crate) pending_logs_view: Option<LogsView>,
     pub status_bar: StatusBarWidget,
-    /// M007 frontend-local cache of the daemon-resolved runtime policy
+    /// Frontend-local cache of the daemon-resolved runtime policy
     /// (approval mode / sandbox profile / enforcement / reviewer
     /// availability). Display only; authority stays daemon-side.
     pub policy_ui: crate::commands::policy::PolicyUiState,
@@ -587,7 +587,7 @@ pub struct App {
     /// Daemon-owned finite shell runs keyed by the local display id.
     pub remote_shell_runs:
         std::collections::HashMap<u64, codegg::shell::daemon::RemoteShellRunBinding>,
-    /// Interactive terminal views (M003): projection of daemon M002
+    /// Interactive terminal views: projection of daemon
     /// handles/output. Owns no PTY/process state; every mutation goes
     /// through `CoreRequest::InteractiveProcess*` operations.
     pub interactive_terminals: crate::interactive_terminal::InteractiveTerminalController,
@@ -607,7 +607,7 @@ pub struct App {
     /// Registry of TUI-owned background tasks.  Tracked tasks can be
     /// counted, cancelled, and reaped on shutdown or dialog close.
     pub task_registry: crate::task_lifecycle::TuiTaskRegistry,
-    /// C004: single-flight admission for file-tree blocking scans. At most
+    /// Single-flight admission for file-tree blocking scans. At most
     /// one blocking scan executes; newer rebuilds coalesce as one pending
     /// latest intent. Abort of the async waiter never frees capacity early.
     pub file_tree_coordinator: crate::file_tree_coordinator::FileTreeScanCoordinator,
@@ -678,17 +678,17 @@ pub struct App {
     /// `ServerCapabilities::session_projection` flag and reverts to
     /// the raw-core compatibility path when projection is unavailable.
     pub projection_client: crate::app::state::ProjectionClientState,
-    /// Collaborator presence projection (Presence M002). Daemon-owned
+    /// Collaborator presence projection. Daemon-owned
     /// ephemeral presence rendered per project. The TUI owns no presence
     /// truth; every entry is derived from an authorized snapshot.
     pub presence: crate::app::state::PresenceState,
-    /// Authorized read-only observation (Presence M003). Bounded
+    /// Authorized read-only observation. Bounded
     /// frontend projection of one observed session plus the central
     /// read-only input policy. The TUI owns no observation truth; every
     /// field is derived from an authorized projection subscribe/resume
     /// round-trip. `None` handling is via `ObserverState::is_observing`.
     pub observer: crate::app::state::ObserverState,
-    /// Project-scoped chat projection (Project Collaboration M002).
+    /// Project-scoped chat projection.
     /// Daemon-owned durable channels/messages rendered per project. The
     /// TUI owns no chat truth; every entry is derived from an authorized
     /// `chat.v1` round-trip through `CoreClient`.
@@ -721,7 +721,7 @@ pub struct App {
     /// would silently divert some later, unrelated terminal into the panel.
     /// Every terminal failure path clears it for exactly that reason.
     pub terminal_panel_spawn: bool,
-    /// M005: explicit input focus while `Route::Workspace` is active.
+    /// Explicit input focus while `Route::Workspace` is active.
     /// `Composer` (default) keeps the ordinary Session/Task prompt
     /// editable; `Chat` routes printable keys + Enter to the side-panel
     /// chat draft for the Workspace-selected project. List navigation
@@ -738,19 +738,19 @@ pub struct App {
     /// the composer as a literal `H` instead. Parking the mode here is
     /// what makes the round trip lossless.
     pub composer_mode_before_panel_focus: Option<crate::input::InputMode>,
-    /// M006-A: document editor state. Owns the document session
+    /// Document editor state. Owns the document session
     /// handle for the `Route::Editor` primary view and the presentation
     /// of controller states and errors. Holds no document text.
     pub editor_state: crate::app::state::EditorState,
 
-    /// M006-D: project-scoped file-tree pane rendered beside the editor.
+    /// Project-scoped file-tree pane rendered beside the editor.
     ///
     /// Navigation state only — the listing is directory *entries*, never
-    /// document text, which stays owned by the M005 controller. Hidden by
-    /// default so the M006-A surface is unchanged until the user asks for it.
+    /// document text, which stays owned by the controller. Hidden by
+    /// default so the surface is unchanged until the user asks for it.
     pub file_tree_state: crate::app::state::file_tree::FileTreeState,
 
-    /// M006-E: a pending agent change awaiting accept or reject.
+    /// A pending agent change awaiting accept or reject.
     ///
     /// Closed by `Default`, so the whole TUI surface is unchanged until a user
     /// opens a review. This records what the user is being asked to approve
@@ -1948,7 +1948,7 @@ impl App {
 
     /// Initialize the plugin manager with builtins registered.
     ///
-    /// M007-G (ADR-0057): a daemon is the single authority for the plugin
+    /// A daemon is the single authority for the plugin
     /// catalogue, so the TUI builds no manager of its own while a daemon is
     /// attached. Should be called once at startup after the App is
     /// constructed. Safe to call multiple times — later calls are no-ops.
@@ -2275,7 +2275,7 @@ impl App {
                         &subscription_id,
                         outcome,
                     );
-                    // M003: a delegated run's recorded transcript advanced.
+                    // A delegated run's recorded transcript advanced.
                     // The watermark is body-free and advisory: it says the
                     // run reached an ordinal, never what it recorded. The
                     // rows come from the authorized page read that this
@@ -2291,7 +2291,7 @@ impl App {
                 // just announced. It was discarded here, which is why nothing
                 // in the TUI could interrupt a running agent.
                 self.session_state.active_turn_id = Some(turn_id.clone());
-                // C007: a subagent addressee belongs to the turn it was armed
+                // A subagent addressee belongs to the turn it was armed
                 // under. A subagent dispatched by the *previous* turn is not
                 // one this turn's agent is running, so keeping the address
                 // would let a reply written about it ride along into a turn
@@ -2540,7 +2540,7 @@ impl App {
                 self.set_todos(entries);
                 true
             }
-            // M007-H (D3): the daemon publishes the supervised test run, so
+            // The daemon publishes the supervised test run, so
             // the derived state carries the run the daemon actually
             // performed. Nothing filled this before, so `/tests` reported
             // "unknown (no tests run yet)" about a run the daemon had
@@ -2684,7 +2684,7 @@ impl App {
                 self.refresh_project_catalog();
                 true
             }
-            // M003 (ADR-0038): the daemon pushes a fresh queue projection after
+            // The daemon pushes a fresh queue projection after
             // it delivers — or fails to deliver — an entry. Before this arm the
             // queue was read only on the session-change edge, which a delivery
             // never produces, so an entry the user had queued would sit displayed
@@ -2997,9 +2997,9 @@ impl App {
             return;
         }
         self.session_state.user_prompt_queue = entries;
-        // M004: the mounted `/queue` box is a view over exactly this vector,
+        // The mounted `/queue` box is a view over exactly this vector,
         // so it is updated here rather than at each call site. Routing the
-        // read, the M003 push, and the delete response through one applier is
+        // read, the push, and the delete response through one applier is
         // what makes it impossible for the row-0 count and the open box to
         // disagree about how many prompts are waiting.
         let projection = self.session_state.user_prompt_queue.clone();
@@ -3072,7 +3072,7 @@ impl App {
                 self.apply_theme(&saved);
             }
         }
-        // Status line (M007): the same synchronous read as the theme's, before the first frame.
+        // Status line: the same synchronous read as the theme's, before the first frame.
         crate::commands::appearance::restore_status_line(self);
         if let Some(saved) = self.read_persisted_model_id() {
             if self.agent_state.models.iter().any(|m| m == &saved) {
@@ -3846,7 +3846,7 @@ impl App {
                         .toasts
                         .error("Projection subscription failed");
                 }
-                // M007-H (D3, D4): the snapshot the daemon published is the
+                // The snapshot the daemon published is the
                 // session's plan and test state, so the derived state takes
                 // them from here rather than from a local default.
                 crate::commands::primary_projection::sync_derived_from_projection(self);
@@ -4005,7 +4005,7 @@ impl App {
     pub fn prepare_shutdown(&mut self) {
         self.invalidate_pending_session_submit(false);
         self.change_review_state.reject();
-        // C004 bounded shutdown policy: signal the in-flight blocking scan
+        // Bounded shutdown policy: signal the in-flight blocking scan
         // cooperatively (it exits at its next entry, within the examined
         // budget), drop any queued latest intent, and abort waiters. A worker
         // stuck inside a kernel `read_dir` syscall cannot be joined on a
@@ -4243,7 +4243,7 @@ impl App {
             crate::commands::panels::recall_panel_hotkey(self, digit);
             return;
         }
-        // M006-E: an open change review claims a strict subset of keys, and
+        // An open change review claims a strict subset of keys, and
         // only while it is focused. Anything unclaimed falls through, so a
         // review never silently swallows editor or composer input.
         if crate::commands::change_review::is_active(self)
@@ -4251,7 +4251,7 @@ impl App {
         {
             return;
         }
-        // M007: the Workspace whole view owns every key on its route, ahead of
+        // The Workspace whole view owns every key on its route, ahead of
         // the focused panel. The view paints no panel column and its chat pane
         // is a viewer (D11), so a panel left focused must not swallow the
         // tree's `i`, `n`, `d` or `Space`. `Shift+L`/ `Shift+H` are the
@@ -4294,7 +4294,7 @@ impl App {
         {
             return;
         }
-        // M006-A: the editor primary view claims keys only when it owns
+        // The editor primary view claims keys only when it owns
         // them. With the buffer unfocused every unclaimed key falls
         // through to the ordinary composer, so opening the editor does
         // not disturb session composition.
@@ -4327,7 +4327,7 @@ impl App {
                 return;
             }
         }
-        // M002: the composer's Normal-mode claim table. Consulted **before**
+        // The composer's Normal-mode claim table. Consulted **before**
         // the global binding map, because a claimed letter belongs to the
         // composer and must never reach an app-level action — not even when
         // the composer's own verb is not implemented yet. That is the
@@ -4383,7 +4383,7 @@ impl App {
             Some(InputAction::Send) => self.process_msg(TuiMsg::SubmitPrompt),
             Some(InputAction::Newline) => self.prompt_state.prompt.insert_newline(),
             Some(InputAction::Cancel) => {
-                // M005: Esc/Ctrl+C never exits from the Workspace view.
+                // Esc/Ctrl+C never exits from the Workspace view.
                 // Chat focus blurs first; composer focus leaves the view.
                 if workspace_active {
                     if self.workspace_focus == crate::app::state::WorkspaceFocus::Chat {
@@ -4544,7 +4544,7 @@ impl App {
             Some(InputAction::ForceQuit) => self.force_quit(),
             Some(InputAction::ExternalEditor) => self.process_msg(TuiMsg::ExternalEditor),
             Some(InputAction::Char(c)) => {
-                // M006-F: with the editor open it has taken the place of the
+                // With the editor open it has taken the place of the
                 // main buffer, so the composer only accepts text armed with
                 // `:`. Gated at the one arm where a character enters the
                 // prompt, so every path that would type a character is
@@ -5069,9 +5069,7 @@ impl App {
                                     // itself with a toast — several claiming work that never
                                     // happened ("Disconnecting foo...") — so the
                                     // acknowledgements are gone. That the dialog still offers
-                                    // them is a pre-existing defect in this surface, recorded
-                                    // as F3 in
-                                    // plans/closure/tui-notification-surface/002-004-status.md.
+                                    // them is a known defect in this surface.
                                     _ => {}
                                 }
                             }
@@ -5576,7 +5574,7 @@ impl App {
     }
 
     fn execute_command(&mut self, cmd: &crate::command::Command, raw_input: Option<&str>) {
-        // Presence M003: central read-only enforcement. While observing,
+        // Central read-only enforcement. While observing,
         // every slash command except the observer lifecycle + narrow
         // read-only allowlist is rejected here (covers dialog, process,
         // template, plugin, and built-in actions below). The guard shows
@@ -5711,7 +5709,7 @@ impl App {
                 .toasts
                 .warning("That subagent finished, so your next prompt starts a normal turn again.");
         }
-        // M003: the snapshot is also where a delegated run's transcript
+        // The snapshot is also where a delegated run's transcript
         // watermark and its lifecycle status arrive. Both feed the live
         // follow, so the funnel that every "the projection spoke" path goes
         // through is also where the follow is told to look.
@@ -5741,7 +5739,7 @@ impl App {
     ///
     /// ADR-0052 gives a frontend-effect form exactly one declared action, and
     /// this is where that action names its handler: the arms below delegate
-    /// here for the forms M002 reclassified, so the declaration and the
+    /// here for the forms reclassified, so the declaration and the
     /// execution cannot drift. The wildcard covers actions whose form still
     /// dispatches from its own arm and so never reaches this match.
     pub(crate) fn dispatch_frontend_action(
@@ -7257,7 +7255,7 @@ impl App {
                 self.dialog_state.team_request.cancel();
             }
             Dialog::WorkspaceDashboard => {
-                // M005 obsolete modal path: normal Workspace navigation no
+                // Obsolete modal path: normal Workspace navigation no
                 // longer pushes `Dialog::WorkspaceDashboard` (the primary
                 // `Route::Workspace` view owns state). This arm only runs
                 // for legacy modal teardowns. View close never cancels
@@ -7285,7 +7283,7 @@ impl App {
                 // late completion fails `finish`/`fail` and is dropped whole —
                 // no projection write, no toast, no selection change.
                 self.dialog_state.queue_delete_request.cancel();
-                // M005: same for the three authoring mutations. Cancelling them
+                // Same for the three authoring mutations. Cancelling them
                 // is also what discharges acceptance criterion "closing the box
                 // with unsaved text adds nothing and edits nothing" — the box
                 // itself is dropped, so the compose buffer goes with it, and
@@ -7894,7 +7892,7 @@ impl App {
         self.load_sessions_dialog();
     }
 
-    /// M005: toggle the scope on the painted dialog and mirror it back; the
+    /// Toggle the scope on the painted dialog and mirror it back; the
     /// App-owned field alone repaints nothing.
     fn toggle_session_scope(&mut self) {
         let scope = match self
@@ -9913,7 +9911,7 @@ impl App {
         // never blocks on git probing.
         crate::commands::git_sidebar::start_refresh_git_sidebar(self);
 
-        // Presence M002: refresh collaborator presence for the newly
+        // Refresh collaborator presence for the newly
         // bound project. Keyed by project_id so rapid switches cannot
         // leak the previous project's collaborators.
         if let Some(pid) = project_id.clone() {
@@ -10333,8 +10331,8 @@ impl App {
                             }
                         }
                         debug_log!("composer claim: paste");
-                    } // There is deliberately **no catch-all arm**. M006 closed
-                      // the claim table, so every verb has a behaviour, and an
+                    } // There is deliberately **no catch-all arm**. The claim
+                      // table is closed, so every verb has a behaviour, and an
                       // exhaustive match turns "the table and the runner
                       // disagree" from a runtime warning into a **compile
                       // error**: a verb added to `ComposerVerb` without an arm
@@ -10381,7 +10379,7 @@ impl App {
     /// is nothing to move, and silently selecting a panel would turn a stray
     /// `L` in the transcript into an invisible navigation the user cannot
     /// predict.
-    /// M002: dock a box that arrived for the panel the walk selected.
+    /// Dock a box that arrived for the panel the walk selected.
     ///
     /// The walk starts an asynchronous fill and keeps the column selected with
     /// an inline loading state, so the box must land *in* that panel rather
@@ -10719,7 +10717,7 @@ impl App {
         self.persist_durable_model_selection_with(model, None);
     }
 
-    /// M004: persist a model together with the thinking level chosen in the
+    /// Persist a model together with the thinking level chosen in the
     /// same gesture, under the revision the client last saw.
     ///
     /// One request, one compare-and-set, one revision bump. The revision is
@@ -10846,7 +10844,7 @@ impl App {
         );
     }
 
-    /// Presence M002: kick off a collaborator refresh for `project_id`.
+    /// Kick off a collaborator refresh for `project_id`.
     /// Public so tests and the `/collaborators` dispatcher can route
     /// through this method without exposing the private command module.
     pub fn refresh_presence(&mut self, project_id: String) {
@@ -10857,7 +10855,7 @@ impl App {
         );
     }
 
-    /// Presence M002: apply a snapshot completion. Public for the same
+    /// Apply a snapshot completion. Public for the same
     /// dispatcher/test reasons as the catalog apply path.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_presence_snapshot(
@@ -10882,31 +10880,31 @@ impl App {
         );
     }
 
-    /// Presence M002: whether the daemon advertised presence support.
+    /// Whether the daemon advertised presence support.
     pub fn presence_supported(&self) -> bool {
         self.presence.is_supported()
     }
 
-    /// Presence M002: open the bounded collaborator panel for the active
+    /// Open the bounded collaborator panel for the active
     /// project. Public so tests and the `/collaborators` dispatcher share
     /// one entry point.
     pub fn show_collaborators(&mut self) {
         crate::commands::presence::show_collaborators(self);
     }
 
-    /// Presence M002: explicit refresh + panel open for the active project.
+    /// Explicit refresh + panel open for the active project.
     pub fn refresh_collaborators(&mut self) {
         crate::commands::presence::refresh_collaborators(self);
     }
 
-    /// Presence M003: start an authorized read-only observation of
+    /// Start an authorized read-only observation of
     /// `session_id` in `project_id`. Public so tests and the `/observe`
     /// dispatcher share one entry point.
     pub fn start_observe(&mut self, project_id: String, session_id: String) {
         crate::commands::observe::start_observe(self, project_id, session_id);
     }
 
-    /// Presence M003: apply a subscribe completion. Public for the same
+    /// Apply a subscribe completion. Public for the same
     /// dispatcher/test reasons as the presence apply path.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_observe_subscribed(
@@ -10940,36 +10938,36 @@ impl App {
         );
     }
 
-    /// Presence M003: resume the active observation after reconnect/lag.
+    /// Resume the active observation after reconnect/lag.
     pub fn resume_observe(&mut self) {
         crate::commands::observe::resume_observe(self);
     }
 
-    /// Presence M003: stop the active observation (observer-owned
+    /// Stop the active observation (observer-owned
     /// unsubscribe only; target session keeps running).
     pub fn stop_observing(&mut self) {
         crate::commands::observe::stop_observing(self);
     }
 
-    /// Presence M003: whether an observation is currently active.
+    /// Whether an observation is currently active.
     pub fn is_observing(&self) -> bool {
         self.observer.is_observing()
     }
 
-    /// Project Collaboration M002: whether the daemon advertised chat
+    /// Whether the daemon advertised chat
     /// support.
     pub fn chat_supported(&self) -> bool {
         self.chat.is_supported()
     }
 
-    /// Project Collaboration M002: open the bounded chat panel for the
+    /// Open the bounded chat panel for the
     /// active project. Public so tests and the `/chat` dispatcher share
     /// one entry point.
     pub fn show_chat(&mut self) {
         crate::commands::chat::show_chat(self);
     }
 
-    /// Project Collaboration M002: kick off a history fetch for
+    /// Kick off a history fetch for
     /// `project_id`. Public so tests and the `/chat history`
     /// dispatcher can route through this method without exposing the
     /// private command module.
@@ -10977,13 +10975,13 @@ impl App {
         crate::commands::chat::start_chat_history(self, project_id);
     }
 
-    /// Project Collaboration M002: incremental sync from the cached M001
+    /// Incremental sync from the cached
     /// cursor for `project_id`.
     pub fn sync_chat(&mut self, project_id: String) {
         crate::commands::chat::start_chat_sync(self, project_id);
     }
 
-    /// Project Collaboration M002: apply a history-page completion.
+    /// Apply a history-page completion.
     /// Public for the same dispatcher/test reasons as the presence
     /// apply path.
     #[allow(clippy::too_many_arguments)]
@@ -11017,7 +11015,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply an incremental-sync completion.
+    /// Apply an incremental-sync completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_sync(
         &mut self,
@@ -11055,7 +11053,7 @@ impl App {
         crate::commands::editor::service_editor_completion_debounce(self, now)
     }
 
-    /// M004: apply a finished completion read. Stale, superseded, and
+    /// Apply a finished completion read. Stale, superseded, and
     /// wrong-scope answers are dropped by the state guard; nothing is
     /// fabricated. Used by the runtime dispatch arm and by trajectory
     /// tests driving completions without the runtime loop.
@@ -11077,7 +11075,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a send completion (failures
+    /// Apply a send completion (failures
     /// retain the draft; nothing is fabricated).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_sent(
@@ -11106,7 +11104,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply an edit completion.
+    /// Apply an edit completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_edit(
         &mut self,
@@ -11130,7 +11128,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a redact completion.
+    /// Apply a redact completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_redact(
         &mut self,
@@ -11156,7 +11154,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a read-marker completion.
+    /// Apply a read-marker completion.
     pub fn apply_chat_read(
         &mut self,
         project_id: String,
@@ -11173,7 +11171,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: apply a composing-snapshot completion.
+    /// Apply a composing-snapshot completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_composing(
         &mut self,
@@ -11197,7 +11195,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: send one message to the project's
+    /// Send one message to the project's
     /// active channel.
     pub fn send_chat_message(
         &mut self,
@@ -11208,19 +11206,19 @@ impl App {
         crate::commands::chat::start_chat_send(self, project_id, body, reply_to);
     }
 
-    /// Project Collaboration M002: advance the caller's read marker to
+    /// Advance the caller's read marker to
     /// the newest retained message (forward-only daemon-side).
     pub fn mark_chat_read(&mut self, project_id: String) {
         crate::commands::chat::start_chat_read(self, project_id);
     }
 
-    /// Project Collaboration M002: set or clear the caller's ephemeral
+    /// Set or clear the caller's ephemeral
     /// composing lease (content-free).
     pub fn set_chat_composing(&mut self, project_id: String, composing: bool) {
         crate::commands::chat::start_chat_composing(self, project_id, composing);
     }
 
-    /// Project Collaboration M002: route a daemon chat liveness hint
+    /// Route a daemon chat liveness hint
     /// into the bounded chat reducer. Carries no message detail; the
     /// active project re-fetches through the authorized history path.
     /// Inactive projects flag resync and refresh on foreground (no
@@ -11236,15 +11234,15 @@ impl App {
         }
     }
 
-    /// Project Collaboration M002: route observer-mode insert text to
-    /// project chat (the M002 collaboration seam). Public so tests can
+    /// Route observer-mode insert text to
+    /// project chat. Public so tests can
     /// prove the zero-control property without reaching into private
     /// command modules. Returns `true` when routed.
     pub fn route_observer_text_to_chat(&mut self, text: &str) -> bool {
         crate::commands::chat::route_observer_insert_to_chat(self, text)
     }
 
-    /// Project Collaboration M002: apply a daemon
+    /// Apply a daemon
     /// `ChatMessageCommitted` payload to the bounded chat window.
     /// Public so the transport/event bridge can route live chat events
     /// without exposing the private command module.
@@ -11252,13 +11250,13 @@ impl App {
         crate::commands::chat::on_chat_message_committed(self, message);
     }
 
-    /// Project Collaboration M002: apply a daemon `ChatMessageEdited`
+    /// Apply a daemon `ChatMessageEdited`
     /// payload to the bounded chat window.
     pub fn apply_chat_event_edited(&mut self, message: codegg::protocol::core::ChatMessageDto) {
         crate::commands::chat::on_chat_message_edited(self, message);
     }
 
-    /// Project Collaboration M002: apply a daemon `ChatMessageRedacted`
+    /// Apply a daemon `ChatMessageRedacted`
     /// hint (identity + revision) to the bounded chat window.
     pub fn apply_chat_event_redacted(
         &mut self,
@@ -11272,7 +11270,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M002: route a daemon
+    /// Route a daemon
     /// `ChatComposingUpdated` liveness hint into the reducer. Carries no
     /// content; the panel re-fetches the composing snapshot only while
     /// it is showing.
@@ -11280,7 +11278,7 @@ impl App {
         crate::commands::chat::on_chat_composing_hint(self, project_id, channel_id);
     }
 
-    /// Project Collaboration M003: apply a bounded action-list completion.
+    /// Apply a bounded action-list completion.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_chat_action_list(
         &mut self,
@@ -11306,7 +11304,7 @@ impl App {
         );
     }
 
-    /// Project Collaboration M003: route a daemon `ChatActionUpdated`
+    /// Route a daemon `ChatActionUpdated`
     /// liveness hint into the bounded action projection.
     pub fn on_chat_action_hint(&mut self, action: codegg::protocol::core::ChatActionDto) {
         crate::commands::chat::on_chat_action_updated(self, action);
@@ -11908,7 +11906,7 @@ impl App {
     pub fn refresh_models(&mut self) {
         let core_client = self.core_client.clone();
         let cmd_tx = self.tui_cmd_tx.clone();
-        // M007-D: the daemon owns the effect. The refresh is the `refresh`
+        // The daemon owns the effect. The refresh is the `refresh`
         // form of the catalog's `models` command.
         let scope = crate::command_route::scope_for(self);
         if let (Some(core_client), Some(tx)) = (core_client, cmd_tx) {
@@ -13080,7 +13078,7 @@ impl App {
     }
 
     pub fn submit_question_answers(&mut self) {
-        // Presence M003: observers view pending counts via the projection
+        // Observers view pending counts via the projection
         // summary but can never answer for the target session.
         if self.observer.blocks_permission_response() {
             self.messages_state.toasts.warning(
@@ -13315,7 +13313,7 @@ impl App {
     }
 
     pub fn submit_permission_response(&mut self, allowed: bool) {
-        // Presence M003: observers can never answer permission requests
+        // Observers can never answer permission requests
         // for the observed session.
         if self.observer.blocks_permission_response() {
             self.refuse_permission_response_while_observing();
@@ -13336,7 +13334,7 @@ impl App {
     }
 
     pub fn on_permission_confirm(&mut self) -> Option<(bool, usize)> {
-        // Presence M003: same negative as `submit_permission_response`.
+        // Same negative as `submit_permission_response`.
         if self.observer.blocks_permission_response() {
             self.refuse_permission_response_while_observing();
             return None;
@@ -16617,7 +16615,7 @@ mod workspace_entry_convergence_tests {
     use crate::command::{BuiltinSlashAction, CommandAction, CommandRegistry};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    /// M005 P1: `/projects` and the Workspace hotkeys must reach **one**
+    /// P1: `/projects` and the Workspace hotkeys must reach **one**
     /// handler (`commands::workspace_dashboard::open_workspace_dashboard`).
     ///
     /// Each entry point is driven through its own production seam — the

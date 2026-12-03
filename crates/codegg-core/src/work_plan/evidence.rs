@@ -1,4 +1,4 @@
-//! Host-evidence snapshot for WorkPlan completion arbitration (long-horizon M003).
+//! Host-evidence snapshot for WorkPlan completion arbitration.
 //!
 //! The snapshot is a bounded, pure value assembled by the application layer
 //! from canonical stores (jobs, runs, artifacts). The assessment layer only

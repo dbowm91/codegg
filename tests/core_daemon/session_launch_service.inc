@@ -1,4 +1,4 @@
-//! M006 qualification: the session launch service against a real Git
+//! Qualification: the session launch service against a real Git
 //! repository.
 //!
 //! `crates/codegg-core/tests/session_launch.rs` covers the **store** —

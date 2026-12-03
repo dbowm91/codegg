@@ -57,7 +57,7 @@ impl ToolBackendKind {
 ///
 /// This is optional and additive; legacy callers can pass `None`.
 ///
-/// M014-A2: The `decision_*` fields carry the actual accepted
+/// The `decision_*` fields carry the actual accepted
 /// permission/path-policy decision from the agent loop's permission
 /// boundary. They are populated only after the direct invocation is
 /// accepted and must never be synthesized from identity strings.
@@ -87,7 +87,7 @@ pub struct ToolExecutionContext {
     pub cancellation: Option<tokio_util::sync::CancellationToken>,
     /// Absolute parent deadline, when the caller is scheduler-owned.
     pub deadline: Option<chrono::DateTime<chrono::Utc>>,
-    // ── M014-A2: Real accepted permission/path-policy decision ──────
+    // ── Real accepted permission/path-policy decision ───────────────
     /// Opaque identifier of the accepted permission decision. Populated
     /// by the agent loop after the permission boundary accepts the call.
     pub decision_id: Option<String>,
@@ -101,19 +101,19 @@ pub struct ToolExecutionContext {
     pub permission_policy_revision: Option<String>,
     /// Principal identity resolved by the permission boundary.
     pub principal_identity: Option<String>,
-    /// M003: canonical originating principal for this execution, as a
+    /// Canonical originating principal for this execution, as a
     /// [`codegg_core::identity::PrincipalId`] string. Set by the daemon
     /// boundary from the transport-bound principal; never from a request
     /// payload or model output. `principal_identity` remains the
     /// compatibility projection.
     pub origin_principal: Option<String>,
-    /// M003: authentication method that bound the origin principal
+    /// Authentication method that bound the origin principal
     /// (`local_owner`, `personal_token`, ...). Diagnostic only.
     pub origin_auth_method: Option<String>,
-    /// M003: authorization decision id that admitted the owning
+    /// Authorization decision id that admitted the owning
     /// request. Links tool receipts to the daemon decision context.
     pub origin_decision_id: Option<String>,
-    /// Identity / audit live-execution M001: trusted execution-audit
+    /// Trusted execution-audit
     /// context threaded from the daemon admission boundary. Carries the
     /// cloned transport-bound principal, gate-copied decision
     /// provenance, and chain locators for structural audit builders.
@@ -123,12 +123,12 @@ pub struct ToolExecutionContext {
     /// paths use explicit `legacy_local`/LocalOwner provenance when
     /// they need audit emission).
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
-    /// Identity / audit live-execution M002: shared bounded audit
+    /// Shared bounded audit
     /// emitter paired with [`Self::execution_audit`]. Canonical
     /// execution owners (shell/test/process tools, Git executor,
     /// interactive create) emit structural events only when BOTH the
     /// trusted context and this emitter are present; `None` preserves
-    /// the pre-M002 silent behavior. Threaded per-invocation from the
+    /// the older silent behavior. Threaded per-invocation from the
     /// broker context, never constructed inside tools.
     pub audit_emitter: Option<codegg_core::audit_instrumentation::ExecutionAuditEmitter>,
     /// Caller class resolved by the permission boundary (agent/program/etc).
@@ -144,16 +144,16 @@ pub struct ToolExecutionContext {
     /// Frozen contracts resolved from the same runtime Broker catalog that
     /// admitted the direct `tool_program` invocation.
     pub program_contract_snapshot: Option<Vec<crate::tool::tool_program_context::ContractEntry>>,
-    /// M005: sandbox profile from the captured batch snapshot
+    /// Sandbox profile from the captured batch snapshot
     /// (`read_only`/`workspace_write`/`full_host`). Never mutated by
     /// approval mode. Subagent construction reads this as the parent
-    /// ceiling; missing means the pre-M005 default (`workspace_write`).
+    /// ceiling; missing means the older default (`workspace_write`).
     pub sandbox_profile: Option<String>,
-    /// M002: authorization state accepted at the tool-batch boundary.
+    /// Authorization state accepted at the tool-batch boundary.
     /// This immutable value is threaded through the broker and every retry;
     /// tools must not reconstruct authority from model input or live mode.
     pub execution_authorization: Option<crate::tool::authorization::ExecutionAuthorizationContext>,
-    /// M005 C003: the checkout writer fence for this execution.
+    /// The checkout writer fence for this execution.
     ///
     /// The fence is the daemon's authority over the run's checkout: it
     /// contains the effect inside the run's own scope and, when the
@@ -162,9 +162,9 @@ pub struct ToolExecutionContext {
     ///
     /// `None` means no scope was resolved for this execution — a legacy or
     /// test path. Such a path performs no containment and mints no permit,
-    /// which is exactly the pre-M005 behavior.
+    /// which is exactly the older behavior.
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// M005 C005: the process admission policy for this execution.
+    /// The process admission policy for this execution.
     ///
     /// The fence answers "may this execution write?"; this answers "may
     /// this execution start a process?". A process's write set is not
@@ -174,7 +174,7 @@ pub struct ToolExecutionContext {
     ///
     /// `None` means the execution is not under the restricted shared
     /// profile — an ordinary session, a CLI run, a test harness — and
-    /// processes behave exactly as they did before C005.
+    /// processes behave exactly as an ordinary session does.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     /// P2: whether plan mode is active for this execution. Populated from
     /// `AgentLoop::is_plan_mode()` at the tool-batch boundary and threaded
@@ -235,7 +235,7 @@ impl ToolExecutionContext {
         }
     }
 
-    /// Attach M003 originating-principal attribution from transport-bound
+    /// Attach originating-principal attribution from transport-bound
     /// authority plus its authorization decision.
     ///
     /// Both inputs come from the daemon boundary, never from a request
@@ -251,7 +251,7 @@ impl ToolExecutionContext {
         self.origin_decision_id = Some(decision.decision_id.clone());
     }
 
-    /// Attach the M001 trusted execution-audit context.
+    /// Attach the trusted execution-audit context.
     ///
     /// Clones the daemon-owned context and projects its trusted origin
     /// into the legacy `origin_*` string fields so existing receipts
@@ -280,7 +280,7 @@ impl ToolExecutionContext {
         self.execution_audit.as_ref()
     }
 
-    /// Attach the M002 shared bounded audit emitter.
+    /// Attach the shared bounded audit emitter.
     ///
     /// Paired with [`Self::apply_execution_audit`]: tools emit only
     /// when both are present. The emitter is cloned from the
@@ -300,12 +300,12 @@ impl ToolExecutionContext {
         self.audit_emitter.as_ref()
     }
 
-    /// M002 live-audit hook: the trusted context plus the shared
+    /// Live-audit hook: the trusted context plus the shared
     /// emitter, when both were threaded for this invocation.
     ///
     /// Canonical execution owners (shell/test/process tools, Git
     /// executor, interactive create) emit structural events only
-    /// through this pair. `None` means pre-M002 silent behavior.
+    /// through this pair. `None` means older silent behavior.
     pub fn live_audit_hook(
         &self,
     ) -> Option<(

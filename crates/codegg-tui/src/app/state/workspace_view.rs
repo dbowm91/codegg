@@ -1,4 +1,4 @@
-//! M007-M011: the Workspace whole view's own state.
+//! The Workspace whole view's own state.
 //!
 //! The dashboard state next door is the bounded project projection the
 //! daemon already answers. This module is the *view* on top of it: the

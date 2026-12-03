@@ -1,4 +1,4 @@
-//! M014 lineage migration tests.
+//! Lineage migration tests.
 //!
 //! Covers C-21 through C-25: typed lineage includes parent program, job,
 //! attempt, canonical call ID, instruction sequence, and relation kind;
@@ -88,8 +88,8 @@ async fn c21_typed_lineage_fields_preserved() {
     assert_eq!(child.relation_kind, Some("child_job".into()));
 }
 
-/// C-22: A new migration upgrades a database already at the pre-M014 latest
-/// version. Verify STORAGE_LAYOUT_VERSION is bumped.
+/// C-22: A new migration upgrades a database already at the previous
+/// latest version. Verify STORAGE_LAYOUT_VERSION is bumped.
 #[tokio::test(flavor = "current_thread")]
 async fn c22_storage_layout_version_bumped() {
     const {

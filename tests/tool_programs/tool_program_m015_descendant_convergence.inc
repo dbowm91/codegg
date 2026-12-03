@@ -1,4 +1,4 @@
-//! M015 descendant traversal through terminal intermediates and malformed cycles.
+//! Descendant traversal through terminal intermediates and malformed cycles.
 
 use super::common;
 

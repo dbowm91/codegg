@@ -454,7 +454,7 @@ fn every_painted_advertisement_row_uses_the_one_vocabulary() {
 /// 46 at the content-bearing table — a row count, not a surface count, because
 /// `/mcp` paints two (one per pane) and `/session` paints one.
 ///
-/// M004 removed one surface: the agent selector box is deleted (ADR-0078 / D5),
+/// One surface is gone: the agent selector box is deleted (ADR-0078 / D5),
 /// so the fixture table paints one row fewer and the floor drops with it. The
 /// panel that replaced it advertises its keys from `composer_hints`, which the
 /// panel half of this scan measures, not this one.

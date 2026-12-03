@@ -221,7 +221,7 @@ fn committing_a_panel_never_leaves_it_in_the_default_empty_state() {
         );
     }
 }
-// **Removed with its subject** (M004, ADR-0078 D5): the agent *selector* box
+// **Removed with its subject**: the agent *selector* box
 // it drove is deleted, so the scenario has no live instance. `Agents` is now a
 // hosted panel like every other list — `is_bespoke()` for it is asserted in
 // `tui_info_dialog_panel_chrome`, and `dock_open_box` gates on membership.

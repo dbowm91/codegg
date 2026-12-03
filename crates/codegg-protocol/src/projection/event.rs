@@ -155,7 +155,7 @@ pub enum ProjectionEvent {
     },
     /// An interactive question was registered.
     QuestionPending { question: QuestionProjection },
-    /// M006-B: a project's diagnostics for one file changed, on the
+    /// A project's diagnostics for one file changed, on the
     /// `Project` projection stream.
     ///
     /// The payload is the **complete** current set for that file, never a
@@ -412,21 +412,21 @@ pub enum ProjectionEvent {
     },
     /// The session's plugin catalogue changed.
     ///
-    /// M007-G (ADR-0057): the daemon's plugin registry is the authority.
+    /// The daemon's plugin registry is the authority.
     PluginCatalogueUpdated {
         entries: Vec<crate::projection::dto::PluginCatalogueEntryProjection>,
         at: i64,
     },
-    /// The session's work plan changed. M007-H (D3): the daemon owns the
+    /// The session's work plan changed. The daemon owns the
     /// plan, so it publishes the plan and a frontend reads it.
     WorkPlanUpdated {
         plan: crate::projection::dto::WorkPlanProjection,
         at: i64,
     },
-    /// A supervised test run started. M007-H (D4): the daemon owns the
+    /// A supervised test run started. The daemon owns the
     /// test runner, so its state is the authoritative answer.
     TestRunStarted { command: String, at: i64 },
-    /// A supervised test run completed. M007-H (D4): the daemon's own
+    /// A supervised test run completed. The daemon's own
     /// outcome, published so every frontend reads the same answer.
     TestRunCompleted {
         status: String,

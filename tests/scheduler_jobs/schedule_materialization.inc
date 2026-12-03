@@ -1,4 +1,4 @@
-//! M004 — production schedule materialization and crash-safe occurrence
+//! Production schedule materialization and crash-safe occurrence
 //! idempotency.
 //!
 //! The daemon used to persist schedules and never fire them: nothing called

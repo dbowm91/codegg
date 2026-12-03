@@ -1,6 +1,6 @@
-//! C004: single-flight admission for file-tree blocking scans.
+//! Single-flight admission for file-tree blocking scans.
 //!
-//! The pre-C004 `rebuild` aborted the outer Tokio waiter with
+//! The older `rebuild` aborted the outer Tokio waiter with
 //! `cancel_kind(FileTree)` and immediately spawned a new waiter plus a new
 //! `spawn_blocking` scan. Repeated rebuilds could therefore pile up
 //! concurrent blocking scans while
@@ -46,7 +46,7 @@ pub struct ScanRequest {
     pub request_id: u64,
     /// Workspace root captured at request time. Compared on completion and
     /// before launching a queued scan; never logged. Fencing state only —
-    /// C005 never walks it.
+    /// Never walks it.
     pub root: PathBuf,
     /// Frontend tab that issued the request, for scope fencing.
     pub tab_id: Option<String>,

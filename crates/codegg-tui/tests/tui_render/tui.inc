@@ -341,7 +341,7 @@ fn test_messages_widget_get_selected_content() {
 fn test_messages_widget_toggle_reasoning() {
     let mut widget = MessagesWidget::new(Arc::new(Theme::dark()));
     widget.add_reasoning("thinking...".to_string());
-    // A reasoning block is collapsed by default (M003): one line until the
+    // A reasoning block is collapsed by default: one line until the
     // user asks for its body.
     assert!(widget.messages[0].parts.iter().any(|p| {
         if let MsgPart::Reasoning { collapsed, .. } = p {

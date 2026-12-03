@@ -1,6 +1,6 @@
-//! Reusable prompt composition for non-TUI frontends (M004 WP D).
+//! Reusable prompt composition for non-TUI frontends.
 //!
-//! This module answers the M004 §9 audit with a shared helper instead of
+//! This module answers the audit with a shared helper instead of
 //! a copy: TUI `App` state and provider/agent-runtime resolution are not
 //! imported here. Callers resolve `model`/`agents`/`messages` from
 //! daemon-owned state (session DTO, `SessionSelection*`, projection
@@ -11,7 +11,7 @@
 //! `Agent`/`Config` semantics (`resolve_agents_with_context`) that no
 //! frontend-neutral crate may duplicate. A caller that cannot resolve
 //! agents from daemon-owned state must stop and split that dependency
-//! (plan §9/§24) rather than fabricate hollow `Agent` DTOs.
+//!  rather than fabricate hollow `Agent` DTOs.
 
 use codegg_protocol::core::{
     is_known_reasoning_effort_label, CoreRequest, ReasoningCapabilitiesDto, ReasoningOverride,
@@ -156,7 +156,7 @@ pub fn compose_turn_submit(input: TurnSubmitInput) -> Result<CoreRequest, Compos
     })
 }
 
-/// Lifecycle of one at-most-once prompt intent (plan §9).
+/// Lifecycle of one at-most-once prompt intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptIntentState {
     Captured,

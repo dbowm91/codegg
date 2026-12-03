@@ -1,9 +1,9 @@
-//! Agent-visible project WorkOrder tool (Project Work Orders M006).
+//! Agent-visible project WorkOrder tool.
 //!
 //! A dedicated model-facing `work_order` tool that is semantically separate
 //! from the delegated `task` (TaskTool/subagent) surface. It exposes bounded
 //! single creation and atomic ordered batch creation through the canonical
-//! M001 `WorkOrderService`, with lane ordering, parent lineage, authority
+//! `WorkOrderService`, with lane ordering, parent lineage, authority
 //! narrowing, fan-out/depth/repeat limits, invocation-scoped idempotency,
 //! and compact bounded results.
 //!
@@ -36,7 +36,7 @@
 //! - Fan-out/depth/repeat/total-bytes limits are host-owned and durable
 //!   (SQL counts + parent-chain traversal), so they survive restart.
 //! - Idempotency uses the model tool-call identity (`invocation_key`)
-//!   namespaced with caller/project/turn scope as the M001
+//!   namespaced with caller/project/turn scope as the
 //!   submission/batch key. Retries converge; distinct calls never dedupe
 //!   merely because prompts match; conflicting payloads under the same key
 //!   surface `idempotency_conflict`.
@@ -46,7 +46,7 @@
 //! - The tool never touches the scheduler, `AgentLoop`, sessions, jobs,
 //!   worktrees, or providers directly. It only writes WorkOrder/lane/
 //!   occurrence rows through `WorkOrderService`. First-release still
-//!   requires the M002 coordinator wake (explicit wake in tests, timer or
+//!   requires the coordinator wake (explicit wake in tests, timer or
 //!   trigger wake in production).
 
 use async_trait::async_trait;
@@ -63,8 +63,8 @@ use codegg_core::work_order::{
     MAX_IDEMPOTENCY_KEY_LEN,
 };
 
-// ── Host-owned agent bounds (M006) ─────────────────────────────────────
-// Well below the M001 human bounds (batch 32, repeat 256, lanes 64,
+// ── Host-owned agent bounds ────────────────────────────────────────────
+// Well below the human bounds (batch 32, repeat 256, lanes 64,
 // members 1024) and the WorkPlan 64-item cap. Documented in the closure
 // bounds table and pinned by tests.
 
@@ -73,7 +73,7 @@ pub const MAX_AGENT_WORK_ORDER_BATCH: usize = 16;
 /// Maximum total prompt+title bytes in one agent batch.
 pub const MAX_AGENT_BATCH_TOTAL_BYTES: usize = 64 * 1024;
 /// Maximum per-item prompt bytes accepted through the agent tool.
-/// M001 allows 32 KiB; the agent surface allows the same per item but the
+/// Allows 32 KiB; the agent surface allows the same per item but the
 /// batch total cap keeps context bounded.
 pub const MAX_AGENT_PROMPT_BYTES_PER_ITEM: usize = 32 * 1024;
 /// Maximum repeat count for agent-created WorkOrders (human cap is 256).

@@ -1,4 +1,4 @@
-//! M006-B: client-side accessors for the native LSP read surface (ADR-0012).
+//! Client-side accessors for the native LSP read surface (ADR-0012).
 //!
 //! This crate is the frontend's only way to reach daemon-owned authority, so
 //! the LSP reads live here rather than being issued ad hoc from the TUI. Two
@@ -608,7 +608,7 @@ impl LspReadClient for LspReadResultDto {
     }
 }
 
-/// Applies the ADR-0012 §2 resync rule.
+/// Applies the ADR-0012 resync rule.
 ///
 /// The rule is small enough to fit in a few lines and important enough that it
 /// should not be re-derived at each call site: the stream is only ever a
@@ -950,7 +950,7 @@ mod tests {
     #[test]
     fn a_missed_envelope_is_detected() {
         // The client saw sequence 1, the daemon moved to 3. Exactly the case
-        // ADR-0012 §2 exists for: the stream dropped an envelope, so the
+        // ADR-0012 exists for: the stream dropped an envelope, so the
         // client must re-pull rather than render a stale set as current.
         let mut reconciler = DiagnosticsReconciler::new();
         reconciler.accept_streamed(&file("src/lib.rs", 1));

@@ -1,4 +1,4 @@
-//! Team collaboration corrective M002: revisioned project/channel chat
+//! Revisioned project/channel chat
 //! access policy (ADR-0006).
 //!
 //! Role defaults stay the compatibility baseline (`Contributor` and above
@@ -244,7 +244,7 @@ impl From<sqlx::Error> for ChatPolicyError {
     }
 }
 
-/// Canonical `CREATE TABLE` statements for the M002 chat-policy domain.
+/// Canonical `CREATE TABLE` statements for the chat-policy domain.
 ///
 /// Executed by the session-schema migration (v64); this helper keeps
 /// tests and pool-less guards on the identical shape. All additive

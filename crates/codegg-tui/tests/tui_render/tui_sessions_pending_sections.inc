@@ -1,4 +1,4 @@
-//! C002 — `/sessions` lists the session's live subagents and jobs.
+//! `/Sessions` lists the session's live subagents and jobs.
 //!
 //! The user-facing gap this closes: `/sessions` is the surface someone opens
 //! to find their sessions, and it showed none of the work those sessions were
@@ -58,10 +58,10 @@ fn seed_projection(app: &mut App, subagents: &[(&str, &str, &str)], jobs: &[(&st
     seed_projection_described(app, &described, jobs)
 }
 
-/// C005: the same seed, but each subagent may carry the pool descriptor its
+/// The same seed, but each subagent may carry the pool descriptor its
 /// node received.
 ///
-/// Split out rather than folded into [`seed_projection`] so the C002 cases
+/// Split out rather than folded into [`seed_projection`] so the cases
 /// keep seeding the pre-descriptor shape — they are pinning the fallback, and
 /// quietly giving them a descriptor would move every one of them off the path
 /// it was written for.
@@ -492,12 +492,12 @@ fn drawn_text(app: &mut App) -> String {
         .collect::<String>()
 }
 
-/// C005: `/sessions` shows the pool descriptor.
+/// `/Sessions` shows the pool descriptor.
 ///
-/// This is the surface the milestone is most likely to be forgotten on. C002
-/// built the subagent section by deriving rows from `TaskRow::Subagent`; the
+/// This is the surface most likely to be forgotten. The subagent section is
+/// derived from `TaskRow::Subagent`; the
 /// descriptor was added to that enum afterwards, and a section that renders
-/// `description` unconditionally would keep passing every C002 test while the
+/// `description` unconditionally would keep passing every test while the
 /// user saw a task and never a personality.
 #[test]
 fn the_dialog_shows_the_pool_descriptor() {
@@ -526,7 +526,7 @@ fn the_dialog_shows_the_pool_descriptor() {
     );
 }
 
-/// The exact fallback C002 relies on: a node recorded before descriptors
+/// The exact fallback relies on: a node recorded before descriptors
 /// existed still shows its task, so this surface keeps working on old sessions.
 #[test]
 fn the_dialog_falls_back_to_the_task_without_a_descriptor() {

@@ -1,4 +1,4 @@
-//! C001 — a TUI command must not enter the runtime from inside it.
+//! A TUI command must not enter the runtime from inside it.
 //!
 //! The TUI event loop is awaited inside `#[tokio::main(flavor =
 //! "multi_thread")]` (`crates/codegg-cli/src/main.rs`), so the whole loop runs with the
@@ -146,7 +146,7 @@ fn lsp_root_command_with_an_argument_completes_inside_the_event_loop_runtime() {
 /// The command is a worktree picker, not a deep link: bare `/worktree` puts
 /// its own box on the modal stack and leaves the project surface closed, and
 /// the list read it starts is an async task rather than a wait on the runtime
-/// handle the C001 defect used.
+/// handle the defect used.
 #[test]
 fn worktree_command_routes_without_waiting_on_a_runtime_handle() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

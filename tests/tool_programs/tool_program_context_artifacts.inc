@@ -1,4 +1,4 @@
-//! Integration tests for tool program artifact isolation (M006).
+//! Integration tests for tool program artifact isolation.
 //!
 //! Validates that intermediate tool call outputs stay in the program's
 //! artifact ledger and do NOT enter the parent model transcript. Only

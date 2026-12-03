@@ -44,14 +44,14 @@ pub fn default_worktree_scratch_root() -> PathBuf {
 /// obtains *on top of* that grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorktreeLaunchTiers {
-    /// The M005 offline-network tier, which implies M004's process/IPC tier.
+    /// The offline-network tier, which implies the process/IPC tier.
     pub offline_network: bool,
-    /// The M004 process/IPC tier.
+    /// The process/IPC tier.
     pub process_isolation: bool,
 }
 
 impl WorktreeLaunchTiers {
-    /// The production tiers: the M005 offline network and the M004
+    /// The production tiers: the offline network and the
     /// process/IPC boundary it implies.
     pub const PRODUCTION: Self = Self {
         offline_network: true,
@@ -60,7 +60,7 @@ impl WorktreeLaunchTiers {
 
     /// The filesystem grant alone.
     ///
-    /// A host that cannot provide the M004/M005 tiers still enforces the
+    /// A host that cannot provide the tiers still enforces the
     /// **grant**, which is the dimension this milestone is about: through the
     /// protected mount view on Linux and through Seatbelt on macOS. The path
     /// set is identical; only the dimensions the host cannot obtain are left
@@ -595,7 +595,7 @@ fn verify_pointer(checkout: &Path, administration_dir: &Path) -> Result<(), Work
 /// The launch description the contained child runs with.
 ///
 /// Building the description is separated from launching it so the **grant**
-/// can be asserted on a host that cannot obtain the M004/M005 tiers: the
+/// can be asserted on a host that cannot obtain the tiers: the
 /// composition is identical whether or not this machine can enforce it.
 /// What differs between hosts is whether the launch obtains the enforcement,
 /// and that is read from the launch's own result.

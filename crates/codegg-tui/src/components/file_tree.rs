@@ -1,4 +1,4 @@
-//! M006-D: project-scoped file-tree widget.
+//! Project-scoped file-tree widget.
 //!
 //! Renders one row per visible tree entry: an indent guide by depth, a
 //! per-type icon, and the selected row highlighted. A truncation notice
@@ -9,7 +9,7 @@
 //!
 //! This widget draws directory *entries* only. It has no API for reading a
 //! file, and opening an entry is the caller's job through `open_editor`.
-//! Document text stays owned by the M005 controller
+//! Document text stays owned by the controller
 //! (`scripts/check_tui_editor_text_authority.py`).
 //!
 //! ## Bounded work
@@ -275,7 +275,7 @@ impl<'a> FileTreeView<'a> {
         match &self.state.status {
             FileTreeStatus::Idle => String::new(),
             FileTreeStatus::Loading => "loading…".to_string(),
-            // C004: explicit busy state while a prior blocking scan drains.
+            // Explicit busy state while a prior blocking scan drains.
             FileTreeStatus::Waiting => "waiting for prior scan…".to_string(),
             FileTreeStatus::Ready => String::new(),
             FileTreeStatus::Error(message) => message.clone(),

@@ -1,4 +1,4 @@
-//! M013 notification lifecycle SQLite authority tests.
+//! Notification lifecycle SQLite authority tests.
 //!
 //! Covers closure criteria related to F03 / C1-C5:
 //! - C1: One canonical textual state representation in SQLite (no JSON-quoted enum strings).
@@ -61,7 +61,7 @@ fn make_notification(
     }
 }
 
-/// M013 C1: state column in SQLite stores a raw textual value, not a JSON-quoted string.
+/// C1: state column in SQLite stores a raw textual value, not a JSON-quoted string.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_state_column_is_raw_text_not_json_quoted() {
     let pool = common::pool::isolated_pool().await;
@@ -88,7 +88,7 @@ async fn c1_state_column_is_raw_text_not_json_quoted() {
     );
 }
 
-/// M013 C1: state column updates with raw tokens on every transition.
+/// C1: state column updates with raw tokens on every transition.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_state_transitions_use_raw_tokens() {
     let pool = common::pool::isolated_pool().await;
@@ -123,7 +123,7 @@ async fn c1_state_transitions_use_raw_tokens() {
     );
 }
 
-/// M013 C5: independent service instances with separate connections sharing one database.
+/// C5: independent service instances with separate connections sharing one database.
 #[tokio::test(flavor = "current_thread")]
 async fn c5_two_independent_services_share_database() {
     let pool = common::pool::isolated_pool().await;
@@ -151,7 +151,7 @@ async fn c5_two_independent_services_share_database() {
     assert!(row.1.is_some(), "claim_owner must be persisted");
 }
 
-/// M013 C2: SQL error on transition propagates as Result::Err.
+/// C2: SQL error on transition propagates as Result::Err.
 #[tokio::test(flavor = "current_thread")]
 async fn c4_sql_error_propagates_as_err() {
     // Closed pool: every operation that touches the pool must return Err.
@@ -173,7 +173,7 @@ async fn c4_sql_error_propagates_as_err() {
     );
 }
 
-/// M013 C1: SQLite CHECK or unique constraint proves state values are bounded.
+/// C1: SQLite CHECK or unique constraint proves state values are bounded.
 #[tokio::test(flavor = "current_thread")]
 async fn c1_record_notification_writes_raw_state() {
     let pool = common::pool::isolated_pool().await;
@@ -194,7 +194,7 @@ async fn c1_record_notification_writes_raw_state() {
     assert_eq!(state.len(), "pending".len());
 }
 
-/// M013 C-13: Restart-via-drop — notification state survives service restart.
+/// C-13: Restart-via-drop — notification state survives service restart.
 /// Drops the service and creates a new one on the same pool, verifying
 /// durable state is authoritative.
 #[tokio::test(flavor = "current_thread")]
@@ -248,7 +248,7 @@ async fn c13_notification_state_survives_service_restart() {
     }
 }
 
-/// M013 C-13: Restart after acknowledge — delivered state persists.
+/// C-13: Restart after acknowledge — delivered state persists.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_delivered_state_survives_restart() {
     let pool = common::pool::isolated_pool().await;
@@ -279,7 +279,7 @@ async fn c13_delivered_state_survives_restart() {
     }
 }
 
-/// M013 C-13: Restart before claim — pending notification is claimable by new service.
+/// C-13: Restart before claim — pending notification is claimable by new service.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_pending_notification_claimable_after_restart() {
     let pool = common::pool::isolated_pool().await;
@@ -303,7 +303,7 @@ async fn c13_pending_notification_claimable_after_restart() {
     }
 }
 
-/// M013 C-13: Restart after injection reservation (claim + mark_injected
+/// C-13: Restart after injection reservation (claim + mark_injected
 /// but before acknowledge) — the new service must not re-inject.
 #[tokio::test(flavor = "current_thread")]
 async fn c13_injection_reservation_survives_restart() {
@@ -363,7 +363,7 @@ async fn c13_injection_reservation_survives_restart() {
     }
 }
 
-/// M013 C-13: Restart after durable append (claim + mark_injected + persisted
+/// C-13: Restart after durable append (claim + mark_injected + persisted
 /// to SQLite but notification not yet delivered) — the new service sees the
 /// injected state and can complete delivery.
 #[tokio::test(flavor = "current_thread")]

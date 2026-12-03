@@ -1,7 +1,7 @@
-//! C001 negative guards: the M005 writer-containment restricted-profile
+//! Negative guards: the writer-containment restricted-profile
 //! contract must stay honest about what CodeGG can write.
 //!
-//! C001 is a **decision** milestone. It creates no permit, no fence and no
+//! Is a **decision** milestone. It creates no permit, no fence and no
 //! runtime behaviour, and it must not enable any writer. What it does is
 //! make an undecided writer visible, and keep the declared dispositions
 //! consistent with the live tool catalog.
@@ -12,8 +12,8 @@
 //!   (a writer-category tool may not declare a read-only effect class);
 //! * a tool may only enter the read-only programme palette by being
 //!   reviewed into an explicit allowlist;
-//! * the legacy isolated mutator keeps working -- C001 changed no runtime
-//!   behaviour, and the default catalog still dispatches its writers.
+//! * the legacy isolated mutator keeps working -- no runtime behaviour
+//!   changed, and the default catalog still dispatches its writers.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -40,7 +40,7 @@ fn reviewed_catalog() -> (ToolRegistry, ToolBroker) {
     (registry, broker)
 }
 
-/// The C001-reviewed set of tools that may declare a read-only effect class
+/// The set of tools that may declare a read-only effect class
 /// and therefore become program-callable inside a Tool Program.
 ///
 /// A false read-only assertion is a privilege escalation: it moves a writer
@@ -89,7 +89,7 @@ const REVIEWED_READ_ONLY_PALETTE: &[&str] = &[
     "validate_toml",
 ];
 
-/// Dispositions that would assert the manifest grants authority. The C001
+/// Dispositions that would assert the manifest grants authority. The
 /// manifest is a contract: it records what the restricted profile *would*
 /// do, and grants nothing.
 const AUTHORITY_VOCABULARY: &[&str] = &[
@@ -149,7 +149,7 @@ fn is_read_only_effect(effect: &ToolEffectClass) -> bool {
 
 /// A tool may not be a writer by category while claiming a read-only effect.
 ///
-/// This is the C001 "prospective shared mutator without authority/profile"
+/// This is the "prospective shared mutator without authority/profile"
 /// case: if a writer-category tool declares a read-only effect class, it
 /// enters the read-only programme palette while still being able to write.
 /// The declaration is not trusted, and the combination is refused.
@@ -257,8 +257,8 @@ fn every_writer_tool_has_a_disposition_that_is_not_a_read() {
 
 /// The manifest is a contract, not an authority.
 ///
-/// C001 enables nothing. If a future edit gives the manifest an enabling
-/// vocabulary, this trips -- the permit arrived with C002 under an accepted
+/// Enables nothing. If a future edit gives the manifest an enabling
+/// vocabulary, this trips -- the permit arrived under an accepted
 /// ADR-0042, and the dispositions were not edited to accommodate it.
 #[test]
 fn the_disposition_manifest_grants_no_authority() {
@@ -295,10 +295,10 @@ fn the_disposition_manifest_grants_no_authority() {
 
 /// The legacy isolated mutator continues.
 ///
-/// C001 changed no runtime behaviour: the default catalog still carries its
+/// No runtime behaviour changed: the default catalog still carries its
 /// writers, and the broker still resolves their contracts. A prospective
 /// shared mutator has no profile to satisfy yet -- which is exactly why
-/// C002 exists, and why nothing here is enabled.
+/// Exists, and why nothing here is enabled.
 #[test]
 fn the_legacy_isolated_mutator_still_dispatches() {
     let registry = ToolRegistry::with_defaults();
@@ -315,9 +315,9 @@ fn the_legacy_isolated_mutator_still_dispatches() {
         );
     }
 
-    // C002 shipped the checkout writer permit, and deliberately did **not**
-    // put it in the tool catalog: C003 and C004 are what route writers
-    // through it. So no catalog entry may claim one yet.
+    // The checkout writer permit exists and was deliberately **not** put in
+    // the tool catalog: separately routed writer paths use it. So no catalog
+    // entry may claim one yet.
     let permit_bearing = broker
         .catalog()
         .get("write")

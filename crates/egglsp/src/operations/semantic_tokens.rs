@@ -27,7 +27,7 @@ pub struct DecodedSemanticToken {
 /// Pure helper: decode an LSP delta-encoded semantic-token stream
 /// against a server-supplied legend.
 ///
-/// Decoding rules (per LSP §3.16 semanticTokens):
+/// Decoding rules (per LSP semanticTokens):
 /// - The first token's `line` is `delta_line` (no previous token).
 /// - `line = previous.line + delta_line` for subsequent tokens.
 /// - If `delta_line == 0`, the token is on the same line as the

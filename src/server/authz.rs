@@ -1,4 +1,4 @@
-//! Server-side authorization adapter (team-collaboration M001).
+//! Server-side authorization adapter.
 //!
 //! Every authenticated HTTP compatibility route converges here before
 //! touching stores, the filesystem, or the global event bus. The adapter
@@ -271,8 +271,8 @@ pub fn route_disposition_table() -> Vec<RouteDispositionEntry> {
             capability: "file.modify",
         },
         // Permission/question — session-scoped; responses need mutation
-        // authority now so M004 can narrow to the controller lease without
-        // another bypass (see `authorize_control_response`).
+        // authority so the controller lease narrows it without another
+        // bypass (see `authorize_control_response`).
         RouteDispositionEntry {
             method: "GET",
             path: "/api/permission/{session_id}",
@@ -529,9 +529,9 @@ pub async fn authorize_session(
 
 /// Policy hook for permission/question responses.
 ///
-/// M001 requires mutation authority (`session.create`) on the owning
-/// session before exposing or mutating a pending item. M004 (controller
-/// lease) narrows this hook to the active-turn controller without
+/// Requires mutation authority (`session.create`) on the owning
+/// session before exposing or mutating a pending item. The controller
+/// lease narrows this hook to the active-turn controller without
 /// adding another registry-only route: the capability gate runs first
 /// and the lease check runs second. `turn_id` is the pending item's
 /// owning turn when the route resolved one (permission submit);
@@ -556,7 +556,7 @@ pub async fn authorize_control_response_for_turn(
     turn_id: Option<&str>,
     operation: &'static str,
 ) -> Result<ProjectId, AxumAppError> {
-    // M004 hook: controller-lease narrowing plugs in here.
+    // Hook: controller-lease narrowing plugs in here.
     let project = authorize_session(
         pool,
         principal,
@@ -653,7 +653,7 @@ mod tests {
         }
     }
 
-    // ── M004 controller-lease narrowing ──────────────────────────────
+    // ── Controller-lease narrowing ───────────────────────────────────
 
     async fn control_test_pool() -> sqlx::SqlitePool {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:")

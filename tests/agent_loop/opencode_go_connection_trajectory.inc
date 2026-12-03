@@ -1,7 +1,7 @@
-//! C001: persisted OpenCode Go connection + model selection reaches the correct
+//! Persisted OpenCode Go connection + model selection reaches the correct
 //! multi-surface runtime, without live credentials.
 //!
-//! This is the cross-layer trajectory the M011 closure record could not prove.
+//! This is the cross-layer trajectory the per-layer suites could not prove.
 //! It crosses, in order and with no layer bypassed:
 //!
 //! 1. a durable `other:opencode_go` connection row whose secret reference
@@ -16,7 +16,7 @@
 //!    at the revision the selection pinned;
 //! 6. one inference request on the runtime provider, captured on a loopback
 //!    socket to prove the selected model reached the profile-owned surface;
-//! 7. the M010 revision-scoped credential writer reacting to that outcome; and
+//! 7. the revision-scoped credential writer reacting to that outcome; and
 //! 8. the secret-absence invariant across storage, protocol, and the request.
 //!
 //! Layer (6) needs the origin redirected, because the shared profile pins the
@@ -131,7 +131,7 @@ async fn seed_durable_connection(
 }
 
 /// Persist the bounded catalog plus a health row that starts `unverified`.
-/// Catalog reachability is not credential verification (M010), so the
+/// Catalog reachability is not credential verification, so the
 /// trajectory has to be able to *move* this row afterwards.
 async fn seed_catalog_and_health(pool: &sqlx::SqlitePool, connection_id: &ProviderConnectionId) {
     sqlx::query(
@@ -443,7 +443,7 @@ fn pinned_revision(selection: &SessionSelectionDto) -> u64 {
 /// Layers 5: split the projected runtime model the way a turn does, then resolve
 /// the durable connection at the revision the selection pinned.
 ///
-/// `capture_base` is the C001 test-only origin override, installed on *this*
+/// `capture_base` is the test-only origin override, installed on *this*
 /// factory instance. Construction policy, credential resolution, lifecycle
 /// gating, and revision pinning are all the production code paths.
 async fn resolve_runtime_provider(
@@ -536,7 +536,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 async fn durable_opencode_go_selection_reaches_the_profile_owned_responses_surface() {
     let trajectory = durable_half("gpt-5.6-luna").await;
 
-    // Catalog discovery is not credential verification (M010).
+    // Catalog discovery is not credential verification.
     assert_eq!(
         credential_status(&trajectory.pool, &trajectory.connection_id).await,
         "unverified",
@@ -580,7 +580,7 @@ async fn durable_opencode_go_selection_reaches_the_profile_owned_responses_surfa
     // ...and the selected model in the request grammar.
     assert_eq!(capture.body_field("model").as_deref(), Some("gpt-5.6-luna"));
 
-    // M010: a completed authenticated request is what promotes qualification.
+    // A completed authenticated request is what promotes qualification.
     let reporter = ProviderConnectionCredentialReporter::new(
         trajectory.pool.clone(),
         Arc::from(trajectory.connection_id.as_str()),

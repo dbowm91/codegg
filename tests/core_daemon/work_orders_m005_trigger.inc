@@ -1,4 +1,4 @@
-//! Project Work Orders M005 — external task-trigger capability and endpoint.
+//! External task-trigger capability and endpoint.
 //!
 //! Closure qualification for the plan: verifier-only trigger records,
 //! one-time secret display, authorized create/list-metadata/revoke,

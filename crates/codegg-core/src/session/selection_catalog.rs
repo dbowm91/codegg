@@ -16,7 +16,7 @@ pub type ModelRow = (String, String, u64, Option<u64>, bool, bool);
 /// Read-side row type for the connection health table.
 /// `(status, reason_code, checked_at, duration_ms, catalog_revision, credential_status)`.
 /// The trailing `credential_status` is the separate credential-verification axis
-/// (M010) and is `None` for rows written by peers that predate it.
+///  and is `None` for rows written by peers that predate it.
 pub type HealthRow = (
     String,
     Option<String>,

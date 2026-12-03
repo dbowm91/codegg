@@ -1,6 +1,6 @@
 //! Bounded terminal output and local-path redaction for the agent turn.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): the public
+//! Physical decomposition of [`super::r#loop`]: the public
 //! [`AgentLoopTerminalOutput`] collector plus the path-redaction helpers
 //! used before tool text reaches the model or diagnostics. No execution
 //! authority lives here.

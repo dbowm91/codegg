@@ -1,4 +1,4 @@
-//! Unified retry budget and side-effect reconciliation for tools (M002).
+//! Unified retry budget and side-effect reconciliation for tools.
 //!
 //! One bounded [`RetryContext`](crate::provider::RetryContext) chain spans
 //! provider, tool, scheduler, and external-effect retries. Lower layers
@@ -46,7 +46,7 @@ pub fn ack_for_dispatch_phase(dispatched: bool, error: &ToolError) -> AckState {
 }
 
 /// Whether the effect class may ever retry after a commit is possible.
-/// Mirrors `ToolEffectClass::is_retry_eligible` but keeps the M002 matrix
+/// Mirrors `ToolEffectClass::is_retry_eligible` but keeps the matrix
 /// explicit at the call site.
 pub fn is_effect_retry_eligible(effect: ToolEffectClass) -> bool {
     effect.is_retry_eligible()

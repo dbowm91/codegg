@@ -1,4 +1,4 @@
-//! Project Work Orders M004: bounded global Workspace dashboard projection.
+//! Bounded global Workspace dashboard projection.
 //!
 //! The dashboard is a daemon-owned aggregate over canonical stores. The TUI
 //! issues exactly one [`CoreRequest::WorkspaceDashboard`] request per

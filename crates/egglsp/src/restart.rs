@@ -1760,6 +1760,24 @@ mod tests {
         assert_eq!(backoff_delay(0, &policy), Duration::ZERO);
     }
 
+    #[test]
+    fn backoff_delay_follows_the_policy_rather_than_constants() {
+        let slow = LspRestartPolicy {
+            initial_backoff: Duration::from_millis(200),
+            max_backoff: Duration::from_secs(1),
+            ..LspRestartPolicy::default()
+        };
+        let fast = LspRestartPolicy {
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(40),
+            ..LspRestartPolicy::default()
+        };
+        assert_eq!(backoff_delay(3, &slow), Duration::from_millis(800));
+        assert_eq!(backoff_delay(3, &fast), Duration::from_millis(20));
+        assert_eq!(backoff_delay(4, &slow), Duration::from_secs(1));
+        assert_eq!(backoff_delay(4, &fast), Duration::from_millis(40));
+    }
+
     // ── Mock shared + tests ─────────────────────────────────────
 
     #[derive(Clone)]

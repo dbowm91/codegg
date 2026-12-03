@@ -1,4 +1,4 @@
-//! Harness practice adoption M003: the turn-tail deliverable card.
+//! Harness practice adoption: the turn-tail deliverable card.
 //!
 //! The card is derived from the `present` tool result the transcript already
 //! carries — there is no second store of what a turn delivered — so these

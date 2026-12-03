@@ -1,4 +1,4 @@
-//! M002: `assets` request family for `CoreDaemon`.
+//! `Assets` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreRequest, CoreResponse};

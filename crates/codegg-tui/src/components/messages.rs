@@ -869,7 +869,7 @@ impl MessagesWidget {
                             msg.parts.push(MsgPart::Reasoning {
                                 content: thinking_chunk.to_string(),
                                 // A reasoning block is one row until the user
-                                // asks for its body (M003).
+                                // asks for its body.
                                 collapsed: true,
                             });
                         }
@@ -885,7 +885,7 @@ impl MessagesWidget {
                         msg.parts.push(MsgPart::Reasoning {
                             content: thinking_chunk.to_string(),
                             // A reasoning block is one row until the user asks
-                            // for its body (M003).
+                            // for its body.
                             collapsed: true,
                         });
                     }
@@ -938,7 +938,7 @@ impl MessagesWidget {
                     last.parts.push(MsgPart::Reasoning {
                         content: reasoning,
                         // A reasoning block is one row until the user asks
-                        // for its body (M003).
+                        // for its body.
                         collapsed: true,
                     });
                 }
@@ -954,7 +954,7 @@ impl MessagesWidget {
             parts: vec![MsgPart::Reasoning {
                 content: reasoning,
                 // A reasoning block is one row until the user asks for its
-                // body (M003).
+                // body.
                 collapsed: true,
             }],
             timestamp: Some(chrono::Local::now().timestamp()),
@@ -5362,7 +5362,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M002 — the detail view shows a formatted document.
+    // The detail view shows a formatted document.
     // -----------------------------------------------------------------
 
     /// A web-search result, dense and on one line, the way the search
@@ -5575,7 +5575,7 @@ mod tests {
     /// The detail view shows the result, not the banner. A framed tool used
     /// to lead with the security warning and hide what the user asked for.
     ///
-    /// M003 rewrote this: the collapsed view is the header alone (one row),
+    /// The collapsed view is the header alone (one row),
     /// so the result is what the *expanded* view shows. The banner is not
     /// shown as the result in either state.
     #[test]
@@ -5676,7 +5676,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M003 — collapsed by default: one line per tool call and per
+    // Collapsed by default: one line per tool call and per
     // reasoning block.
     // -----------------------------------------------------------------
 
@@ -5684,7 +5684,7 @@ mod tests {
     /// and whose output is long enough to be worth counting.
     const M003_TARGET: &str = "cargo test -p codegg --all-targets --locked";
 
-    /// The output the M003 fixtures hide: eight lines, so a collapsed call
+    /// The output the fixtures hide: eight lines, so a collapsed call
     /// has something to disclose.
     fn m003_output() -> String {
         (0..8)
@@ -5853,7 +5853,7 @@ mod tests {
 
     /// The content of a collapsed call must stay reachable: the toggle
     /// flips it and the expanded form renders. (Which part a *click*
-    /// lands on is M004's to fix; this is the `messages.rs`-level
+    /// lands on is a separate concern; this is the `messages.rs`-level
     /// assertion that the collapsed layout did not remove the route.)
     #[test]
     fn a_collapsed_tool_call_is_still_toggleable_and_the_expanded_form_renders() {
@@ -6664,7 +6664,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — row-precise disclosure: a row resolves to the part that
+    // Row-precise disclosure: a row resolves to the part that
     // owns it, and every part can be opened or closed on its own.
     // -----------------------------------------------------------------
 
@@ -6920,7 +6920,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the code-block wrapper emits one span per style run
+    // The code-block wrapper emits one span per style run
     // -----------------------------------------------------------------
 
     /// The per-character wrapper the style-run wrapper replaced.
@@ -7101,7 +7101,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the recorded length-key limitation and search-path defect
+    // The recorded length-key limitation and search-path defect
     // -----------------------------------------------------------------
 
     /// A same-length replacement of a part's content hits the part cache
@@ -7156,7 +7156,7 @@ mod tests {
     /// — the flag that says the reasoning header has already been drawn — so a
     /// text part that *was* the searched part left the flag set and the
     /// reasoning block after it drew no header: one row fewer than the same
-    /// transcript without a search. M004 preserved the behaviour because its
+    /// transcript without a search. The behaviour was preserved because its
     /// rendered output had to be byte-identical; the defect was recorded here so
     /// a fix could not land unnoticed, and this is that fix. The fixture is the
     /// shape that exposed it — a reasoning block, the searched prose, then a
@@ -7224,7 +7224,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------
-    // M004 — the tail cache's epoch and the part cache's miss
+    // The tail cache's epoch and the part cache's miss
     // -----------------------------------------------------------------
 
     /// A new epoch drops the tail's assembly, because it describes one width.

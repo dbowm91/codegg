@@ -1,6 +1,6 @@
 //! A worktree creator that produces a **real** linked worktree.
 //!
-//! The M011 composed two-agent race needs a shared checkout that Git itself
+//! The composed two-agent race needs a shared checkout that Git itself
 //! recognises as a linked worktree — `git worktree list` has to report it on
 //! the recorded branch — because the worktree service validates the checkout
 //! it reserved before it hands it to a run. A hand-written `managed_worktree`
@@ -14,7 +14,7 @@
 //!
 //! What this fixture is **not**: it is not a containment proof. It creates the
 //! linked worktree directly, without the sandboxed child and its grant, so it
-//! claims nothing about the C008 containment contract. It exists so that a
+//! claims nothing about the containment contract. It exists so that a
 //! suite can exercise the *shared checkout* mechanics against a checkout that
 //! is real.
 
@@ -112,7 +112,7 @@ impl ContainedWorktreeCreator for LinkedWorktreeCreator {
             abi: None,
             // This fixture runs Git directly; it has no sandbox of its own and
             // therefore enforces no network policy. The containment contract
-            // is C008's, proved by its own suite.
+            // is proved by the contained-worktree suite.
             network_enforced: false,
         })
     }

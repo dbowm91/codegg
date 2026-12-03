@@ -283,7 +283,7 @@ async fn project_catalog_v28_and_discovery_v29_are_additive_and_idempotent() {
     );
 }
 
-/// M007 (ADR-0039): v81 -> v82 adds `run_at_ms` to the prompt queue entry.
+/// V81 -> v82 adds `run_at_ms` to the prompt queue entry.
 ///
 /// This test stages the **v81** shape by hand and lets the real `migrate()` run
 /// only v82, so what is asserted is the actual upgrade rather than a fresh
@@ -397,7 +397,7 @@ async fn v81_to_latest_preserves_queue_and_adds_network_intent() {
     .await
     .expect("failed to create v81 workstream-claim table");
 
-    // This v81 fixture predates the Linux M005 preference column but already
+    // This v81 fixture predates the Linux preference column but already
     // contains the preference table. Keep its schema minimal so the upgrade
     // proves the additive v84 migration runs after the queue v82 migration.
     sqlx::query(

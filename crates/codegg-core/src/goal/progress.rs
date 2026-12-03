@@ -1,4 +1,4 @@
-//! Host-observed Goal continuation progress assessment (M001).
+//! Host-observed Goal continuation progress assessment.
 //!
 //! Autonomous continuation must not depend on budget alone. Each continuation
 //! cycle classifies the canonical state available at the boundary as
@@ -75,7 +75,7 @@ impl GoalNoProgressReason {
 
 /// Canonical live handle that justifies a verified wait.
 ///
-/// Only two host-owned sources qualify in M001: a goal-labelled supervised
+/// Only two host-owned sources qualify: a goal-labelled supervised
 /// test job or a goal-labelled delegated run, both in `InProgress` state. The
 /// id is the durable store identity, never model prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

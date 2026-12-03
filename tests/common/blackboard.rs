@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-//! The shared blackboard fixture for the M008 comparison suites.
+//! The shared blackboard fixture for the comparison suites.
 
 use std::path::Path;
 use std::process::Command;

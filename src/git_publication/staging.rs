@@ -1,16 +1,16 @@
-//! The staging step of a C007 publication.
+//! The staging step of a publication.
 //!
 //! It is a trait because the two halves of the vertical have different
 //! evidence requirements:
 //!
 //! * the **contained** implementation below is the production one — the
 //!   daemon-pinned Git executable, launched through the managed-process
-//!   owner with the M004 process/IPC tier and the M005 offline-network
+//!   owner with the process/IPC tier and the offline-network
 //!   candidate, so the repository cannot influence what the child executes
 //!   and the repository's Git metadata is read-only to it;
 //! * a test may substitute its own implementation to drive the publication
 //!   half — the compare-and-swap, the lock, the atomic replacement, and the
-//!   crash recovery — on a host that cannot provide the M004/M005 tier.
+//!   crash recovery — on a host that cannot provide the tier.
 
 use async_trait::async_trait;
 use egggit::GitReadConsistency;
@@ -84,7 +84,7 @@ pub trait GitIndexStaging: Send + Sync {
 /// The production staging step.
 ///
 /// The child is the daemon-pinned Git executable, launched through
-/// [`ManagedProcessService`] with the M004 process/IPC tier and the M005
+/// [`ManagedProcessService`] with the process/IPC tier and the
 /// offline-network candidate.
 #[derive(Debug, Clone)]
 pub struct ContainedGitIndexStaging {
@@ -139,7 +139,7 @@ impl GitIndexStaging for ContainedGitIndexStaging {
             .map_err(|error| format!("the staging child could not be contained: {error}"))?;
 
         // The containment is the security property, so it is asserted rather
-        // than assumed: M004's process/IPC tier, M005's offline network, and
+        // than assumed: the process/IPC tier, the offline network, and
         // a read-only view of the repository's Git metadata.
         if !spec.linux_process_isolation {
             return Err("the staging child was not launched with the M004 process/IPC tier".into());

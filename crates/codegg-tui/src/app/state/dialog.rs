@@ -57,7 +57,7 @@ pub struct DialogState {
     pub pending_bulk_archive_ids: Option<Vec<String>>,
     pub pending_shell_command: Option<(String, bool, std::path::PathBuf)>,
     pub pending_connection_lifecycle: Option<(crate::app::ConnectionLifecycleAction, String, u64)>,
-    /// M007: confirmed-but-not-yet-applied approval/sandbox change
+    /// Confirmed-but-not-yet-applied approval/sandbox change
     /// awaiting explicit confirmation dialog(s). Bound to the preference
     /// revision the user saw (CAS); cancelling clears it and changes
     /// nothing.
@@ -80,70 +80,70 @@ pub struct DialogState {
     pub task_list_request: crate::app::state::AsyncUiRequestState,
     /// Async request state for task delete operations.
     pub task_delete_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: scheduling-sheet prefetch (lanes,
+    /// Scheduling-sheet prefetch (lanes,
     /// summary, capabilities, Task-model preference) before the sheet
     /// opens. Stale completions are dropped at apply time.
     pub task_sheet_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: `WorkOrderCreate` continuation. A late
+    /// `WorkOrderCreate` continuation. A late
     /// success may have committed daemon state; it is never undone —
     /// the projection refreshes when next foregrounded.
     pub work_order_create_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: Task view list refresh.
+    /// Task view list refresh.
     pub work_order_list_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: CAS lane reorder.
+    /// CAS lane reorder.
     pub work_order_reorder_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: cancel/resume/update mutations.
+    /// Cancel/resume/update mutations.
     pub work_order_mutation_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: lazy single-row occurrence detail.
+    /// Lazy single-row occurrence detail.
     pub work_order_occurrence_request: crate::app::state::AsyncUiRequestState,
-    /// Project Work Orders M003: Task-model preference read/persist.
+    /// Task-model preference read/persist.
     pub task_model_pref_request: crate::app::state::AsyncUiRequestState,
-    /// C001: one-time trigger bearer display (transient, never persisted
+    /// One-time trigger bearer display (transient, never persisted
     /// or logged; cleared on close/switch/reconnect/authority loss).
     pub trigger_secret: Option<crate::app::state::OneTimeTriggerSecret>,
-    /// M003: one-time device-token plaintext display (transient, never
+    /// One-time device-token plaintext display (transient, never
     /// persisted or logged; cleared on close/switch/reconnect/authority
     /// loss). Token metadata stays listable; the credential is never
     /// re-readable.
     pub team_token_secret: Option<crate::app::state::OneTimeDeviceToken>,
-    /// M003: `TeamMembership*`/`TeamPrincipal*`/`TeamToken*`/chat-policy
+    /// `TeamMembership*`/`TeamPrincipal*`/`TeamToken*`/chat-policy
     /// continuations for the `/team` administration surface. Stale
     /// completions (newer request, tab switch, reconnect) are dropped at
     /// apply time.
     pub team_request: crate::app::state::AsyncUiRequestState,
     pub workspace_team_request_id: Option<u64>,
-    /// M004: `SessionControl*` continuations for the `/control` shared-
+    /// `SessionControl*` continuations for the `/control` shared-
     /// session surface. Stale completions are dropped at apply time.
     pub control_request: crate::app::state::AsyncUiRequestState,
-    /// M004: last-known controller lease for the active session
+    /// Last-known controller lease for the active session
     /// `(session_id, controller)`. Display cache only; authority stays
     /// daemon-side. `None` controller means the last fetch observed no
     /// active lease (idle or released). Refresh with `/control`.
     pub control_last: Option<(String, Option<codegg::protocol::core::SessionControllerDto>)>,
-    /// C001: `WorkOrderTriggerCreate` continuation (WorkOrder+trigger
+    /// `WorkOrderTriggerCreate` continuation (WorkOrder+trigger
     /// chain, retry, and rotation creates).
     pub trigger_create_request: crate::app::state::AsyncUiRequestState,
-    /// C001: trigger metadata/revoke continuations (list/get/revoke).
+    /// Trigger metadata/revoke continuations (list/get/revoke).
     pub trigger_manage_request: crate::app::state::AsyncUiRequestState,
-    /// C001: last-known trigger metadata per WorkOrder (M005 DTOs only,
+    /// Last-known trigger metadata per WorkOrder (DTOs only,
     /// never secrets). Drives Task-view status/retry/revoke/rotate.
     pub trigger_metadata: std::collections::HashMap<
         String,
         Vec<codegg::protocol::work_order::TaskTriggerMetadataDto>,
     >,
-    /// C001: setup-incomplete diagnostics per WorkOrder (retry path
+    /// Setup-incomplete diagnostics per WorkOrder (retry path
     /// without deleting the WorkOrder).
     pub trigger_setup_error: std::collections::HashMap<String, String>,
-    /// C001: user-requested trigger setups awaiting metadata
+    /// User-requested trigger setups awaiting metadata
     /// reconciliation (ambiguous-timeout safe: list first, create only
     /// when no active trigger exists).
     pub trigger_setup_pending: std::collections::HashSet<String>,
-    /// Project Work Orders M003: open scheduling-sheet draft (`None`
+    /// Open scheduling-sheet draft (`None`
     /// = sheet closed). The editable prompt text stays in the prompt
     /// widget until `WorkOrderCreate` succeeds; failure restores it
     /// exactly once.
     pub task_schedule_draft: Option<crate::app::state::TaskScheduleDraft>,
-    /// Project Work Orders M003: cached project Task view projection.
+    /// Cached project Task view projection.
     /// Daemon-owned truth; this is a bounded display cache only.
     pub task_view: crate::app::state::TaskViewState,
     /// Async request state for template creation operations.

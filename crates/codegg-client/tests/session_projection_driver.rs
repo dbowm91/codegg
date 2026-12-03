@@ -1,7 +1,7 @@
 //! Session projection driver tests against a scripted fake daemon.
 //!
 //! Each test runs a fake daemon over a Unix socket speaking the real
-//! `CoreFrame` wire protocol. The daemon scripts cover M004 §16: normal
+//! `CoreFrame` wire protocol. The daemon scripts cover the normal
 //! capability/subscribe/live flow, forced transport lag, duplicates,
 //! sequence gaps, subscription mismatch, snapshot and bare resync,
 //! replay continuation, ack cadence, unsubscribe, reconnect cursor

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 use tokio::sync::Mutex;
 
-// The scripted provider lives in the shared test tree because the M011
+// The scripted provider lives in the shared test tree because the
 // composed race needs it too. This family's root binds that tree as
 // `common`, so the harness reaches the provider through it. A private
 // `#[path]` include here would compile a second copy of the same file — and
@@ -1485,7 +1485,7 @@ fn assert_no_orphan_tool_results(msgs: &[Message]) {
 }
 
 // =============================================================================
-// PROGRESS-RECOVERY INTEGRATION (milestone C001)
+// PROGRESS-RECOVERY INTEGRATION
 // =============================================================================
 //
 // These drive the *real* `AgentLoop` observation path — the construction site in
@@ -2060,7 +2060,7 @@ async fn repeated_unknown_outcomes_remain_bounded_by_the_hard_turn_limit() {
         .await
         .expect("hard turn exhaustion is a normal bounded completion");
     // Three bounded provider iterations, then exactly one tool-stripped
-    // summary call (C001). The fourth scripted response itself offers a tool
+    // summary call. The fourth scripted response itself offers a tool
     // call; it is not dispatched, which is why there is no fifth request.
     assert_eq!(
         provider.request_count().await,
@@ -2294,10 +2294,10 @@ async fn peer_evidence_arriving_during_provider_stream_fences_returned_tool_batc
 }
 
 // =============================================================================
-// M008 — THE PEER-OBSERVATION CONTRACT
+// THE PEER-OBSERVATION CONTRACT
 // =============================================================================
 //
-// M008 freezes the contract every comparison arm runs against
+// Freezes the contract every comparison arm runs against
 // (`architecture/blackboard_contract_matrix.md`). The peer-observation arm of
 // that contract has three clauses this module pins:
 //
@@ -6626,7 +6626,7 @@ async fn test_missing_structured_tool_calls_emits_diagnostic_error_event() {
 
     let request = make_chat_request("analyze this repository");
     let result = agent_loop.run(request).await;
-    // C003: the model asked to call tools and none could be parsed, so the
+    // The model asked to call tools and none could be parsed, so the
     // turn failed. It used to publish `TurnCompleted` with the `tool_calls`
     // finish reason and only an error toast.
     let error = result.expect_err("an unparseable tool-call stop must fail the turn");
@@ -7048,7 +7048,7 @@ async fn test_live_dispatcher_model_output_shape_is_plain_string() {
 }
 
 // =============================================================================
-// M001 — provider retry attempt safety and error taxonomy
+// Provider retry attempt safety and error taxonomy
 // =============================================================================
 
 #[derive(Clone)]
@@ -7743,7 +7743,7 @@ async fn m001_secret_bearing_transport_stays_redacted_and_permanent() {
 }
 
 // =============================================================================
-// M006: Automatic approval reviewer loop integration
+// Automatic approval reviewer loop integration
 // =============================================================================
 
 /// Build an `Automatic`-mode loop whose reviewer is served by the same
@@ -7957,7 +7957,7 @@ async fn test_approval_automatic_reviewer_deny_returns_feedback_without_human() 
 }
 
 // =============================================================================
-// M007: Yolo/Automatic/FullHost user-surface loop integration
+// Yolo/Automatic/FullHost user-surface loop integration
 // =============================================================================
 
 /// Build a loop with an explicit approval mode and sandbox profile whose
@@ -8132,7 +8132,7 @@ async fn test_approval_yolo_explicit_deny_remains_denied() {
 }
 
 // =============================================================================
-// M005: the temp-root redirect offer answers the model before the human
+// The temp-root redirect offer answers the model before the human
 // =============================================================================
 
 /// A structured write of a recognized host temporary root that is not an
@@ -8396,7 +8396,7 @@ async fn temp_root_write_following_the_offer_needs_no_human() {
 }
 
 // =============================================================================
-// C002 (ADR-0060): A FRONTEND'S COMPACTION REQUEST REACHES THE AGENT LOOP
+// A FRONTEND'S COMPACTION REQUEST REACHES THE AGENT LOOP
 // =============================================================================
 
 /// One plain message, marked so the test can tell a compacted history from an
@@ -8472,7 +8472,7 @@ async fn c002_model_saw_the_middle(requested: Option<Arc<AtomicBool>>) -> bool {
         .any(|message| c002_text(message).contains("c002-m3"))
 }
 
-/// C002 (ADR-0060): a frontend's compaction request reaches the agent loop
+/// A frontend's compaction request reaches the agent loop
 /// and forces a compaction the threshold would have kept.
 ///
 /// The two turns differ in one thing: the request flag the daemon binds to a

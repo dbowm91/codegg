@@ -421,7 +421,7 @@ fn category_for_name(name: &str) -> ToolCategory {
 }
 
 fn plan_allowed(name: &str) -> bool {
-    // Canonical plan surface is owned by the tool disclosure module (M002).
+    // Canonical plan surface is owned by the tool disclosure module.
     crate::tool::disclosure::plan_allowed(name)
 }
 

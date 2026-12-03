@@ -1,4 +1,4 @@
-//! C007: production publication of a private Git index.
+//! Production publication of a private Git index.
 //!
 //! An authorized `git add` is staged into a **private** index in daemon-owned
 //! scratch and is only then published into the real repository index. A plain
@@ -13,8 +13,8 @@
 //! # The staging child
 //!
 //! The staging child is the daemon-pinned Git executable, launched through
-//! [`crate::managed_process::ManagedProcessService`] with the M004
-//! process/IPC tier and the M005 offline-network candidate. The repository
+//! [`crate::managed_process::ManagedProcessService`] with the
+//! process/IPC tier and the offline-network candidate. The repository
 //! therefore cannot influence what the child executes, and the real index and
 //! the real object database are read-only to it.
 //!
@@ -30,7 +30,7 @@
 //!
 //! # The object import
 //!
-//! The import is performed by the **daemon**, not by a child: the M004/M005
+//! The import is performed by the **daemon**, not by a child: the
 //! mount view makes the repository's Git metadata read-only to children *by
 //! design*, so a child cannot perform it. The import is content-addressed and
 //! therefore idempotent: a loose object is copied under its own content hash,
@@ -56,7 +56,7 @@ pub use staging::{ContainedGitIndexStaging, GitIndexStaging, GitIndexStagingRequ
 
 /// The resource scope of a publication.
 ///
-/// C007 publishes exactly one resource. This is not a formality: the receipt
+/// Publishes exactly one resource. This is not a formality: the receipt
 /// is the only durable statement the caller gets about what happened, and a
 /// receipt that implied the refs were published too would be a false claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

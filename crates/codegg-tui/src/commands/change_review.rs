@@ -1,4 +1,4 @@
-//! M006-E: agent change-review commands.
+//! Agent change-review commands.
 //!
 //! The review surface is a second *step* in front of an apply that already
 //! exists — not a new apply. Both this module and the editor preview-apply
@@ -7,7 +7,7 @@
 //! structural fact about the code rather than a convention someone has to
 //! remember.
 //!
-//! Since M016 the editor's own previews reach the same path. A preview read
+//! Since the editor's own previews reach the same path. A preview read
 //! can return a **candidate** — the patches, their base hashes, and the
 //! digest that binds a request to them — and the editor carries it to the
 //! review. The candidate is *resolved* in two ways (the frontend's registry,
@@ -17,9 +17,9 @@
 //!
 //! It does not decide whether an apply is legal. The daemon does, and its
 //! answer is recorded verbatim in the review so the user can read it. The
-//! dirty-buffer half of M006-E — whether an apply may merge into a *dirty*
-//! buffer — is a deferred ADR; the rejection in `src/lsp/mutation.rs` is
-//! correct as written and this milestone does not touch it.
+//! dirty-buffer half — whether an apply may merge into a *dirty* buffer — is
+//! a deferred ADR; the rejection in `src/lsp/mutation.rs` is correct as
+//! written and is not touched here.
 
 use crate::app::App;
 use crate::unified_diff::parse_review;
@@ -150,7 +150,7 @@ pub fn open_carried(app: &mut App, candidate: LspPreviewCandidateDto) {
 
 /// Read a pending candidate from the daemon and open its review.
 ///
-/// M007-H (D4): the daemon owns the preview store, so the TUI reads the
+/// The daemon owns the preview store, so the TUI reads the
 /// candidate from it instead of from a local `LspTool` that is never
 /// installed. The daemon's answer is rendered in place: a refusal is the
 /// daemon's typed refusal, never a local approximation.
@@ -432,7 +432,7 @@ pub(crate) fn dispatch_review(app: &mut App, tail: &str) {
                 .collect(),
         ),
         _ => {
-            // M007-H (D4): the daemon owns the preview store, so the
+            // The daemon owns the preview store, so the
             // candidate is read from it. The TUI's own `LspTool` copy is
             // never installed, so the old arm could not work.
             open_via_daemon(app, rest);
@@ -516,7 +516,7 @@ mod tests {
 
     /// The daemon path's shape, over the local fixture.
     ///
-    /// M007-H (D4): the daemon mints the candidate and the review opens from
+    /// The daemon mints the candidate and the review opens from
     /// the carried material. The fixture mints it locally, so the test drives
     /// the same open the daemon's answer reaches.
     fn open_carried_from_registry(app: &mut App, preview_id: &str) -> bool {

@@ -385,7 +385,7 @@ impl Tool for TodoWriteTool {
             });
         }
 
-        // One-way Todo -> WorkPlan feedback (M003): only exact
+        // One-way Todo -> WorkPlan feedback: only exact
         // identity/revision mappings translate, and Todo completion alone
         // never satisfies host-owned acceptance.
         let mut feedback_note = String::new();

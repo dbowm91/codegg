@@ -1,4 +1,4 @@
-//! Consolidated the HTTP server surface and the transport identity gates integration test family (M004).
+//! Consolidated the HTTP server surface and the transport identity gates integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — 5 executables for 5 files.

@@ -1,4 +1,4 @@
-//! Eggwork M002 — authenticated host telemetry projection.
+//! Authenticated host telemetry projection.
 //!
 //! Boundary proof for the plan: an operator may read the host telemetry of
 //! a configured remote node, and what comes back is bounded, sanitized, and

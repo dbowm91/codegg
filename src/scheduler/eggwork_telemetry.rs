@@ -1,4 +1,4 @@
-//! Read-only host telemetry for named Eggwork nodes (Eggwork M002).
+//! Read-only host telemetry for named Eggwork nodes.
 //!
 //! # What this is
 //!
@@ -11,10 +11,10 @@
 //! # What this is not
 //!
 //! * **Not a measurement of a CodeGG execution.** Per-attempt CPU, RSS and
-//!   elapsed time stay the executor's own numbers (plan §3.E). A host
+//!   elapsed time stay the executor's own numbers. A host
 //!   observation says nothing about which execution consumed what.
 //! * **Not an admission input.** A node's free memory never reserves
-//!   capacity. M003's operator ceiling and the node's advertised
+//!   capacity. The operator ceiling and the node's advertised
 //!   capabilities are what gate admission.
 //! * **Not a second scheduler.** A telemetry read never creates, mutates,
 //!   retries or releases a job.

@@ -1,4 +1,4 @@
-//! M006-E: agent change-review widget.
+//! Agent change-review widget.
 //!
 //! Renders one pending agent change as a file list plus a diff, with the
 //! accept/reject affordance and the daemon's verdict.

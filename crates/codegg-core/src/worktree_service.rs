@@ -28,7 +28,7 @@ pub const WORKTREE_MUTATION_EXCLUSIVITY_KEY: &str = "exclusive:worktree-mutation
 pub const DEFAULT_WORKTREE_DIRECTORY: &str = "worktrees";
 /// The bound on a **display** list of managed worktrees.
 ///
-/// M005 corrective C008: this is a presentation bound, not an authority
+/// This is a presentation bound, not an authority
 /// bound. The checkout reservation authority must be able to find a managed
 /// checkout whatever the size of the user's catalog, so it never reads
 /// through this surface — it uses
@@ -161,14 +161,14 @@ pub struct CreateWorktreeRequest {
     /// Optional explicit base. When omitted, the current HEAD of the
     /// supplied worktree is used, which is the nested-run continuation rule.
     pub base_commit: Option<String>,
-    /// M006: an optional base **ref** — a branch or tag name — resolved to
+    /// An optional base **ref** — a branch or tag name — resolved to
     /// a commit when the checkout is reserved.
     ///
     /// A ref, not a revision expression: `..`, `~`, `^`, `:` and `@{` are
     /// refused. The resolved commit is what the record stores, so the
     /// base is an immutable object id, never a moving name.
     pub base_ref: Option<String>,
-    /// M006: an optional target branch for the new checkout.
+    /// An optional target branch for the new checkout.
     ///
     /// When omitted the worktree service mints `codegg/worktree/<id>`.
     /// The name is validated as a Git branch name before it is used, and
@@ -303,7 +303,7 @@ pub trait WorktreeStore: Send + Sync {
         &self,
         query: &WorktreeQuery,
     ) -> Result<Vec<WorktreeRecord>, WorktreeServiceError>;
-    /// M005 corrective C008: the **unbounded authority read**.
+    /// The **unbounded authority read**.
     ///
     /// The checkout reservation authority resolves the managed checkout that
     /// contains a path by canonical containment, and it must find that
@@ -380,8 +380,7 @@ pub trait WorktreeSessionBindings: Send + Sync {
     /// The checkout's **path** identifies it, not a workspace id. A launch
     /// records the workspace it started *from* on the worktree record, while the
     /// session it creates is bound to the checkout's own workspace, so the two
-    /// ids never agree (`plans/closure/command-surface-projects-and-worktree-corrective/live-receipts-2026-12-01.md`,
-    /// finding F1).
+    /// ids never agree.
     ///
     /// A failure is reported, never read as zero: an unreadable session store
     /// is not an empty one.
@@ -545,12 +544,12 @@ impl WorktreeStore for InMemoryWorktreeStore {
         Ok(values)
     }
 
-    /// M005 corrective C008: every non-removed row, no cap.
+    /// Every non-removed row, no cap.
     ///
     /// The in-memory store was already unbounded, so it keeps the durable
     /// store's semantics: the authority sees the whole catalog.
     ///
-    /// M005 corrective C008 (implementation review): the ordering is a
+    /// The ordering is a
     /// **total** order, matching the durable store's. Ordering by
     /// `created_at` alone leaves records that share a timestamp in an
     /// unspecified order — the in-memory store kept its insertion order and
@@ -845,7 +844,7 @@ impl WorktreeStore for SqliteWorktreeStore {
         rows.iter().map(row_to_record).collect()
     }
 
-    /// M005 corrective C008: every non-removed row, no `LIMIT`.
+    /// Every non-removed row, no `LIMIT`.
     ///
     /// The `list` surface above is capped at `MAX_WORKTREE_LIST` rows,
     /// oldest-first. The reservation authority cannot use it: past the cap
@@ -853,7 +852,7 @@ impl WorktreeStore for SqliteWorktreeStore {
     /// checkout — are absent from the result, so the authority would report
     /// a reserved checkout as unreserved. This read has no bound, so a cap
     /// can never hide a reserved checkout.
-    /// M005 corrective C008: every non-removed row, no cap.
+    /// Every non-removed row, no cap.
     ///
     /// The durable store's ordering is a **total** order. Ordering by
     /// `created_at` alone leaves records that share a timestamp in the
@@ -1190,7 +1189,7 @@ impl WorktreeService {
         self.store.list(&query).await
     }
 
-    /// M005 corrective C008: the unbounded candidate set the checkout
+    /// The unbounded candidate set the checkout
     /// reservation authority reads.
     ///
     /// `list` is capped and oldest-first, so it cannot answer "which managed
@@ -1225,7 +1224,7 @@ impl WorktreeService {
         ObjectId::new(&base_commit).map_err(|e| {
             WorktreeServiceError::InvalidInput(format!("invalid base commit from Git: {e}"))
         })?;
-        // M006: a base *ref* is resolved to an immutable commit here, so
+        // A base *ref* is resolved to an immutable commit here, so
         // the record never stores a moving name.
         let base_commit = match request.base_ref.as_deref() {
             Some(base_ref) => {
@@ -1247,7 +1246,7 @@ impl WorktreeService {
         let worktree_id = WorktreeId::new();
         let id_short = worktree_id.as_str().replace('-', "");
         let id_short = &id_short[..id_short.len().min(12)];
-        // M006: an explicit target branch wins over the minted name.
+        // An explicit target branch wins over the minted name.
         let branch = match request.target_branch.as_deref() {
             Some(target) => {
                 if target.trim().is_empty() || target.len() > 255 {
@@ -2572,7 +2571,7 @@ mod tests {
         assert_eq!(loaded.repository_id, repository);
     }
 
-    /// M005 corrective C008: the capped `list` surface hides the newest rows
+    /// The capped `list` surface hides the newest rows
     /// of a user catalog that holds more than `MAX_WORKTREE_LIST` non-removed
     /// rows, and the reservation authority must never read through it — a
     /// cap that hides a reserved checkout admits the writer.

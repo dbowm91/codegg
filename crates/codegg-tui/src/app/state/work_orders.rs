@@ -1,4 +1,4 @@
-//! Project Work Orders M003: Task composer, scheduling sheet, and Task view state.
+//! Task composer, scheduling sheet, and Task view state.
 //!
 //! Frontend-only projection/controller state for the project Task
 //! composer/view. Durable WorkOrder truth stays in daemon/core stores;
@@ -64,21 +64,21 @@ pub struct TaskScheduleDraft {
     pub lane_label: Option<String>,
     /// `all` or `any` when more than one nontrivial gate is enabled.
     pub gate_join: GateJoin,
-    /// External-trigger request (C001). Enabled only when the server
-    /// advertises WorkOrder capability (which includes the landed M005
-    /// trigger management on current daemons); otherwise the sheet
+    /// External-trigger request. Enabled only when the server
+    /// advertises WorkOrder capability (which includes trigger management
+    /// on current daemons); otherwise the sheet
     /// renders it disabled with a compatibility explanation and confirm
     /// fails closed. When enabled it participates as a normal nontrivial
     /// `ExternalTrigger` gate in `ReleaseGateSet`.
     pub external_trigger: bool,
-    /// Whether the current server supports M005 trigger management.
+    /// Whether the current server supports trigger management.
     /// Seeded from the sheet prefetch (`WorkOrderCapabilities.supported`
     /// on current daemons); older servers leave this `false` and the
     /// external-trigger row stays disabled. Frontend hint only — the
     /// daemon re-authorizes every trigger mutation.
     pub external_trigger_capable: bool,
     /// Focused queue-editor insertion position for a not-yet-created
-    /// WorkOrder (C001). `None` = append at end. When `sequential` is on
+    /// WorkOrder. `None` = append at end. When `sequential` is on
     /// and a lane preview exists, `j/k`/Up/Down on the focused queue
     /// control moves this marker; the eventual creation/placement uses
     /// `queue_expected_revision` + position (never a fake WorkOrder).
@@ -304,7 +304,7 @@ pub fn validate_draft(draft: &TaskScheduleDraft) -> Result<ValidatedSchedule, St
 }
 
 /// Opaque same-project trigger reference for human-scheduled external
-/// gates (C001). Bounded, non-path, and stable so a WorkOrder with one
+/// gates. Bounded, non-path, and stable so a WorkOrder with one
 /// external gate binds unambiguously with `trigger_ref: None` on create.
 pub const HUMAN_TRIGGER_REF: &str = "external";
 
@@ -344,7 +344,7 @@ pub fn describe_schedule(
     describe_schedule_full(validated, lane_preview, model, false, GateJoin::All)
 }
 
-/// Full schedule summary including the external-trigger gate (C001).
+/// Full schedule summary including the external-trigger gate.
 /// Human language only, e.g. `Run after previous task AND external
 /// trigger · model foo/bar` or `Run at/after 2026-09-18 09:00 -04:00 OR
 /// external trigger`. The join word (AND/OR) follows `gate_join` when
@@ -530,7 +530,7 @@ pub struct PendingTaskCreate {
     pub context: crate::app::state::ProjectExecutionContext,
     /// Whether the confirmed draft requested an external-trigger gate.
     /// When true the WorkOrder continuation chains one
-    /// `WorkOrderTriggerCreate` bound to the new WorkOrder (C001 §6.4).
+    /// `WorkOrderTriggerCreate` bound to the new WorkOrder.
     pub external_trigger: bool,
     /// Deterministic idempotency-key prefix for the chained trigger
     /// create (frontend request identity). The full key also binds the
@@ -538,7 +538,7 @@ pub struct PendingTaskCreate {
     /// two credentials.
     pub trigger_key_prefix: Option<String>,
     /// Sequential placement captured from the focused queue editor
-    /// (C001 §6.2): desired insertion index + expected lane revision +
+    /// desired insertion index + expected lane revision +
     /// lane id. `None` position = append at end.
     pub queue_lane_id: Option<String>,
     pub queue_insert_position: Option<usize>,
@@ -635,7 +635,7 @@ impl TaskViewRow {
 /// prompt bodies, secrets, or reasoning; the daemon diagnostic is shown
 /// only as a bounded hint.
 pub fn attention_label(code: Option<&str>, diagnostic: Option<&str>) -> String {
-    // Closed daemon `attention_code` set (M001 CHECK + M002
+    // Closed daemon `attention_code` set (a `CHECK` plus the
     // `*_unavailable`-prefixed diagnostics carried in `diagnostic`).
     let base = match code {
         Some("model_unavailable") => "model unavailable",
@@ -838,13 +838,13 @@ impl TaskSheetField {
     }
 
     /// Whether the field consumes `j/k`/arrows as direct queue movement
-    /// (C001 §6.2) rather than focus navigation.
+    ///  rather than focus navigation.
     pub const fn is_queue(self) -> bool {
         matches!(self, Self::Queue)
     }
 }
 
-// ── Focused queue placement (C001 §6.2) ─────────────────────────────
+// ── Focused queue placement ─────────────────────────────────────────
 
 /// Bounds for the scheduling-sheet insertion marker: positions
 /// `0..=order_len`, except position 0 is forbidden when the first lane
@@ -866,7 +866,7 @@ pub fn clamp_queue_insert_position(
 
 /// Move the insertion marker by `delta`, clamped to the legal range.
 /// Returns the new position (no-op at the boundary keeps selection
-/// stable, per C001 queue tests).
+/// stable, per queue tests).
 pub fn move_queue_insert_position(
     current: usize,
     delta: isize,
@@ -877,7 +877,7 @@ pub fn move_queue_insert_position(
     (current as isize + delta).clamp(min as isize, max as isize) as usize
 }
 
-// ── One-time trigger secret (C001 §6.5) ─────────────────────────────
+// ── One-time trigger secret ─────────────────────────────────────────
 
 /// Maximum bearer length accepted into transient display state (bounds
 /// the immediate response path; daemon bearers are far shorter).
@@ -906,7 +906,7 @@ impl OneTimeBearer {
         Ok(Self { inner: trimmed })
     }
 
-    /// M003 device-token plaintext wrapper. Same redacted-`Debug`,
+    /// Device-token plaintext wrapper. Same redacted-`Debug`,
     /// no-`Serialize`, drop-on-close contract as the trigger bearer;
     /// only the validation messages name the device-token surface.
     pub fn new_device_token(plaintext: String) -> Result<Self, String> {
@@ -981,7 +981,7 @@ impl OneTimeTriggerSecret {
     }
 }
 
-/// M003 transient one-time device-token display payload (never
+/// Transient one-time device-token display payload (never
 /// persisted, never logged, never placed in prompt/transcript/
 /// notification/audit state). The plaintext lives only here until the
 /// secret dialog closes; metadata stays listable but the credential is
@@ -1007,7 +1007,7 @@ impl std::fmt::Debug for OneTimeDeviceToken {
 }
 
 /// Bounded deterministic trigger idempotency key: frontend request
-/// identity + durable WorkOrder identity (C001 §6.4). Retry with the
+/// identity + durable WorkOrder identity. Retry with the
 /// same key converges to one trigger; rotation uses a fresh key.
 pub fn trigger_creation_key(request_id: u64, work_order_id: &str) -> String {
     let short: String = work_order_id.chars().take(24).collect();
@@ -1029,8 +1029,8 @@ pub fn trigger_rotation_key(request_id: u64, work_order_id: &str) -> String {
     key
 }
 
-/// Trigger management status for the Task view (C001 §7), derived from
-/// existing M005 metadata only. No secret-read path exists.
+/// Trigger management status for the Task view, derived from
+/// existing metadata only. No secret-read path exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerSetupStatus {
     NotConfigured,

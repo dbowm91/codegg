@@ -72,7 +72,7 @@ impl Tool for PluginToolAdapter {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: a process-backed plugin is a process surface, and the
+        // A process-backed plugin is a process surface, and the
         // restricted shared-checkout profile refuses it before the plugin
         // runs. The classification is the plugin's *runtime kind*, not its
         // advertised metadata: a plugin that describes itself as read-only

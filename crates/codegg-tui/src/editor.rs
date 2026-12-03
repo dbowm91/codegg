@@ -1,4 +1,4 @@
-//! M006-A: TUI editor presentation model.
+//! TUI editor presentation model.
 //!
 //! This module owns **frontend presentation state only**: cursor, anchor,
 //! viewport, buffer mode, and a bounded undo/redo history. It holds **no
@@ -15,11 +15,10 @@
 //!
 //! ## Hard wrap
 //!
-//! M006-A ships hard wrap with horizontal scrolling. One logical line maps
+//! The editor ships hard wrap with horizontal scrolling. One logical line maps
 //! to exactly one screen row, which is what makes the line-number gutter,
 //! the current-line highlight, and cursor arithmetic deterministic. Soft
-//! wrap changes the line-to-row mapping and is deferred; see the M006-A
-//! closure record.
+//! wrap changes the line-to-row mapping and is deferred.
 
 use codegg_document::{BytePosition, DocumentSnapshot, TextEdit, TextTransaction};
 use codegg_protocol::document::MAX_DOCUMENT_EDITS;
@@ -398,7 +397,7 @@ impl EditorPrefix {
     /// leaf (`gg`) and space mode exactly one (`space y`). Helix's goto mode
     /// has twenty, and space mode has thirty; expressing those as one `Some`
     /// per prefix would mean either a special case per prefix or a second
-    /// mechanism beside this one — which is the regression M002 deleted.
+    /// mechanism beside this one — which is the regression this table removed.
     ///
     /// The table is the whole answer to "what does this prefix accept", so a
     /// new grammar grows a row here rather than an arm in the dispatch layer.
@@ -470,7 +469,7 @@ impl EditorPrefix {
     /// unrecognised key after `m`, but the editor-wide rule is that a prefix
     /// which does not recognise the next key returns it to the composer
     /// rather than eating it. A swallowed `m z` would type nothing at all,
-    /// which is the M002 failure mode this milestone exists to end.
+    /// which is the failure mode this milestone exists to end.
     ///
     /// `"` **swallows** while it waits for a name, the one deliberate
     /// exception to the rule above. Its argument is a **closed vocabulary** —
@@ -707,7 +706,7 @@ pub const GOTO_LEAVES: &[PrefixLeaf] = &[
 ///
 /// - `space r` (rename) — bound to the rename **preview**
 ///   (`LspReadOperation::RenamePreview`). Helix's renames, which is an LSP
-///   *write*; CodeGG's shows what *would* change and — since M016 — opens the
+///   *write*; CodeGG's shows what *would* change and opens the
 ///   change review on it when the whole rename is known. The write path is
 ///   ADR-0008's, and the editor reaches it by carrying the candidate to the
 ///   one builder, so nothing is registered anywhere.
@@ -723,7 +722,7 @@ pub const GOTO_LEAVES: &[PrefixLeaf] = &[
 /// The leaves that this table does **not** bind are not silently missing.
 /// Every Helix space-mode glyph this build cannot honour has a row whose
 /// action is [`EditorPendingEffect::Unavailable`], carrying the reason a user
-/// needs. An unbound letter is the M002 failure mode: the user cannot tell a
+/// needs. An unbound letter is the failure mode: the user cannot tell a
 /// missing feature from a key that never arrived. The message says which, and
 /// the reason is the same text the docs carry.
 ///
@@ -765,7 +764,7 @@ pub const SPACE_LEAVES: &[PrefixLeaf] = &[
         action: PrefixAction::Effect(EditorPendingEffect::Read(LspReadOperation::References)),
     },
     // `space f` — the workspace file picker. The browser is daemon-owned
-    // (ADR-0022, C005): the listing is resolved from the active tab's
+    // the listing is resolved from the active tab's
     // canonical project/workspace binding and the TUI never walks its own
     // filesystem, so the picker browses the workspace the tab is bound to.
     PrefixLeaf {
@@ -801,7 +800,7 @@ pub const SPACE_LEAVES: &[PrefixLeaf] = &[
         action: PrefixAction::Effect(EditorPendingEffect::YankPrimary),
     },
     // `space r` — the rename **preview**. Helix's `space r` renames, which is
-    // an LSP *write*; CodeGG's shows what *would* change and — since M016 —
+    // an LSP *write*; CodeGG's shows what *would* change and
     // opens the change review on it when the whole rename is known. The write
     // path is ADR-0008's, and the editor reaches it by carrying the candidate
     // to the one builder rather than by registering anything. The new name is
@@ -908,7 +907,7 @@ pub const SPACE_LEAF_LABELS: &[(char, &str)] = &[
 
 /// `[` mode's leaves: the **non-ts subset** of Helix's unimpaired `[` grammar.
 ///
-/// M006's scope, against `https://docs.helix-editor.com/keymap.html`. Helix
+/// The scope, against `https://docs.helix-editor.com/keymap.html`. Helix
 /// binds about thirty glyphs after `[`; four are here and the omissions are
 /// each a capability this repository has no data source for, not a shrug:
 ///
@@ -1031,7 +1030,7 @@ const MIN_EDITOR_TEXT_COLUMNS: u16 = 1;
 
 /// Maximum source bytes examined for one visible logical line in one frame.
 ///
-/// C002: the renderer never materializes a whole logical line larger than
+/// The renderer never materializes a whole logical line larger than
 /// this. A line beyond the cap renders from its prefix and is visibly marked
 /// truncated; cursor and selection byte offsets stay exact, but horizontal
 /// motion past the prefix end clamps to the prefix. Ordinary short lines
@@ -1040,7 +1039,7 @@ pub const MAX_RENDER_LINE_BYTES: usize = 32 * 1024;
 
 /// Maximum source bytes examined across all visible lines in one frame.
 ///
-/// C002: `longest_visible_width` stops measuring once the frame total reaches
+/// `Longest_visible_width` stops measuring once the frame total reaches
 /// this, so a tall viewport of huge lines cannot make one frame expensive.
 /// The per-line cap above applies first; this caps their sum.
 pub const MAX_FRAME_SOURCE_BYTES: usize = 256 * 1024;
@@ -2449,7 +2448,7 @@ pub fn bounded_prefix_end(snapshot: &DocumentSnapshot, start: usize, end: usize)
 /// Byte offset of the last content byte on `line`, excluding the line
 /// terminator. Equals the line start for an empty line.
 ///
-/// C002: inspects at most the last two bytes rather than reading the whole
+/// Inspects at most the last two bytes rather than reading the whole
 /// line, so a multi-megabyte line costs a constant here.
 pub fn line_content_end(snapshot: &DocumentSnapshot, line: usize) -> Option<usize> {
     text_geometry::line_content_end(snapshot, line)
@@ -2509,7 +2508,7 @@ pub fn first_non_whitespace(snapshot: &DocumentSnapshot, line: usize) -> Option<
 /// Maximum source bytes one paragraph scan may examine, across every line it
 /// looks at.
 ///
-/// C002 discipline: the per-line cap in [`bounded_prefix_end`] bounds *one*
+/// Discipline: the per-line cap in [`bounded_prefix_end`] bounds *one*
 /// line, and a paragraph walk visits lines until it finds a boundary — so on a
 /// 200 MB file with no blank lines the per-line bound alone would still be a
 /// 200 MB scan behind one keystroke. This is the total budget that makes the
@@ -2905,7 +2904,7 @@ pub fn editor_point(snapshot: &DocumentSnapshot, byte: usize) -> EditorPoint {
 ///
 /// Five, and five is the whole of Helix's **parser-free** set. The
 /// syntax-node objects (`f`, `t`, `a`, `c`, `T`, `x`) need a grammar this
-/// editor does not have, and they are milestone M014's slice — a variant
+/// editor does not have, and they are milestone the slice — a variant
 /// nothing constructs is a claim, not a hook, so they are not here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectKind {
@@ -3007,7 +3006,7 @@ pub enum HelixVerb {
     /// selected, because an unclaimed `d` escapes to the global `OpenDiff`
     /// binding.
     ///
-    /// `Alt-d` resolves to this same verb, and M007 has now split what the two
+    /// `Alt-d` resolves to this same verb, and the split is in what the two
     /// spellings *do* with the bytes: the verb answers **which ranges** the
     /// delete covers, and the chord's `YankTarget` answers where they go —
     /// `d` to the unnamed register, `Alt-d` nowhere, and neither to the system
@@ -3778,7 +3777,7 @@ impl From<SetVerbOutcome> for HelixVerbOutcome {
 
 /// Write a restored set back onto the presentation.
 ///
-/// The one place M007's set reaches the stored fields. Factored out of
+/// The one place the set reaches the stored fields. Factored out of
 /// [`apply_helix_verb`] because the three regex verbs need to write back and
 /// *then* return, while every other verb falls through to the tail — and two
 /// copies of "copy four fields out of the state machine" is two places for
@@ -4172,7 +4171,7 @@ fn rotate_selection_contents(
         .collect();
     // A rotation of a set whose texts are all identical produces a transaction
     // that changes nothing; refusing it keeps `u` free of an entry that would
-    // undo nothing, which is the M004 rule.
+    // undo nothing, which is the rule.
     if edits.iter().zip(&ranges).all(|(edit, range)| {
         snapshot
             .read_bytes(range.start, range.end)
@@ -4385,7 +4384,7 @@ fn filter_selections(
     // nothing must leave nothing selected — that is what "keep what matches"
     // means when nothing does, and Helix behaves the same way. Refusing it
     // would leave the reader holding exactly the selections they asked to
-    // discard, which is the failure mode §8 is about in its other direction.
+    // discard, which is the failure mode is about in its other direction.
     //
     // (This is the one place where the "report a no-op" rule does not apply:
     // nothing matching is not a no-op for `K`, it is the operation succeeding.)
@@ -4818,7 +4817,7 @@ impl IndentUnit {
 /// The document's own indent unit, and whether it was **detected** or
 /// defaulted.
 ///
-/// **The recorded decision (M001-D1): the unit comes from the document, not
+/// **The recorded decision: the unit comes from the document, not
 /// from configuration.** Three candidates were considered. A fixed four spaces
 /// is wrong for every two-space file, which is most of this repository's own
 /// sources. An editor configuration key is the honest long-term answer, but it
@@ -5035,7 +5034,7 @@ fn outdent_bytes(
     cursor - start
 }
 
-// ── Comment toggling (M005) ──────────────────────────────────────────────────
+// ── Comment toggling ─────────────────────────────────────────────────────────
 
 /// `space c` / `space C` — toggle the comment style over the covered lines.
 ///
@@ -5460,7 +5459,7 @@ pub fn delete_ranges(
 /// at the end of a document and wrong at the start of one: on `"日"`,
 /// `next_char_boundary(0)` is `None` even though there is a real character
 /// under the cursor. Falling back to the document length is what tells those
-/// two cases apart, and it is the same distinction M005 hit when a word
+/// two cases apart, and it is the same distinction hit when a word
 /// scanner could not advance at the end of a multi-byte character.
 fn char_end(snapshot: &DocumentSnapshot, offset: usize) -> usize {
     let offset = clamp_offset(snapshot, offset);
@@ -5819,7 +5818,7 @@ fn map_case(original: &str, mode: CaseMode) -> Option<String> {
     (mapped != original).then_some(mapped)
 }
 
-/// Resolve one M003 applicable completion edit against the current snapshot.
+/// Resolve one applicable completion edit against the current snapshot.
 ///
 /// Validates the DTO's UTF-16 range against `snapshot` and builds the single
 /// forward/inverse pair through the shared [`build_edit`], so an accepted
@@ -7312,7 +7311,7 @@ pub struct EditorViewport {
     pub visible_lines: u16,
 }
 
-/// The horizontal clamp's memo (M005).
+/// The horizontal clamp's memo.
 ///
 /// `resolve_viewport` asks for the widest visible line on every frame in
 /// order to clamp the horizontal scroll, and that measurement is a content
@@ -7390,7 +7389,7 @@ pub fn resolve_viewport(
 
     // Horizontal: keep the cursor's display column on screen, then clamp to
     // the longest visible line so the view never scrolls past content.
-    // C002: the cursor column is the bounded prefix width when the cursor
+    // The cursor column is the bounded prefix width when the cursor
     // sits past the render window of a huge line; the byte offset is
     // untouched, only the scroll target saturates.
     let cursor_start = line_start(snapshot, cursor_line).unwrap_or(0);
@@ -7470,7 +7469,7 @@ pub fn bounded_display_width(
 
 /// Longest display width among the visible lines, in terminal columns.
 ///
-/// C002: each line contributes at most its 32 KiB prefix, and measurement
+/// Each line contributes at most its 32 KiB prefix, and measurement
 /// stops once the frame total reaches 256 KiB. The one producer of the
 /// horizontal clamp: [`resolve_viewport`] memoizes its answer in a
 /// [`ClampCache`], so an unchanged viewport measures nothing.
@@ -7582,7 +7581,7 @@ pub fn measure_frame_cost(
 
 /// Display column of `offset` within its own line.
 ///
-/// C002: saturates at the prefix width when `offset` lies past the 32 KiB
+/// Saturates at the prefix width when `offset` lies past the 32 KiB
 /// render window. The byte offset itself stays exact; only the displayed
 /// column is bounded. Pair with [`display_column_truncated`] for the UI
 /// signal.
@@ -7603,7 +7602,7 @@ pub fn display_column_truncated(snapshot: &DocumentSnapshot, offset: usize) -> b
 /// Byte offset for a display column on `line`, clamped to the line's content
 /// end so a click or motion can never land past the terminator.
 ///
-/// C002: the scan examines at most 32 KiB. A column past the prefix end
+/// The scan examines at most 32 KiB. A column past the prefix end
 /// resolves to the prefix end — horizontal motion on a huge line is limited
 /// to its rendered prefix, which the UI marks with [`TRUNCATED_LINE_SUFFIX`].
 /// Normal lines are unaffected.
@@ -7641,7 +7640,7 @@ pub fn offset_for_position(snapshot: &DocumentSnapshot, position: BytePosition) 
         .unwrap_or_else(|| clamp_offset(snapshot, snapshot.len_bytes()))
 }
 
-// ── M009: match mode and text objects ───────────────────────────────────────
+// ── Match mode and text objects ─────────────────────────────────────────────
 
 /// A bounded slice of the document, centred on a byte offset.
 ///
@@ -8317,7 +8316,7 @@ mod tests {
         move_cursor_to(presentation, snapshot, offset, 10);
     }
 
-    // ── M011: insert-mode deletion builders ─────────────────────────────
+    // ── Insert-mode deletion builders ───────────────────────────────────
 
     /// The byte range a builder would delete, or `None` when it deletes
     /// nothing.
@@ -8395,7 +8394,7 @@ mod tests {
         );
     }
 
-    // ── M011: the insert session ─────────────────────────────────────────
+    // ── The insert session ───────────────────────────────────────────────
 
     #[test]
     fn a_deletion_ends_the_typing_run() {
@@ -8712,7 +8711,7 @@ mod tests {
         assert_eq!(word_at(&snapshot, 9), None);
     }
 
-    // ── M003: `/` is a regex scan ───────────────────────────────────────
+    // ── `/` Is a regex scan ─────────────────────────────────────────────
 
     /// The literal-to-regex change, asserted rather than discovered: this
     /// test **fails on the old substring scanner**, where `.` was a literal
@@ -8844,7 +8843,7 @@ mod tests {
         assert_eq!(previous_match_index(&[], 0), None);
     }
 
-    // ── M003: `*` / `Alt-*` / `s` / `Alt-s` ────────────────────────────
+    // ── `*` / `Alt-*` / `s` / `Alt-s` ──────────────────────────────────
 
     /// `*` escapes the selection; `Alt-*` deliberately does not. The two
     /// chords exist to be different, and this pins the difference.
@@ -9511,7 +9510,7 @@ mod tests {
         assert_eq!(presentation.selections.len(), 1);
     }
 
-    // ── M002: the change verb ───────────────────────────────────────────
+    // ── The change verb ─────────────────────────────────────────────────
     //
     // `c` resolves its ranges against the same snapshot the delete does, so
     // these prove the geometry and the one rule `c` owns that `d` does not:
@@ -9607,7 +9606,7 @@ mod tests {
         assert_eq!(presentation.cursor_byte, 4, "and the cursor stays put");
     }
 
-    // ── M001: line-shape verbs ──────────────────────────────────────────
+    // ── Line-shape verbs ────────────────────────────────────────────────
     //
     // Each case resolves the verb against a `DocumentSnapshot` directly. The
     // dispatch-path tests live in `commands/editor.rs`; these prove the
@@ -9911,7 +9910,7 @@ mod tests {
         );
     }
 
-    // ── Comment toggling (M005) ──────────────────────────────────────────
+    // ── Comment toggling ─────────────────────────────────────────────────
 
     /// One line toggle over `lines` — `None` covers the cursor's line — and
     /// the text it produces, through the real buffer validator.
@@ -10351,8 +10350,7 @@ mod tests {
         assert_eq!(presentation.cursor_byte, 20);
         apply_motion(&mut presentation, &snapshot, EditorCommand::MoveUp, 10);
         // Column 10 comes back — **not** the short line's clamped column 2.
-        // This is the one place M005 changed behaviour the baseline had on
-        // purpose: a vertical run remembers the column it started in, so a
+        // A vertical run deliberately remembers the column it started in, so a
         // reader scrolling a ragged file does not lose their place every time
         // the file narrows. Helix keeps a desired column for exactly this.
         assert_eq!(presentation.cursor_byte, 10);
@@ -10395,7 +10393,7 @@ mod tests {
     ///
     /// Invisible in the suite because ASCII single-byte characters are the
     /// only kind that reads back, so the whole surface was untested on CJK.
-    /// This is the defect class M003 fixed in `find_char`; the word scanners
+    /// This is the defect class the fix in `find_char` addressed; the word scanners
     /// were never given the fix.
     #[test]
     fn word_motions_walk_over_multi_byte_characters_instead_of_past_them() {
@@ -11811,10 +11809,10 @@ mod tests {
     /// key, and merging them while picking one answer would have changed a
     /// gesture.
     ///
-    /// M013 grew four of those seven rows and two bracket rows into LSP
+    /// Grew four of those seven rows and two bracket rows into LSP
     /// gestures, which is the point of this table: a new leaf is an edit to a
     /// row here, not a new branch in the dispatcher. Every other column is
-    /// unchanged, and the facts M002 asserted about `gg` and `space y` —
+    /// unchanged, and the facts asserted about `gg` and `space y` —
     /// `Goto` accepts `g`, `Space` accepts `y`, and the four find prefixes
     /// accept no leaf at all — are still asserted here, against the new
     /// shape. The four find prefixes accept nothing on purpose: their next
@@ -11857,13 +11855,13 @@ mod tests {
             ),
             (
                 EditorPrefix::Space,
-                // The space menu. It grew in M010: the file picker reclaimed
-                // `space f` from a duplicate of `space s`, the editor's own
-                // command palette took `space ?`, the clipboard family took
-                // `space p`/`P`/`R`/`Y`, and seven leaves that have no
-                // substrate here say so rather than doing nothing. M015 added
-                // `space r` (the rename preview) and `space a` (the code
-                // action, which states that there is nothing to preview).
+                // The space menu. The file picker reclaimed `space f` from a
+                // duplicate of `space s`, the editor's own command palette took
+                // `space ?`, the clipboard family took `space p`/`P`/`R`/`Y`,
+                // and seven leaves that have no substrate here say so rather
+                // than doing nothing. `space r` (the rename preview) and
+                // `space a` (the code action, which states that there is
+                // nothing to preview) complete it.
                 vec![
                     'y', 'k', 's', 'S', 'd', 'h', 'f', '?', 'p', 'P', 'R', 'Y', 'r', 'a', 'F', 'b',
                     'j', 'D', 'c', 'C', '\'',
@@ -11872,7 +11870,7 @@ mod tests {
                 "space",
                 None,
             ),
-            // The two unimpaired rows stopped being empty in M006, which is the change
+            // The two unimpaired rows are not empty, which is the change
             // this table exists to notice. Claiming a key is supposed to require
             // editing the row here.
             (
@@ -12152,7 +12150,7 @@ mod tests {
         assert_eq!(offset_at_column(&snapshot, 1, 4), Some(7));
     }
 
-    // ── C002 bounded render budgets ─────────────────────────────────────
+    // ── Bounded render budgets ──────────────────────────────────────────
 
     fn huge_single_line(megabytes: usize) -> DocumentSnapshot {
         DocumentBuffer::new("x".repeat(megabytes * 1024 * 1024)).snapshot()
@@ -12452,7 +12450,7 @@ mod tests {
         assert_eq!(parse_editor_command("q!q"), None);
     }
 
-    // ── M004 change verbs ───────────────────────────────────────────────
+    // ── Change verbs ────────────────────────────────────────────────────
 
     /// Apply `edit` to a fresh buffer and return the resulting text.
     fn apply_to(text: &str, edit: Option<EditorEdit>) -> String {
@@ -12488,7 +12486,7 @@ mod tests {
     /// Hold `members` as the presentation's selection set, with member 0
     /// primary.
     ///
-    /// Stands in for the `C`/`Alt-C` gestures that M008 will bind: until then
+    /// Stands in for the `C`/`Alt-C` gestures that are not bound yet: until then
     /// no key builds a multi-member set, and a rule that is only reachable
     /// from a future key cannot be tested today.
     fn hold(presentation: &mut TuiDocumentPresentation, members: Vec<Selection<EditorPoint>>) {
@@ -12517,7 +12515,7 @@ mod tests {
         }
     }
 
-    // ── M008 set verbs: geometry and content ───────────────────────────
+    // ── Set verbs: geometry and content ────────────────────────────────
 
     /// A member on `line`, spanning `start..=end` in byte columns of that line.
     fn member_on(
@@ -13355,7 +13353,7 @@ mod tests {
 
     #[test]
     fn replace_char_replaces_a_whole_character_not_one_byte_of_it() {
-        // The hazard M003 found: `read_bytes` refuses a range that is not
+        // The hazard found: `read_bytes` refuses a range that is not
         // boundary-aligned on *both* ends, so a transform built from
         // `read_bytes(offset, offset + 1)` cannot even read `日`. Replacing
         // it must consume all three bytes and put back exactly three.
@@ -13557,7 +13555,7 @@ mod tests {
         assert_eq!(EditorPrefix::ReplaceChar.display(), "r");
     }
 
-    // ── M006 unimpaired navigation, at the model level ─────────────────────
+    // ── Unimpaired navigation, at the model level ──────────────────────────
 
     /// Both bracket grammars resolve by glyph, which is what `leaves()` claims.
     #[test]

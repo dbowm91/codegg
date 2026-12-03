@@ -36,7 +36,7 @@ pub struct PromptState {
     /// A failed session creation already has a visible user message.  The
     /// next explicit retry should not insert that same message a second time.
     pub retry_without_message: Option<String>,
-    /// Project Work Orders M003: composer submission mode. Distinct from
+    /// Composer submission mode. Distinct from
     /// `InputMode` (text editing/Vim); owned by project/session UI state.
     pub composer_mode: ComposerMode,
     /// Captured Task prompt and route while `WorkOrderCreate` is in
@@ -47,7 +47,7 @@ pub struct PromptState {
     /// Reentrancy guard mirroring `session_submit_started` for the Task
     /// create continuation.
     pub task_submit_started: bool,
-    /// Project Work Orders M003: resolved Task-composer model choice
+    /// Resolved Task-composer model choice
     /// (last valid Task model when available, else the normal
     /// current/default selection). Convenience default only; ordinary
     /// session preference behavior is unchanged.
@@ -87,7 +87,7 @@ pub struct PromptState {
     /// confirmation prompt cannot sit on screen forever after the user has
     /// looked away.
     pub exit_armed_at: Option<(ExitArm, std::time::Instant)>,
-    /// C007: the subagent the next composer submission is addressed to.
+    /// The subagent the next composer submission is addressed to.
     ///
     /// Deliberately **not** an `InputTarget` variant. Arming records what the
     /// text means; it does not move the keyboard, so the composer still owns
@@ -104,7 +104,7 @@ pub struct PromptState {
     /// * **It is dropped whenever a new turn starts**, because a reply aimed at
     ///   the run of the previous turn has no meaning under the next one.
     pub subagent_addressee: Option<super::SubagentAddressee>,
-    /// C007: the in-flight addressed reply. Its own generation, so a slow steer
+    /// The in-flight addressed reply. Its own generation, so a slow steer
     /// cannot be completed by — or overwrite — a later one.
     ///
     /// Composer state rather than dialog state: there is no box to close, and

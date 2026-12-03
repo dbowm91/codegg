@@ -137,7 +137,7 @@ pub struct ToolProgramNotificationEvent {
 }
 
 /// Durable insertion of a generic background job terminal notice into its
-/// owning session (async-background-jobs M001).
+/// owning session.
 ///
 /// `injection_key` is the job-notification store's stable idempotency
 /// identity (`job-notify:<job_id>:<session_id>`) and anchors the event ID
@@ -257,8 +257,8 @@ pub struct ContextCompactedEvent {
     pub pinned_items: Vec<String>,
     pub summarized_items: Vec<String>,
     pub dropped_items: Vec<String>,
-    /// M001 durable continuation lineage. All fields are optional with
-    /// `#[serde(default)]` so pre-M001 stored JSON remains deserializable.
+    /// Durable continuation lineage. All fields are optional with
+    /// `#[serde(default)]` so older stored JSON remains deserializable.
     /// The continuation payload itself is never embedded here; this event
     /// is structural evidence and the atomic install commit marker.
     #[serde(default)]

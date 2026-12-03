@@ -1428,7 +1428,7 @@ mod tests {
         );
     }
 
-    /// C007: a config file written before `ProviderConfig.chunk_timeout` was
+    /// A config file written before `ProviderConfig.chunk_timeout` was
     /// retired must keep working. The key becomes inert, not an error: the
     /// file still parses, and it produces the same effective configuration as
     /// a file that never carried the key.

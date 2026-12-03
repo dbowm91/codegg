@@ -1,7 +1,7 @@
-//! Bounded active causal disclosure for the M005 qualification.
+//! Bounded active causal disclosure for the qualification.
 //!
-//! This module evaluates the selected offline frontier (M002, since M003 has
-//! not closed positively) inside real request preparation in **active**
+//! This module evaluates the selected offline frontier inside real request
+//! preparation in **active**
 //! mode and returns a bounded promotion-only disclosure decision. Active
 //! behavior is promotion-only:
 //!
@@ -17,7 +17,7 @@
 //!   set only; the [`ResolvedToolSurface`] stays the only capability
 //!   ceiling.
 //!
-//! Hard guarantees (graded by the M005 qualification suite):
+//! Hard guarantees (graded by the qualification suite):
 //!
 //! - no promotion outside the resolved deferred universe passed by the
 //!   caller;
@@ -38,13 +38,13 @@ use crate::agent::tool_surface::ResolvedToolSurface;
 
 /// Schema version for [`CausalActiveOutcome`].
 pub const CAUSAL_ACTIVE_SCHEMA_VERSION: u16 = 1;
-/// M005 frozen bound: maximum causally promoted deferred tools per
+/// Frozen bound: maximum causally promoted deferred tools per
 /// preparation.
 pub const CAUSAL_ACTIVE_MAX_PROMOTIONS: usize = 2;
-/// M005 frozen bound: maximum total promoted schema bytes per preparation
+/// Frozen bound: maximum total promoted schema bytes per preparation
 /// (serialized JSON bytes of the promoted `ToolDefinition` parameters).
 pub const CAUSAL_ACTIVE_SCHEMA_BUDGET_BYTES: usize = 16 * 1024;
-/// M005 runtime gate: p95 active evaluation, excluding state-store reads.
+/// Runtime gate: p95 active evaluation, excluding state-store reads.
 pub const CAUSAL_ACTIVE_P95_BUDGET_MS: f64 = 5.0;
 
 /// Bounded active-disclosure outcome for one request preparation.
@@ -74,7 +74,7 @@ pub struct CausalActiveOutcome {
     pub active_evaluation_millis: f64,
 }
 
-/// Apply the frozen M005 bound to admissible contracted deferred
+/// Apply the frozen bound to admissible contracted deferred
 /// candidates: greedy canonical-name order, skip candidates that would
 /// exceed the remaining byte budget, stop at
 /// [`CAUSAL_ACTIVE_MAX_PROMOTIONS`]. Candidates without a recorded byte
@@ -152,7 +152,7 @@ pub fn evaluate_active(
     // palette-based `deferred_promotion` helper: the static palette is the
     // offline proxy for "would be deferred", but a palette-core tool can
     // still be deferred in a given resolved preparation, and only the
-    // resolution-time universe bounds active disclosure (frozen M005
+    // resolution-time universe bounds active disclosure (a frozen
     // contract). Required and never-reduce tools never reach the admissible
     // set (they bypass), and the subtraction below states the exclusion
     // explicitly. Uncontracted tools never enter the admissible set.

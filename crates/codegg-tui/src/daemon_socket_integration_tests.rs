@@ -1430,7 +1430,7 @@ async fn default_tui_socket_path_installs_authorized_session_snapshot_and_live_j
         "painted session sections: {painted_text}"
     );
 
-    // M006 B: attaching an ordinary TUI after work has already been
+    // B: attaching an ordinary TUI after work has already been
     // published must recover current rows from its authorized snapshot. A
     // second session on this project must not inherit those rows.
     let late_client: Arc<dyn CoreClient> = Arc::new(
@@ -1562,7 +1562,7 @@ async fn default_tui_socket_path_installs_authorized_session_snapshot_and_live_j
         "painted task overlay: {painted_text}"
     );
 
-    // M005: drive a job row through /sessions, inspect it, request cancel,
+    // Drive a job row through /sessions, inspect it, request cancel,
     // and verify the daemon's durable state after the UI refresh.
     app.tasks_expanded = false;
     app.open_dialog(crate::Dialog::Session);
@@ -2616,7 +2616,7 @@ async fn resume_replay_uses_same_filter_as_live_forwarding() {
     abort_server(server_handle2).await;
 }
 
-// ===== M010 Mechanism-Faithful Transport Verification Fixtures =====
+// ===== Mechanism-Faithful Transport Verification Fixtures ==========
 //
 // These tests cover Work Packages D, F, and G: peer-close/write/flush races,
 // interrupted replay retry, and fresh identity proof. They complement the
@@ -2901,7 +2901,7 @@ async fn socket_interrupted_replay_retry_resumes_with_fresh_identity() {
 /// not a birth: the replay batch must be delivered AND the subscription must
 /// stay live (a second resume works, live events keep flowing). Re-running
 /// install/activate on the live id tripped InvalidLifecycle(Live) and
-/// cleaned up the healthy subscription — the M004 desktop session
+/// cleaned up the healthy subscription — the desktop session
 /// subscription went deaf ~1s after attach, hiding permission/turn events.
 /// Regression test for the daemon_socket already-live guard.
 #[tokio::test]
@@ -3095,7 +3095,7 @@ async fn socket_consecutive_subscriptions_yield_distinct_identities_and_isolatio
 }
 
 // ========================================================================
-// Work Package F (M011) — Actual Unix I/O and completion races.
+// Work Package F — Actual Unix I/O and completion races.
 //
 // These fixtures use the real Unix writer path. They pause at a lifecycle
 // seam boundary (no `fail_next` injection), close the peer, and observe a

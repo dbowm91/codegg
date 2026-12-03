@@ -1,4 +1,4 @@
-//! Long-horizon M002 integration: durable WorkPlan foundation.
+//! Long-horizon integration: durable WorkPlan foundation.
 //!
 //! Covers restart/recovery, contention/cancellation, security/negative,
 //! and migration/compatibility paths that need file-backed reopen or
@@ -135,10 +135,10 @@ async fn pre_migration_database_gains_empty_tables_without_touching_goals() {
         )
         .await
         .unwrap();
-    // Simulate a pre-M002 database: drop the new tables and rewind the
+    // Simulate a older database: drop the new tables and rewind the
     // version marker, keeping the goal row intact. The parent must go first;
     // dropping it while a child FK still exists makes SQLite run an implicit
-    // child `DELETE`, which fails once the child itself is gone. The M003
+    // child `DELETE`, which fails once the child itself is gone. The
     // binding tables are dropped too so the rewound run really re-creates
     // every table from 59 to `STORAGE_LAYOUT_VERSION`.
     sqlx::query("DROP TABLE IF EXISTS work_plan")
@@ -403,8 +403,8 @@ async fn cross_session_goal_binding_rejected() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn missing_evidence_target_is_unavailable_not_satisfied() {
-    // M002 stores the ref shape; resolution against canonical stores is
-    // M003. The invariant here: a ref to a nonexistent target is kept as
+    // Stores the ref shape; resolution against canonical stores is
+    // The invariant here: a ref to a nonexistent target is kept as
     // an explicit ref (never auto-satisfied) and completion still requires
     // a host signal beyond bare text.
     let store = WorkPlanStore::new(isolated_pool().await);
@@ -455,7 +455,7 @@ async fn owner_refs_are_provenance_only() {
         )
         .await;
     // Actionable -> Completed is allowed by the matrix, and the owner ref
-    // counts as the M002 host-signal floor — but a stale revision still fails.
+    // counts as the host-signal floor — but a stale revision still fails.
     assert!(bad.is_ok());
     let stale = store
         .transition_item(

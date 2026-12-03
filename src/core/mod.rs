@@ -159,7 +159,7 @@ impl InprocCoreClient {
         let deps = deps.with_memory_auto_consolidate(memory_auto_consolidate);
         let pool = deps.pool.clone();
         let daemon = Arc::new(daemon::CoreDaemon::with_deps(deps));
-        // C005 (ADR-0031): the in-process daemon owns its fanout wake.
+        // The in-process daemon owns its fanout wake.
         daemon.attach_idle_wake();
         Self {
             daemon: Some(daemon),
@@ -402,7 +402,7 @@ pub(crate) fn core_event_metadata(
         | CoreEvent::WorktreeUpserted { session_id, .. }
         | CoreEvent::AgentRunGroupUpserted { session_id, .. }
         | CoreEvent::ConvergenceUpserted { session_id, .. } => (Some(session_id.clone()), None),
-        // M007-H (D3): the published plan is session-scoped, so the event
+        // The published plan is session-scoped, so the event
         // log attributes it to the session that owns it.
         CoreEvent::WorkPlanUpdated { session_id, .. } => (Some(session_id.clone()), None),
         CoreEvent::PluginUiEffect { envelope } => (envelope.session_id.clone(), None),
@@ -770,7 +770,7 @@ pub(crate) fn map_app_event_to_core_event(
             Some(CoreEvent::AgentRunGroupUpserted { session_id, group })
         }
         crate::bus::events::AppEvent::WorkstreamClaimUpdated { .. } => None,
-        // M007: the coarse job status is an in-process, same-group
+        // The coarse job status is an in-process, same-group
         // subscription. It is not a client protocol event: the group
         // projection learns the job's authoritative kind and terminal
         // state from the durable job record, not from this hint.
@@ -783,7 +783,7 @@ pub(crate) fn map_app_event_to_core_event(
             session_id,
             convergence,
         }),
-        // M007-H (D3): the daemon owns the plan, so it publishes the plan on
+        // The daemon owns the plan, so it publishes the plan on
         // the session projection and every frontend reads that answer.
         crate::bus::events::AppEvent::WorkPlanUpdated { session_id, plan } => {
             Some(CoreEvent::WorkPlanUpdated {
@@ -1265,7 +1265,7 @@ mod tests {
         }
     }
 
-    /// M007-H (D3): the daemon owns the plan, so its own work-plan snapshot
+    /// The daemon owns the plan, so its own work-plan snapshot
     /// is published as a core event and reaches the session projection.
     #[test]
     fn the_work_plan_update_maps_to_a_core_event() {
@@ -1427,7 +1427,7 @@ mod tests {
         }
     }
 
-    /// C004: the identity fields cross the daemon boundary on this mapping.
+    /// The identity fields cross the daemon boundary on this mapping.
     ///
     /// This is the hop a **daemon-mode** TUI depends on, and it is the default
     /// configuration: the sole publisher writes an `AppEvent`, and this is what

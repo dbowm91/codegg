@@ -1,7 +1,7 @@
-//! M005: the editor's draw path, counted.
+//! The editor's draw path, counted.
 //!
-//! `tui_render_cost.inc` measures the content caches C006 introduced and
-//! `tui_frame_cost.inc` the frame composition M001 removed. This member
+//! `tui_render_cost.inc` measures the content caches and `tui_frame_cost.inc`
+//! the frame composition. This member
 //! measures the **editor's** draw path: the per-row read and its character
 //! walk, the viewport's horizontal clamp, the semantic-token scan, and the
 //! highlight cache's prefix check.

@@ -1,4 +1,4 @@
-//! M012 durable replay identity and recovery cursor tests.
+//! Durable replay identity and recovery cursor tests.
 //!
 //! Covers closure criteria C-19 through C-26:
 //! - C-19: Call reservation, dispatch state, terminal outcome, and recovery cursor are durable
@@ -28,7 +28,7 @@ fn now_millis() -> i64 {
         .as_millis() as i64
 }
 
-/// Helper to construct a ReplayFingerprint with all new M013-F1 fields.
+/// Helper to construct a ReplayFingerprint with all new fields.
 fn make_fingerprint(
     authority_digest: &str,
     source_digest: &str,

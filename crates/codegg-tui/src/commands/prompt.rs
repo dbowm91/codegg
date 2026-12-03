@@ -134,7 +134,7 @@ pub(crate) fn apply_session_create_for_prompt(
     let Some(check) = current_route_check(app) else {
         return;
     };
-    // M005: Workspace mismatch forces creation even though a hidden
+    // Workspace mismatch forces creation even though a hidden
     // session exists (daemon work untouched; only the binding changes).
     // Otherwise a session that appeared via another path invalidates the
     // no-session slot.
@@ -261,7 +261,7 @@ pub(crate) fn apply_session_create_for_prompt(
 }
 
 fn current_route_check(app: &App) -> Option<crate::app::state::RouteCheck> {
-    // M005: Workspace selection owns routing while the view is active.
+    // Workspace selection owns routing while the view is active.
     let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
     let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app);
     Some(app.routing_registry.check_for(

@@ -1,4 +1,4 @@
-//! M015 canonical Tool Program artifact production and verification.
+//! Canonical Tool Program artifact production and verification.
 
 use codegg::context::{ContextArtifactStore, FileArtifactStore, InMemoryArtifactStore};
 use codegg::tool::tool_program_result::{

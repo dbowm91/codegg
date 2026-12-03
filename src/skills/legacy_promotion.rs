@@ -1,7 +1,7 @@
 //! The legacy file-backed promotion store's in-flight records.
 //!
-//! M007-I (work package B) moved the durable promotion record into the
-//! daemon's session storage, keyed on the canonical `WorkspaceId`. The
+//! The durable promotion record lives in the daemon's session storage,
+//! keyed on the canonical `WorkspaceId`. The
 //! legacy store keyed its file on a **digest of a path string**, and it was
 //! derived differently on each side, so a legacy record cannot be mapped
 //! onto a workspace by construction.

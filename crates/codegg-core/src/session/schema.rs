@@ -303,7 +303,7 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 93 {
         migrate_and_record(pool, 93).await?;
     }
-    // M007-I (work package B): the durable skill-promotion record. It is
+    // The durable skill-promotion record. It is
     // keyed on the canonical workspace, so the daemon is the only writer.
     if current_version < 94 {
         migrate_and_record(pool, 94).await?;
@@ -573,7 +573,7 @@ async fn migrate_v93(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M007-I (work package B): the daemon's durable skill-promotion record.
+/// The daemon's durable skill-promotion record.
 ///
 /// The namespace is the canonical `WorkspaceId`, so the human's request and
 /// the daemon tool's proposal resolve to the same record. The payload is
@@ -793,7 +793,7 @@ async fn migrate_v67(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M011: durable Tool Program terminal notifications and delivery claims.
+/// Durable Tool Program terminal notifications and delivery claims.
 async fn migrate_v34(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -847,8 +847,8 @@ async fn add_column_ignore_duplicate(
     }
 }
 
-/// Tool Programs M003: durable program domain, source/IR references,
-/// capability manifests, checkpoints, call ledger, and results.
+/// Tool Program domain: source/IR references, capability manifests,
+/// checkpoints, call ledger, and results.
 async fn migrate_v33(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -1634,13 +1634,13 @@ async fn migrate_v23(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
     .map_err(|e| StorageError::Migration(e.to_string()))?;
 
-    // M012-F04/F06: Add parent lineage columns to existing databases.
+    // Add parent lineage columns to existing databases.
     for col in &["parent_job_id", "parent_attempt_id", "parent_call_id"] {
         add_column_ignore_duplicate(&mut *tx, format!("ALTER TABLE job ADD COLUMN {} TEXT", col))
             .await?;
     }
 
-    // M013-F04: Add indexes for lineage queries (parent job, parent attempt,
+    // Add indexes for lineage queries (parent job, parent attempt,
     // parent call, and active descendant queries).
     for idx in &[
         "CREATE INDEX IF NOT EXISTS idx_job_parent_job ON job(parent_job_id)",
@@ -2326,7 +2326,7 @@ async fn migrate_v31(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M014-D1: Add typed lineage columns for Tool Program child job
+/// Add typed lineage columns for Tool Program child job
 /// correlation (parent_program_id, parent_instruction_sequence,
 /// relation_kind). These columns are additive and nullable; existing
 /// rows are unaffected.
@@ -2425,7 +2425,7 @@ async fn migrate_v37(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002: ordered delegated-run control mailbox and bounded stable journal.
+/// Ordered delegated-run control mailbox and bounded stable journal.
 async fn migrate_v38(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2475,7 +2475,7 @@ async fn migrate_v38(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M003: durable CodeGG-managed worktree records and lease history.  Manual
+/// Durable CodeGG-managed worktree records and lease history. Manual
 /// Git worktrees are intentionally not backfilled: without an authoritative
 /// owner and repository relation, claiming them would make cleanup unsafe.
 async fn migrate_v39(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2528,7 +2528,7 @@ async fn migrate_v39(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M004: durable structured results are separate from the bounded legacy
+/// Durable structured results are separate from the bounded legacy
 /// result reference on `agent_run`, so callers can retrieve machine-derived
 /// repository facts without treating transcript text as authority.
 async fn migrate_v40(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2553,7 +2553,7 @@ async fn migrate_v40(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M005: durable bounded run-group membership and join state.
+/// Durable bounded run-group membership and join state.
 async fn migrate_v41(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -2593,7 +2593,7 @@ async fn migrate_v41(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M007: make delegated execution depth durable and authoritative.
+/// Make delegated execution depth durable and authoritative.
 async fn migrate_v42(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(&mut *tx,
         "ALTER TABLE agent_run ADD COLUMN depth INTEGER NOT NULL DEFAULT 1 CHECK (depth >= 1 AND depth <= 64)".to_string(),
@@ -2601,7 +2601,7 @@ async fn migrate_v42(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M007: persist whether a group is owned by a root turn or a durable run.
+/// Persist whether a group is owned by a root turn or a durable run.
 async fn migrate_v43(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         "ALTER TABLE agent_run_group ADD COLUMN owner_kind TEXT NOT NULL DEFAULT 'run'",
@@ -2613,7 +2613,7 @@ async fn migrate_v43(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M008: retain a bounded immutable request fingerprint beside the canonical
+/// Retain a bounded immutable request fingerprint beside the canonical
 /// call/delegation identity so incompatible idempotent replays fail closed.
 async fn migrate_v44(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
@@ -2624,7 +2624,7 @@ async fn migrate_v44(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M012: add a durable monotonic goal revision used to reject stale
+/// Add a durable monotonic goal revision used to reject stale
 /// host-verification proposals after progress, pause, cancel, or replacement.
 async fn migrate_v45(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     add_column_ignore_duplicate(
@@ -2634,7 +2634,7 @@ async fn migrate_v45(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     .await
 }
 
-/// M012: durable checked undo/reapply audit log.
+/// Durable checked undo/reapply audit log.
 async fn migrate_v48(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     // H11: hot query patterns — ORDER BY time_updated DESC (project-scoped
     // listing/search) and per-session event/part scans. The single-column
@@ -2653,7 +2653,7 @@ async fn migrate_v48(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Agent convergence M001: durable bounded convergence specifications and
+/// Durable bounded convergence specifications and
 /// cycle references. Execution remains owned by AgentRun/group/scheduler
 /// services; these tables contain coordination state only.
 async fn migrate_v49(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2712,7 +2712,7 @@ async fn migrate_v49(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M001: durable canonical principal and
+/// Durable canonical principal and
 /// project-membership domain. The tables store identity metadata only; no
 /// credential secret, token, or key material belongs here. Membership rows are
 /// never physically deleted so a stale writer cannot silently restore revoked
@@ -2755,7 +2755,7 @@ async fn migrate_v51(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M002: durable personal-token records.
+/// Durable personal-token records.
 ///
 /// Stores SHA-256 digests, owner, expiry, and revocation — never plaintext.
 /// Revocation is monotonic (`revoked_at` is set once via `COALESCE`) and
@@ -2790,12 +2790,12 @@ async fn migrate_v52(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Identity, authorization, and audit M003: durable originating-principal
+/// Durable originating-principal
 /// attribution.
 ///
 /// One row per attributed scope `(scope_kind, scope_id)` naming the
 /// transport-bound origin principal plus the captured authorization
-/// decision context. The first write wins (immutable origin); pre-M003
+/// decision context. The first write wins (immutable origin); older
 /// records are attributed explicitly through the `legacy-local`
 /// provenance marker, never by fabricating a team identity.
 async fn migrate_v53(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -2827,7 +2827,7 @@ async fn migrate_v53(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Identity, authorization, and audit M004: append-only structural audit
+/// Append-only structural audit
 /// record/store with content-retention separation.
 ///
 /// `audit_event` rows are append-only: the coordinator assigns `seq` via
@@ -2892,7 +2892,7 @@ async fn migrate_v54(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Collaboration M001: durable project channels, messages with
+/// Durable project channels, messages with
 /// append-only revision history, per-principal read markers, and client
 /// idempotency keys.
 ///
@@ -2909,7 +2909,7 @@ async fn migrate_v55(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Collaboration M003: durable structured chat-action projections.
+/// Durable structured chat-action projections.
 ///
 /// `chat_action` rows are reference/status projections only; the job
 /// is canonical durable state in the scheduler/job stores. The
@@ -2925,7 +2925,7 @@ async fn migrate_v56(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Context continuity M001: durable continuation-checkpoint candidates.
+/// Durable continuation-checkpoint candidates.
 ///
 /// A dedicated additive table rather than the historical `checkpoints`
 /// table (a different full-session snapshot contract) or the user-facing
@@ -2967,7 +2967,7 @@ async fn migrate_v57(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Execution-reliability M003: daemon-owned principal-scoped runtime
+/// Daemon-owned principal-scoped runtime
 /// preferences for approval mode, sandbox profile, and (reserved) last
 /// provider/model identity.
 ///
@@ -2983,7 +2983,7 @@ async fn migrate_v58(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Long-horizon M002: durable revisioned WorkPlan/WorkItem foundation.
+/// Durable revisioned WorkPlan/WorkItem foundation.
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-WorkPlan
 /// databases open cleanly with no rows; readers treat absence as
@@ -2998,7 +2998,7 @@ async fn migrate_v59(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M001: durable WorkOrder/Occurrence/SequenceLane
+/// Durable WorkOrder/Occurrence/SequenceLane
 /// foundation.
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-WorkOrder
@@ -3014,7 +3014,7 @@ async fn migrate_v60(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M001: admit the `work_order` origin-attribution
+/// Admit the `work_order` origin-attribution
 /// scope.
 ///
 /// The v53 `origin_attribution` table pins its scope kinds in a SQL
@@ -3087,7 +3087,7 @@ async fn migrate_v61(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M003: Task-composer model preference scope.
+/// Task-composer model preference scope.
 ///
 /// Adds nullable `last_task_provider_connection_id`/`last_task_model_id`
 /// columns to `runtime_preferences`. Additive and restart-safe: existing
@@ -3101,7 +3101,7 @@ async fn migrate_v62(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Project Work Orders M005: external task-trigger capability.
+/// External task-trigger capability.
 ///
 /// Adds verifier-only `task_trigger` credentials plus the
 /// `task_trigger_receipt` idempotency ledger. Additive and
@@ -3118,7 +3118,7 @@ async fn migrate_v63(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Team collaboration corrective M002: revisioned project/channel chat
+/// Revisioned project/channel chat
 /// access policy (ADR-0006).
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-policy
@@ -3135,7 +3135,7 @@ async fn migrate_v64(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Team collaboration corrective M004: turn-scoped shared-session
+/// Turn-scoped shared-session
 /// controller lease (ADR-0007).
 ///
 /// Additive `IF NOT EXISTS`, safe on existing databases. Pre-lease
@@ -3154,7 +3154,7 @@ async fn migrate_v65(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Eggwork M001 fixed-target finite-job executor:
+/// Eggwork fixed-target finite-job executor:
 /// durable execution target on `job` and remote execution provenance
 /// on `job_attempt`. Additive columns only; existing rows default to
 /// `Local` (`target_kind = 'local'`, `target_node_id = NULL`).
@@ -3173,12 +3173,12 @@ async fn migrate_v66(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Eggplan M003 repository Plan binding: durable mirror identity,
+/// Eggplan repository Plan binding: durable mirror identity,
 /// reconciliation state, the per-item id map, and the host-authored
 /// work-order binding request. Purely additive tables — no historical
 /// plan, work order, job, or item row is modified, and no row is
 /// backfilled. Absent rows mean "unbound", which is exactly the
-/// pre-M003 behavior.
+/// older behavior.
 async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in crate::work_plan::WORK_PLAN_REPOSITORY_BINDING_SCHEMA_STATEMENTS {
         sqlx::query(statement)
@@ -3189,7 +3189,7 @@ async fn migrate_v68(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider connection qualification axis, M010.
+/// Provider connection qualification axis.
 ///
 /// Catalog reachability (`status`) and credential verification are separate
 /// facts. Historically `status = 'healthy'` was written whenever a catalog
@@ -3284,7 +3284,7 @@ async fn migrate_v70(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Human execution C004: durable, bounded ownership for redacted shell
+/// Durable, bounded ownership for redacted shell
 /// projections explicitly staged for one session and authenticated principal.
 async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
@@ -3326,11 +3326,11 @@ async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M001: durable generic job background subscriptions
+/// Durable generic job background subscriptions
 /// and terminal notifications.
 ///
 /// Two additive tables, mirroring the Tool Program `tool_program_notification`
-/// shape without mutating its IDs or rows (M017 stays authoritative):
+/// shape without mutating its IDs or rows:
 ///
 /// - `job_background_subscription`: one row per explicitly subscribed
 ///   background job, written after durable job acceptance and before the
@@ -3340,7 +3340,7 @@ async fn migrate_v71(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 ///   with CAS claim/ack state, bounded payload, and durable injection key.
 ///
 /// No historical job row is backfilled: absent subscription means "not a
-/// background job", which is exactly the pre-M001 behavior.
+/// background job", which is exactly the older behavior.
 async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -3389,7 +3389,7 @@ async fn migrate_v73(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M003: durable single-use continuation leases.
+/// Durable single-use continuation leases.
 ///
 /// One row per terminal notice that opted into `resume_owner` at submit
 /// time (`lease_id = notice_id = job_id`). The lease binds immutable
@@ -3433,14 +3433,14 @@ async fn migrate_v74(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs M004: durable GitHub Actions watch records.
+/// Durable GitHub Actions watch records.
 ///
 /// One row per explicitly created watch (`watch_id` stable per accepted
 /// invocation). The row carries the frozen immutable target, observation
 /// scheduling state (`next_check_at`, backoff, ETag, attempt budget,
 /// expiry), owner lineage, and the terminal result. No historical row is
 /// backfilled: absent row means "no watch". The terminal CI result is
-/// delivered once through the M001 job-notification table (kind
+/// delivered once through the job-notification table (kind
 /// `ci_watch`); the watch row itself never carries model-visible content.
 async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -3490,7 +3490,7 @@ async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs corrective C001: persisted cross-service observation
+/// Persisted cross-service observation
 /// lease for `ci_watch`.
 ///
 /// Three additive columns, no backfill beyond safe defaults:
@@ -3505,7 +3505,7 @@ async fn migrate_v75(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 ///   overwriting a newer terminal state.
 ///
 /// Existing rows keep `NULL, NULL, 0` (unclaimed, generation zero), which
-/// is exactly the pre-C001 behavior. `record_json` continues to carry the
+/// is exactly the older behavior. `record_json` continues to carry the
 /// full snapshot; the new columns are the cross-service CAS authority.
 async fn migrate_v76(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -3524,7 +3524,7 @@ async fn migrate_v76(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Async background jobs corrective C002: explicit idle-continuation grants
+/// Explicit idle-continuation grants
 /// and exactly-once dispatch intents.
 ///
 /// Two additive tables, no backfill (absent grant = no autonomous resume):
@@ -3592,7 +3592,7 @@ async fn migrate_v77(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     }
     Ok(())
 }
-/// Async Background Jobs C005 (ADR-0031): admit the `continuation_grant`
+/// Admit the `continuation_grant`
 /// origin-attribution scope.
 ///
 /// Same rebuild pattern as v61 (`work_order`): the v53
@@ -3666,7 +3666,7 @@ async fn migrate_v78(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Agent Workstream Blackboard M003: durable responsibility claims and
+/// Durable responsibility claims and
 /// bounded dependency edges. These records describe intent only; they do not
 /// grant filesystem, Git, scheduler, or sandbox authority.
 async fn migrate_v79(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
@@ -3740,19 +3740,20 @@ async fn migrate_v79(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M002a (ADR-0035): durable, bounded, expiring user prompt queue entries.
+/// Durable, bounded, expiring user prompt queue entries (ADR-0035).
 ///
-/// Additive only. The status `CHECK` enumerates all five roadmap values, which
-/// was deliberate while three of them had no producer: SQLite cannot `ALTER` a
-/// `CHECK`, so enumerating them now avoided a create-copy-drop-rename rebuild of
-/// a durable user table later. **M003 gave all five a producer** — `delivering`
-/// on claim, `delivered` on a recorded turn, `failed` on a recorded refusal —
-/// so this constraint no longer admits an unreachable value. A `CHECK` value is
-/// a validation constraint, not a code path; it cannot execute wrongly.
+/// Additive only. The status `CHECK` enumerates all five values, which was
+/// deliberate while three of them had no producer: SQLite cannot `ALTER` a
+/// `CHECK`, so enumerating them up front avoided a create-copy-drop-rename
+/// rebuild of a durable user table later. Every one has a producer now —
+/// `delivering` on claim, `delivered` on a recorded turn, `failed` on a
+/// recorded refusal — so this constraint admits no unreachable value. A
+/// `CHECK` value is a validation constraint, not a code path; it cannot
+/// execute wrongly.
 ///
-/// `run_at_ms` is deliberately absent. Nothing in this milestone writes it, and
-/// M007 adds it as a nullable column through `ALTER TABLE … ADD COLUMN`, which
-/// SQLite performs in place with no rebuild.
+/// `run_at_ms` is deliberately absent here: it is added as a nullable column
+/// through `ALTER TABLE … ADD COLUMN`, which SQLite performs in place with no
+/// rebuild.
 async fn migrate_v80(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -3827,7 +3828,7 @@ async fn migrate_v81(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M007: the optional due time for delayed queue delivery (ADR-0039).
+/// The optional due time for delayed queue delivery (ADR-0039).
 ///
 /// This is the column v80's own comment reserved for this milestone, added
 /// through the in-place `ALTER TABLE … ADD COLUMN` that comment specified. v80
@@ -3869,7 +3870,7 @@ async fn migrate_v82(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Managed agent scratch M002: durable parent-owned resources, immutable
+/// Durable parent-owned resources, immutable
 /// child grant snapshots, and scheduler attempt leases.
 async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     let has_agent_run_table: bool = sqlx::query_scalar(
@@ -3933,7 +3934,7 @@ async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M005 writer-containment corrective C002: the durable checkout writer permit.
+/// The durable checkout writer permit.
 ///
 /// One row per managed worktree — the checkout is the unit of serialization, so
 /// the permit is keyed by the checkout, not by the writer. A writer that wants
@@ -3954,12 +3955,11 @@ async fn migrate_v83(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
 /// `quarantined` is terminal until an operator releases it; a lease deadline
 /// never frees a permit.
 ///
-/// This migration was **v84** on the writer-containment branch and is **v86**
-/// in the merged tree. `main` had already published v84 (the additive
-/// network-intent preference) and v85 (the private index publication journal),
-/// so the branch yields the lower numbers to `main` — the same rule the ADR
+/// The writer permit migration is **v86**: v84 (the additive network-intent
+/// preference) and v85 (the private index publication journal) were published
+/// first, so this one yields the lower numbers — the same rule the ADR
 /// renumbering follows. No published database changes meaning: v86 is additive
-/// and runs after every version `main` can produce.
+/// and runs after every earlier version.
 async fn migrate_v86(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -4004,7 +4004,7 @@ async fn migrate_v86(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M006: the durable session-launch saga.
+/// The durable session-launch saga.
 ///
 /// A launch spans two resources that cannot share one transaction — a Git
 /// worktree on the filesystem and a session row in SQLite. This table is
@@ -4048,7 +4048,7 @@ async fn migrate_v87(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Provider reasoning control M002: the daemon-owned, principal-scoped
+/// The daemon-owned, principal-scoped
 /// extended-thinking selection.
 ///
 /// This migration was **v84** on the provider-reasoning-control branch and is
@@ -4115,7 +4115,7 @@ async fn migrate_v89(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Milestone C004: the delegated run's append-only attempt record and its
+/// The delegated run's append-only attempt record and its
 /// continuation authorization, whose unique key is the exactly-once swap.
 async fn migrate_v90(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
@@ -4166,7 +4166,7 @@ async fn migrate_v90(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Human execution C004: idempotent durable turn-admission receipts.
+/// Idempotent durable turn-admission receipts.
 async fn migrate_v72(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query(
         r#"
@@ -4245,7 +4245,7 @@ async fn migrate_v47(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// M011: durable edit checkpoints for mutation attribution.
+/// Durable edit checkpoints for mutation attribution.
 async fn migrate_v46(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in [
         r#"
@@ -4338,7 +4338,7 @@ async fn migrate_v32(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// Linux execution isolation M005: persist the principal's explicit network
+/// Persist the principal's explicit network
 /// intent. Missing values resolve to the legacy unrestricted behavior.
 async fn migrate_v84(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     for statement in crate::approval::RUNTIME_PREFERENCE_NETWORK_INTENT_MIGRATION_STATEMENTS {
@@ -4347,7 +4347,7 @@ async fn migrate_v84(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(),
     Ok(())
 }
 
-/// C007: the durable journal for private Git index publication.
+/// The durable journal for private Git index publication.
 ///
 /// Additive only — one table and one index. No existing table is altered and
 /// no stored data is rewritten.

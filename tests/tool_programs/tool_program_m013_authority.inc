@@ -1,4 +1,4 @@
-//! M013 authority grant and broker verification tests.
+//! Authority grant and broker verification tests.
 //!
 //! Covers closure criteria related to F01 / A1-A5 and F02 / B1-B4:
 //! - A1: Production grant is derived from the actual permission/path-policy decision.
@@ -35,7 +35,7 @@ fn accepted_context(workspace: &str) -> codegg_core::jobs::ToolProgramExecutionC
     }
 }
 
-/// M013 A2 / C-04: build_authority_grant now populates source/IR/contract digests
+/// A2 / C-04: build_authority_grant now populates source/IR/contract digests
 /// and computes a decision_digest that verifies against compute_digest().
 #[tokio::test(flavor = "current_thread")]
 async fn a2_build_authority_grant_includes_source_ir_contract() {
@@ -70,7 +70,7 @@ async fn a2_build_authority_grant_includes_source_ir_contract() {
     );
 }
 
-/// M013 C-04: tampering with any security-relevant field invalidates
+/// C-04: tampering with any security-relevant field invalidates
 /// the integrity digest.
 #[test]
 fn c04_tampering_any_field_fails_integrity() {
@@ -116,7 +116,7 @@ fn c04_tampering_any_field_fails_integrity() {
     assert_eq!(grant.decision_digest, original);
 }
 
-/// M013 C-04: tampering source_digest fails integrity.
+/// C-04: tampering source_digest fails integrity.
 #[test]
 fn c04_tampering_source_digest_fails_integrity() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -137,7 +137,7 @@ fn c04_tampering_source_digest_fails_integrity() {
     );
 }
 
-/// M013 C-04: tampering ir_digest fails integrity.
+/// C-04: tampering ir_digest fails integrity.
 #[test]
 fn c04_tampering_ir_digest_fails_integrity() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -158,7 +158,7 @@ fn c04_tampering_ir_digest_fails_integrity() {
     );
 }
 
-/// M013 C-04: tampering contract_digest fails integrity.
+/// C-04: tampering contract_digest fails integrity.
 #[test]
 fn c04_tampering_contract_digest_fails_integrity() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -179,7 +179,7 @@ fn c04_tampering_contract_digest_fails_integrity() {
     );
 }
 
-/// M013 A4: an expired grant fails is_valid even if integrity holds.
+/// A4: an expired grant fails is_valid even if integrity holds.
 #[test]
 fn a4_expired_grant_fails_is_valid() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -199,7 +199,7 @@ fn a4_expired_grant_fails_is_valid() {
     // a snapshot that must not be mutated after issuance.
 }
 
-/// M013 A4: a revoked grant fails is_valid.
+/// A4: a revoked grant fails is_valid.
 #[test]
 fn a4_revoked_grant_fails_is_valid() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -216,7 +216,7 @@ fn a4_revoked_grant_fails_is_valid() {
     assert!(!grant.is_valid(now_millis()));
 }
 
-/// M013 A4: workspace mismatch detected by integrity (workspace_id is part of the digest).
+/// A4: workspace mismatch detected by integrity (workspace_id is part of the digest).
 #[test]
 fn a4_workspace_mismatch_fails_integrity() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -236,7 +236,7 @@ fn a4_workspace_mismatch_fails_integrity() {
     );
 }
 
-/// M013 A4: policy_revision tampering fails integrity.
+/// A4: policy_revision tampering fails integrity.
 #[test]
 fn a4_policy_revision_tampering_fails_integrity() {
     let mut grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -256,7 +256,7 @@ fn a4_policy_revision_tampering_fails_integrity() {
     );
 }
 
-/// M013 A5: tests do not rely on direct `is_valid()` to claim authority;
+/// A5: tests do not rely on direct `is_valid` to claim authority;
 /// they exercise the production `build_authority_grant` constructor and
 /// the resulting grant must satisfy both verify_integrity and is_valid.
 #[test]
@@ -281,7 +281,7 @@ fn a5_production_constructor_grant_is_valid_and_intact() {
     );
 }
 
-/// M013 A2: grant fields are bounded and carry security-relevant identity.
+/// A2: grant fields are bounded and carry security-relevant identity.
 #[test]
 fn a2_grant_carries_required_identity_fields() {
     let grant = codegg::tool::tool_program_context::build_authority_grant(
@@ -316,7 +316,7 @@ fn a2_grant_carries_required_identity_fields() {
     }
 }
 
-/// M013 C-06: Session mismatch between grant and context is rejected.
+/// C-06: Session mismatch between grant and context is rejected.
 #[test]
 fn c06_session_mismatch_fails_scope() {
     use codegg::tool::broker::{BrokerAuthority, BrokerInvocationContext};
@@ -377,7 +377,7 @@ fn c06_session_mismatch_fails_scope() {
     );
 }
 
-/// M013 C-06: Permission mode mismatch between grant and context is rejected.
+/// C-06: Permission mode mismatch between grant and context is rejected.
 #[test]
 fn c06_permission_mode_mismatch_fails_scope() {
     use codegg::tool::broker::{BrokerAuthority, BrokerInvocationContext};

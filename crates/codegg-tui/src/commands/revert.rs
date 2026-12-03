@@ -1,4 +1,4 @@
-//! The `/revert` command handler (M007-H, work package C).
+//! The `/revert` command handler.
 //!
 //! The revert is a **daemon** effect: the daemon resolves the checkout from
 //! its own durable binding, contains the path inside it, takes the
@@ -102,7 +102,7 @@ pub(crate) fn dispatch_revert(app: &mut App, argument: &str) {
             vec!["Usage: /revert <path>".to_string()],
         );
     } else {
-        // M007-H (work package C): the daemon owns the write.
+        // The daemon owns the write.
         // The TUI no longer spawns `git` for this.
         crate::commands::revert::start_revert(app, path_arg.to_string());
     }

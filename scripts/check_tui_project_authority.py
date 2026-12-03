@@ -26,20 +26,26 @@ from __future__ import annotations
 
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SRC = REPO_ROOT / "src"
+# The TUI is its own crate. These globs were rooted at the root package's
+# src/ and spelled "tui/...", so after the crate split they resolved to no
+# file at all and the guard passed by scanning nothing. A guard whose scan
+# set is empty asserts nothing; `--self-test` pins the scan set now.
+SRC = REPO_ROOT / "crates" / "codegg-tui" / "src"
 
-# Glob patterns for files that are scanned for violations.
+# Glob patterns for files that are scanned for violations, relative to the
+# TUI crate's src/.
 PROTECTED_GLOBS: list[str] = [
-    "tui/app/state/**/*.rs",
-    "tui/app/mod.rs",
-    "tui/commands/**/*.rs",
-    "tui/runtime/**/*.rs",
-    "tui/command.rs",
-    "tui/components/dialogs/command.rs",
+    "app/state/**/*.rs",
+    "app/mod.rs",
+    "commands/**/*.rs",
+    "runtime/**/*.rs",
+    "command.rs",
+    "components/dialogs/command.rs",
 ]
 
 # Patterns that indicate a session/project identity read. Each
@@ -85,10 +91,22 @@ class Finding:
     pattern: str
 
 
-def collect_findings() -> list[Finding]:
+def scanned_files(root: Path = SRC) -> list[Path]:
+    """Every protected file the guard actually opens, relative to `root`.
+
+    A guard whose scan set is empty passes by asserting nothing, which is how
+    this one behaved while its globs named a directory the crate split had
+    deleted. The self-test pins this set, so it cannot empty again silently.
+    """
+    return sorted(
+        path for pattern in PROTECTED_GLOBS for path in root.glob(pattern) if path.is_file()
+    )
+
+
+def collect_findings(root: Path = SRC) -> list[Finding]:
     findings: list[Finding] = []
     for pattern in PROTECTED_GLOBS:
-        for path in SRC.glob(pattern):
+        for path in root.glob(pattern):
             if not path.is_file():
                 continue
             try:
@@ -127,5 +145,75 @@ def main() -> int:
     return 0
 
 
+def _self_test() -> int:
+    """Inject each defect into a synthetic tree and assert rejection.
+
+    The first two cases are the scan set: the real tree must yield protected
+    files, and the synthetic tree is built at the same relative paths the
+    real one uses, so a glob that stops matching is caught here rather than
+    by silently passing in `quick`.
+    """
+    failures = 0
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            print(f"  FAIL: {name} {detail}")
+            failures += 1
+
+    real = scanned_files()
+    check(
+        "the real protected scan set is non-empty",
+        bool(real),
+        f"globs {PROTECTED_GLOBS} matched nothing under {SRC}",
+    )
+    check(
+        "the protected scan set covers app/mod.rs",
+        any(path.as_posix().endswith("app/mod.rs") for path in real),
+        f"got {[p.name for p in real][:8]}",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="codegg-tui-project-self-test-") as raw:
+        root = Path(raw)
+        target = root / "app" / "mod.rs"
+        target.parent.mkdir(parents=True)
+
+        def findings_for(source: str) -> int:
+            target.write_text(source)
+            return len(collect_findings(root))
+
+        check(
+            "a legacy project_dir read is rejected",
+            findings_for("fn f() { let d = session_state.project_dir; }\n") == 1,
+        )
+        check(
+            "a process-cwd read is rejected",
+            findings_for("fn f() { let d = std::env::current_dir(); }\n") == 1,
+        )
+        check(
+            "a marked bootstrap locator is accepted",
+            findings_for("fn f() {\n    let d = std::env::current_dir(); // bootstrap\n}\n")
+            == 0,
+        )
+        check(
+            "a doc comment is accepted",
+            findings_for("/// session_state.project_dir is the legacy surface\nfn f() {}\n") == 0,
+        )
+        check(
+            "an explicit execution context is accepted",
+            findings_for("fn f(tab: &Tab) { let d = tab.execution_context.root(); }\n") == 0,
+        )
+
+    if failures:
+        print(f"TUI project-authority self-test: {failures} failing")
+        return 1
+    print("TUI project-authority self-test: all checks pass")
+    return 0
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(_self_test())
     sys.exit(main())

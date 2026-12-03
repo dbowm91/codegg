@@ -1,6 +1,6 @@
 //! The managed checkout a shared agent-run group uses.
 //!
-//! M005 C006. A group of bounded agents may be placed on **one** managed
+//! A group of bounded agents may be placed on **one** managed
 //! checkout instead of one checkout each. The group is the bounded
 //! reservation: it names the runs that may write, and the checkout's writer
 //! permit turns "may write" into "may write *now*".
@@ -196,7 +196,7 @@ impl SharedCheckoutCoordinator {
 
     /// Whether the group is still live.
     ///
-    /// M005 corrective C007 §6.2: a shared checkout's lease belongs to the
+    /// A shared checkout's lease belongs to the
     /// **group**, not to the run that happened to allocate it. The executor
     /// asks this before it releases a lease — a live group keeps the lease,
     /// so a surviving member keeps its write authority and the group's
@@ -206,7 +206,7 @@ impl SharedCheckoutCoordinator {
     /// This is a read-only snapshot seam: it neither admits work nor alters
     /// group state.
     ///
-    /// M005 corrective C007 (implementation review): the liveness is
+    /// The liveness is
     /// derived from the group's **members' durable run statuses**, not from
     /// the group's stored status. The stored status is recomputed by a
     /// separate notification path, so a reader that consults it alone can
@@ -295,7 +295,7 @@ impl SharedCheckoutCoordinator {
             candidates.push(group.owner_run_id.clone());
         }
         for member in candidates {
-            // M005 corrective C007 §6.3: a store **error** is not "this
+            // A store **error** is not "this
             // candidate has no checkout". The resolution used to collapse
             // `Err` into "skip this candidate", so a transient read failure
             // fell through the whole candidate list, returned `Ok(None)`,
@@ -358,13 +358,13 @@ impl SharedCheckoutCoordinator {
 
     /// Release the group's shared checkout lease, if the group has finished.
     ///
-    /// M005 corrective C007 §6.2. The lease belongs to the **group**, not to
+    /// The lease belongs to the **group**, not to
     /// the run that happened to allocate it. It is released only when the
     /// group is no longer **live**, so a surviving member keeps its write
     /// authority — the fence reads `managed_worktree.owner_run_id`, and a
     /// released lease clears it — and the group's reservation stays derived.
     ///
-    /// M005 corrective C007 (implementation review): "no longer live" is
+    /// "No longer live" is
     /// decided from the group's **members' durable run statuses**, not from
     /// the group's stored status. The stored status is recomputed by a
     /// separate notification path and may still say `running` when every
@@ -384,7 +384,7 @@ impl SharedCheckoutCoordinator {
             .as_ref()
             .ok_or(SharedCheckoutError::MissingStore("managed worktree"))?;
         let _ = worktrees.refresh(&checkout.worktree_id).await;
-        // M005 corrective C007 (implementation review): the release is
+        // The release is
         // **verified**, not assumed. `release_lease` fails on an owner
         // mismatch, a generation mismatch, a missing row and a store error,
         // and a discarded error turned a failed release into a success log:

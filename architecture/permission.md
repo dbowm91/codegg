@@ -628,6 +628,19 @@ dialog down without answering strands the tool until the turn is cancelled.
 covers indirect dismissal (parent dialog close, focus change), because the
 dialog no longer has a close-only branch to fall through.
 
+**One approval is on screen; the rest wait in a queue.** `DialogState::permission_queue`
+holds every request that arrived while another was mounted. `show_permission_dialog`
+appends to that queue instead of assigning into `permission_dialog`: the
+assignment dropped the request already on screen together with its `perm_id`,
+which left the daemon waiting on an answer no surface pointed at until the tool
+timed out denied. The close path mirrors it — `close_dialog`'s
+`Dialog::Permission` arm calls `requeue_open_permission()`, because anything
+still mounted at close time was dismissed *unanswered*. Every answer path
+therefore clears the dialog fields **before** calling `close_dialog()`, or it
+requeues the request it has just answered. **`CoreEvent::PermissionPending`
+carries no `args`**, so `mount_permission_dialog` recovers them from the
+transcript: approving a command you cannot read is not a decision.
+
 ### Registration-Before-Publish Pattern
 
 ```rust
@@ -910,6 +923,13 @@ Verified 2026-10-23 against `src/permission/mod.rs`, `src/permission/modes.rs`,
 `src/agent/tool_batch.rs`, `crates/codegg-core/src/bus/mod.rs`,
 `crates/codegg-core/src/approval.rs`, `crates/codegg-config/src/schema.rs`,
 and `crates/codegg-protocol/src/core.rs`.
+
+Re-verified 2026-12-03 for the approval-dialog queue rule: it was stated only
+in `AGENTS.md` and is now here, checked against
+`crates/codegg-core/src/bus/mod.rs` (`PermissionRegistry::register`,
+`QuestionRegistry::register`) and `DialogState::permission_queue` in
+`crates/codegg-tui`. The rest of the document remains as the 2026-10-23 pass
+left it.
 
 - **Replaced drifting `file.rs:line` references with symbol names.** The
   module grew again since the 2026-10-06 pass; every remaining line

@@ -34,7 +34,7 @@ use super::fixtures;
 /// The sizes I2 sweeps: the smallest supported one, and a degenerate one.
 pub const SMALL_SIZES: &[(u16, u16)] = &[(20, 6), (1, 1)];
 
-/// The sizes §10's integration list names, for the no-panic sweep.
+/// The sizes integration list names, for the no-panic sweep.
 pub const GRID_SIZES: &[(u16, u16)] = &[(20, 6), (40, 12), (80, 24), (120, 40)];
 
 fn theme() -> Arc<Theme> {
@@ -325,7 +325,7 @@ fn every_dialog_renders_at_the_smallest_size_and_only_recorded_ones_decline() {
 
 #[test]
 fn every_dialog_renders_without_panicking_across_the_size_grid() {
-    // §10's integration list. A panic fails the test by unwinding; the
+    // integration list. A panic fails the test by unwinding; the
     // assertion here is the one a panic cannot make: the frame is the size it
     // was asked for, so a render that bailed out still returned a full buffer.
     let theme = theme();

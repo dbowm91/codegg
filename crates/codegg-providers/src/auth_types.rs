@@ -648,7 +648,7 @@ impl CredentialStore {
         expires_at: Option<DateTime<Utc>>,
         scopes: Vec<String>,
     ) -> Result<(), AuthError> {
-        // Create-on-write resolver (M001 first-run bootstrap): an explicit
+        // Create-on-write resolver: an explicit
         // environment key wins, an existing managed key is reused, and a
         // fresh store atomically creates one. A store that already holds
         // encrypted material without a usable key fails with
@@ -1418,7 +1418,7 @@ mod tests {
         );
     }
 
-    // ---- M001: first-run managed-key bootstrap ----
+    // ---- First-run managed-key bootstrap ----
 
     struct BootstrapEnv {
         prev_master: Option<String>,

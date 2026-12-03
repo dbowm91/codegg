@@ -51,7 +51,7 @@ impl ResearchTool {
         self
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005) to the
+    /// Attach an explicit runtime-owned search/MCP context to the
     /// underlying research service's eggsearch evidence adapter.
     ///
     /// `ToolRegistry::with_options` always uses this. When the service
@@ -201,7 +201,7 @@ impl Tool for ResearchTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: specialist synthesis is deferred from the ordinary prompt;
+    /// Specialist synthesis is deferred from the ordinary prompt;
     /// it remains registered and discoverable via `tool_search`.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
@@ -239,7 +239,7 @@ mod tests {
     use super::*;
     use crate::tool::Tool;
 
-    /// Test-only constructor. Its process-cwd variant was deleted in W001:
+    /// Test-only constructor. Its process-cwd variant is gone:
     /// the registry now refuses the tool outright when no workspace root was
     /// resolved, so the only remaining caller is a unit test, which names its
     /// own root explicitly.

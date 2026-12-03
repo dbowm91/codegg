@@ -354,7 +354,7 @@ fn is_affirmatively_read_only_name(name: &str, input: &serde_json::Value) -> boo
 /// `timeout_ms` while occupying the future that holds the permit. At
 /// `effective_parallelism == 1` that single held permit head-of-line-blocks
 /// every sibling behind the 30s admission deadline — the exact wedge in
-/// `agentfindings.md` §3.3, where one 60s `task wait` timed out seven
+/// `agentfindings.md`, where one 60s `task wait` timed out seven
 /// siblings that never started executing. Kept narrow on purpose: only the
 /// two wait actions that block are matched, on the exact tool names the
 /// registry serves (`task`, `job`); every other action on those tools
@@ -580,7 +580,7 @@ impl AgentLoop {
         resolve_tool_timeout(self.get_tool_timeout(tool_name), arguments)
     }
 
-    /// M005 corrective C009: restore the transport-bound principal for this
+    /// Restore the transport-bound principal for this
     /// turn's writes.
     ///
     /// The daemon records the request's transport-bound principal as a
@@ -660,11 +660,11 @@ impl AgentLoop {
             .as_ref()
             .map(|policy| policy.authority_fingerprint());
         crate::tool::backend::ToolExecutionContext {
-            // M005 C003: the loop's checkout writer fence travels with every
+            // The loop's checkout writer fence travels with every
             // execution context, so a native writer can ask the daemon
             // whether it may touch the checkout.
             writer_fence: self.services.writer_fence.clone(),
-            // M005 C005: the loop's process admission policy, so every
+            // The loop's process admission policy, so every
             // process-capable tool's own pre-spawn check sees the same
             // authority the broker consults.
             process_admission: self.services.process_admission.clone(),
@@ -673,10 +673,10 @@ impl AgentLoop {
             // Several tools use cwd as their authorization ceiling, so keep
             // this workspace-root value and configure defaults separately.
             cwd: self.workspace_root.clone(),
-            // M003: durable approval mode from the captured batch snapshot,
+            // Durable approval mode from the captured batch snapshot,
             // never `None` on production construction paths.
             permission_mode: Some(snapshot.approval_mode().as_str().to_owned()),
-            // M005: parent sandbox ceiling for subagent construction.
+            // Parent sandbox ceiling for subagent construction.
             // Approval mode never mutates this value.
             sandbox_profile: Some(snapshot.sandbox_profile().as_str().to_owned()),
             execution_authorization: Some(
@@ -703,7 +703,7 @@ impl AgentLoop {
             session_model: None,
             cancellation: Some(self.tool_cancellation.clone()),
             deadline: None,
-            // M014-A2: Populate the real accepted decision fields.
+            // Populate the real accepted decision fields.
             // These are the actual permission/path-policy decision
             // values, not synthesized from identity strings.
             decision_id: Some(receipt.decision_id.clone()),
@@ -729,8 +729,8 @@ impl AgentLoop {
             // The resolved agent identity is host-owned turn state. It is
             // never copied from tool arguments or provider output.
             principal_identity: Some(agent_id),
-            // M003 origin: stamped by the agent loop via `apply_origin`
-            // once turn attribution is threaded through (M005).
+            // Origin: stamped by the agent loop via `apply_origin`
+            // once turn attribution is threaded through.
             origin_principal: None,
             origin_auth_method: None,
             origin_decision_id: None,
@@ -760,16 +760,16 @@ impl AgentLoop {
             } else {
                 None
             },
-            // M001: daemon-threaded trusted audit context travels here
+            // Daemon-threaded trusted audit context travels here
             // when the turn boundary supplies one; never synthesized
             // from principal strings or tool payloads.
             //
-            // M005 corrective C009: the loop resolves the transport-bound
+            // The loop resolves the transport-bound
             // principal from the turn's durable origin attribution, so a
             // write that reaches the shared-checkout fence names the
             // principal that actually dispatched it.
             execution_audit,
-            // M002: shared bounded emitter travels with the trusted
+            // Shared bounded emitter travels with the trusted
             // context; tools emit only when both are present.
             audit_emitter: None,
             // P2: plan-mode flag threaded from `is_plan_mode()` at the
@@ -786,7 +786,7 @@ impl AgentLoop {
         use crate::config::schema::SearchBackendConfig;
         use crate::tool::backend::ToolBackendKind;
         if matches!(tool_name, "websearch" | "webfetch") {
-            // Explicit loop-owned search context (M005): no
+            // Explicit loop-owned search context: no
             // process-global lookup at execution time.
             match self.services.search_runtime.backend() {
                 SearchBackendConfig::Eggsearch => ToolBackendKind::Mcp,
@@ -818,7 +818,7 @@ impl AgentLoop {
             .await
     }
 
-    /// M003: single production escalation owner. All deterministic
+    /// Single production escalation owner. All deterministic
     /// `Ask`/security/sensitive branches normalize into one
     /// [`ApprovalRouter`] decision; no call site registers
     /// `PermissionPending` directly (see `scripts/check_approval_router.py`).
@@ -1166,9 +1166,9 @@ impl AgentLoop {
                         }
                     }
                     ApprovalMode::Automatic => {
-                        // M006: resolve through the bounded read-only
+                        // Resolve through the bounded read-only
                         // reviewer when configured; otherwise safely defer
-                        // to the human (M003 behavior preserved). Never
+                        // to the human. Never
                         // auto-allow without a reviewer verdict.
                         self.resolve_automatic_escalation(tc, &request, &router, snapshot, None)
                             .await
@@ -1234,7 +1234,7 @@ impl AgentLoop {
                 };
             }
             ApprovalMode::Automatic => {
-                // M006: reviewer first (preserving the original dialog
+                // Reviewer first (preserving the original dialog
                 // payload for the human fallback); unconfigured reviewer
                 // falls back to the human, never auto-allows.
                 return self
@@ -1272,7 +1272,7 @@ impl AgentLoop {
         // source, never silent.
         let mut receipt_source = success_source.to_owned();
         if persist {
-            // M007: narrow the remembered grant toward the deterministic
+            // Narrow the remembered grant toward the deterministic
             // command family (for example `cmd:cargo`) where the tool
             // call carries structured command/effect data. A compound command
             // contributes one scope per segment, so remembering `a && b`
@@ -1361,7 +1361,7 @@ impl AgentLoop {
         }
     }
 
-    /// M006: resolve one `Automatic` escalation through the bounded
+    /// Resolve one `Automatic` escalation through the bounded
     /// read-only reviewer, with safe human fallback.
     ///
     /// - Deterministic `Deny` never reaches here (normalized above); only
@@ -1552,7 +1552,7 @@ impl AgentLoop {
 
     /// Human fallback for `Automatic` when the reviewer defers, is
     /// unavailable, or hits the equivalent-denial backstop. Preserves the
-    /// M003 `automatic_defer` receipt source.
+    /// `Automatic_defer` receipt source.
     async fn automatic_human_fallback(
         &mut self,
         tc: &ToolCall,
@@ -1824,7 +1824,7 @@ impl AgentLoop {
             tool_results.push((index, id, ToolExecutionOutcome { status, model_text }));
         }
 
-        // M003: fixed snapshot for the accepted tool batch. Mode changes
+        // Fixed snapshot for the accepted tool batch. Mode changes
         // from another frontend apply on the next boundary and cannot
         // retroactively bless pending actions in this batch.
         let batch_snapshot = self.capture_execution_snapshot();
@@ -2239,7 +2239,7 @@ impl AgentLoop {
         let agent_workspace_id = self.workspace_id.as_ref().map(ToString::to_string);
         let agent_id = self.state.current_agent.clone();
         let batch_snapshot_for_ctx = batch_snapshot.clone();
-        // M005 corrective C009: resolve the turn's transport-bound principal
+        // Resolve the turn's transport-bound principal
         // once per batch, so every tool in the batch carries the same
         // attributed actor into the shared-checkout writer fence.
         let transport_execution_audit = self.resolve_transport_execution_audit().await;
@@ -2472,7 +2472,7 @@ impl AgentLoop {
                             let agent_workspace_id = agent_workspace_id.clone();
                             let agent_id = agent_id.clone();
                             let exec_fut = async move {
-                                // M014-A2: Build manifest digest from the tool name.
+                                // Build manifest digest from the tool name.
                                 // For AgentLoop direct calls, the manifest is the
                                 // single tool being invoked.
                                 let manifest_digest = {
@@ -2482,7 +2482,7 @@ impl AgentLoop {
                                         sha2::Sha256::digest(tool_name_clone.as_bytes())
                                     )
                                 };
-                                // M014-A2: Use the real decision fields from the
+                                // Use the real decision fields from the
                                 // execution context rather than synthesizing
                                 // authority from identity strings.
                                 let principal_ref = exec_ctx
@@ -2607,12 +2607,12 @@ impl AgentLoop {
                                     ),
                                     allowed_tools: None,
                                     current_policy_revision: Some(policy_revision_for_ctx),
-                                    // M001: preserve daemon-threaded trusted
+                                    // Preserve daemon-threaded trusted
                                     // audit context when the execution
                                     // context carries one; never synthesize
                                     // from principal_ref or grant strings.
                                     execution_audit: exec_ctx.execution_audit.clone(),
-                                    // M002: thread the shared bounded
+                                    // Thread the shared bounded
                                     // emitter alongside the trusted
                                     // context so canonical tool owners
                                     // can emit structural events.
@@ -2656,7 +2656,7 @@ impl AgentLoop {
                                             "authority error for tool {}: {}",
                                             tool, reason
                                         )),
-                                        // M005 C005: a process surface was
+                                        // A process surface was
                                         // refused by the restricted shared
                                         // profile. It is a typed refusal,
                                         // not a permission failure, so it

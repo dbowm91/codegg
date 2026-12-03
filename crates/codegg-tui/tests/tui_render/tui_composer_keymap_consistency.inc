@@ -1,7 +1,7 @@
 //! The composer's keymap consistency: the hint row, the help, and the three
 //! surfaces' shared assets.
 //!
-//! M007 is the workstream's closing sweep. Its subject is not a new verb but
+//! Is the workstream's closing sweep. Its subject is not a new verb but
 //! the *agreement* between the surfaces that describe the verbs: the claim
 //! table, the hint row above the composer, and the help box. All three are
 //! **derived** from the same table, so none of them can drift from it.

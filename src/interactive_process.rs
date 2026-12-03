@@ -1,4 +1,4 @@
-//! Scheduler-owned PTY engine for local interactive processes (M001).
+//! Scheduler-owned PTY engine for local interactive processes.
 //!
 //! This module owns the daemon/execution-node interactive-process service.
 //! It is the single production owner of PTY-backed child lifecycle:
@@ -13,7 +13,7 @@
 //! - PTY lifecycle is distinct from the human `Session` (conversation) and
 //!   from scheduler `Job`/`Run` identities. Handles are ephemeral UUIDs.
 //! - No model-facing tool is registered here. The deferred `terminal` tool
-//!   keeps its existing one-shot managed-process behavior until M003.
+//!   keeps its existing one-shot managed-process behavior.
 //! - No durable job record is created: interactive PTYs are ephemeral and
 //!   do not survive daemon restart. Restart reports prior handles gone.
 //! - This is not a second general process supervisor: finite argv work
@@ -153,7 +153,7 @@ impl InteractiveHandle {
         Self(uuid::Uuid::new_v4().to_string())
     }
 
-    /// Rebuild a handle from a previously issued wire string (M002).
+    /// Rebuild a handle from a previously issued wire string.
     ///
     /// Only the token shape is validated here (`1..=128` chars,
     /// alphanumeric/`-`/`_`, matching the UUIDs issued by [`Self::fresh`]).
@@ -303,7 +303,7 @@ impl SequenceRing {
     /// Read up to `max_bytes` starting at `seq`.
     ///
     /// When `seq` predates retention, the oldest retained bytes are
-    /// returned with `gap: true` so the caller (M002 resync) can report a
+    /// returned with `gap: true` so the caller can report a
     /// typed truncation instead of silently shifting history.
     pub fn read_from(&self, seq: u64, max_bytes: usize) -> RingRead {
         let max_bytes = max_bytes.min(MAX_READ_BYTES);
@@ -370,7 +370,7 @@ pub struct SpawnSpec {
     pub scrollback_bytes: Option<usize>,
     /// Daemon-resolved profile for internal production-owner routing. Wire
     /// requests cannot populate this field; the daemon-owned protocol sets it
-    /// only after resolving principal policy for the qualified M004 owner.
+    /// only after resolving principal policy for the qualified owner.
     pub(crate) constrained_profile: Option<codegg_core::approval::SandboxProfile>,
     /// Daemon-resolved network intent; wire requests cannot set it.
     pub(crate) network_intent: codegg_core::approval::NetworkIntent,
@@ -467,7 +467,7 @@ pub enum InteractiveError {
     PlatformUnsupported { platform: &'static str },
     #[error("interactive process spawn failed: {0}")]
     SpawnFailed(String),
-    /// M005 corrective C005: the restricted shared-checkout profile refused
+    /// The restricted shared-checkout profile refused
     /// the PTY launch before the child existed.
     #[error("interactive process launch refused: {0}")]
     ProcessDenied(String),
@@ -562,10 +562,10 @@ struct ServiceInner {
 /// constructor that infers a working directory from process-global state.
 pub struct InteractiveProcessService {
     inner: Arc<ServiceInner>,
-    /// M005 corrective C005: the daemon's process admission authority.
+    /// The daemon's process admission authority.
     ///
     /// `None` means the daemon has no durable reservation authority, so no
-    /// checkout is ever reserved and the PTY keeps its pre-C005 behavior.
+    /// checkout is ever reserved and the PTY keeps its older behavior.
     process_admission:
         parking_lot::RwLock<Option<Arc<codegg_core::process_admission::ProcessAdmissionService>>>,
 }
@@ -583,7 +583,7 @@ impl InteractiveProcessService {
         }
     }
 
-    /// M005 corrective C005: install the daemon's process admission
+    /// Install the daemon's process admission
     /// authority.
     pub fn set_process_admission(
         &self,
@@ -665,7 +665,7 @@ impl InteractiveProcessService {
         }
 
         // c005-denial: interactive-pty
-        // M005 corrective C005: the restricted shared-checkout profile
+        // The restricted shared-checkout profile
         // refuses a PTY launch before the child exists.
         //
         // The check sits between the scheduler admission and the child
@@ -905,7 +905,7 @@ impl InteractiveProcessService {
         })
     }
 
-    /// Snapshot metadata for every tracked handle (M002 list support).
+    /// Snapshot metadata for every tracked handle.
     ///
     /// Snapshots are point-in-time and carry no output bytes or secrets.
     /// Handles removed concurrently are skipped. Callers apply their own

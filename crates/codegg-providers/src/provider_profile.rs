@@ -2,7 +2,7 @@
 //!
 //! EggPool's `eggpool-provider-profile` crate owns the secret-free, sans-I/O
 //! provider metadata contract and the single canonical bundled profile asset.
-//! CodeGG consumes it at the pinned EggPool M001 closure revision as the shared
+//! CodeGG consumes it at the pinned EggPool closure revision as the shared
 //! metadata source for providers represented in both repositories, rather than
 //! keeping a second, contradictory copy of the same endpoint/path/auth facts.
 //!

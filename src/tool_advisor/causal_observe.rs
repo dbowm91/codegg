@@ -1,7 +1,7 @@
-//! Observe-mode runtime integration for the causal frontier (M004).
+//! Observe-mode runtime integration for the causal frontier.
 //!
-//! This module evaluates the selected offline frontier (M002, since M003 has
-//! not closed positively) inside real request preparation in **observe-only**
+//! This module evaluates the selected offline frontier inside real request
+//! preparation in **observe-only**
 //! mode. It inspects the immutable [`ResolvedToolSurface`], a bounded
 //! [`CausalStateSnapshot`], and the native causal contract catalog, and
 //! returns a recommendation/diagnostic only.
@@ -40,12 +40,12 @@ pub const CAUSAL_OBSERVE_SCHEMA_VERSION: u16 = 1;
 pub const CAUSAL_OBSERVE_WINDOW_PER_SESSION: usize = 8;
 /// Maximum sessions retained in the process-local observation registry.
 pub const MAX_OBSERVE_SESSIONS: usize = 256;
-/// M004 runtime gate: p95 frontier computation, excluding state-store reads.
+/// Runtime gate: p95 frontier computation, excluding state-store reads.
 pub const CAUSAL_OBSERVE_P95_BUDGET_MS: f64 = 5.0;
 
 /// Causal-frontier request-preparation mode. Default-off; config omission is
-/// behaviorally identical to main. M005 adds the opt-in `Active` bounded
-/// promotion mode; unknown values still fail closed to `Off`.
+/// behaviorally identical to main. The opt-in `Active` bounded
+/// promotion mode exists; unknown values still fail closed to `Off`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CausalFrontierMode {
     #[default]
@@ -133,8 +133,8 @@ pub struct CausalObserveOutcome {
 
 impl CausalObserveOutcome {
     /// The deferred promotion the frontier would recommend (empty when the
-    /// state abstains). Returned for diagnostics only; M004 never applies
-    /// it, and M005 active disclosure intersects the admissible contracted
+    /// state abstains). Returned for diagnostics only; never applies
+    /// it, and active disclosure intersects the admissible contracted
     /// set with the resolution-time deferred universe instead of reusing
     /// this palette-based proxy.
     pub fn deferred_promotion(&self) -> BTreeSet<String> {
@@ -421,7 +421,7 @@ mod tests {
     /// which is what a budget on a pure in-memory computation should be
     /// checked against.
     ///
-    /// The budget constant is unchanged — it is pinned by the M005 freeze
+    /// The budget constant is unchanged — it is pinned by the freeze
     /// record — and `replay_p95_within_budget` in the integration suite
     /// remains the distributional check. This only removes the scheduler
     /// confound from a per-site smoke assertion.

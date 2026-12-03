@@ -170,7 +170,7 @@ fn default_manual_refresh_reason() -> AssetRefreshReasonDto {
     AssetRefreshReasonDto::Manual
 }
 
-/// M004 append-only audit foundation: bounded query/page/export DTOs.
+/// Append-only audit foundation: bounded query/page/export DTOs.
 ///
 /// Structural metadata only; content bodies are referenced by digest/handle
 /// and expire independently under a separate retention policy. Unknown
@@ -257,7 +257,7 @@ pub struct AuditCapabilitiesDto {
     pub max_body_bytes: u32,
 }
 
-/// Presence and Observation M001: project-scoped ephemeral presence leases.
+/// Project-scoped ephemeral presence leases.
 ///
 /// Presence is a liveness projection only. It never authorizes an
 /// operation, never becomes durable history, and never carries secrets,
@@ -365,7 +365,7 @@ pub struct PresenceCapabilitiesDto {
     pub max_contributions: usize,
 }
 
-/// Project Collaboration M001: project-scoped channel/message protocol.
+/// Project-scoped channel/message protocol.
 ///
 /// Chat is project communication, not general chat. Channels and messages
 /// are daemon-owned durable state scoped to one project; every operation
@@ -449,15 +449,15 @@ pub struct ChatCapabilitiesDto {
     pub max_references: usize,
     pub composing_ttl_secs: u64,
     pub retention_max_messages: usize,
-    /// M003: true when the daemon supports separately authorized
+    /// True when the daemon supports separately authorized
     /// structured chat actions (`chat_action_*`). Older daemons omit
     /// this field (decodes as false); older clients ignore it.
     #[serde(default)]
     pub actions_supported: bool,
-    /// M003: maximum title bytes accepted for a chat action.
+    /// Maximum title bytes accepted for a chat action.
     #[serde(default)]
     pub max_action_title_bytes: usize,
-    /// M003: maximum prompt bytes accepted for agent-task actions.
+    /// Maximum prompt bytes accepted for agent-task actions.
     #[serde(default)]
     pub max_action_prompt_bytes: usize,
     /// True when the daemon serves `ChatHistoryOlder` (backward paging).
@@ -478,7 +478,7 @@ pub struct ChatComposingDto {
     pub expires_at_ms: i64,
 }
 
-// ── Team Collaboration Corrective M002: Project/Channel Chat Access Policy ──
+// ── Project/Channel Chat Access Policy ──
 //
 // Role defaults stay the compatibility baseline (Contributor+ allowed,
 // Viewer denied). A daemon-owned revisioned overlay adds project principal
@@ -565,7 +565,7 @@ pub struct ChatChannelPolicyDto {
     pub overrides: Vec<ChatPolicyOverrideDto>,
 }
 
-// ── Team Collaboration Corrective M003: Membership and Device-Token Admin ──
+// ── Membership and Device-Token Admin ──
 //
 // Canonical team administration over the existing `TeamStore` /
 // `PersonalTokenStore` primitives. Membership operations are
@@ -636,7 +636,7 @@ pub struct TeamTokenDto {
     pub revoked_at_ms: Option<i64>,
 }
 
-// ── Team Collaboration Corrective M004: Shared-Session Controller Lease ──
+// ── Shared-Session Controller Lease ──
 //
 // Turn-scoped controller lease from ADR-0007. An idle session has no
 // controller; successful `TurnSubmit` atomically establishes a lease
@@ -688,9 +688,9 @@ pub struct SessionControlRequestDto {
     pub created_at_ms: i64,
 }
 
-// ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+// ── Separately Authorized Structured Chat Actions ──
 //
-// Free text never executes: bodies stay inert bounded text (M001). A
+// Free text never executes: bodies stay inert bounded text. A
 // structured action is a distinct explicit protocol operation naming a
 // message/channel plus a typed payload and an idempotency key. The
 // daemon resolves the actor from transport authority, checks
@@ -790,7 +790,7 @@ pub struct ChatActionDto {
     pub updated_at_ms: i64,
 }
 
-// ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+// ── Approval / Sandbox / Effective Policy ──
 //
 // Frontend-neutral approval state. Authority stays daemon-owned: the
 // principal is derived server-side from transport authority, never from a
@@ -884,37 +884,37 @@ pub struct RuntimePreferenceDto {
     pub principal_id: String,
     pub approval_mode: ApprovalModeDto,
     pub sandbox_profile: SandboxProfileDto,
-    /// M005: principal opt-in for offline child networking. Missing on older
+    /// Principal opt-in for offline child networking. Missing on older
     /// payloads means the legacy unrestricted behavior.
     #[serde(default)]
     pub network_intent: NetworkIntentDto,
     pub revision: u64,
     pub updated_at_ms: i64,
-    /// M007: last-used provider connection identity from the durable
-    /// M004 preference, shown as daemon state (not a TUI manifest hint).
-    /// `None` decodes from pre-M007 payloads and means "no preference".
+    /// Last-used provider connection identity from the durable
+    /// Preference, shown as daemon state (not a TUI manifest hint).
+    /// `None` decodes from older payloads and means "no preference".
     #[serde(default)]
     pub last_provider_connection_id: Option<String>,
-    /// M007: last-used model identity from the durable M004 preference.
-    /// `None` decodes from pre-M007 payloads and means "no preference".
+    /// Last-used model identity from the durable preference.
+    /// `None` decodes from older payloads and means "no preference".
     #[serde(default)]
     pub last_model_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer provider connection
+    /// Last Task-composer provider connection
     /// identity from the separately-scoped daemon preference. `None`
-    /// decodes from pre-M003 payloads and means "no Task preference".
+    /// decodes from older payloads and means "no Task preference".
     /// Convenience default only; WorkOrder creation snapshots it and an
     /// already-created WorkOrder never silently changes model.
     #[serde(default)]
     pub last_task_provider_connection_id: Option<String>,
-    /// Project Work Orders M003: last Task-composer model identity from
+    /// Last Task-composer model identity from
     /// the separately-scoped daemon preference. `None` decodes from
-    /// pre-M003 payloads and means "no Task preference".
+    /// older payloads and means "no Task preference".
     #[serde(default)]
     pub last_task_model_id: Option<String>,
-    /// Provider reasoning control M002: the daemon-owned, principal-scoped
+    /// The daemon-owned, principal-scoped
     /// extended-thinking selection.
     ///
-    /// `None` decodes from pre-M002 payloads and means "no explicit
+    /// `None` decodes from older payloads and means "no explicit
     /// selection": the turn then inherits the agent / model-profile
     /// default. The label inside an `Effort` selection is an **open,
     /// provider-scoped** string carried verbatim.
@@ -988,7 +988,7 @@ pub const MAX_REASONING_LABEL_BYTES: usize = 64;
 /// storing one would persist a value that can never be honoured.
 pub const MAX_REASONING_BUDGET_TOKENS: usize = 1_000_000;
 
-/// Obtained filesystem enforcement projection (M005).
+/// Obtained filesystem enforcement projection.
 ///
 /// Mirrors `codegg-core::approval::FilesystemEnforcement` without taking a
 /// core dependency: `FullHost` is explicit no-containment, `Unavailable`
@@ -1003,7 +1003,7 @@ pub enum FilesystemEnforcementDto {
     FullHost,
 }
 
-/// Obtained network containment projection (M005).
+/// Obtained network containment projection.
 ///
 /// CodeGG has no OS network-isolation backend: normal shell execution
 /// reports `Unrestricted` even when filesystem containment is enforced.
@@ -1017,7 +1017,7 @@ pub enum NetworkEnforcementDto {
     Unavailable { reason: String },
 }
 
-/// Requested profile plus obtained enforcement projection (M005).
+/// Requested profile plus obtained enforcement projection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SandboxEnforcementDto {
     pub requested: SandboxProfileDto,
@@ -1035,7 +1035,7 @@ impl SandboxEnforcementDto {
         value.replace('\0', "")
     }
 
-    /// Truthful host enforcement for a requested profile (M005).
+    /// Truthful host enforcement for a requested profile.
     ///
     /// - `FullHost` → no containment, network unrestricted.
     /// - Constrained + `host_supports_landlock` → filesystem enforced
@@ -1151,7 +1151,7 @@ impl SandboxEnforcementDto {
 pub struct ExecutionPolicySnapshotDto {
     pub approval_mode: ApprovalModeDto,
     pub sandbox_profile: SandboxProfileDto,
-    /// M005: immutable network requirement captured with this policy.
+    /// Immutable network requirement captured with this policy.
     /// Older payloads remain legacy unrestricted.
     #[serde(default)]
     pub network_intent: NetworkIntentDto,
@@ -1166,24 +1166,24 @@ pub struct ExecutionPolicySnapshotDto {
     #[serde(default)]
     pub reviewer_config_id: Option<String>,
     pub captured_at_ms: i64,
-    /// M005: obtained enforcement for the requested profile on the
-    /// current host. `None` decodes from pre-M005 payloads (older
+    /// Obtained enforcement for the requested profile on the
+    /// current host. `None` decodes from older payloads (older
     /// daemons); new daemons always populate it.
     #[serde(default)]
     pub sandbox_enforcement: Option<SandboxEnforcementDto>,
-    /// M007: `true` when an `Automatic` escalation can actually reach the
+    /// `True` when an `Automatic` escalation can actually reach the
     /// bounded reviewer (a reviewer model is configured). `false` decodes
-    /// from pre-M007 payloads; frontends must render `Automatic` as
+    /// from older payloads; frontends must render `Automatic` as
     /// degraded/deferring rather than silent Yolo when this is `false`.
     #[serde(default)]
     pub reviewer_available: bool,
-    /// M007: bounded human-readable reason for reviewer unavailability
-    /// (empty when available). Pre-M007 payloads decode to empty.
+    /// Bounded human-readable reason for reviewer unavailability
+    /// (empty when available). older payloads decode to empty.
     #[serde(default)]
     pub reviewer_detail: String,
 }
 
-// ── M007-D: the daemon-owned command catalog ────────────────────────────
+// ── The daemon-owned command catalog ────────────────────────────────────
 
 /// Which authority owns a command form's effect.
 ///
@@ -1421,18 +1421,18 @@ impl DocumentLspSync {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 // Snapshot variants carry bounded session/message payloads by design;
-// the M004 controller projection adds only two small `Option` fields.
+// the controller projection adds only two small `Option` fields.
 #[allow(clippy::large_enum_variant)]
 pub enum CoreResponse {
     Ack,
-    /// C002 (ADR-0060): the daemon's answer to a compaction request. It
+    /// The daemon's answer to a compaction request. It
     /// names the session, and whether that session had a live turn when the
     /// request was accepted.
     SessionCompact {
         session_id: String,
         turn_active: bool,
     },
-    /// M006: the result of a session launch.
+    /// The result of a session launch.
     ///
     /// The launch returns the **concrete** identities it produced — the
     /// session, the workspace and the checkout — rather than an `Ack`
@@ -1508,7 +1508,7 @@ pub enum CoreResponse {
         conflicted: bool,
         writer: bool,
     },
-    /// C005 (ADR-0022 §3): daemon-owned workspace directory listing.
+    /// Daemon-owned workspace directory listing.
     /// Advisory metadata only; opening an entry still routes through
     /// `DocumentOpen`, which independently reauthorizes.
     WorkspaceDirectoryList {
@@ -1627,7 +1627,7 @@ pub enum CoreResponse {
         owner_principal: String,
         revision: u64,
     },
-    /// M006 (ADR-0036): what happened to a send-now request.
+    /// What happened to a send-now request.
     ///
     /// Carries the post-write projection on every outcome, including a refusal,
     /// for the same reason the delete/reorder responses do: the box applies this
@@ -1683,12 +1683,12 @@ pub enum CoreResponse {
     ManagedWorktreeArchived {
         worktree: ManagedWorktreeDto,
     },
-    /// Project Catalog M004: bounded project catalog list.
+    /// Bounded project catalog list.
     ProjectList {
         projects: Vec<ProjectSummaryDto>,
         truncated: bool,
     },
-    /// Project Catalog M004: one project and bounded relation summaries.
+    /// One project and bounded relation summaries.
     ProjectGet {
         project: ProjectDetailsDto,
     },
@@ -1719,7 +1719,7 @@ pub enum CoreResponse {
         max_list_items: usize,
         max_workspaces_per_project: usize,
     },
-    /// Project Work Orders M004: bounded global Workspace dashboard.
+    /// Bounded global Workspace dashboard.
     /// One aggregate row per authorized project; the TUI must use this
     /// instead of per-project `WorkOrderList`/`SessionList` fan-out.
     WorkspaceDashboard {
@@ -1746,7 +1746,7 @@ pub enum CoreResponse {
         byte_offset: usize,
         total_bytes: u64,
     },
-    /// M002: one bounded page of a delegated run's recorded transcript.
+    /// One bounded page of a delegated run's recorded transcript.
     ///
     /// The page carries redacted bodies only, the authoritative cursor to
     /// pass back, and the store's own record of whether the run's recording
@@ -1802,7 +1802,6 @@ pub enum CoreResponse {
         snapshot: serde_json::Value,
     },
     /// Sanitized host telemetry for the requested Eggwork nodes
-    /// (Eggwork M002).
     ///
     /// One snapshot per requested node, in the daemon's node order. A node
     /// that could not be read still appears, with a bounded diagnostic.
@@ -1974,7 +1973,7 @@ pub enum CoreResponse {
     ToolProgramCallPage {
         page: Option<crate::projection::dto::ToolProgramCallPage>,
     },
-    /// M016: Report from a recovery-only notification reinjection
+    /// Report from a recovery-only notification reinjection
     /// request. Echoes the per-session reconcile outcome so a
     /// recovery-fixture test can assert delivery convergence.
     ToolProgramNotificationReinjectReport {
@@ -1986,7 +1985,7 @@ pub enum CoreResponse {
         skipped: usize,
         errors: Vec<String>,
     },
-    /// M017: Durable state inspection for integration tests.
+    /// Durable state inspection for integration tests.
     ToolProgramRecoveryDebugInspectReport {
         event_count: usize,
         event_ids: Vec<String>,
@@ -1996,7 +1995,7 @@ pub enum CoreResponse {
         claim_owner: Option<String>,
         claim_lease_until: Option<i64>,
     },
-    // ── Runtime Safety M012: Checked Undo/Reapply ───────────────────────
+    // ── Checked Undo/Reapply ────────────────────────────────────────────
     EditCheckpointList {
         checkpoints: Vec<crate::dto::EditCheckpointSummaryDto>,
     },
@@ -2012,19 +2011,19 @@ pub enum CoreResponse {
     LspPreviewApplyResult {
         result: crate::lsp::LspPreviewApplyResultDto,
     },
-    /// M006-B: result of one bounded LSP read (`via_session`, `file.read`).
+    /// Result of one bounded LSP read (`via_session`, `file.read`).
     /// `status` is authoritative and must be checked before `payload`; a
     /// `NotReady` result never carries one.
     LspReadResult {
         result: crate::lsp::LspReadResultDto,
     },
-    /// M003: result of one bounded inert LSP completion read (`via_session`,
+    /// Result of one bounded inert LSP completion read (`via_session`,
     /// `file.read`). `status` is authoritative and must be checked before
     /// `candidates`; every non-`Ready` result carries none.
     LspCompletionResult {
         result: crate::lsp::LspCompletionResultDto,
     },
-    /// M006-B: the authoritative current diagnostics of a project
+    /// The authoritative current diagnostics of a project
     /// (`direct_project`, `file.read`). This is the resync authority that the
     /// project-scoped push stream is reconciled against.
     LspDiagnosticsGetResult {
@@ -2036,14 +2035,14 @@ pub enum CoreResponse {
     LspControlResult {
         result: crate::lsp::LspControlResultDto,
     },
-    /// M007-G (ADR-0057): the outcome of one mutating plugin form.
+    /// The outcome of one mutating plugin form.
     PluginManageResult {
         result: crate::plugin_catalogue::PluginManageResultDto,
     },
     LspWorkflowResult {
         result: crate::lsp::LspWorkflowResultDto,
     },
-    // ── Identity/Audit M004: Append-Only Audit Foundation ───────────────
+    // ── Append-Only Audit Foundation ────────────────────────────────────
     /// Bounded structural audit page ordered by coordinator sequence.
     AuditPage {
         events: Vec<AuditEventDto>,
@@ -2062,7 +2061,7 @@ pub enum CoreResponse {
     AuditCapabilities {
         capabilities: AuditCapabilitiesDto,
     },
-    // ── Interactive Process Sessions M002: Bounded Attach/Resume ────
+    // ── Bounded Attach/Resume ────
     /// Attach/resume capability negotiation response.
     InteractiveProcessCapabilitiesResponse {
         supported: bool,
@@ -2161,7 +2160,7 @@ pub enum CoreResponse {
     SecurityReviewRun {
         run: crate::security_review::SecurityReviewRunDto,
     },
-    // ── Presence and Observation M001: Project-Scoped Presence Leases ──
+    // ── Project-Scoped Presence Leases ──
     /// Acknowledgement of a heartbeat with the server-computed expiry.
     PresenceHeartbeatAck {
         project_id: String,
@@ -2175,7 +2174,7 @@ pub enum CoreResponse {
     PresenceCapabilities {
         capabilities: PresenceCapabilitiesDto,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     /// Chat capability negotiation response.
     ChatCapabilities {
         capabilities: ChatCapabilitiesDto,
@@ -2241,7 +2240,7 @@ pub enum CoreResponse {
         resync_required: bool,
         retention_floor_seq: u64,
     },
-    // ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+    // ── Separately Authorized Structured Chat Actions ──
     /// One durable structured chat action. `duplicate` is true when a
     /// retry converged on an already-stored idempotency key (no second
     /// job is created).
@@ -2256,7 +2255,7 @@ pub enum CoreResponse {
         channel_id: String,
         actions: Vec<ChatActionDto>,
     },
-    // ── Team Collaboration Corrective M002: Chat Access Policy Views ──
+    // ── Chat Access Policy Views ──
     /// Project policy plus one channel policy (when requested).
     ChatPolicy {
         project: ChatProjectPolicyDto,
@@ -2268,7 +2267,7 @@ pub enum CoreResponse {
         project: ChatProjectPolicyDto,
         channels: Vec<ChatChannelPolicyDto>,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Views ──
+    // ── Membership/Device-Token Views ──
     /// Team administration capability negotiation response.
     TeamCapabilities {
         capabilities: TeamCapabilitiesDto,
@@ -2308,7 +2307,7 @@ pub enum CoreResponse {
         token: TeamTokenDto,
         plaintext: String,
     },
-    // ── Team Collaboration Corrective M004: Controller Lease Views ──
+    // ── Controller Lease Views ──
     /// Current controller lease plus bounded inert requests (no secrets).
     SessionControl {
         #[serde(default)]
@@ -2323,25 +2322,25 @@ pub enum CoreResponse {
         #[serde(default)]
         controller: Option<SessionControllerDto>,
     },
-    // ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+    // ── Approval / Sandbox / Effective Policy ──
     /// Daemon-owned principal preference (approval + sandbox + revision).
     /// The principal comes from transport authority.
     ApprovalPreference {
         preference: RuntimePreferenceDto,
     },
-    /// Provider reasoning control M002: the caller's durable,
+    /// The caller's durable,
     /// principal-scoped extended-thinking selection, projected with the
     /// rest of the runtime preference.
     ReasoningPreference {
         preference: RuntimePreferenceDto,
     },
-    // M004: the result of a model selection that also carried a thinking
+    // The result of a model selection that also carried a thinking
     // level. The preference is the authoritative row after the single
     // write, so the client adopts the revision instead of guessing it.
     ModelPreference {
         preference: RuntimePreferenceDto,
     },
-    /// Provider reasoning control M002: the daemon's reasoning capability
+    /// The daemon's reasoning capability
     /// advertisement.
     ReasoningCapabilities {
         capabilities: ReasoningCapabilitiesDto,
@@ -2352,7 +2351,7 @@ pub enum CoreResponse {
     ExecutionPolicy {
         snapshot: ExecutionPolicySnapshotDto,
     },
-    // ── Project Work Orders M001: Domain, Storage, and Protocol ──────
+    // ── Domain, Storage, and Protocol ────────────────────────────────
     /// Work-order capability negotiation response.
     WorkOrderCapabilities {
         capabilities: crate::work_order::WorkOrderCapabilitiesDto,
@@ -2400,7 +2399,7 @@ pub enum CoreResponse {
     WorkOrderSummary {
         summary: crate::work_order::WorkOrderSummaryDto,
     },
-    // ── Project Work Orders M005: trigger management responses ───────
+    // ── Trigger management responses ─────────────────────────────────
     /// One task trigger. `secret` carries the one-time bearer only on a
     /// fresh creation; converged retries and all other paths set it to
     /// `None`. `duplicate` marks idempotent convergence.
@@ -2416,14 +2415,14 @@ pub enum CoreResponse {
         triggers: Vec<crate::work_order::TaskTriggerMetadataDto>,
         truncated: bool,
     },
-    /// The daemon's scratch usage report (M006).
+    /// The daemon's scratch usage report.
     ///
     /// Carries counts, sizes, ages, and opaque digests only: never an
     /// absolute path, never file content, never a session identity.
     ScratchUsage {
         report: crate::scratch::ScratchUsageReportDto,
     },
-    /// The result of one scratch reclaim (M007).
+    /// The result of one scratch reclaim.
     ///
     /// Carries the digest, counts, and the verdict only: never an absolute
     /// path, never file content, never a session identity.
@@ -2438,14 +2437,14 @@ pub enum CoreResponse {
     GitRead {
         result: crate::git::GitReadResultDto,
     },
-    /// The result of one daemon-executed revert (M007-H).
+    /// The result of one daemon-executed revert.
     ///
     /// Names the paths the revert restored and the paths it found already
     /// matching `HEAD`. It never carries file contents.
     GitRevert {
         result: crate::git::GitRevertResultDto,
     },
-    /// The result of one daemon-executed diff read (M007-I, work package A).
+    /// The result of one daemon-executed diff read.
     ///
     /// Carries the diff's own bytes, so the frontend renders the answer the
     /// daemon produced instead of reading the working tree itself.
@@ -2459,14 +2458,14 @@ pub enum CoreResponse {
     SkillCatalogueList {
         result: crate::skill::SkillCatalogueDto,
     },
-    /// M007-I (work package B): the daemon's answer to a promotion request.
+    /// The daemon's answer to a promotion request.
     ///
     /// The daemon owns the durable promotion record, so the frontend reads
     /// the workflow's state from the daemon and never holds its own copy.
     SkillPromotion {
         result: crate::skill::SkillPromotionResultDto,
     },
-    /// M007-D: the daemon's command catalog.
+    /// The daemon's command catalog.
     ///
     /// The daemon owns the catalog (ADR-0052), so the desktop and the TUI
     /// read the same list. The response is bounded, and an over-bound
@@ -2474,7 +2473,7 @@ pub enum CoreResponse {
     CommandCatalog {
         catalog: CommandCatalogDto,
     },
-    /// M007-D: the result of one daemon-effect command execution.
+    /// The result of one daemon-effect command execution.
     ///
     /// The execution was authorized in the daemon under `command.execute`
     /// and audited as a canonical `Run`; `run_id` names that run.
@@ -2501,7 +2500,7 @@ pub struct HumanShellPromotionDto {
 /// M002a (ADR-0035): one queued user prompt entry.
 ///
 /// Carries the entry text because the user must eventually see and edit what
-/// they wrote; M005 owns editing. Every field defaults so a projection written
+/// they wrote; the edit path owns editing. Every field defaults so a projection written
 /// by a newer daemon stays readable by an older client and an absent queue
 /// reads as empty.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2520,7 +2519,7 @@ pub struct UserPromptQueueEntryDto {
     pub created_at_ms: i64,
     #[serde(default)]
     pub expires_at_ms: i64,
-    /// M007 (ADR-0039): when this entry becomes eligible, or `None` for an
+    /// When this entry becomes eligible, or `None` for an
     /// entry that was always immediate.
     ///
     /// `#[serde(default)]` is what makes the compatibility work in both
@@ -2531,7 +2530,7 @@ pub struct UserPromptQueueEntryDto {
     pub run_at_ms: Option<i64>,
 }
 
-/// M006 (ADR-0036): the outcome of handing a queued prompt to the running turn.
+/// The outcome of handing a queued prompt to the running turn.
 ///
 /// **Why three outcomes rather than an ack and an error.** The steer happens
 /// *before* the settlement, so "the turn refused it" and "the turn took it but
@@ -2604,7 +2603,7 @@ pub struct ClientSnapshot {
     pub attached_sessions: Vec<String>,
 }
 
-/// M006: what a session launch is for.
+/// What a session launch is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionLaunchIntentDto {
@@ -2614,7 +2613,7 @@ pub enum SessionLaunchIntentDto {
     Fork,
 }
 
-/// M006: where a launched session runs.
+/// Where a launched session runs.
 ///
 /// Only **managed** checkouts are addressable. An external checkout has
 /// no durable identity in the daemon, so there is nothing to bind a
@@ -2737,7 +2736,7 @@ pub enum CoreRequest {
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
     },
-    /// C005 (ADR-0022 §3): one bounded daemon-owned workspace directory
+    /// One bounded daemon-owned workspace directory
     /// listing — inert metadata only (`direct_project` + `file.read`).
     ///
     /// The daemon resolves the session's project/workspace and permitted
@@ -2757,7 +2756,7 @@ pub enum CoreRequest {
     GitRead {
         request: crate::git::GitReadRequestDto,
     },
-    /// M007-H (work package C): the daemon-executed `/revert`.
+    /// The daemon-executed `/revert`.
     ///
     /// The daemon owns the write: it resolves the checkout from its own
     /// durable binding, contains every path inside it, takes the checkout's
@@ -2766,7 +2765,7 @@ pub enum CoreRequest {
     GitRevert {
         request: crate::git::GitRevertRequestDto,
     },
-    /// M007-I (work package A): the daemon-executed diff read.
+    /// The daemon-executed diff read.
     ///
     /// The daemon owns the read: it resolves the checkout from its own
     /// durable binding, reads the bytes through the read-only git fact
@@ -2784,7 +2783,7 @@ pub enum CoreRequest {
     SkillCatalogueList {
         request: crate::skill::SkillCatalogueRequestDto,
     },
-    /// M007-I (work packages D and E): the ask, as **one** request.
+    /// The ask, as **one** request.
     ///
     /// The daemon stages the evidence and admits the turn together. The
     /// frontend names the run and the question; the daemon reads its own
@@ -2797,14 +2796,14 @@ pub enum CoreRequest {
         plan_mode: bool,
         human_shell_promotions: Vec<crate::human_shell::HumanShellPromotionStageDto>,
     },
-    /// C002 (ADR-0060): ask the daemon to compact this session's context.
+    /// Ask the daemon to compact this session's context.
     ///
     /// The daemon performs the compaction and does not refuse. The request
     /// names the session it compacts and nothing else.
     SessionCompact {
         session_id: String,
     },
-    /// M007-I (work package B): one request against the daemon's promotion
+    /// One request against the daemon's promotion
     /// workflow.
     ///
     /// The daemon owns the durable promotion record, so every step of the
@@ -2814,7 +2813,7 @@ pub enum CoreRequest {
     SkillPromotion {
         request: crate::skill::SkillPromotionRequestDto,
     },
-    /// M007-D: read the daemon's command catalog.
+    /// Read the daemon's command catalog.
     ///
     /// The catalog is the single definition of what commands exist; no
     /// frontend compiles a second list. The response is bounded, and the
@@ -2822,7 +2821,7 @@ pub enum CoreRequest {
     CommandCatalog {
         scope: CommandCatalogScopeDto,
     },
-    /// M007-D: execute one daemon-effect command form.
+    /// Execute one daemon-effect command form.
     ///
     /// The daemon authorizes the request under `command.execute` — the
     /// capability the catalog entry names — and audits it as a canonical
@@ -2965,7 +2964,7 @@ pub enum CoreRequest {
     SessionMessageCounts {
         session_ids: Vec<String>,
     },
-    /// M002: read one bounded page of a delegated run's recorded transcript.
+    /// Read one bounded page of a delegated run's recorded transcript.
     ///
     /// The read is **session-scoped**: `session_id` names the session the
     /// caller claims, and the daemon re-resolves the run's *own* owning
@@ -2988,7 +2987,7 @@ pub enum CoreRequest {
     SessionFork {
         session_id: String,
     },
-    /// M006: launch a session into an isolated checkout.
+    /// Launch a session into an isolated checkout.
     ///
     /// Distinct from [`CoreRequest::SessionFork`]: a fork *copies
     /// history*, a launch *places* a session. Overloading `SessionFork`
@@ -3065,7 +3064,7 @@ pub enum CoreRequest {
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
     },
-    /// M004 desktop session slice: minimal prompt submission. The
+    /// Desktop session slice: minimal prompt submission. The
     /// daemon resolves model/agents/messages from durable session
     /// selection and daemon-owned agent configuration, then submits
     /// through the same `TurnSubmit` runtime path. Narrow clients
@@ -3110,9 +3109,9 @@ pub enum CoreRequest {
         session_id: String,
         entry_id: String,
         text: String,
-        /// M007 (ADR-0039): optional due time in epoch milliseconds.
+        /// Optional due time in epoch milliseconds.
         ///
-        /// `None` — and any pre-M007 client that simply omits it — is an
+        /// `None` — and any older client that simply omits it — is an
         /// ordinary immediate entry. A due time at or beyond the entry's expiry
         /// is refused with `user_prompt_queue_due_time_after_expiry` rather
         /// than clamped to it.
@@ -3126,7 +3125,7 @@ pub enum CoreRequest {
         session_id: String,
         entry_id: String,
         text: String,
-        /// M007 (ADR-0039): replace the due time in the same transaction.
+        /// Replace the due time in the same transaction.
         #[serde(default)]
         run_at_ms: Option<i64>,
     },
@@ -3160,7 +3159,7 @@ pub enum CoreRequest {
         recipient_principal: String,
         expected_revision: u64,
     },
-    /// M006 (ADR-0036): hand one queued prompt to the turn that is **already
+    /// Hand one queued prompt to the turn that is **already
     /// running**, instead of waiting for that turn to finish.
     ///
     /// Deliberately carries no `turn_id`. The daemon resolves the active turn
@@ -3192,12 +3191,12 @@ pub enum CoreRequest {
     ModelSelect {
         session_id: String,
         model: String,
-        // M004: the thinking level selected in the same gesture as the
+        // The thinking level selected in the same gesture as the
         // model. Additive and defaulted: an older client omits it, and the
         // daemon then leaves the stored reasoning selection untouched.
         #[serde(default)]
         reasoning: Option<ReasoningOverride>,
-        // M004: the runtime_preferences revision the client last saw. Both
+        // The runtime_preferences revision the client last saw. Both
         // dimensions are written under this one compare-and-set, so a model
         // choice can no longer invalidate the client's own cached revision
         // for the reasoning dimension. None skips the check.
@@ -3278,11 +3277,11 @@ pub enum CoreRequest {
     WorktreeList {
         project_dir: String,
     },
-    /// M003: inspect one durable CodeGG-managed worktree.
+    /// Inspect one durable CodeGG-managed worktree.
     ManagedWorktreeGet {
         worktree_id: String,
     },
-    /// M003: list bounded durable managed worktree records.
+    /// List bounded durable managed worktree records.
     ManagedWorktreeList {
         #[serde(default)]
         workspace_id: Option<String>,
@@ -3293,7 +3292,7 @@ pub enum CoreRequest {
         #[serde(default)]
         include_removed: bool,
     },
-    /// M003: request safe cleanup. The caller must supply the observed lease
+    /// Request safe cleanup. The caller must supply the observed lease
     /// generation so stale cleanup cannot target a re-leased worktree.
     ManagedWorktreeCleanup {
         worktree_id: String,
@@ -3332,7 +3331,7 @@ pub enum CoreRequest {
     WorkspaceConfigReload {
         workspace_id: String,
     },
-    /// Project Catalog M004: list durable logical projects.
+    /// List durable logical projects.
     ProjectList {
         #[serde(default)]
         include_archived: bool,
@@ -3362,7 +3361,7 @@ pub enum CoreRequest {
         workspace_id: String,
     },
     ProjectCatalogCapabilities,
-    /// Project Work Orders M004: bounded global Workspace dashboard.
+    /// Bounded global Workspace dashboard.
     /// Enumeration-style: returns only projects visible to the bound
     /// principal (`project.read`). Per-row counts additionally require
     /// `session.read`; rows without it carry `counts_visible == false`
@@ -3439,7 +3438,7 @@ pub enum CoreRequest {
         session_id: String,
     },
     /// Bind an existing, repository-local Eggplan Plan to this session's
-    /// CodeGG runtime mirror (Eggplan M003).
+    /// CodeGG runtime mirror.
     ///
     /// Host/user-authorized only: it is never a model-selected planning tool,
     /// and it accepts no state-root path, URL, provider policy, or parent
@@ -3454,7 +3453,7 @@ pub enum CoreRequest {
         session_id: String,
     },
     /// Author a one-shot WorkOrder binding request for a repository-local
-    /// Eggplan Plan (Eggplan M003). The model-facing WorkOrder tool cannot
+    /// Eggplan Plan. The model-facing WorkOrder tool cannot
     /// substitute repository paths or provider policy; this operation takes
     /// only a plan identity.
     WorkOrderBindRepository {
@@ -3509,7 +3508,7 @@ pub enum CoreRequest {
     },
     /// Request the current bounded scheduler snapshot.
     SchedulerSnapshot,
-    /// Read the host telemetry of the named Eggwork nodes (Eggwork M002).
+    /// Read the host telemetry of the named Eggwork nodes.
     ///
     /// A read-only operator request: it observes a remote node's host and
     /// never creates, mutates or releases a job. `node_id` selects one
@@ -3581,7 +3580,7 @@ pub enum CoreRequest {
     },
     /// Trigger a recovery pass and return the report.
     JobRecoveryReport,
-    // ── C005 (ADR-0031): authenticated idle-continuation grants ──
+    // ── Authenticated idle-continuation grants ──
     /// Approve exactly one bounded idle continuation for a background
     /// wait. Identity (principal/session/workspace/model/connection) is
     /// resolved server-side from the transport authority and the owning
@@ -3677,7 +3676,7 @@ pub enum CoreRequest {
         #[serde(default)]
         offset: u32,
     },
-    /// M016: Recovery-only request that drives Tool Program notification
+    /// Recovery-only request that drives Tool Program notification
     /// reconciliation for a session. Only accepted by processes running
     /// in recovery-fixture mode (`CODEGG_TEST_RECOVERY_FIXTURE=1`); the
     /// daemon ignores the request otherwise. Used by cross-process
@@ -3686,7 +3685,7 @@ pub enum CoreRequest {
     ToolProgramNotificationReinject {
         session_id: String,
     },
-    /// M017: Debug-only request that inspects durable notification and
+    /// Debug-only request that inspects durable notification and
     /// event state for a session. Only accepted by processes running in
     /// recovery-fixture mode. Used by integration tests to assert
     /// durable state directly rather than relying on report counters.
@@ -3694,7 +3693,7 @@ pub enum CoreRequest {
         session_id: String,
         notification_id: String,
     },
-    // ── Runtime Safety M012: Checked Undo/Reapply ───────────────────────
+    // ── Checked Undo/Reapply ────────────────────────────────────────────
     EditCheckpointList {
         workspace_id: String,
         session_id: String,
@@ -3732,26 +3731,26 @@ pub enum CoreRequest {
     LspPreviewRead {
         request: crate::lsp::LspPreviewReadDto,
     },
-    /// M006-B: one bounded LSP read — hover, definition, references, document
+    /// One bounded LSP read — hover, definition, references, document
     /// symbols, workspace symbols, or semantic tokens
     /// (`via_session` + `file.read`).
     ///
-    /// Warm-only by contract (ADR-0012 §3): a read against a server the
+    /// Warm-only by contract (ADR-0012): a read against a server the
     /// daemon has not started returns `NotReady` and never launches one.
     LspReadGet {
         request: crate::lsp::LspReadRequestDto,
     },
-    /// M003: one bounded inert LSP completion read — typed candidates with
+    /// One bounded inert LSP completion read — typed candidates with
     /// explicit supported/unsupported edit metadata bound to the synchronized
     /// document snapshot (`via_session` + `file.read`).
     ///
-    /// Warm-only by contract (ADR-0021 §2): a read against a server the
+    /// Warm-only by contract (ADR-0021): a read against a server the
     /// daemon has not started returns `NotReady` and never launches one. No
-    /// edit is applied; M004 owns user interaction and controller mutation.
+    /// edit is applied; the frontend owns user interaction and controller mutation.
     LspCompletionGet {
         request: crate::lsp::LspCompletionRequestDto,
     },
-    /// M006-B: fetch the authoritative current diagnostics for a project
+    /// Fetch the authoritative current diagnostics for a project
     /// (`direct_project` + `file.read`).
     LspDiagnosticsGet {
         request: crate::lsp::LspDiagnosticsGetRequestDto,
@@ -3762,7 +3761,7 @@ pub enum CoreRequest {
     LspControl {
         request: crate::lsp::LspControlRequestDto,
     },
-    /// M007-G (ADR-0057): the four mutating plugin forms.
+    /// The four mutating plugin forms.
     ///
     /// `enable`, `disable`, `remove`, and `install` change a plugin's
     /// activation state or the plugin directory, so the daemon owns them
@@ -3773,7 +3772,7 @@ pub enum CoreRequest {
     LspWorkflowExecute {
         request: crate::lsp::LspWorkflowRequestDto,
     },
-    /// M006-B: subscribe to a project's LSP diagnostics stream
+    /// Subscribe to a project's LSP diagnostics stream
     /// (`direct_project` + `file.read`).
     ///
     /// A dedicated request because the generic `ProjectionSubscribe` is gated
@@ -3783,19 +3782,19 @@ pub enum CoreRequest {
     LspDiagnosticsSubscribe {
         request: crate::lsp::LspDiagnosticsSubscribeRequestDto,
     },
-    /// M004: bounded structural audit query (project-scoped, `audit.read`).
+    /// Bounded structural audit query (project-scoped, `audit.read`).
     /// Unknown action/principal filters degrade to empty pages, never to
     /// an error that leaks existence.
     AuditQuery {
         query: AuditQueryRequestDto,
     },
-    /// M004: bounded structural audit export with an integrity digest.
+    /// Bounded structural audit export with an integrity digest.
     AuditExport {
         request: AuditExportRequestDto,
     },
-    /// M004: capability negotiation for audit bounds.
+    /// Capability negotiation for audit bounds.
     AuditCapabilities,
-    // ── Interactive Process Sessions M002: Bounded Attach/Resume ────
+    // ── Bounded Attach/Resume ────
     /// Query daemon attach/resume capabilities and limits. Unknown
     /// capability strings degrade to `supported: false`, never to an
     /// error that blocks unrelated traffic.
@@ -3874,7 +3873,7 @@ pub enum CoreRequest {
     HumanShellRunList {
         request: crate::human_shell::HumanShellRunListDto,
     },
-    // ── Presence and Observation M001: Project-Scoped Presence Leases ──
+    // ── Project-Scoped Presence Leases ──
     /// Capability negotiation for the presence surface. Unknown
     /// capability strings degrade to `supported: false`, never to an
     /// error that blocks unrelated traffic.
@@ -3894,7 +3893,7 @@ pub enum CoreRequest {
     PresenceSnapshotGet {
         project_id: String,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     //
     // Every chat operation below is project-scoped and requires
     // `project.chat` on the owning project. Channel-scoped requests
@@ -4005,10 +4004,10 @@ pub enum CoreRequest {
         #[serde(default)]
         limit: Option<u32>,
     },
-    // ── Project Collaboration M003: Separately Authorized Structured Chat Actions ──
+    // ── Separately Authorized Structured Chat Actions ──
     //
     // Every action operation below is project-scoped and requires
-    // `project.chat` on the owning project (same gate as M001 chat).
+    // `project.chat` on the owning project.
     // The daemon additionally checks the ordinary semantic capability
     // for the action kind before creating anything: `agent.delegate` for
     // agent_task/review_request, `job.submit` for job_submit, `session.read`
@@ -4040,7 +4039,7 @@ pub enum CoreRequest {
         #[serde(default)]
         limit: Option<u32>,
     },
-    // ── Team Collaboration Corrective M002: Chat Access Policy Admin ──
+    // ── Chat Access Policy Admin ──
     //
     // Owner-only (`member.manage`) inspection/mutation of the revisioned
     // chat access overlay from ADR-0006. Project operations carry a direct
@@ -4086,7 +4085,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Admin ──
+    // ── Membership/Device-Token Admin ──
     //
     // Membership operations carry a direct `project_id` and require
     // `member.manage` on that project (Owner-only in the current role
@@ -4177,7 +4176,7 @@ pub enum CoreRequest {
     TeamTokenRevoke {
         token_id: String,
     },
-    // ── Team Collaboration Corrective M004: Shared-Session Controller Lease ──
+    // ── Shared-Session Controller Lease ──
     //
     // Turn-scoped controller lease from ADR-0007. `SessionControlGet`
     // inspects the current lease plus bounded inert requests.
@@ -4217,7 +4216,7 @@ pub enum CoreRequest {
         expected_revision: u64,
         reason: String,
     },
-    // ── Execution Reliability M003: Approval / Sandbox / Effective Policy ──
+    // ── Approval / Sandbox / Effective Policy ──
     //
     // Principal-scoped, daemon-owned. Payloads carry no identity field;
     // the daemon derives the principal from transport authority. Setting
@@ -4246,7 +4245,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// M007: atomically persist the caller's approval mode and/or sandbox
+    /// Atomically persist the caller's approval mode and/or sandbox
     /// profile in a single revision bump. Each dimension is optional
     /// (`None` leaves it unchanged; at least one must be `Some`).
     /// Validation runs before any write: an unknown mode/profile name
@@ -4261,7 +4260,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Project Work Orders M003: persist the caller's Task-composer
+    /// Persist the caller's Task-composer
     /// last-used connection/model identity in its own daemon-owned scope.
     /// Each dimension is optional (`None` clears that dimension to "no
     /// Task preference"); the ordinary session preference
@@ -4276,13 +4275,13 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider reasoning control M002: read the caller's durable,
+    /// Read the caller's durable,
     /// principal-scoped extended-thinking selection.
     ///
     /// The principal is derived from transport authority, never from the
     /// request body.
     ReasoningPreferenceGet,
-    /// Provider reasoning control M002: persist the caller's durable,
+    /// Persist the caller's durable,
     /// principal-scoped extended-thinking selection.
     ///
     /// `selection: None` clears the selection, which puts the turn back
@@ -4297,7 +4296,7 @@ pub enum CoreRequest {
         #[serde(default)]
         expected_revision: Option<u64>,
     },
-    /// Provider reasoning control M002: read the daemon's reasoning
+    /// Read the daemon's reasoning
     /// capability advertisement.
     ///
     /// A client consults this before sending a non-enumerated label; a
@@ -4311,13 +4310,13 @@ pub enum CoreRequest {
         #[serde(default)]
         session_id: Option<String>,
     },
-    // ── Project Work Orders M001: Domain, Storage, and Protocol ──────
+    // ── Domain, Storage, and Protocol ────────────────────────────────
     //
     // Durable project-level task intent. Waiting work orders are not
     // sessions, jobs, schedules, agent tasks, or work plans: they
-    // describe when a normal session may be born. M001 persists,
+    // describe when a normal session may be born. The store persists,
     // validates, and projects waiting work; no work order executes yet
-    // (release evaluation and materialization arrive in M002).
+    // (release evaluation and materialization are a later step).
     //
     // Every operation is project-scoped from its first version.
     // `project_id` requests carry the scope directly; ID-only requests
@@ -4358,7 +4357,7 @@ pub enum CoreRequest {
     WorkOrderCancel {
         work_order_id: String,
     },
-    /// Pause one active work order (edits still allowed, M002 release held).
+    /// Pause one active work order.
     WorkOrderPause {
         work_order_id: String,
     },
@@ -4403,7 +4402,7 @@ pub enum CoreRequest {
     WorkOrderSummary {
         project_id: String,
     },
-    // ── Project Work Orders M005: external task triggers ─────────────
+    // ── External task triggers ───────────────────────────────────────
     //
     // Narrow capability management over the ordinary authenticated
     // project protocol. Creation requires modify/schedule authority;
@@ -4428,13 +4427,13 @@ pub enum CoreRequest {
     WorkOrderTriggerRevoke {
         trigger_id: String,
     },
-    /// Measure the daemon-owned scratch tree (M006).
+    /// Measure the daemon-owned scratch tree.
     ///
     /// The request names nothing: the daemon reports the trees it owns.
     ScratchUsage {
         request: crate::scratch::ScratchUsageRequestDto,
     },
-    /// Dispose of one scratch tree (M007).
+    /// Dispose of one scratch tree.
     ///
     /// The request names a tree by its opaque digest, never by a path. A dry
     /// run is the default: the operator sees the verdict before anything is
@@ -4650,7 +4649,7 @@ impl CoreRequest {
                 | Self::ProviderConnectionCreate { .. }
                 | Self::ConnectionRotateSecretStage { .. }
                 | Self::ConnectionRotateBegin { .. }
-                // M003: the create *response* carries the one-time
+                // The create *response* carries the one-time
                 // `cggt_...` plaintext, so issuance stays on the
                 // secret-safe local surface (no remote secret delivery).
                 | Self::TeamTokenCreate { .. }
@@ -4667,8 +4666,8 @@ impl CoreRequest {
     pub fn is_local_only(&self) -> bool {
         matches!(
             self,
-            // M006: the scratch census measures the local owner's disposable
-            // cache. M007: the operator disposition removes one of those
+            // The scratch census measures the local owner's disposable
+            // cache. The operator disposition removes one of those
             // trees, and it is just as local.
             Self::ScratchUsage { .. } | Self::ScratchReclaim { .. }
         )
@@ -4785,7 +4784,7 @@ pub struct TurnUsage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreEvent {
-    /// M003 (ADR-0038): the daemon's live prompt-queue projection for one
+    /// The daemon's live prompt-queue projection for one
     /// session, pushed because the daemon itself changed it.
     ///
     /// Distinct from the same-named [`CoreResponse`] variant on purpose. The
@@ -5022,13 +5021,13 @@ pub enum CoreEvent {
     },
     /// The session's plugin catalogue changed.
     ///
-    /// M007-G (ADR-0057): the daemon's plugin registry is the single
+    /// The daemon's plugin registry is the single
     /// authority for the catalogue, and publishes the summary here.
     PluginCatalogueUpdated {
         session_id: String,
         entries: Vec<crate::projection::dto::PluginCatalogueEntryProjection>,
     },
-    /// The session's work plan changed. M007-H (D3): the daemon owns the
+    /// The session's work plan changed. The daemon owns the
     /// plan — it is the daemon's durable work-plan state — so the daemon
     /// publishes the plan and every frontend reads the published answer.
     WorkPlanUpdated {
@@ -5124,7 +5123,7 @@ pub enum CoreEvent {
         control_status: String,
         cancellation_requested: bool,
     },
-    /// M002: a delegated run's recorded transcript advanced.
+    /// A delegated run's recorded transcript advanced.
     ///
     /// This is a **body-free advisory**. It carries the run id, the
     /// committed high-water ordinal, and whether the run's own recording
@@ -5149,7 +5148,7 @@ pub enum CoreEvent {
         session_id: String,
         worktree: crate::projection::dto::WorktreeSummaryProjection,
     },
-    /// M006-B: a project's diagnostics for one file changed.
+    /// A project's diagnostics for one file changed.
     ///
     /// Carries the **complete** current set for that file, never a delta, plus
     /// the monotonic `sequence` a client compares against the authoritative
@@ -5291,9 +5290,9 @@ pub enum CoreEvent {
     },
     /// An attempt started executing.
     ///
-    /// M007: the scope fields carry the facts the job projection needs
+    /// The scope fields carry the facts the job projection needs
     /// to keep a job's kind and workspace across its lifecycle. They are
-    /// additive and defaulted, so an event published before M007 still
+    /// additive and defaulted, so an older event still
     /// decodes, and a newer event still decodes against an older reader
     /// that ignores unknown fields.
     JobStarted {
@@ -5319,7 +5318,7 @@ pub enum CoreEvent {
     },
     /// A job attempt completed successfully.
     ///
-    /// M007: see [`CoreEvent::JobStarted`] for the scope fields.
+    /// See [`CoreEvent::JobStarted`] for the scope fields.
     JobCompleted {
         job_id: String,
         attempt_id: String,
@@ -5332,7 +5331,7 @@ pub enum CoreEvent {
     },
     /// A job attempt failed.
     ///
-    /// M007: see [`CoreEvent::JobStarted`] for the scope fields.
+    /// See [`CoreEvent::JobStarted`] for the scope fields.
     JobFailed {
         job_id: String,
         attempt_id: String,
@@ -5462,7 +5461,7 @@ pub enum CoreEvent {
     PresenceUpdated {
         project_id: String,
     },
-    // ── Project Collaboration M001: Project Channel/Message Protocol ──
+    // ── Project Channel/Message Protocol ──
     //
     // Structural liveness hints only. Committed events carry the full
     // message because the recipient already holds `project.chat` on the
@@ -5495,7 +5494,7 @@ pub enum CoreEvent {
         project_id: String,
         channel_id: String,
     },
-    // ── Project Collaboration M003: Structured Chat Action Liveness ──
+    // ── Structured Chat Action Liveness ──
     //
     // Structural hint only. Carries the full action because the
     // recipient already holds `project.chat` on the owning project;
@@ -5509,7 +5508,7 @@ pub enum CoreEvent {
         message_id: String,
         action: ChatActionDto,
     },
-    // ── Team Collaboration Corrective M002: Chat Policy Liveness ──
+    // ── Chat Policy Liveness ──
     //
     // Structural hint only. Carries project/channel ids and the new
     // revision; receivers re-fetch through the authorized policy
@@ -5522,7 +5521,7 @@ pub enum CoreEvent {
         channel_id: Option<String>,
         revision: u64,
     },
-    // ── Team Collaboration Corrective M003: Membership/Device-Token Liveness ──
+    // ── Membership/Device-Token Liveness ──
     //
     // Structural hints only. Carry project/principal/token ids and the
     // new revision; receivers re-fetch through the authorized get/list
@@ -5545,7 +5544,7 @@ pub enum CoreEvent {
         token_id: String,
         revoked: bool,
     },
-    // ── Project Work Orders M001: structural liveness hints ──────────
+    // ── Structural liveness hints ────────────────────────────────────
     //
     // Structural hints only: receivers re-fetch through the authorized
     // get/list path on doubt. `change` names the mutation
@@ -5565,7 +5564,7 @@ pub enum CoreEvent {
         lane_id: String,
         revision: u64,
     },
-    /// A work-order occurrence changed materialization state (M002).
+    /// A work-order occurrence changed materialization state.
     ///
     /// Structural hint only: receivers re-fetch through the authorized
     /// occurrence get/list path on doubt. `change` names the transition
@@ -5580,7 +5579,7 @@ pub enum CoreEvent {
         change: String,
         state: String,
     },
-    /// A task trigger was created, revoked, or fired (M005).
+    /// A task trigger was created, revoked, or fired.
     ///
     /// Structural hint only: receivers re-fetch trigger metadata
     /// through the authorized get/list path on doubt. `change` names
@@ -5595,7 +5594,7 @@ pub enum CoreEvent {
     },
     /// A background job or CI watch reached a durable terminal state.
     ///
-    /// C004 production idle-delivery: published by the daemon-owned
+    /// Production idle-delivery: published by the daemon-owned
     /// completion fanout immediately after the durable
     /// `JobNotificationService` notice commits, without waiting for the
     /// next agent turn. Structural hint only: receivers re-fetch the
@@ -5978,7 +5977,7 @@ mod tests {
         // Secret-free neighbors must stay admissible remotely.
         assert!(!CoreRequest::ProviderConnectionList.is_secret_bearing());
         assert!(!CoreRequest::ProviderSetupList.is_secret_bearing());
-        // M003: device-token issuance is local-only (the response bears
+        // Device-token issuance is local-only (the response bears
         // the one-time plaintext); metadata reads stay remote-safe.
         assert!(CoreRequest::TeamTokenCreate {
             principal_id: "p".to_string(),
@@ -6111,7 +6110,7 @@ mod tests {
         assert_eq!(PROTOCOL_VERSION, 2);
     }
 
-    /// C002 (ADR-0060): the compaction request and its answer round-trip
+    /// The compaction request and its answer round-trip
     /// over the wire shape, and the wire shape is the one the daemon's
     /// effect table builds.
     #[test]
@@ -6835,7 +6834,7 @@ mod tests {
 
     #[test]
     fn the_awaited_document_responses_carry_no_lsp_sync_state() {
-        // ADR-0065 §7: change, save, and reload were not made asynchronous,
+        // ADR-0065: change, save, and reload were not made asynchronous,
         // so their `lsp_degraded` keeps its awaited meaning and the witness
         // field must not appear on them.
         for response in [

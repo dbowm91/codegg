@@ -268,7 +268,7 @@ pub enum LspMutationApplyError {
     Stale(String),
     #[error("LSP preview apply failed: {0}")]
     Apply(String),
-    /// M005 corrective C008 §6.5: the checkout was reserved by a live
+    /// The checkout was reserved by a live
     /// agent-run group while this write waited for the repository lock.
     ///
     /// The window this closes is the **lock wait**, not the instruction gap:
@@ -280,7 +280,7 @@ pub enum LspMutationApplyError {
 
 /// A refused write, with the error code the client sees.
 ///
-/// M005 corrective C008 (implementation review): the refusal's **code**
+/// The refusal's **code**
 /// travels with it. The applier used to carry only a message and the
 /// handler hardcoded `checkout_reserved`, so a refusal raised because the
 /// authority could not be reached was reported to the client as "another
@@ -302,7 +302,7 @@ impl std::fmt::Display for CheckoutRefusal {
 
 /// The under-lock checkout-reservation re-check.
 ///
-/// M005 corrective C008 §6.5. This applier takes the repository lock
+/// This applier takes the repository lock
 /// itself, so the re-check that closes the lock-wait window belongs
 /// **inside** the applier, not before it: a check taken before the lock
 /// answers a question about a moment that has already passed. The daemon
@@ -457,7 +457,7 @@ pub async fn apply_preview(
     }
 
     let _guard = locks.acquire_repository(&canonical_root).await;
-    // M005 corrective C008 §6.5: the re-check runs **under** the lock, so it
+    // The re-check runs **under** the lock, so it
     // answers the question the lock wait creates. A pre-dispatch gate
     // answered it before the wait and could not see the reservation that
     // appeared while this writer queued.
@@ -935,7 +935,7 @@ mod tests {
         );
     }
 
-    /// M005 corrective C008 §6.5: the under-lock re-check runs **inside** the
+    /// The under-lock re-check runs **inside** the
     /// applier, so a reservation that appeared while this writer queued for
     /// the repository lock is seen and the apply is refused.
     #[tokio::test]
@@ -971,7 +971,7 @@ mod tests {
             matches!(error, LspMutationApplyError::CheckoutReserved(_)),
             "the refusal must be a reservation conflict, got {error:?}"
         );
-        // M005 corrective C008 (implementation review): the refusal's code
+        // The refusal's code
         // travels with it, so a client can tell an observed reservation from
         // an authority that could not answer.
         match &error {

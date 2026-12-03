@@ -727,7 +727,7 @@ async fn same_exclusivity_key_blocks_concurrent() {
 async fn different_exclusivity_keys_run_in_parallel() {
     let mut config = ResolvedSchedulerConfig::default();
     config.resources.max_process_slots = 4;
-    // M007's build-class quota is a *different* admission dimension from the
+    // The build-class quota is a *different* admission dimension from the
     // exclusivity keys this test measures, and its default is one build slot
     // per canonical workspace. Two build jobs in one workspace are therefore
     // serialized by the quota — not by their exclusivity keys — and this test

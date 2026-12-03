@@ -26,7 +26,7 @@ violate.
 | Projection contract | `crates/codegg-protocol/src/projection/` | `ProjectionEnvelope`/`ProjectionEvent` (`event.rs`), `SessionProjectionSnapshot` (`snapshot.rs`), deterministic canonical reducer (no I/O, `reducer.rs`), plus `caps`/`limits`/`dto`/`adapters`/`consumer`/`controller`/`replay`/`fixtures`/`workstream`; `project_workstream_with_claims` is a pure bounded view over one authorized snapshot plus group-authorized claim summaries, not a new store or authority; M004 group projection merges preserve the last complete claim refresh unless an explicitly marked refresh replaces it; the projection enum owns the current variant set |
 | Replay | `crates/codegg-core/src/projection_replay/` | Durable replay for reconnect/resume |
 | Daemon seam | `src/core/daemon_projection.rs`, `src/core/daemon.rs` | Projection request family handler; the compatibility SSE route (`src/server/routes/event.rs`) reads the global bus, and there is no per-state `event_bus` field |
-| Collaboration | `crates/codegg-core/src/collaboration.rs`, `src/tui/app/state/chat.rs` | Project channels/messages (threads, mentions, refs, edits/redactions, read markers, retention, bounded sync); bodies stay inert text |
+| Collaboration | `crates/codegg-core/src/collaboration.rs`, `crates/codegg-tui/src/app/state/chat.rs` | Project channels/messages (threads, mentions, refs, edits/redactions, read markers, retention, bounded sync); bodies stay inert text |
 | Presence | `crates/codegg-core/src/presence.rs`, `src/core/daemon.rs` | Ephemeral leases (heartbeat/idle/expiry); liveness-only, never authorizes work |
 
 ## Hard Rules
@@ -102,56 +102,4 @@ one.
 
 ## Source verification
 
-Verified 2026-10-06 against `crates/codegg-core/src/bus/{global,events,mod}.rs`,
-`crates/codegg-core/src/presence.rs`,
-`crates/codegg-core/src/collaboration.rs`,
-`crates/codegg-core/src/projection_replay/`,
-`crates/codegg-protocol/src/projection/*.rs`,
-`src/core/daemon_projection.rs`, `src/core/daemon.rs`,
-`src/server/routes/event.rs`, `src/tui/app/state/chat.rs`, and
-`scripts/check_projection_*`, `scripts/check_websocket_bounds.py` — with
-all five guards executed, not just read. Confirmed correct as written: the
-bus-row attribution (`AppEvent` in `events.rs`, registries in `mod.rs`),
-the 4096 broadcast capacity, the full projection module inventory
-including `consumer`, `controller`, and `replay`, the
-`GlobalEventBus::subscribe()` read behind the SSE route, and the four
-`collaboration_m00*` test targets (none feature-gated).
-
-Corrected the previous revision's stale note that
-`check_projection_transport_lifecycle.py` failed on
-`src/core/transport/daemon_socket.rs`; the guard now exits 0 after its
-test-module stripping was fixed to match any `cfg` predicate mentioning
-`test` (`scripts/check_projection_transport_lifecycle.py:25`), which is
-the fact the Static Guards section now records. Added that these five
-guards are change-triggered and absent from `scripts/verify.sh quick`.
-
-Fifth pass (2026-10-23): re-verified against
-`crates/codegg-core/src/bus/{global,events,mod}.rs`,
-`crates/codegg-core/src/presence.rs`,
-`crates/codegg-core/src/collaboration.rs`,
-`crates/codegg-core/src/projection_replay/`,
-`crates/codegg-protocol/src/projection/*.rs`,
-`src/core/daemon_projection.rs`, `src/core/daemon.rs`,
-`src/core/transport/daemon_socket.rs`, `src/server/routes/event.rs`,
-`src/tui/app/state/chat.rs`, `scripts/verify.sh`, and the five guard
-scripts. Confirmed unchanged: the 4096 broadcast capacity
-(`crates/codegg-core/src/bus/global.rs:13`); the sync (non-`async`) registry
-signatures `register` / `respond` / `answer_question`
-(`crates/codegg-core/src/bus/mod.rs:146,174,361,389`); the full projection
-module inventory — `adapters`, `caps`, `consumer`, `controller`, `dto`,
-`event`, `fixtures`, `limits`, `mod`, `reducer`, `replay`, `snapshot`,
-`workstream`; the `#[cfg(all(test, unix))]` gates on
-`src/core/transport/daemon_socket.rs:1453` and `:1892` that
-`check_projection_transport_lifecycle.py:25` strips; and that none of the
-five projection guards appear in `scripts/verify.sh`.
-
-Corrected: the four collaboration integration-test commands named targets
-that do not exist. The members are `collaboration_m001_chat.inc`,
-`collaboration_m002_chat_policy.inc`, and `collaboration_m003_chat_actions.inc`
-in the `core_daemon` family, and `collaboration_m002_chat_tui.inc` in the
-`tui_render` family — so `cargo test --test <member>` selected zero tests and
-exited 0. They now use `cargo test --test <family> -- <member>`. The
-prior revision's note that these were "four `collaboration_m00*` test
-targets (none feature-gated)" was itself the source of the stale form: they
-are family *members*, not targets.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

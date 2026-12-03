@@ -1,4 +1,4 @@
-//! M006-A: TUI editor state.
+//! TUI editor state.
 //!
 //! **Holds no document text.** Text reaches the render path only as a
 //! scoped borrow of `DocumentController::try_snapshot()` inside a single

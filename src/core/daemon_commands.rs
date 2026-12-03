@@ -1,4 +1,4 @@
-//! M007-D: the `commands` request family for `CoreDaemon`.
+//! The `commands` request family for `CoreDaemon`.
 //!
 //! ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon:
 //! [`CoreRequest::CommandCatalog`] serves the daemon's catalog, the single
@@ -299,7 +299,7 @@ pub fn build_inner_request(
 
         // ── the effective policy and the preferences ──
         //
-        // M007-D, decision shape one: the `policy` row names **no** session.
+        // The `policy` row names **no** session.
         // The effective runtime policy is a global reading, so a
         // session-scoped read would answer a different question.
         ("policy", "") => json!({
@@ -327,7 +327,7 @@ pub fn build_inner_request(
                 "expected_revision": expected_revision,
             })
         }
-        // M002: the profile first, then the revision its policy read published.
+        // The profile first, then the revision its policy read published.
         ("sandbox", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -349,7 +349,7 @@ pub fn build_inner_request(
 
         // ── the daemon's own catalogues ──
         //
-        // M007-017: `skills`, `worktree` and `tool_contracts` are frontend effects.
+        // `Skills`, `worktree` and `tool_contracts` are frontend effects.
         ("models", "refresh") => json!({ "type": "models_refresh" }),
         ("nodes", "") => json!({ "type": "node_telemetry", "node_id": null }),
         ("research", "") => {
@@ -365,7 +365,7 @@ pub fn build_inner_request(
 
         // ── sessions ──
         //
-        // M007-D, decision shape two: the session a share, an unshare or
+        // The session a share, an unshare or
         // an export acts on is the one the **caller** named, so the session id
         // travels as the argument — the same place the turn id travels for
         // `stop`. A call that names no session is refused with `no_session`.
@@ -387,7 +387,7 @@ pub fn build_inner_request(
             }
             json!({ "type": "session_export", "session_id": first })
         }
-        // C002 (ADR-0060): the compaction request acts on the session the
+        // The compaction request acts on the session the
         // **caller** selected, so the session travels in the scope and a
         // call that names none is refused with `no_session`.
         ("compact", "") => {
@@ -399,7 +399,7 @@ pub fn build_inner_request(
                 "session_id": session_id,
             })
         }
-        // M007-017: `status` is a frontend effect now, so its row is gone.
+        // `Status` is a frontend effect now, so its row is gone.
 
         // ── goals, tasks and schedules ──
         //
@@ -429,7 +429,7 @@ pub fn build_inner_request(
             "workspace_id": workspace_id,
             "include_archived": false,
         }),
-        // M002: the interval and the message are the argument's two tokens.
+        // The interval and the message are the argument's two tokens.
         ("loop", "") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -507,7 +507,7 @@ pub fn build_inner_request(
 
         // ── the skill promotion workflow ──
         //
-        // M002: one daemon-owned request; the **action** is the form's meaning.
+        // One daemon-owned request; the **action** is the form's meaning.
         ("skill", "promote") => {
             let Some(session_id) = session else {
                 return Some(CommandEffect::NeedsSession);
@@ -580,7 +580,7 @@ pub fn build_inner_request(
 
         // ── collaboration ──
         //
-        // M007-017: the presence panel's own effect gets its own form. The
+        // The presence panel's own effect gets its own form. The
         // panel refreshes a **named** project, so the project travels in the
         // argument rather than in the scope.
         ("collaborators", "presence") => {
@@ -767,7 +767,7 @@ pub fn build_inner_request(
 
         // ── the editor's checkpoints ──
         //
-        // M003: the three operations are `/edit`'s verbs. The form path is
+        // The three operations are `/edit`'s verbs. The form path is
         // the selector; the argument is the same one the retired spelling
         // carried.
         ("edit", "undo") => {
@@ -804,7 +804,7 @@ pub fn build_inner_request(
 
         // ── the editor and the subagents ──
         //
-        // M007-H: `/open` opens a document; the argument is the path.
+        // `/Open` opens a document; the argument is the path.
         ("open_document", "") => {
             let path = argument.trim();
             if path.is_empty() {
@@ -817,7 +817,7 @@ pub fn build_inner_request(
                 "relative_path": path,
             })
         }
-        // M007-H: `/subagent-send` steers the **parent** turn, so the row
+        // `/Subagent-send` steers the **parent** turn, so the row
         // names the turn the session is running. A session with no active
         // turn names none, and the turn handler refuses it — exactly as the
         // `stop` row refuses a turn it cannot name.
@@ -903,8 +903,8 @@ pub fn build_inner_request(
                 }
             })
         }
-        // M007-I (work package A), folded by M003 into `/review-change
-        // patch`: the read is the working tree against `HEAD`. The daemon
+        // Folded into `/review-change patch`: the read is the working tree
+        // against `HEAD`. The daemon
         // owns it: it resolves the checkout from its own durable binding and
         // reads the bytes through the read-only git fact layer. The argument
         // is the repository-relative path; the **empty** argument is the bare
@@ -926,7 +926,7 @@ pub fn build_inner_request(
                 }
             })
         }
-        // M007-H (work package C): `/revert` restores paths in the
+        // `/Revert` restores paths in the
         // project's checkout. The daemon owns the write: it resolves the
         // checkout from its own durable binding, contains every path inside
         // it, and takes the checkout's writer permit before the first
@@ -949,7 +949,7 @@ pub fn build_inner_request(
 
         // ── the human shell ──
         //
-        // M007-017: `shell_list` is a frontend effect now.
+        // `Shell_list` is a frontend effect now.
         ("shell", "show") | ("shell", "expand") => json!({
             "type": "human_shell_run_read",
             "request": {
@@ -987,7 +987,7 @@ pub fn build_inner_request(
         // default is the bound the caller asked for, and a bound written
         // into the row would silently change how many terminals it shows.
         //
-        // M007-017: `terminal_show` is a frontend effect now.
+        // `Terminal_show` is a frontend effect now.
         ("terminal", "list") => json!({
             "type": "interactive_process_list",
             "workspace_id": workspace_id,
@@ -1156,7 +1156,7 @@ pub fn build_inner_request(
             json!({ "type": "lsp_workflow_execute", "request": request })
         }
 
-        // ── M007-G (ADR-0057): the plugin family ──
+        // ── The plugin family ──
         //
         // The three read-only plugin forms are frontend effects over the
         // daemon's published catalogue, so they have no row here. The four
@@ -1972,7 +1972,7 @@ mod advisor_status_tests {
 }
 
 impl CoreDaemon {
-    /// M007-D: the `commands` request family.
+    /// The `commands` request family.
     pub(crate) async fn handle_command_request(
         &self,
         request: CoreRequest,
@@ -2180,7 +2180,7 @@ impl CoreDaemon {
             workspace_id: scope.workspace_id.as_str(),
             session_id: scope.session_id.as_deref(),
         });
-        // M007-H: a row that steers a turn names the turn the session runs.
+        // A row that steers a turn names the turn the session runs.
         let active_turn_id = match request.scope.session_id.as_deref() {
             Some(session_id) => match self.sessions.get(session_id) {
                 Some(runtime) => runtime
@@ -2193,7 +2193,7 @@ impl CoreDaemon {
             },
             None => None,
         };
-        // M007-H: the cancel names the review run's turn.
+        // The cancel names the review run's turn.
         let turn_id = match request.command_id.as_str() {
             "security_review_cancel" => match request.scope.session_id.as_deref() {
                 Some(session_id) => self.security_reviews.running_turn_id(session_id),
@@ -2252,7 +2252,7 @@ impl CoreDaemon {
             ) => {}
         }
 
-        // M007-D: the daemon audits every daemon-effect command as a
+        // The daemon audits every daemon-effect command as a
         // canonical `Run` (ADR-0052), and the run lands in the
         // **workspace's own** run store — `<workspace_root>/.codegg/runs`.
         //
@@ -3288,7 +3288,7 @@ mod tests {
         ("edit", "undo", ""),
         ("edit", "reapply", ""),
         ("edit", "checkpoints", ""),
-        // M007-H: the editor, the subagents, the review, the shell.
+        // The editor, the subagents, the review, the shell.
         ("open_document", "", "src/lib.rs"),
         ("subagent_send", "", "probe-agent"),
         ("review", "", "preview-1"),
@@ -3297,7 +3297,7 @@ mod tests {
         ("security_review", "show", ""),
         ("security_review", "cancel", ""),
         ("shell", "rerun", "run-1"),
-        // M007-H (work package C): the daemon's own `/revert`.
+        // The daemon's own `/revert`.
         ("revert", "", "src/lib.rs"),
         ("shell", "show", "probe"),
         ("shell", "expand", "probe"),
@@ -3321,7 +3321,7 @@ mod tests {
         ("lsp", "interface", "src/lib.rs:Thing"),
         ("lsp", "repair cross", "src/lib.rs tests/foo.rs"),
         ("lsp", "call-neighbors", "src/lib.rs:1:1 incoming"),
-        // M007-G (ADR-0057): the four mutating plugin forms.
+        // The four mutating plugin forms.
         ("plugin", "enable", "probe-plugin"),
         ("plugin", "disable", "probe-plugin"),
         ("plugin", "remove", "probe-plugin"),
@@ -3411,7 +3411,7 @@ mod tests {
         }
     }
 
-    /// M007-G (ADR-0057): the seven plugin forms split across the daemon's
+    /// The seven plugin forms split across the daemon's
     /// two surfaces exactly as the accepted ADR says they do.
     ///
     /// The three read-only forms are frontend effects over the daemon's
@@ -3669,7 +3669,7 @@ mod tests {
     /// The `subagent_send` row steers the turn the **session** runs, and never
     /// the subagent's task id.
     ///
-    /// M007-H moved `/subagent-send` behind the command executor, so this row
+    /// `/subagent-send` runs behind the command executor, so this row
     /// is what names the turn. The frontend holds the subagent's `task_id` — a
     /// daemon-local `u64` — and `TurnSteer` is keyed on a *session turn*, so a
     /// steer naming the task id would resolve to `turn_id_mismatch` every
@@ -3719,7 +3719,7 @@ mod tests {
         );
     }
 
-    /// C002 (ADR-0060): the `compact` row asks the daemon to compact the
+    /// The `compact` row asks the daemon to compact the
     /// **caller's** session, and refuses a call that names none.
     #[test]
     fn the_compact_row_asks_for_the_callers_session() {
@@ -3881,7 +3881,7 @@ mod tests {
         assert!(!serves_form("reload", "not_a_form"));
     }
 
-    /// M002: the three promotion forms are one request; the action is the form's meaning.
+    /// The three promotion forms are one request; the action is the form's meaning.
     #[test]
     fn the_promotion_rows_name_the_action_the_form_means() {
         use crate::protocol::skill::{SkillPromotionActionDto, SkillTargetScopeDto};
@@ -3945,7 +3945,7 @@ mod tests {
         };
     }
 
-    /// M002: `/loop` is one durable interval schedule on the caller's session.
+    /// `/Loop` is one durable interval schedule on the caller's session.
     #[test]
     fn the_loop_row_schedules_an_interval_job_on_the_callers_session() {
         let ctx = CommandContext {
@@ -4007,7 +4007,7 @@ mod tests {
         );
     }
 
-    /// M002: the sandbox write carries the profile and the revision, so it stays checked.
+    /// The sandbox write carries the profile and the revision, so it stays checked.
     #[test]
     fn the_sandbox_row_carries_the_profile_and_the_revision() {
         let ctx = CommandContext {
@@ -4246,7 +4246,7 @@ mod tests {
 
     /// The policy rows name no session, and the preference rows cannot.
     ///
-    /// M007-D, decision shape one. The effective runtime policy is a
+    /// The effective runtime policy is a
     /// **global** reading, so the `policy` row names no session even when
     /// the scope carries one. `approval` and `reasoning` are unit variants:
     /// their requests carry no session field at all.
@@ -4292,7 +4292,7 @@ mod tests {
     /// The rows that act on a session the **caller** named carry that
     /// session in the argument.
     ///
-    /// M007-D, decision shape two. The scope's session is the *attached*
+    /// The scope's session is the *attached*
     /// session; the share surface and `/observe` name another one. So the
     /// session id travels as the argument, and a call that names none is
     /// refused with `no_session` rather than silently retargeted at the

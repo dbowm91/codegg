@@ -1,4 +1,4 @@
-//! Retrieval-evaluation semantics corrective C001: inferable relevance target.
+//! Retrieval-evaluation semantics: the inferable relevance target.
 //!
 //! The frozen corpus `relevance` field mixes tools inferable from bounded
 //! current-state evidence with plausible downstream workflow steps. This
@@ -32,7 +32,7 @@ pub const EXPECTED_CORPUS_FINGERPRINT: &str =
 pub const EXPECTED_DEV_PARTITION_FINGERPRINT: &str =
     "b804b7d8c3ea981d2f53e32d37357aa39501159f8fc37bfded64c8fc38dc52a9";
 
-/// Authoritative retrieval-relevance classes (corrective §4 / C001 §3).
+/// Authoritative retrieval-relevance classes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum RetrievalRelevanceClass {
@@ -420,7 +420,7 @@ pub fn write_derived_view_atomic(path: &Path, view: &RetrievalRelevanceView) -> 
     Ok(())
 }
 
-/// Validate the derived view against the frozen corpus (C001 §5/§10).
+/// Validate the derived view against the frozen corpus.
 pub fn validate_derived_view(
     view: &RetrievalRelevanceView,
     cases: &[ToolAdvisorCase],
@@ -686,12 +686,12 @@ pub fn impact_by_split(
     Ok(out)
 }
 
-/// Local universe expansion for the C001 rebaseline (no encoder needed).
+/// Local universe expansion for the rebaseline (no encoder needed).
 ///
 /// Every labeled relevant tool is preserved (re-homed into the deferred set when
 /// necessary), the remainder is deterministic synthetic filler disjoint from
 /// every relevant name, output is name-sorted and validated. Kept local so
-/// the C001 BM25 frontier can be measured without any model runtime.
+/// the BM25 frontier can be measured without any model runtime.
 pub fn expand_universe_local(
     cases: &[ToolAdvisorCase],
     size: usize,
@@ -1311,7 +1311,7 @@ mod tests {
     fn bm25_mode_identity_is_unchanged() {
         // BM25 path must remain catalog BM25 over name+description with
         // deferred-only filtering. Any descriptor/retrieval change would
-        // break the M004 52/72 tripwire measured below.
+        // break the 52/72 tripwire measured below.
         let cases = builtin_cases().expect("corpus");
         let case = cases
             .iter()
@@ -1356,7 +1356,7 @@ mod tests {
         let _ = inferable_set(&view, "filesystem-semantic-003-variant-1");
     }
 
-    /// Unchanged BM25 rebaseline over expanded dev universes (C001 §7/WP E).
+    /// Unchanged BM25 rebaseline over expanded dev universes.
     ///
     /// Uses the frozen expansion + catalog BM25 path with zero retrieval
     /// code/config change. Reports broad vs inferable recall at every
@@ -1421,7 +1421,7 @@ mod tests {
                     }
                 }
                 assert_eq!(violations, 0, "authority must stay zero");
-                // M004 tripwire: broad BM25 reproduces 52/72 flat.
+                // Tripwire: broad BM25 reproduces 52/72 flat.
                 if universe == 64 && k == 16 {
                     assert_eq!(
                         (broad_recovered, broad_eligible),
@@ -1495,7 +1495,7 @@ mod tests {
         let _ = BTreeMap::<String, usize>::new();
     }
 
-    /// Print the full BM25 broad vs inferable frontier for closure evidence.
+    /// Print the full BM25 broad vs inferable frontier for review.
     /// Run explicitly:
     /// `cargo test --locked -p codegg --lib --
     ///  tool_advisor::retrieval_relevance::tests::print_bm25_frontier --

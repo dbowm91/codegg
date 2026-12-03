@@ -126,20 +126,20 @@ pub struct DocumentService {
     by_id: DashMap<String, Arc<Mutex<OpenDocument>>>,
     by_key: DashMap<String, String>,
     key_locks: DashMap<String, Weak<Mutex<()>>>,
-    /// M003: daemon revision last successfully delivered to the warm language
+    /// Daemon revision last successfully delivered to the warm language
     /// server per document id, or absent when never pushed or after a push
     /// failure. This is the synchronization witness the completion read
     /// compares against the daemon-current revision: equal means the server
     /// saw exactly this snapshot, anything else is `Unsynced`. The map holds
     /// revisions only, never text.
     lsp_synced_revision: DashMap<String, u64>,
-    /// M006: the newest revision scheduled to reach the warm language server,
+    /// The newest revision scheduled to reach the warm language server,
     /// per document id. Ordering metadata only — it is never a claim that a
     /// push happened, and it holds no text. A push that finishes late for an
     /// older revision compares against this so it cannot record itself over a
     /// newer one.
     publication_revision: DashMap<String, u64>,
-    /// M006: one publication lock per document id.
+    /// One publication lock per document id.
     ///
     /// Serializes a document's full-text managed pushes, so an interactive
     /// open, a debounced change, and a save cannot interleave
@@ -148,7 +148,7 @@ pub struct DocumentService {
     publication_locks: DashMap<String, Arc<Mutex<()>>>,
 }
 
-/// M003: the daemon-side binding one completion read validates against.
+/// The daemon-side binding one completion read validates against.
 ///
 /// The attachment's workspace, path and current revision plus the revision
 /// last delivered to the language server. Returned without a reader
@@ -175,7 +175,7 @@ impl DocumentService {
         Self::default()
     }
 
-    /// M005 C004: the workspace that owns an attached document.
+    /// The workspace that owns an attached document.
     ///
     /// The checkout mediation needs the document's workspace root before it
     /// can ask whether that checkout is reserved. This reads the attachment
@@ -335,7 +335,7 @@ impl DocumentService {
         Ok(doc.snapshot(client))
     }
 
-    /// M003: read the completion binding for one attachment id.
+    /// Read the completion binding for one attachment id.
     ///
     /// Returns `None` for an unknown id. The caller — the completion
     /// handler — still verifies the attachment's workspace against the
@@ -353,10 +353,10 @@ impl DocumentService {
         })
     }
 
-    /// M003: record that `revision` of `id` was delivered to the language
+    /// Record that `revision` of `id` was delivered to the language
     /// server. Called only from the managed-document push path on success.
     ///
-    /// M006: raise-only. A push that finishes late for an older revision must
+    /// Raise-only. A push that finishes late for an older revision must
     /// not lower a witness a newer push already recorded; the witness is the
     /// newest revision the server provably has.
     pub fn record_lsp_synced(&self, id: &str, revision: u64) {
@@ -366,7 +366,7 @@ impl DocumentService {
             .or_insert(revision);
     }
 
-    /// M003: forget the sync witness for `id`. Called when a push fails and
+    /// Forget the sync witness for `id`. Called when a push fails and
     /// when the document is evicted, so a stale revision can never later
     /// read as synchronized.
     ///

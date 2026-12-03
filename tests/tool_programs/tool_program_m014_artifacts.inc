@@ -1,4 +1,4 @@
-//! M014 canonical artifact tests.
+//! Canonical artifact tests.
 //!
 //! Covers C-39 through C-44: call artifacts use canonical resolvable handles,
 //! child artifacts include real attempt/run identity, large output spills

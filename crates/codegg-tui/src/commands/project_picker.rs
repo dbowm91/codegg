@@ -255,7 +255,7 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
         app.view_switch.cancel();
     }
 
-    // Presence M002: rapid switching must not leak one project's
+    // Rapid switching must not leak one project's
     // collaborators into another. Trigger a bounded refresh for the new
     // active project; the reducer keys by project_id and drops stale
     // completions from the previous tab.
@@ -1497,7 +1497,7 @@ pub(crate) fn close_active_project_tab(app: &mut App) {
         app.project_tabs.close_fallback_tab();
     }
 
-    // Presence M002: drop the cached presence when no remaining tab
+    // Drop the cached presence when no remaining tab
     // holds the closed project. Inactive-tab state stays bounded and
     // closed projects never leak into the new active tab.
     if let Some(pid) = closing_project {

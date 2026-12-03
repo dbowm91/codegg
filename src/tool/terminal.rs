@@ -27,7 +27,7 @@ fn is_safe_env_var_name(name: &str) -> bool {
     !DANGEROUS_ENV_VARS.contains(&name)
 }
 
-/// One-shot non-interactive shell execution (M003 disposition).
+/// One-shot non-interactive shell execution.
 ///
 /// The historic `terminal` name is retained so stored runs, session
 /// imports, permission modes, and agent deny-lists keep resolving, but
@@ -36,7 +36,7 @@ fn is_safe_env_var_name(name: &str) -> bool {
 /// (`ManagedProcessService`, the same owner behind `bash`) and returns
 /// captured output. `bash` is the canonical model shell. Human
 /// interactive workspace terminals run in the TUI over the daemon
-/// interactive-process service (`InteractiveProcessService` + the M002
+/// interactive-process service (`InteractiveProcessService` + the
 /// attach/resume protocol), never through this tool.
 pub struct TerminalTool {
     timeout: Duration,
@@ -132,7 +132,7 @@ impl TerminalTool {
         self.check_command_security(&Self::effective_script(command, args))
     }
 
-    /// M002: emit one structural `command_execute` event (family
+    /// Emit one structural `command_execute` event (family
     /// `process`) for a real spawn, or stay silent without the
     /// threaded audit pair. Digests only; command text never enters
     /// audit metadata.
@@ -214,7 +214,7 @@ impl Tool for TerminalTool {
         ToolCategory::Mutating
     }
 
-    /// M002: interactive terminal overlaps `bash`; deferred for ordinary turns.
+    /// Interactive terminal overlaps `bash`; deferred for ordinary turns.
     fn defer_loading(&self) -> bool {
         crate::tool::disclosure::is_deferred_by_default(self.name())
     }
@@ -228,7 +228,7 @@ impl Tool for TerminalTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: refuse a process launch under the restricted shared
+        // Refuse a process launch under the restricted shared
         // profile, before the tool runs and before any process exists.
         crate::tool::process_admission::admit_tool_process("terminal", ctx.as_ref()).await?;
         let output = self.execute_inner(input, ctx.as_ref()).await?;
@@ -238,10 +238,10 @@ impl Tool for TerminalTool {
 
 impl TerminalTool {
     /// Shared execution body for [`Tool::execute`] (no audit context,
-    /// pre-M002 silent behavior) and [`Tool::execute_structured`]
+    /// older silent behavior) and [`Tool::execute_structured`]
     /// (emits one structural `command_execute` event with family
-    /// `process` per real spawn when the broker threaded the M001
-    /// trusted context plus the M002 shared emitter).
+    /// `process` per real spawn when the broker threaded the
+    /// trusted context plus the shared emitter).
     async fn execute_inner(
         &self,
         input: serde_json::Value,
@@ -310,7 +310,7 @@ impl TerminalTool {
             output.termination,
             crate::managed_process::TerminationReason::TimedOut
         ) {
-            // M002: spawned then reaped by the deadline — emit the
+            // Spawned then reaped by the deadline — emit the
             // timeout outcome, then propagate the error.
             self.emit_command_audit(
                 audit_ctx,
@@ -324,7 +324,7 @@ impl TerminalTool {
             )));
         }
 
-        // M002: one structural event for the completed spawn; exit
+        // One structural event for the completed spawn; exit
         // status decides success vs failure.
         let terminal = if output.exit_status.success() {
             crate::live_execution_audit::OUTCOME_SUCCESS

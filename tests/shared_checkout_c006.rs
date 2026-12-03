@@ -1,6 +1,6 @@
-//! M005 corrective C006 — the restricted shared checkout, qualified.
+//! The restricted shared checkout, qualified.
 //!
-//! The shared profile is the last piece of the M005 writer-containment
+//! The shared profile is the last piece of the writer-containment
 //! corrective: two bounded agents on **one** managed checkout, with
 //! CodeGG-mediated serialized native writes and every process-capable
 //! surface refused.
@@ -16,7 +16,7 @@
 //! * a run outside the group may not write the shared checkout at all;
 //! * the placement is refused for an unknown group and for a run that is
 //!   not a member of the named group;
-//! * a live persistent process refuses the placement — the C005 reservation
+//! * a live persistent process refuses the placement — the reservation
 //!   preflight — and the placement succeeds once the process is drained;
 //! * a process effect is refused on a shared checkout;
 //! * the shared profile is **off** on a platform with no native containment
@@ -224,7 +224,7 @@ impl Shared {
         // unavailable in this tree by design**: `git worktree add` needs a
         // contained Git backend that does not exist here, and the tree's own
         // tests assert that refusal. The checkout therefore arrives already
-        // built and leased, which is the shape C006's placement joins.
+        // built and leased, which is the shape the placement joins.
         let worktree_id = WorktreeId::new();
         let now = chrono::Utc::now().timestamp_millis();
         sqlx::query(
@@ -246,7 +246,7 @@ impl Shared {
         .expect("insert the group's managed checkout");
 
         // The admission authority, wired to the same reservation state the
-        // daemon uses, so the C005 preflight is the real one.
+        // daemon uses, so the preflight is the real one.
         let reservations = codegg_core::checkout_reservation::CheckoutReservationService::new(
             worktrees.clone(),
             Some(groups.clone()),
@@ -826,7 +826,7 @@ async fn a_process_effect_is_refused_on_a_shared_checkout() {
 }
 
 // ---------------------------------------------------------------------------
-// The C005 preflight
+// The preflight
 // ---------------------------------------------------------------------------
 
 /// succeeds once the process is drained. The process's lifetime belongs to
@@ -1248,7 +1248,7 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
         );
     }
 
-    // M005 corrective C007 (implementation review): the group's shared lease
+    // The group's shared lease
     // is released once the group has finished, so the checkout returns to the
     // pool.
     //
@@ -1331,7 +1331,7 @@ async fn two_members_placed_through_the_real_scheduler_share_one_checkout() {
     );
 }
 
-/// M005 corrective C007 §6.2: the group's shared checkout lease belongs to
+/// The group's shared checkout lease belongs to
 /// the **group**, not to the run that happened to allocate it.
 ///
 /// The lease used to be released when the allocating run ended. The fence
@@ -1457,7 +1457,7 @@ async fn the_groups_lease_is_released_when_the_group_has_finished() {
     );
 }
 
-/// M005 corrective C007 (implementation review): the group's liveness is
+/// The group's liveness is
 /// derived from its **members' durable statuses**, not from the group's
 /// stored status.
 ///
@@ -1543,7 +1543,7 @@ async fn the_groups_lease_is_released_even_when_the_groups_stored_status_is_stal
     );
 }
 
-/// M005 corrective C007 §6.3: a failed lookup is not "the group has no
+/// A failed lookup is not "the group has no
 /// checkout".
 ///
 /// The resolution used to collapse a store error into "skip this candidate",

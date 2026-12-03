@@ -44,7 +44,7 @@
 //!
 //! `keybind`, `tree`, `plan` and the theme picker read the seam's theme already.
 //! The picker used to be the exception: its column painted each *candidate*
-//! theme's palette as a swatch. M006 deleted that swatch — the owner asked for
+//! theme's palette as a swatch. That swatch is deleted — the owner asked for
 //! no colour codes and no colour chips — so the picker now paints no colour
 //! that is not the active theme's.
 
@@ -318,7 +318,7 @@ fn task_view_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
 /// `mcp` carried 46 reads of a cached theme and was **not** stale, because
 /// `McpDialog::render` and `render_in_panel` both began
 /// `self.theme = Arc::clone(theme)` — a cache the render overwrites every frame.
-/// The M003 roadmap records this file as both "the exemplar of the correct
+/// The roadmap records this file as both "the exemplar of the correct
 /// pattern" and "the single worst instance of the defect"; the first is right,
 /// the second is false, and a source count cannot tell them apart. It now reads
 /// the theme it is handed, like every other box.
@@ -389,7 +389,7 @@ fn the_boxes_that_already_read_the_seam_theme_pass_this_check() {
 /// active theme's **on purpose**: `push_theme_row` drew each candidate theme's
 /// own palette so `/themes` showed what selecting it would give you.
 ///
-/// M006 deleted that swatch — the owner asked for the box to stop carrying
+/// That swatch is deleted — the owner asked for the box to stop carrying
 /// colour codes and colour chips — and a candidate is shown by the live
 /// preview instead. So the check runs the other way: a candidate whose palette
 /// carries a colour nothing else has must not put that colour on screen.

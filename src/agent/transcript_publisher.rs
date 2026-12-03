@@ -840,7 +840,7 @@ mod tests {
         );
     }
 
-    /// C001 L2: a run that commits rows and then goes quiet still has its
+    /// L2: a run that commits rows and then goes quiet still has its
     /// watermark published.
     ///
     /// The child here is the quiet one: no further append, no
@@ -1003,7 +1003,7 @@ mod tests {
         );
     }
 
-    /// C001-D: the advisory crosses the daemon's canonical event log, from a
+    /// The advisory crosses the daemon's canonical event log, from a
     /// **real** durable run.
     ///
     /// The run is a real row in a real SQLite store, the sink resolves the

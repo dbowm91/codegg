@@ -1,4 +1,4 @@
-//! Library-only ordered-provider fallback primitive (C003).
+//! Library-only ordered-provider fallback primitive.
 //!
 //! NOT the production provider-turn retry owner. Production retry/failover
 //! ownership lives in `src/agent/provider_turn.rs` (same selected

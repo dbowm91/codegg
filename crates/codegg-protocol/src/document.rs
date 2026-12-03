@@ -196,7 +196,7 @@ pub enum WorkspaceDirectoryListStatusDto {
     Unavailable,
 }
 
-/// C005 (ADR-0022 §3): daemon-owned workspace directory listing request.
+/// Daemon-owned workspace directory listing request.
 ///
 /// Carries only a project/workspace locator plus an optional
 /// workspace-relative `prefix`. The daemon resolves the canonical root
@@ -243,7 +243,7 @@ impl WorkspaceDirectoryListRequestDto {
     }
 }
 
-/// C005 (ADR-0022 §3): daemon-owned workspace directory listing result.
+/// Daemon-owned workspace directory listing result.
 ///
 /// Advisory metadata only: a file may disappear between listing and
 /// `DocumentOpen`, which independently reauthorizes. `workspace_id` and

@@ -367,7 +367,7 @@ pub(crate) fn start_reload_sessions(app: &mut App) {
                 }
             };
 
-            // M006: the managed checkouts, so the dialog can say where
+            // The managed checkouts, so the dialog can say where
             // each session runs. A failure here is not a failure of the
             // session list: the sessions are still worth showing, they
             // just do not carry a checkout annotation.
@@ -484,10 +484,10 @@ pub(crate) fn apply_sessions_reloaded(
         for (id, count) in &counts {
             dialog.set_message_count(id, *count);
         }
-        // M006: the checkouts are set *after* the sessions, because
+        // The checkouts are set *after* the sessions, because
         // `load_sessions` clears the dialog's side maps.
         dialog.set_checkouts(checkouts.clone());
-        // M005/M012: the scope is resolved from the tab, not from the list, so
+        // The scope is resolved from the tab, not from the list, so
         // a session in a checkout groups under the workspace that launched it.
         dialog.set_active_scope(active_workspace_id.clone(), active_session_id.clone());
     };
@@ -500,7 +500,7 @@ pub(crate) fn apply_sessions_reloaded(
     app.refresh_sessions_dialog_pending_rows();
 }
 
-/// M005: arm the counted cleanup of message-less historical sessions, and
+/// Arm the counted cleanup of message-less historical sessions, and
 /// delete exactly those on the second press.
 ///
 /// The count is the confirmation: the first press names it and touches
@@ -791,7 +791,7 @@ pub(crate) fn start_fork_session(app: &mut App, session_id: String) {
     );
 }
 
-/// M006: launch a session into an isolated checkout.
+/// Launch a session into an isolated checkout.
 ///
 /// The placement is the caller's decision: a **new** managed checkout, or
 /// a named one the session may reuse. Starting a session in an existing
@@ -1072,7 +1072,7 @@ pub(crate) fn start_bulk_export(app: &mut App, session_ids: Vec<String>) {
     let count = session_ids.len();
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. Each exported session is the
+    // The daemon owns the effect. Each exported session is the
     // catalog's `export` command, and the session it acts on travels as
     // the command's argument — so a bulk export opens one `Run` per
     // exported session, which is what it did.
@@ -1096,7 +1096,7 @@ pub(crate) fn start_bulk_export(app: &mut App, session_ids: Vec<String>) {
             };
             let mut succeeded = 0usize;
             let mut failed = 0usize;
-            // M007-D: the daemon owns the effect. Each exported session is
+            // The daemon owns the effect. Each exported session is
             // the catalog's `export` command, and the session it acts on
             // travels as the command's argument — so a bulk export opens
             // one `Run` per exported session, which is what it did.
@@ -1313,7 +1313,7 @@ pub(crate) fn start_undo_delete(app: &mut App, session_id: String) {
 pub(crate) fn start_share_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The session the share acts on
+    // The daemon owns the effect. The session the share acts on
     // is the one the caller named, so it travels as the command's
     // argument; the scope names where the share is made.
     let scope = crate::command_route::scope_for(app);
@@ -1398,7 +1398,7 @@ pub(crate) fn apply_share_session_finished(
 pub(crate) fn start_unshare_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The session the unshare acts
+    // The daemon owns the effect. The session the unshare acts
     // on is the one the caller named, so it travels as the command's
     // argument.
     let scope = crate::command_route::scope_for(app);
@@ -1475,7 +1475,7 @@ pub(crate) fn apply_unshare_session_finished(
 pub(crate) fn start_export_session(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The session the export acts
+    // The daemon owns the effect. The session the export acts
     // on is the one the caller named, so it travels as the command's
     // argument.
     let scope = crate::command_route::scope_for(app);
@@ -1912,7 +1912,6 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
         codegg::session::message::PartData::Reasoning { reasoning } => MsgPart::Reasoning {
             content: reasoning.clone(),
             // A reasoning block is one row until the user asks for its body
-            // (M003).
             collapsed: true,
         },
         codegg::session::message::PartData::ToolCall {
@@ -2184,7 +2183,7 @@ pub(crate) fn apply_session_messages_loaded(
 ///
 /// It writes no durable row: the tab keeps its project and workspace
 /// binding, and the first prompt creates the session through the lazy
-/// path. This is the M005 reversal of eager creation, which wrote an empty
+/// path. This is the reversal of eager creation, which wrote an empty
 /// "Untitled" row on every launch and every keypress.
 pub(crate) fn start_new_session(app: &mut App) {
     app.begin_draft_session();

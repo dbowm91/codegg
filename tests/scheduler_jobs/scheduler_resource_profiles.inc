@@ -53,7 +53,7 @@ fn build_is_heaviest() {
 
 #[test]
 fn mutation_kinds_have_exclusivity_keys() {
-    // M007: Build and Format no longer carry the legacy *global*
+    // Build and Format no longer carry the legacy *global*
     // `exclusive:workspace-mutation` key. It was never checkout-scoped,
     // so it serialized every build in every workspace. They carry the
     // counted, workspace-scoped build quota instead, which the

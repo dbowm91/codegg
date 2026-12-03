@@ -1,4 +1,4 @@
-//! M012 broker failure semantics tests.
+//! Broker failure semantics tests.
 //!
 //! Covers closure criteria C-05 and C-06:
 //! - C-05: Denied, failed, cancelled, timed-out, and schema-invalid nested calls

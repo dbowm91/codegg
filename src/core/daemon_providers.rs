@@ -1,4 +1,4 @@
-//! M002: `providers` request family for `CoreDaemon`.
+//! `Providers` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};

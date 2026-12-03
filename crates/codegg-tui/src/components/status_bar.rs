@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::super::theme::Theme;
 use super::status_segments::{Emphasis, RenderedSegment, Slot};
 
-/// The pre-M007 name of the typed fact set.
+/// The former name of the typed fact set.
 ///
 /// build_status_summary returns StatusFacts; this alias keeps the one import of
 /// the old name (app/mod.rs) meaningful while that file is owned by a
@@ -256,7 +256,7 @@ mod tests {
         SegmentId::parse(name).expect("the fixture names a known segment")
     }
 
-    /// The WP1 capture: the exact 120x1 row the pre-M007 widget painted for
+    /// The WP1 capture: the exact 120x1 row the earlier widget painted for
     /// status idle, project my-project and the long token line. It was captured
     /// before the fact/label split and kept green through it; the only
     /// permitted difference afterwards is the two labels the compact table

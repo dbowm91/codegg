@@ -1,6 +1,6 @@
 //! Per-turn request preparation: policy, routing, and tool definitions.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): agent/model-profile
+//! Physical decomposition of [`super::r#loop`]: agent/model-profile
 //! application, automatic model routing, research-hint injection, context
 //! frame assembly, persisted-todo loading, and model-facing tool-definition
 //! assembly. Broker, permission, and disclosure authority are unchanged.
@@ -400,10 +400,10 @@ impl AgentLoop {
         .serialize()
     }
 
-    /// M004 observe-mode switch: default-off experimental config surface
+    /// Observe-mode switch: default-off experimental config surface
     /// (`[tool_advisor.causal_frontier] mode = "off" | "observe"`).
     /// Config omission is behaviorally identical to current main. There is
-    /// no active/promote mode in M004.
+    /// no active/promote mode.
     fn causal_frontier_mode(&self) -> crate::tool_advisor::causal_observe::CausalFrontierMode {
         crate::tool_advisor::causal_observe::CausalFrontierMode::parse(
             self.services
@@ -627,7 +627,7 @@ impl AgentLoop {
             frame.artifact_handles = ledger_frame.artifact_handles;
         }
 
-        // Authoritative goal precedence (M002 §6.2): an active durable Goal
+        // Authoritative goal precedence: an active durable Goal
         // outranks the immutable session-origin prompt for the current
         // objective. Origin provenance is retained separately by the
         // continuation assembler; this compatibility frame keeps the
@@ -1048,7 +1048,7 @@ impl AgentLoop {
         // egglsp/eggsentry MCP adapters) are hidden by default while
         // user-configured third-party MCP servers stay visible.
         // The search config comes from the loop-owned explicit runtime
-        // context (M005), never a process-global slot.
+        // context, never a process-global slot.
         let search_cfg = self.services.search_runtime.config().clone();
         let tool_backends = self.services.tool_registry.tool_backends();
         let expose_raw_search = search_cfg.expose_raw_mcp_tools();
@@ -1267,7 +1267,7 @@ impl AgentLoop {
         );
         let all_definitions = surface.definitions();
 
-        // M004 observe-only causal frontier: inspect the immutable resolved
+        // Observe-only causal frontier: inspect the immutable resolved
         // surface plus bounded host-owned state and record diagnostics. This
         // takes `&surface` and returns no definitions: provider definitions
         // and `defer_loading` bits below are byte-for-byte identical with
@@ -1333,7 +1333,7 @@ impl AgentLoop {
         )
         .await;
 
-        // M005 bounded active causal disclosure (opt-in): union at most two
+        // Bounded active causal disclosure (opt-in): union at most two
         // causally admissible deferred tools, within a 16 KiB promoted
         // schema budget, into the advisor promotion set. Required, core, and
         // contextual immediacy are untouched: causal names only exempt
@@ -1419,7 +1419,7 @@ impl AgentLoop {
             let mut deferred_tools = Vec::new();
 
             // Specialist roles receive their role-appropriate deferred tools
-            // immediately (M002 profile-specific disclosure). This never
+            // immediately. This never
             // widens authority: deny/plan/disable/backend/ceiling filtering
             // already ran in the resolved surface above.
             let agent_name = self.state.current_agent.clone();

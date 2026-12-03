@@ -3,9 +3,9 @@
 //! ## Why this half only, and why it is deliberately weak
 //!
 //! I3 has two halves. **I3a** ("focused differs from unfocused") holds today,
-//! because every panel marks focus with something; M001 asserts it so M002
-//! cannot remove the only difference. **I3b** (a uniform border or title
-//! *style* change) cannot hold before M002 and belongs there.
+//! because every panel marks focus with something; it is asserted here so a
+//! later change cannot remove the only difference. **I3b** (a uniform border
+//! or title *style* change) does not hold yet and belongs to that later pass.
 //!
 //! ## What the assertion reads
 //!
@@ -180,7 +180,7 @@ fn every_dockable_dialog_changes_its_column_when_the_column_is_focused() {
 
     unhosted.sort_by_key(|(_, panel)| panel.label());
     unhosted.dedup();
-    // `Agent` used to be here; its box is deleted (M004, ADR-0078 D5), so
+    // `Agent` used to be here; its box is deleted, so
     // `Terminal` is now the only surface whose target panel is bespoke.
     assert_eq!(
         unhosted,
@@ -201,7 +201,7 @@ fn every_dockable_dialog_changes_its_column_when_the_column_is_focused() {
 #[test]
 fn the_focus_difference_check_is_not_vacuous() {
     // I3a's acceptance evidence: two renders of the same unfocused panel must
-    // not read as a focus difference, and a focused render must. M002 widens
+    // not read as a focus difference, and a focused render must. widens
     // the difference beyond the `●` to the border and title styles, so this
     // stays the check on *whether* focus is visible rather than on how.
     let theme = theme();

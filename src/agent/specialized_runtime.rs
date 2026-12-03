@@ -368,14 +368,14 @@ async fn run_research_child(
         default_working_directory: None,
         workspace_id: None,
         workspace_locks: None,
-        // M005: research children inherit the parent WorkspaceWrite
+        // Research children inherit the parent WorkspaceWrite
         // ceiling by default; read-only evidence work narrows further
         // in the worker.
         parent_sandbox_profile: None,
         sandbox_profile: None,
         process_admission: None,
         writer_fence: None,
-        // M005 corrective C009: this path binds no actor, so the child's write
+        // This path binds no actor, so the child's write
         // stays unattributed.
         execution_audit: None,
     };

@@ -1,4 +1,4 @@
-//! M001 storage/integration tests for durable continuation checkpoints.
+//! Storage/integration tests for durable continuation checkpoints.
 
 use chrono::Utc;
 use codegg_core::session::continuation::{

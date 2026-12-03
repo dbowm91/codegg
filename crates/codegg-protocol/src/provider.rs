@@ -216,7 +216,7 @@ impl fmt::Debug for CreateEggpoolConnectionRequest {
     }
 }
 
-// ── Provider reasoning control (M004): per-model capability payload ────
+// ── Provider reasoning control: per-model capability payload ────
 
 /// The status of one reasoning-capability dimension.
 ///
@@ -583,7 +583,7 @@ pub struct ConnectionProvisioningStatusDto {
     pub reason_code: Option<String>,
 }
 
-// ── Provider-neutral provisioning (M002) ─────────────────────────────
+// ── Provider-neutral provisioning ────────────────────────────────────
 // The Eggpool-named request above remains only as a temporary compatibility
 // adapter. New production callers must use `CreateProviderConnectionRequest`
 // through `CoreRequest::ProviderConnectionCreate`.

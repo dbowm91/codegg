@@ -1,4 +1,4 @@
-//! Integration test for the M007 scratch retention sweep and the operator
+//! Integration test for the scratch retention sweep and the operator
 //! reclaim disposition.
 //!
 //! The sweep and the operator action are operator surfaces, so this test
@@ -369,7 +369,7 @@ async fn the_operator_reclaim_disposes_of_one_named_tree_and_records_it() {
 /// The sweep removes exactly the trees it decided to remove, and nothing
 /// else.
 ///
-/// This is the before/after manifest the milestone's closure record shows:
+/// This is the before/after manifest the qualification records:
 /// the intended removals, and nothing more.
 #[tokio::test(flavor = "current_thread")]
 async fn the_sweep_removes_the_intended_trees_and_nothing_else() {
@@ -483,9 +483,9 @@ fn write_isolated_config(body: &str) {
     std::fs::write(isolated_config_dir().join("codegg.jsonc"), body).expect("write the config");
 }
 
-/// M007's WP0: the census input.
+/// The WP0: the census input.
 ///
-/// The census that M006 produces is what turns the retention default from a
+/// The census that produces is what turns the retention default from a
 /// *specified* number into a *measured* one. This test builds a population
 /// through the daemon's own provisioning path — a real tree, with a real
 /// owner record, named by a real digest — measures it with the **real** CLI
@@ -545,7 +545,7 @@ async fn the_census_measures_a_populated_scratch_tree() {
         age_tree(&tree, 3 * DAY_MS);
     }
 
-    // A tree holding a multiply-linked file. After M007's parity fix this
+    // A tree holding a multiply-linked file. After the parity fix this
     // is counted but **not** refused: unlinking a name cannot modify the
     // file it names.
     #[cfg(unix)]
@@ -590,9 +590,9 @@ async fn the_census_measures_a_populated_scratch_tree() {
         String::from_utf8_lossy(&json.stderr)
     );
 
-    // The report is the WP0 evidence. It is printed so it can be quoted in
-    // the closure record, and written to `CODEGG_WP0_OUT` when the caller
-    // asks for the artifact.
+    // The report is the evidence. It is printed so it can be quoted in a
+    // review, and written to `CODEGG_WP0_OUT` when the caller asks for the
+    // artifact.
     println!("CODEGG_WP0_CENSUS_BEGIN");
     println!("{}", json_text.trim());
     println!("CODEGG_WP0_CENSUS_END");
@@ -640,8 +640,8 @@ async fn the_census_measures_a_populated_scratch_tree() {
         "report: {json_text}"
     );
 
-    // The multiply-linked tree is counted but reclaimable: that is M007's
-    // parity fix, observed.
+    // The multiply-linked tree is counted but reclaimable: the parity fix,
+    // observed.
     #[cfg(unix)]
     {
         let linked = trees

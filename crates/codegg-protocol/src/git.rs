@@ -71,7 +71,7 @@ pub enum GitReadResultDto {
     Branches(GitBranchListDto),
 }
 
-/// The daemon's git revert request (M007-H, work package C).
+/// The daemon's git revert request.
 ///
 /// The daemon resolves the checkout from its own durable project binding,
 /// so this request carries identifiers and repository-relative paths — never
@@ -106,7 +106,7 @@ pub struct GitRevertResultDto {
     pub outcome: String,
 }
 
-/// The daemon's diff request (M007-I, work package A).
+/// The daemon's diff request.
 ///
 /// The daemon resolves the checkout from its own durable project binding, so
 /// this request carries identifiers and a repository-relative path — never a
@@ -155,12 +155,12 @@ pub struct GitDiffResultDto {
     pub new_content: String,
     /// The title the diff view carries.
     pub title: String,
-    /// M003: the working-tree change set split per file, for the aggregate
+    /// The working-tree change set split per file, for the aggregate
     /// branch. Empty on the single-file branch and on an older daemon, so a
     /// client falls back to the unified patch in new_content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<GitDiffFileDto>,
-    /// M003: true when the aggregate hit a file-count or byte bound and the
+    /// True when the aggregate hit a file-count or byte bound and the
     /// list is incomplete. A truncated answer is still an answer, but the
     /// reader must be told.
     #[serde(default)]

@@ -750,8 +750,8 @@ fn remote_git_requires_containment() -> GitExecutionPolicyOutcome {
 /// and every file the child will read is pinned off or inspected. The
 /// discharge is narrow — `add` alone, and only when the whole certificate
 /// is free of capability-bearing surfaces, because a truncated inspection
-/// proves nothing. The model-facing write path does not use it: C007
-/// publishes a private index for that path.
+/// proves nothing. The model-facing write path does not use it: that path
+/// publishes a private index instead.
 fn ensure_trusted_git_request(
     argv: &[String],
     outcome: GitExecutionPolicyOutcome,
@@ -2674,7 +2674,7 @@ mod tests {
 
     #[test]
     fn git_clean_preview_is_allowed_but_real_clean_requires_destructive_authorization() {
-        // C001 corrective: changing this classification is a policy change,
+        // Changing this classification is a policy change,
         // not a test update. Dry-run preview (`-n`/`--dry-run`) is read-only
         // and stays allowed; any real clean gates on an explicit
         // `DestructiveRepositoryChange` capability even inside a temp repo.
@@ -2712,8 +2712,7 @@ mod tests {
 
     #[test]
     fn git_reset_modes_require_destructive_authorization() {
-        // Reset/remote-test-contract C001: changing reset gating is a policy
-        // change, not a test update. Reset has no dry-run mode: every real
+        // Changing reset gating is a policy change, not a test update. Reset has no dry-run mode: every real
         // reset gates on an explicit `DestructiveRepositoryChange`
         // capability even inside a temp repo.
         let argv = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
@@ -2741,10 +2740,10 @@ mod tests {
 
     #[test]
     fn git_push_and_pull_require_contained_remote_backend() {
-        // Reset/remote-test-contract C002: remote gating covers every
+        // Remote gating covers every
         // transport, including local paths — a `file://` remote is not a
         // safety grant. Changing this classification is a policy change
-        // owned by Linux C003, not a test update. (`fetch` is already
+        // owned by the Linux sandbox contract, not a test update. (`fetch` is already
         // pinned in the execution-classes fixture above.)
         let argv = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
         for remote in [

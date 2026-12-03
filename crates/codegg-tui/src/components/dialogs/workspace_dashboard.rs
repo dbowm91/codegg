@@ -1,4 +1,4 @@
-//! Project Work Orders M004: global Workspace dashboard dialog.
+//! Global Workspace dashboard dialog.
 //!
 //! FocusManager-owned modal rendering the bounded global dashboard
 //! projection: one coarse row per authorized project with running,

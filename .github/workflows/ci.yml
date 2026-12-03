@@ -108,7 +108,24 @@ jobs:
       - name: Validate subagent name TOML schema
         run: python3 scripts/generate_subagent_names.py --check
 
+      # The remaining generators regenerate in memory and compare. None of
+      # them writes on the --check path, so a stale asset fails a gate instead
+      # of being silently refreshed.
+      - name: Validate decision-runtime fixtures
+        run: python3 scripts/generate_decision_runtime_fixtures.py --check
+
+      - name: Validate tool-advisor corpus
+        run: python3 scripts/generate_tool_advisor_corpus.py --check
+
+      - name: Validate causal M005 holdout corpus
+        run: python3 scripts/generate_causal_m005_holdout.py --check
+
       - name: codegg-core boundary guard
+
+      - name: Codegg-core boundary guard (self-test)
+        run: ./scripts/check-core-boundary.sh --self-test
+
+      - name: Codegg-core boundary guard
         run: ./scripts/check-core-boundary.sh
 
       - name: TUI dependency direction guard (self-test)
@@ -335,6 +352,11 @@ jobs:
         run: python3 scripts/check_checkout_mediation_authority.py
 
       - name: TUI project authority guard
+
+      - name: TUI project authority guard (self-test)
+        run: python3 scripts/check_tui_project_authority.py --self-test
+
+      - name: TUI project authority guard
         run: python3 scripts/check_tui_project_authority.py
 
       - name: TUI editor text-authority guard self-test
@@ -398,7 +420,24 @@ jobs:
       - name: Comment budget guard
         run: python3 scripts/check_comment_budget.py
 
+      - name: Legibility audit self-test
+        run: python3 scripts/audit_legibility.py --self-test
+
+      - name: Legibility baseline
+        run: python3 scripts/audit_legibility.py --check
+
+      - name: Doc budget guard self-test
+        run: python3 scripts/check_doc_budget.py --self-test
+
+      - name: Doc budget guard
+        run: python3 scripts/check_doc_budget.py
+
       - name: TUI transport-authority guard
+
+      - name: TUI transport authority guard (self-test)
+        run: python3 scripts/check_tui_transport_authority.py --self-test
+
+      - name: TUI transport authority guard
         run: python3 scripts/check_tui_transport_authority.py
 
       - name: Subagent name-pool isolation self-test
@@ -453,6 +492,11 @@ jobs:
 
       - name: Request ledger writer guard
         run: python3 scripts/check_request_ledger_writers.py
+
+      - name: HTTP route disposition guard
+
+      - name: HTTP route disposition guard (self-test)
+        run: python3 scripts/check_http_route_disposition.py --self-test
 
       - name: HTTP route disposition guard
         run: python3 scripts/check_http_route_disposition.py
@@ -516,6 +560,11 @@ jobs:
 
       - name: TUI reasoning surface guard
         run: python3 scripts/check_tui_reasoning_surface.py
+
+      - name: No hardcoded model catalog guard
+
+      - name: No hardcoded model catalog guard (self-test)
+        run: python3 scripts/check_no_hardcoded_models.py --self-test
 
       - name: No hardcoded model catalog guard
         run: python3 scripts/check_no_hardcoded_models.py
@@ -679,6 +728,135 @@ jobs:
       - name: Desktop editor authority guard
         run: python3 scripts/check_desktop_editor_authority.py
 
+
+      # Q005: the guard surface. Twenty-one guards were reachable by neither
+      # `verify.sh quick` nor this workflow, so a regression in what they
+      # assert could not turn anything red. All of them run here as well as
+      # in `quick`: CI is a strict subset of quick, never the reverse. The
+      # SDM gate contributes its self-test because its operator form needs an
+      # external checkout and a pinned SHA.
+      - name: Approval reviewer isolation guard (self-test)
+        run: python3 scripts/check_approval_reviewer.py --self-test
+
+      - name: Approval reviewer isolation guard
+        run: python3 scripts/check_approval_reviewer.py
+
+      - name: Approval router ownership guard (self-test)
+        run: python3 scripts/check_approval_router.py --self-test
+
+      - name: Approval router ownership guard
+        run: python3 scripts/check_approval_router.py
+
+      - name: Audit foundation invariants guard (self-test)
+        run: python3 scripts/check_audit_invariants.py --self-test
+
+      - name: Audit foundation invariants guard
+        run: python3 scripts/check_audit_invariants.py
+
+      - name: Authorization matrix guard (self-test)
+        run: python3 scripts/check_authorization_matrix.py --self-test
+
+      - name: Authorization matrix guard
+        run: python3 scripts/check_authorization_matrix.py
+
+      - name: Discovery invariants guard (self-test)
+        run: python3 scripts/check_discovery_invariants.py --self-test
+
+      - name: Discovery invariants guard
+        run: python3 scripts/check_discovery_invariants.py
+
+      - name: Execution-subject ownership guard (self-test)
+        run: python3 scripts/check_execution_subject_ownership.py --self-test
+
+      - name: Execution-subject ownership guard
+        run: python3 scripts/check_execution_subject_ownership.py
+
+      - name: Identity path usage guard (self-test)
+        run: python3 scripts/check_identity_path_usage.py --self-test
+
+      - name: Identity path usage guard
+        run: python3 scripts/check_identity_path_usage.py
+
+      - name: Idle continuation callsite guard (self-test)
+        run: python3 scripts/check_idle_continuation_callsites.py --self-test
+
+      - name: Idle continuation callsite guard
+        run: python3 scripts/check_idle_continuation_callsites.py
+
+      - name: Master-key resolver guard (self-test)
+        run: python3 scripts/check_master_key_resolver.py --self-test
+
+      - name: Master-key resolver guard
+        run: python3 scripts/check_master_key_resolver.py
+
+      - name: Model-select convergence guard (self-test)
+        run: python3 scripts/check_model_select_convergence.py --self-test
+
+      - name: Model-select convergence guard
+        run: python3 scripts/check_model_select_convergence.py
+
+      - name: Policy surface ownership guard (self-test)
+        run: python3 scripts/check_policy_surface.py --self-test
+
+      - name: Policy surface ownership guard
+        run: python3 scripts/check_policy_surface.py
+
+      - name: Project-agent PWD inference guard (self-test)
+        run: python3 scripts/check_project_agent_pwd_inference.py --self-test
+
+      - name: Project-agent PWD inference guard
+        run: python3 scripts/check_project_agent_pwd_inference.py
+
+      - name: Projection transport isolation guard (self-test)
+        run: python3 scripts/check_projection_transport_isolation.py --self-test
+
+      - name: Projection transport isolation guard
+        run: python3 scripts/check_projection_transport_isolation.py
+
+      - name: Projection transport lifecycle guard (self-test)
+        run: python3 scripts/check_projection_transport_lifecycle.py --self-test
+
+      - name: Projection transport lifecycle guard
+        run: python3 scripts/check_projection_transport_lifecycle.py
+
+      - name: Provider-connections lifecycle coverage guard (self-test)
+        run: ./scripts/check_provider_connections_m4_coverage.sh --self-test
+
+      - name: Provider-connections lifecycle coverage guard
+        run: ./scripts/check_provider_connections_m4_coverage.sh
+
+      - name: Provider-connections tombstone compatibility guard (self-test)
+        run: ./scripts/check_provider_connections_tombstone_compat.sh --self-test
+
+      - name: Provider-connections tombstone compatibility guard
+        run: ./scripts/check_provider_connections_tombstone_compat.sh
+
+      - name: SDM compatibility gate self-test
+        run: ./scripts/check_sdm_compatibility.sh --self-test
+
+      - name: Task trigger boundary guard (self-test)
+        run: python3 scripts/check_task_trigger_boundaries.py --self-test
+
+      - name: Task trigger boundary guard
+        run: python3 scripts/check_task_trigger_boundaries.py
+
+      - name: Windows test-support release guard (self-test)
+        run: python3 scripts/check_windows_test_support_release.py --self-test
+
+      - name: Windows test-support release guard
+        run: python3 scripts/check_windows_test_support_release.py
+
+      - name: Work-order coordinator guard (self-test)
+        run: python3 scripts/check_work_order_coordinator.py --self-test
+
+      - name: Work-order coordinator guard
+        run: python3 scripts/check_work_order_coordinator.py
+
+      - name: Work-plan repository binding guard (self-test)
+        run: python3 scripts/check_work_plan_repository_binding.py --self-test
+
+      - name: Work-plan repository binding guard
+        run: python3 scripts/check_work_plan_repository_binding.py
       - name: Formatting
         run: cargo fmt --check --all
 

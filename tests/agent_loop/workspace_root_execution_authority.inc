@@ -1,4 +1,4 @@
-//! W001 — workspace-root execution authority for delegated subagents.
+//! Workspace-root execution authority for delegated subagents.
 //!
 //! The daemon is a user-scoped singleton: it inherits the directory it was
 //! launched from and keeps that directory for its whole lifetime (ADR-0033).
@@ -272,7 +272,7 @@ async fn build_executor_with_pool(
     )
 }
 
-/// W001 W2 — a delegated subagent job whose payload carries no
+/// W2 — a delegated subagent job whose payload carries no
 /// `allowed_paths` must still resolve a workspace root, and it must be the
 /// job's own daemon-owned root.
 ///

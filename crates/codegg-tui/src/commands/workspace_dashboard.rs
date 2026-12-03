@@ -1,4 +1,4 @@
-//! Project Work Orders M004: global Workspace dashboard commands.
+//! Global Workspace dashboard commands.
 //!
 //! Frontend projection/controller for the global Workspace dashboard.
 //! Durable truth stays daemon-side behind the single bounded
@@ -23,7 +23,7 @@ use codegg::protocol::work_order::{ProjectActivitySummaryDto, WorkOrderDto};
 
 // ── Workspace view identity ──────────────────────────────────────────
 
-/// M005: whether the non-modal Workspace primary view is active.
+/// Whether the non-modal Workspace primary view is active.
 /// Modal `Dialog::WorkspaceDashboard` ownership is obsolete; the view is
 /// identified solely by `Route::Workspace` plus cached dashboard state.
 pub(crate) fn is_workspace_view_active(app: &App) -> bool {
@@ -31,7 +31,7 @@ pub(crate) fn is_workspace_view_active(app: &App) -> bool {
         && app.dialog_state.workspace_dashboard.is_some()
 }
 
-/// M005: canonical selected-project locator for composer/chat routing.
+/// Canonical selected-project locator for composer/chat routing.
 /// `None` when the view is closed or no row is selected.
 /// Prefers the whole-view tree cursor over the legacy dashboard cursor.
 pub(crate) fn workspace_selected_project_id(app: &App) -> Option<String> {
@@ -46,7 +46,7 @@ pub(crate) fn workspace_selected_project_id(app: &App) -> Option<String> {
         .and_then(|dashboard| dashboard.selected_project_id())
 }
 
-/// M005: resolve the selected project's execution context without eager
+/// Resolve the selected project's execution context without eager
 /// activation. Uses an open project tab's canonical binding; fails
 /// visibly when the selected project has no open tab/root. Never falls
 /// back to the active tab, cwd, or the hidden prior session.
@@ -71,7 +71,7 @@ pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionCo
     })
 }
 
-/// M005: composer execution context for Session/Task submission.
+/// Composer execution context for Session/Task submission.
 /// When the Workspace view is active, resolves the selected project;
 /// otherwise resolves the active tab. Never falls back to cwd.
 pub(crate) fn composer_execution_context(app: &App) -> Result<ProjectExecutionContext, String> {
@@ -82,7 +82,7 @@ pub(crate) fn composer_execution_context(app: &App) -> Result<ProjectExecutionCo
     }
 }
 
-/// M005: tab owning the current composer target. Workspace selection
+/// Tab owning the current composer target. Workspace selection
 /// resolves through `find_by_project`; otherwise the active tab.
 pub(crate) fn composer_tab_id(app: &App) -> Option<crate::app::state::ProjectTabId> {
     if is_workspace_view_active(app) {
@@ -95,7 +95,7 @@ pub(crate) fn composer_tab_id(app: &App) -> Option<crate::app::state::ProjectTab
     }
 }
 
-/// M005: project owning the current composer target. Workspace selection
+/// Project owning the current composer target. Workspace selection
 /// is authoritative while the view is active; otherwise the active tab.
 pub(crate) fn composer_project_id(app: &App) -> Option<String> {
     if is_workspace_view_active(app) {
@@ -139,7 +139,7 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
     }
     start_dashboard_refresh(app);
     sync_workspace_chat_panel(app);
-    // M002: Workspace owns a visible Chat edge (no second chat view).
+    // Workspace owns a visible Chat edge (no second chat view).
     app.panel_host.dock(
         crate::panels::SidePanelId::Chat,
         crate::panels::PanelPlacement::Right,
@@ -312,7 +312,7 @@ fn start_dashboard_refresh(app: &mut App) {
     }
 }
 
-/// M005 compatibility shim: the modal `WorkspaceDashboardDialog` no
+/// Compatibility shim: the modal `WorkspaceDashboardDialog` no
 /// longer owns normal Workspace navigation (the primary `Route::Workspace`
 /// view reads state directly during render). Kept as a no-op so legacy
 /// call sites migrate without a second dialog model.
@@ -436,7 +436,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
         };
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The listing is the catalog's
+    // The daemon owns the effect. The listing is the catalog's
     // `tasks` command, and the bound travels as the command's argument.
     let command_scope = crate::command_route::scope_for(app);
     let command_scope = codegg::protocol::core::CommandCatalogScopeDto {
@@ -564,7 +564,7 @@ pub(crate) fn open_selected_dashboard_project(app: &mut App) {
     );
     // The Task view is the project Task/session summary view: running
     // rows open materialized sessions through canonical routing and
-    // future rows fetch detail (M003 semantics, reused here).
+    // future rows fetch detail.
     crate::commands::work_orders::open_task_view(app, "tasks");
 }
 
@@ -676,7 +676,7 @@ pub(crate) fn resync_dashboard_after_reconnect(app: &mut App) {
 
 // ── Chat side-panel sync ─────────────────────────────────────────────
 
-/// M005: keep the Workspace chat side panel bound to the selected
+/// Keep the Workspace chat side panel bound to the selected
 /// project. Uses the existing `ChatState`/daemon `chat.v1` service;
 /// selection only changes the project locator. Refreshes only when
 /// stale (`needs_refresh`); denied/unsupported projects render the
@@ -694,7 +694,7 @@ pub(crate) fn sync_workspace_chat_panel(app: &mut App) {
     }
 }
 
-/// M005: fail-closed revocation for one project across Workspace + chat.
+/// Fail-closed revocation for one project across Workspace + chat.
 /// Drops the dashboard row/expansion and clears that project's cached
 /// chat window/draft. Never falls back to another project's data.
 pub(crate) fn clear_workspace_revoked(app: &mut App, project_id: &str) {
@@ -850,7 +850,7 @@ pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::even
     }
 }
 
-/// M005: non-modal key router for the `Route::Workspace` primary view.
+/// Non-modal key router for the `Route::Workspace` primary view.
 ///
 /// Returns `true` when the key was consumed by Workspace navigation/chat
 /// and must not reach the prompt; `false` when the key should fall
@@ -866,7 +866,7 @@ pub(crate) fn handle_workspace_dashboard_key(app: &mut App, key: crossterm::even
 /// prompt descends to the Task view; `Esc` blurs chat back to the
 /// composer first and leaves the view only from composer focus.
 pub(crate) fn handle_workspace_view_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
-    // M007: the whole view owns every key on this route. The composer is not
+    // The whole view owns every key on this route. The composer is not
     // painted here, so nothing may fall through to it; the route-owned
     // router in `workspace_view` owns NOR/INS, the tree, the detail and the
     // launch sheet.
@@ -1103,7 +1103,7 @@ mod tests {
             &self,
             request: RequestEnvelope<CoreRequest>,
         ) -> Result<CoreResponse, codegg::error::AppError> {
-            // M007-D: the expanded detail fetch is daemon-owned, so it
+            // The expanded detail fetch is daemon-owned, so it
             // arrives as the command execution. The daemon builds the inner
             // request from the scope and the argument, and the fake
             // resolves it with the daemon's own builder — so the request it
@@ -2249,7 +2249,7 @@ mod tests {
         );
     }
 
-    /// M008: a lifecycle action from the view opens the same picker phase the
+    /// A lifecycle action from the view opens the same picker phase the
     /// catalog's own key does, pinned to the row the user selected rather than
     /// to whichever project happens to hold the active tab.
     #[tokio::test]

@@ -15,7 +15,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::super::component::{Component, DialogType};
-use super::super::scroll::CenteredScroll;
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -95,22 +95,20 @@ const MAX_TEXT_CHARS: usize = 512;
 /// refuse rather than a `truncate`.
 const MAX_COMPOSE_BYTES: usize = 256 * 1024;
 
-/// It names `a` from M005 onward, because `a` now exists. Before M005 it named
-/// no verb for creating an entry precisely because naming one that does nothing
-/// is worse than saying nothing.
+/// The empty state names `a`, because `a` exists. Naming a verb that does
+/// nothing is worse than saying nothing, so no verb appears here until it acts.
 const EMPTY_STATE: &str = "no prompts queued";
-/// M006 revised this line. It used to promise the only outcome that existed —
-/// "it waits until the current turn finishes" — which send-now made false: a
-/// queued prompt can now be handed to the turn that is running *right now*.
-/// Leaving the old wording would have taught a user to press nothing.
+/// It promises both outcomes a queued prompt has: it waits for the next turn,
+/// or `s` hands it to the turn that is running *right now*. A hint that offered
+/// only the first would teach a user to press nothing while a turn is running.
 const EMPTY_HINT: &str =
     "a adds a prompt — it waits for the next turn, or s hands it to the one running";
 
 /// Which step the box is in.
 ///
-/// M005 makes this box two different surfaces behind one key handler, and the
-/// enum is what keeps them from bleeding into each other: [`Self::is_text_step`]
-/// is the single predicate every action letter is guarded by.
+/// This box is two different surfaces behind one key handler, and the enum is
+/// what keeps them from bleeding into each other: [`Self::is_text_step`] is the
+/// single predicate every action letter is guarded by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum QueueStep {
     /// Navigating the list. Every action letter is live.
@@ -119,7 +117,7 @@ pub enum QueueStep {
     Adding,
     /// Revising the selected prompt's text in place. No action letter is live.
     Editing,
-    /// M007: typing how long until this prompt should run.
+    /// Typing how long until this prompt should run.
     ///
     /// A **separate step** rather than an inline suffix on the text field.
     /// Prompt text is user data the box must not reinterpret, and any inline
@@ -152,7 +150,7 @@ pub enum QueueReorderRefusal {
     AlreadyLatest,
 }
 
-/// M006: why a send-now produced no request at all.
+/// Why a send-now produced no request at all.
 ///
 /// Split by *which side* decided, because the two are not the same promise.
 /// [`Self::Delivering`] is a fact about the row: it is already running as its
@@ -171,25 +169,26 @@ pub enum QueueSendRefusal {
 pub struct QueueDialog {
     pub theme: Arc<Theme>,
     entries: Vec<UserPromptQueueEntryDto>,
-    selected: usize,
-    scroll: CenteredScroll,
+    /// One cursor for the queue: it owns the highlighted row and the window,
+    /// so the row a user acts on and the row the box paints cannot disagree.
+    cursor: ListCursor,
     visible_height: usize,
-    /// M005: which surface has the keyboard right now.
+    /// Which surface has the keyboard right now.
     step: QueueStep,
-    /// M005: the text being composed. Lives in the box rather than in
+    /// The text being composed. Lives in the box rather than in
     /// `DialogState` so it is dropped by the same `clone`/`close` path that
     /// unmounts the box — there is no window in which a later open can commit
     /// text the user abandoned.
     compose: String,
-    /// M005: the entry an [`QueueStep::Editing`] step is revising.
+    /// The entry a [`QueueStep::Editing`] step is revising.
     ///
     /// Carried by identity, not by cursor position, for the same reason
     /// `selected_entry_id` exists: a projection that lands mid-edit must not
     /// silently retarget the edit at whichever row the cursor now sits on.
     editing_entry_id: Option<String>,
-    /// M007: the duration being typed in [`QueueStep::Scheduling`].
+    /// The duration being typed in [`QueueStep::Scheduling`].
     schedule: String,
-    /// M007: the entry's **existing** due time, captured when the edit step
+    /// The entry's **existing** due time, captured when the edit step
     /// opened.
     ///
     /// Held so the duration step can be seeded with what the entry already
@@ -203,8 +202,7 @@ impl QueueDialog {
         let mut dialog = Self {
             theme,
             entries,
-            selected: 0,
-            scroll: CenteredScroll::new(),
+            cursor: ListCursor::new(),
             visible_height: DEFAULT_VISIBLE_HEIGHT,
             step: QueueStep::Browsing,
             compose: String::new(),
@@ -225,7 +223,7 @@ impl QueueDialog {
     }
 
     pub fn selected_index(&self) -> usize {
-        self.selected
+        self.cursor.index(self.entries.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -246,48 +244,41 @@ impl QueueDialog {
     pub fn set_entries(&mut self, entries: Vec<UserPromptQueueEntryDto>) {
         let previously_selected = self.selected_entry_id().map(str::to_owned);
         self.entries = entries;
-        self.selected = previously_selected
+        let index = previously_selected
             .and_then(|id| self.entries.iter().position(|entry| entry.id == id))
-            .unwrap_or(self.selected);
+            .unwrap_or_else(|| self.selected_index());
+        self.cursor.set_index(index);
         self.clamp_selection();
     }
 
     pub fn selected_entry_id(&self) -> Option<&str> {
         self.entries
-            .get(self.selected)
+            .get(self.selected_index())
             .map(|entry| entry.id.as_str())
     }
 
     /// The selected row's status, normalised the same way the renderer reads it.
     ///
-    /// M006. Absent when the box is empty, which the caller must treat as "no
+    /// Absent when the box is empty, which the caller must treat as "no
     /// row to act on" rather than as a `pending` row.
     fn selected_entry_status(&self) -> Option<&str> {
-        self.entries.get(self.selected).map(Self::status_of)
+        self.entries.get(self.selected_index()).map(Self::status_of)
     }
 
     fn clamp_selection(&mut self) {
-        if self.entries.is_empty() {
-            self.selected = 0;
-        } else if self.selected >= self.entries.len() {
-            self.selected = self.entries.len() - 1;
-        }
-        self.scroll
-            .clamp(self.selected, self.entries.len(), self.visible_height);
+        self.cursor.place(
+            self.cursor.index(self.entries.len()),
+            self.entries.len(),
+            self.visible_height,
+        );
     }
 
     pub fn select_up(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
-            self.clamp_selection();
-        }
+        self.cursor.up(self.entries.len(), self.visible_height);
     }
 
     pub fn select_down(&mut self) {
-        if self.selected + 1 < self.entries.len() {
-            self.selected += 1;
-            self.clamp_selection();
-        }
+        self.cursor.down(self.entries.len(), self.visible_height);
     }
 
     // Browsing and text entry use separate match branches: typing `d` into a
@@ -346,12 +337,12 @@ impl QueueDialog {
     /// selection that vanished between the keystroke and this call, does
     /// nothing at all — there is nothing to revise.
     pub fn begin_edit(&mut self) -> bool {
-        let Some(entry) = self.entries.get(self.selected) else {
+        let Some(entry) = self.entries.get(self.selected_index()) else {
             return false;
         };
         self.compose = entry.text.clone();
         self.editing_entry_id = Some(entry.id.clone());
-        // M007: seed the duration step from what the row already carries, as
+        // Seed the duration step from what the row already carries, as
         // *remaining* time rather than the original offset. An entry scheduled
         // an hour ago for 09:00 should open editing at `30m`, not `1h` — showing
         // the original offset would let a user "keep" 1h and silently push the
@@ -413,7 +404,7 @@ impl QueueDialog {
 
     /// `Enter` in a text step: move on to the duration step.
     ///
-    /// M007. This no longer commits — it advances, because the due time is part
+    /// This advances instead of committing, because the due time is part
     /// of what the user is specifying and guessing "immediate" for them would
     /// silently drop a schedule they meant to set.
     ///
@@ -500,7 +491,7 @@ impl QueueDialog {
         true
     }
 
-    /// M007: append one character to the duration buffer.
+    /// Append one character to the duration buffer.
     ///
     /// Bounded by the same local ceiling as the prompt buffer, but without the
     /// `BufferFull` latch — a duration field cannot plausibly reach 64 KiB, and
@@ -526,7 +517,7 @@ impl QueueDialog {
         }
     }
 
-    // ── M005: reorder ────────────────────────────────────────────────
+    // ── reorder ────────────────────────────────────────────────
 
     /// Whether a row is the one the daemon will let a mutation act on.
     ///
@@ -633,14 +624,14 @@ impl QueueDialog {
         let Some(index) = self.entries.iter().position(|entry| entry.id == id) else {
             return false;
         };
-        self.selected = index;
+        self.cursor.set_index(index);
         self.clamp_selection();
         true
     }
 
     /// The rows that fit on screen after the current scroll offset.
     fn window(&self) -> &[UserPromptQueueEntryDto] {
-        let start = self.scroll.get().min(self.entries.len());
+        let start = self.cursor.offset().min(self.entries.len());
         let end = (start + self.visible_height).min(self.entries.len());
         &self.entries[start..end]
     }
@@ -727,7 +718,7 @@ impl QueueDialog {
                 let inner = Section::new(&title, theme)
                     .focused(true)
                     .draw(area, frame.buffer_mut());
-                // M005: the composer only takes a row when a text step is
+                // The composer only takes a row when a text step is
                 // actually running. Reserving it unconditionally would reflow
                 // the list on every `a` and `Esc`, which is the same class of
                 // defect as the working strip's reserved row 0.
@@ -783,15 +774,15 @@ impl QueueDialog {
             let text_width = (rows_area.width as usize)
                 .saturating_sub(STATUS_COLUMN_WIDTH)
                 .saturating_sub(3);
-            let start = self.scroll.get();
+            let start = self.cursor.offset();
             let now_ms = chrono::Utc::now().timestamp_millis();
             for (offset, entry) in self.window().iter().enumerate() {
                 let index = start + offset;
-                let is_selected = index == self.selected;
+                let is_selected = index == self.selected_index();
                 let marker = if is_selected { ">" } else { " " };
                 let ordinal = format!("{:>3}", entry.ordinal);
                 let body = QueueDialog::bounded_text(&entry.text, text_width);
-                // M007: a scheduled row is marked by a **character**, not a
+                // A scheduled row is marked by a **character**, not a
                 // colour, so the distinction survives a monochrome terminal and
                 // a colourblind reader.
                 let due = due_marker(entry.run_at_ms, now_ms);
@@ -813,7 +804,7 @@ impl QueueDialog {
 
         if let Some(compose_area) = compose_area {
             if compose_area.height > 0 && compose_area.width > 0 {
-                // M007: the composer renders whichever field owns the cursor.
+                // The composer renders whichever field owns the cursor.
                 // Showing the prompt text while the user types a duration would
                 // make the box look like it had dropped their input.
                 let field = if self.is_schedule_step() {
@@ -867,13 +858,13 @@ impl QueueDialog {
     }
 }
 
-// ── M007: due-time display ────────────────────────────────────────
+// ── due-time display ────────────────────────────────────────
 //
-// Deliberately *not* a relative-time framework. The plan puts "a human-readable
-// relative-time renderer" out of scope, so this is the one helper that rounds a
-// remaining duration to a coarse unit and nothing more. Anything that needs a
-// calendar, a timezone, or "in 3 days 4 hours" belongs in a milestone that says
-// so.
+// Deliberately *not* a relative-time framework. A human-readable relative-time
+// renderer is out of scope, so this is the one helper that rounds a remaining
+// duration to a coarse unit and nothing more. Anything that needs a calendar, a
+// timezone, or "in 3 days 4 hours" is a different feature, not a wider form of
+// this one.
 
 /// Render a remaining duration as `30m`, `2h`, `3d` — the largest whole unit.
 ///
@@ -976,9 +967,9 @@ impl Component for QueueDialog {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
-        // M005: the text step is matched **first and separately**, so no action
+        // The text step is matched **first and separately**, so no action
         // letter can be live in it by accident. The alternative — a guard on
-        // each action arm — is the shape that produces the bug this milestone
+        // each action arm — is the shape that produces the bug this ordering
         // exists to avoid: add a sixth action, forget one guard, and `d`
         // deletes a prompt the user was typing. Here the browsing arm is simply
         // unreachable from a text step.
@@ -987,7 +978,7 @@ impl Component for QueueDialog {
         // the step rather than closing the box, so abandoning half-typed text
         // does not also unmount the list the user was working in.
         if self.is_text_step() {
-            // M007: the duration step is a distinct field inside the same
+            // The duration step is a distinct field inside the same
             // guarded branch, so it inherits every property that keeps a stray
             // `d` from deleting a prompt. Its `Esc` goes *back* rather than
             // cancelling, because the prompt text is still in the buffer.
@@ -1058,7 +1049,7 @@ impl Component for QueueDialog {
                 .map(|id| TuiMsg::QueueDeleteSelected {
                     entry_id: id.to_string(),
                 }),
-            // M006. `s` is refused **locally** on a `delivering` row for the
+            // `s` is refused **locally** on a `delivering` row for the
             // same reason reorder is: that entry is already running as its own
             // turn, so the daemon could only answer "no", and a refusal the
             // daemon had to be asked for would cost a round trip to deliver a
@@ -1282,10 +1273,9 @@ mod tests {
         assert_eq!(d.handle_key(key(KeyCode::Char('d'))), None);
     }
 
-    /// M005 inverts M004's version of this test. Before M005 the empty state named
-    /// **no** verb for creating an entry, because naming one that does nothing
-    /// is worse than saying nothing. Now `a` exists, so the empty state must
-    /// name it — and must still not name a verb this box does not implement.
+    /// The empty state names `a` because `a` exists — naming a verb that does
+    /// nothing is worse than saying nothing — and it names no verb this box does
+    /// not implement.
     #[test]
     fn user_prompt_queue_empty_state_names_add_and_nothing_it_cannot_do() {
         let text = rendered(Vec::new(), 80, 12);
@@ -1295,13 +1285,10 @@ mod tests {
             text.contains('a'),
             "an empty queue must now say how to put something in it: {text:?}"
         );
-        // M005 wrote this list to forbid verbs the box did not implement. Two
-        // have since been implemented — M006 added `s send now`, M007 added the
-        // duration step — and leaving them here would have failed on the very
-        // hint they taught. The list is now "what this box still cannot do".
-        //
-        // This was a stale M006 assertion, not an M007 regression: `s send now`
-        // reached `HINT_BROWWSING` and this test continued to forbid it.
+        // This list is "what this box still cannot do". A verb that gets
+        // implemented must leave it, or the test fails on the very hint the box
+        // is meant to teach: `s send now` reaches the browsing hint, and a list
+        // that still forbade it would assert the opposite of what the box says.
         for forbidden in ["adopt", "transfer", "timer", "later"] {
             assert!(
                 !text.contains(forbidden),
@@ -1495,7 +1482,7 @@ mod tests {
         assert!(d.is_modal());
     }
 
-    // ── M005: the text step ───────────────────────────────────────────
+    // ── the text step ───────────────────────────────────────────
 
     /// Type into an open composer through the real key path.
     fn type_text(d: &mut QueueDialog, text: &str) {
@@ -1585,17 +1572,17 @@ mod tests {
         assert_eq!(d.entries().len(), 2, "backspace must not delete a row");
     }
 
-    // ── M005: add ─────────────────────────────────────────────────────
+    // ── add ─────────────────────────────────────────────────────
 
     #[test]
     fn user_prompt_queue_add_commits_text_without_an_entry_id() {
         let mut d = dialog(vec![entry("a", 0, "first", "pending")]);
         d.handle_key(key(KeyCode::Char('a')));
         type_text(&mut d, "ship it");
-        // M007: the text step now *advances* to the duration step; committing
-        // is the second Enter. M005's single-Enter commit is superseded, and
-        // this test still asserts the same contract — the add carries the
-        // composed text and no entry id — one step later.
+        // The text step *advances* to the duration step; committing is the
+        // second Enter. The contract this test asserts is unchanged — the add
+        // carries the composed text and no entry id — it is just reached one
+        // step later.
         assert!(
             d.handle_key(key(KeyCode::Enter)).is_none(),
             "Enter on the text step advances rather than committing"
@@ -1632,7 +1619,7 @@ mod tests {
         for id in ["mint-1", "mint-2"] {
             d.begin_add();
             type_text(&mut d, "same words");
-            d.handle_key(key(KeyCode::Enter)); // M007: advance to duration
+            d.handle_key(key(KeyCode::Enter)); // advance to the duration step
             let msg = d.handle_key(key(KeyCode::Enter)).expect("commits");
             let TuiMsg::QueueAddCommitted { text, .. } = msg else {
                 panic!("expected an add, got {msg:?}");
@@ -1650,7 +1637,7 @@ mod tests {
         );
     }
 
-    // ── M005: edit ────────────────────────────────────────────────────
+    // ── edit ────────────────────────────────────────────────────
 
     #[test]
     fn user_prompt_queue_edit_is_seeded_with_the_selected_text() {
@@ -1677,7 +1664,7 @@ mod tests {
         assert!(d.begin_edit());
         d.handle_key(key(KeyCode::Backspace));
         type_text(&mut d, "!");
-        d.handle_key(key(KeyCode::Enter)); // M007: advance to duration
+        d.handle_key(key(KeyCode::Enter)); // advance to the duration step
         let msg = d.handle_key(key(KeyCode::Enter)).expect("Enter commits");
         assert!(
             matches!(&msg, TuiMsg::QueueEditCommitted { entry_id, .. } if entry_id == "a"),
@@ -1722,9 +1709,9 @@ mod tests {
         assert_eq!(d.editing_entry_id(), None);
     }
 
-    // ── M005: reorder ─────────────────────────────────────────────────
+    // ── reorder ─────────────────────────────────────────────────
 
-    /// §3(a), the milestone's sharpest edge.
+    /// The sharpest edge of the reorder contract.
     ///
     /// The rendered projection contains `pending` **and** `delivering`; the
     /// daemon's `reorder` checks the permutation against pending rows only,
@@ -1797,9 +1784,9 @@ mod tests {
 
     /// A `delivering` row cannot be reordered, and this box says so itself.
     ///
-    /// This is the one place M005 refuses locally rather than letting the
-    /// daemon answer, and it has to: the permutation would otherwise be built
-    /// from the pending subset, succeed, and reorder nothing — a silent no-op.
+    /// This refusal is local rather than answered by the daemon, and it has to
+    /// be: the permutation would otherwise be built from the pending subset,
+    /// succeed, and reorder nothing — a silent no-op.
     #[test]
     fn user_prompt_queue_reorder_of_a_delivering_row_is_refused_locally() {
         let mut d = dialog(vec![
@@ -1876,7 +1863,7 @@ mod tests {
         assert_eq!(d.selected_index(), 0);
     }
 
-    // ── M005: lifecycle ───────────────────────────────────────────────
+    // ── lifecycle ───────────────────────────────────────────────
 
     /// Acceptance criterion "closing the box with unsaved text adds nothing and
     /// edits nothing".
@@ -1996,7 +1983,7 @@ mod tests {
         assert!(d.is_text_step());
     }
 
-    // ── M007 (ADR-0039): the duration step ──────────────────────────
+    // ── the duration step (ADR-0039) ──────────────────────────
 
     /// A scheduled entry helper, so a test can express "due in an hour"
     /// without repeating the DTO literal.
@@ -2087,7 +2074,7 @@ mod tests {
         );
     }
 
-    /// The plan's §3.2 rule, asserted where the user meets it: a bare number is
+    /// The duration grammar, asserted where the user meets it: a bare number is
     /// refused rather than guessed, and `1 hr` is not a spelling.
     #[test]
     fn user_prompt_queue_a_bare_number_is_refused_rather_than_guessed() {

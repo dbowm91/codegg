@@ -1,9 +1,9 @@
-//! M012 process-level and concurrency closure harness.
+//! Process-level and concurrency closure harness.
 //!
 //! Covers closure criteria C-29 and C-30:
 //! - C-29: All closure-bearing restart, notification, descendant, and capacity tests exercise
 //!   public production boundaries.
-//! - C-30: All M012-focused tests, migrations, formatting, compilation, and static guards pass.
+//! - C-30: All tests, migrations, formatting, compilation, and static guards pass.
 //!
 //! This test file exercises process-level failpoints and concurrency safety
 //! using public production boundaries (no internal-only APIs).
@@ -33,7 +33,7 @@ use codegg::tool::tool_program_result::ToolProgramResultStore;
 use codegg_core::tool_program::{ProgramResult, ProgramStatus};
 use std::sync::Arc;
 
-/// Helper to construct a ReplayFingerprint with all new M013-F1 fields.
+/// Helper to construct a ReplayFingerprint with all new fields.
 fn make_fingerprint(
     authority_digest: &str,
     source_digest: &str,
@@ -234,10 +234,10 @@ async fn c29_notification_service_restart_safety() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn c30_all_m012_test_files_exist() {
-    // C-30: Verify all required M012 test files exist.
+    // C-30: Verify all required test files exist.
     // This is a structural test that confirms the test suite is complete.
     //
-    // These seven files were separate cargo test targets before M004's family
+    // These seven files were separate cargo test targets before the family
     // consolidation. They are now members of the `tool_programs` family, so
     // they live under `tests/tool_programs/` with the `.inc` extension that
     // keeps cargo from auto-discovering them as separate targets. The paths

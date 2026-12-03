@@ -1,4 +1,4 @@
-//! Shared-session controller commands (Team Collaboration Corrective M004).
+//! Shared-session controller commands.
 //!
 //! The TUI owns no control truth. Every operation performs an explicit
 //! `session_control.v1` round-trip through the daemon-owned
@@ -172,7 +172,7 @@ fn start_control_get(app: &mut App, session_id: String) {
     let reconnect_epoch = epoch_of(app);
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The control surface is the
+    // The daemon owns the effect. The control surface is the
     // catalog's `control` command, and the session it reads is the one
     // the caller named.
     let scope = crate::command_route::scope_for(app);
@@ -734,7 +734,7 @@ fn short_principal(principal: &str) -> String {
 
 pub(crate) fn dispatch_control(app: &mut App, argument: &str) {
     close_command_mode(app);
-    // M004: shared-session controller lease. Bare `/control`
+    // Shared-session controller lease. Bare `/control`
     // shows the current lease plus inert requests for the
     // active session; subcommands request/transfer/release/
     // take over explicit control. Observer mode stays

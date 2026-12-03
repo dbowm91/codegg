@@ -1,4 +1,4 @@
-//! M002: `ops` request family for `CoreDaemon`.
+//! `Ops` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreRequest, CoreResponse};
@@ -148,9 +148,9 @@ impl CoreDaemon {
             CoreRequest::AuditCapabilities => Ok(CoreResponse::AuditCapabilities {
                 capabilities: codegg_core::audit::audit_capabilities_dto(),
             }),
-            // ── Presence and Observation M001 ──
+            // ── Presence and observation ──
             //
-            // Presence is ephemeral and never authorizes. The M003 gate
+            // Presence is ephemeral and never authorizes. The gate
             // above already enforced `project.observe`; these arms only
             // record/read the caller's own liveness projection.
             CoreRequest::AuditQuery { query } => {
@@ -199,7 +199,7 @@ impl CoreDaemon {
                         },
                         None => None,
                     };
-                // M004: the M003 gate above already enforced `audit.read`
+                // The gate above already enforced `audit.read`
                 // for this project; the store read is coordinator-internal.
                 let mut filter = codegg_core::audit::AuditQueryFilter::new(Some(project));
                 if let Some(action) = action_filter {
@@ -217,7 +217,7 @@ impl CoreDaemon {
                 let store = codegg_core::audit::AuditStore::new(pool);
                 match store.query(&filter).await {
                     Ok(page) => {
-                        // M005: self-describing audit-read event with the
+                        // Self-describing audit-read event with the
                         // returned count. Emitted post-read so the envelope
                         // just returned never contains its own event.
                         {
@@ -296,7 +296,7 @@ impl CoreDaemon {
                         },
                         None => None,
                     };
-                // M004: the M003 gate above already enforced `audit.read`
+                // The gate above already enforced `audit.read`
                 // for this project; the store read is coordinator-internal.
                 let mut filter = codegg_core::audit::AuditQueryFilter::new(Some(project));
                 if let Some(action) = action_filter {
@@ -314,7 +314,7 @@ impl CoreDaemon {
                 let store = codegg_core::audit::AuditStore::new(pool);
                 match store.export(&filter).await {
                     Ok(export) => {
-                        // M005: self-describing export event with digest
+                        // Self-describing export event with digest
                         // count. Post-read so the envelope never contains
                         // its own event.
                         {
@@ -397,13 +397,13 @@ impl CoreDaemon {
                 }
                 Ok(CoreResponse::Ack)
             }
-            // ── Execution Reliability M003: Approval / Sandbox / Policy ──
+            // ── Approval / Sandbox / Policy ──
             //
             // Principal-scoped daemon-owned preferences. The principal is
             // derived from transport authority; payloads carry no identity.
             // Mode changes never override explicit deny or project/admin
             // ceilings (deny/ceiling enforcement lives in the router and
-            // M005 policy wiring, not in this persistence seam).
+            // Policy wiring, not in this persistence seam).
             CoreRequest::ApprovalPreferenceGet => {
                 let principal_id = authority.principal_id().as_str().to_owned();
                 match self.pool.clone() {
@@ -580,7 +580,7 @@ impl CoreDaemon {
                 sandbox_profile,
                 expected_revision,
             } => {
-                // M007: validate every named dimension before writing
+                // Validate every named dimension before writing
                 // anything, so a failed update leaves the previous
                 // effective policy untouched.
                 let mode = match approval_mode.as_deref() {
@@ -649,7 +649,7 @@ impl CoreDaemon {
                 model_id,
                 expected_revision,
             } => {
-                // Project Work Orders M003: Task-composer model preference
+                // Task-composer model preference
                 // in its own daemon-owned scope. The principal is derived
                 // from transport authority; payloads carry no identity.
                 // This never touches the ordinary session preference and
@@ -690,7 +690,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // ── Provider Reasoning Control M002 ──
+            // ── Provider reasoning control ──
             //
             // The daemon owns the durable extended-thinking selection. It
             // is principal-scoped: the principal comes from transport
@@ -900,7 +900,7 @@ pub(crate) fn approval_preference_to_dto(
     }
 }
 
-/// M007: reviewer availability for the effective-policy snapshot.
+/// Reviewer availability for the effective-policy snapshot.
 ///
 /// The daemon owns the `[approval_reviewer]` config, so it — not the
 /// frontend — decides whether `Automatic` can reach the reviewer. The
@@ -939,7 +939,7 @@ fn execution_snapshot_to_dto(
             crate::protocol::core::SandboxProfileDto::FullHost
         }
     };
-    // M005: obtained enforcement on the current host. Frontends render
+    // Obtained enforcement on the current host. Frontends render
     // `summary`/filesystem/network but never choose a stronger profile
     // without a daemon-authorized mode update.
     let enforcement = {
@@ -994,7 +994,7 @@ fn execution_snapshot_to_dto(
         session_id: snapshot.session_id().map(str::to_owned),
         agent_id: snapshot.agent_id().map(str::to_owned),
         policy_revision: snapshot.policy_revision().map(str::to_owned),
-        // M007: daemon-resolved reviewer availability. A configured
+        // Daemon-resolved reviewer availability. A configured
         // reviewer model advertises a stable config id; otherwise the id
         // stays absent and frontends render Automatic as degraded.
         reviewer_config_id: reviewer.2,

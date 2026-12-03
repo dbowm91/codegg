@@ -16,7 +16,7 @@ pub enum ArtifactKind {
     TestOutput,
     WebFetch,
     Image,
-    /// Bounded exact continuation evidence for M003 recovery references.
+    /// Bounded exact continuation evidence for recovery references.
     /// Serializes as `continuation_evidence`; old runtimes treat files with
     /// this variant as forward-only data, while the current runtime reads
     /// all historical variants.
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn test_old_artifact_json_remains_deserializable() {
-        // Pre-M003 records without the new variant must still decode.
+        // Older records without the new variant must still decode.
         let json = r#"{"handle":"ctx://tool/s1/0/c1","session_id":"s1","turn_index":0,"tool_call_id":"c1","tool_name":"bash","kind":"tool_result","created_at_ms":1000,"content_hash":"abc","redacted_content":"out","raw_bytes_len":3,"estimated_tokens":1}"#;
         let back: ContextArtifact = serde_json::from_str(json).unwrap();
         assert_eq!(back.kind, ArtifactKind::ToolResult);

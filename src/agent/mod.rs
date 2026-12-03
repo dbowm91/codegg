@@ -1,6 +1,6 @@
 //! Agent definitions and management.
 //!
-//! Module-root responsibility (M003): this file is the declaration,
+//! Module-root responsibility: this file is the declaration,
 //! re-export, and composition surface only. Agent definition/resolution
 //! lives in [`definition`], file-based loading in [`file_agents`], and the
 //! turn orchestrator in [`r#loop`].

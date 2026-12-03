@@ -1,4 +1,4 @@
-//! M014 authority pipeline tests.
+//! Authority pipeline tests.
 //!
 //! Covers C-01 through C-10: authority is derived from the actual accepted
 //! permission/path-policy decision, not synthesized from identity strings.

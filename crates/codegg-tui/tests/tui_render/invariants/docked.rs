@@ -1,4 +1,4 @@
-//! M003 — the docked-dialog assertion, for **every** dockable box.
+//! The docked-dialog assertion, for **every** dockable box.
 //!
 //! ## What this covers that `chrome.rs` does not
 //!
@@ -100,7 +100,7 @@ pub fn host_chrome_intact(frame: &CapturedFrame, label: &str) -> Result<(), Stri
 ///
 /// This is the pre-fix shape as a value: the trait default delegates to
 /// `render`, so the wrapped box's owned frame is painted over the host's
-/// chrome. The agent selector it once wrapped is deleted (M004, ADR-0078 D5),
+/// chrome. The agent selector it once wrapped is deleted,
 /// so [`MarkedFrame`] reproduces that shape: `docks_as_viewer` true, no seam.
 struct DockedWithoutSeam(MarkedFrame);
 

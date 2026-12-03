@@ -1,6 +1,6 @@
 //! File-based agent loading (global and project agent files).
 //!
-//! Physical decomposition of [`super`](crate::agent) module root (M003):
+//! Physical decomposition of [`super`](crate::agent)Physical decomposition of [`super`](crate::agent) module root:
 //! markdown/TOML agent-file parsing, overlay flags, structured permission
 //! specs, prompt-file resolution, and the file-agent lookup helpers.
 //! Resolution layering stays owned by [`super::definition`] and
@@ -1672,16 +1672,12 @@ deny = [".git/**", "target/**"]
         }
     }
 
-    /// §10: the session default follows the declared `default` axis, not the
+    /// the session default follows the declared `default` axis, not the
     /// name `build`. A roster whose default is called something else resolves to
-    /// it, which is the property M002 shipped and the constant the plan proposed
-    /// would have regressed.
+    /// it, which is the required property.
     ///
-    /// Deviation recorded in `plans/closure/agent-roster/005-status.md` §1.3:
-    /// the second half of §10 asked for a typed refusal when no default is
-    /// declared. That would undo M002's fallback chain, which no finding
-    /// supports, so the fallback stays and only the named-literal defect is
-    /// tested here.
+    /// A roster with no declared default keeps the fallback chain rather than
+    /// being refused; only the named-literal defect is tested here.
     #[test]
     fn default_agent_is_the_declared_default_not_the_name_build() {
         let named_build = Agent {

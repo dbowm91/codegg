@@ -56,6 +56,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
@@ -264,47 +268,42 @@ def check_secret_debug_serialize() -> List[Finding]:
     return findings
 
 
-def _in_test_module(path: Path, lineno: int) -> bool:
-    """Heuristic: return True if `lineno` in `path` falls inside a
-    `#[cfg(test)] mod tests { ... }` block. Walks the source file
-    from the top, tracking brace depth, and returns True the first
-    time we enter a test module that contains the target line.
-    """
+_TEST_SPAN_CACHE: dict[Path, tuple[str, list[tuple[int, int]]]] = {}
+
+
+def _source_and_spans(path: Path) -> tuple[str, list[tuple[int, int]]]:
+    cached = _TEST_SPAN_CACHE.get(path)
+    if cached is not None:
+        return cached
     try:
         text = path.read_text()
     except (FileNotFoundError, IsADirectoryError):
+        result: tuple[str, list[tuple[int, int]]] = ("", [])
+    else:
+        result = (text, rust_test_scan.cfg_test_module_spans(text))
+    _TEST_SPAN_CACHE[path] = result
+    return result
+
+
+def _in_test_module(path: Path, lineno: int) -> bool:
+    """True when `lineno` in `path` falls inside a `#[cfg(test)]` module.
+
+    The scanner decides where the module ends. A brace counter over raw text
+    reads a brace inside a string literal or a format template as structural,
+    so it never returns to depth zero and the first test module is invisible
+    to it -- the same defect that reported twenty test-only `Command::new`
+    calls as production owners in the execution-subject guard.
+    """
+    text, spans = _source_and_spans(path)
+    if not spans:
         return False
-    lines = text.splitlines()
-    depth = 0
-    in_test = False
-    for i, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        # Detect entering a test module.
-        if depth == 0 and "mod tests" in stripped and stripped.endswith("{"):
-            # Is this a cfg(test) module? Look at the previous non-blank line.
-            for j in range(i - 2, max(-1, i - 5), -1):
-                if j < 0:
-                    break
-                prev = lines[j].strip()
-                if not prev:
-                    continue
-                if "cfg(test)" in prev:
-                    in_test = True
-                    break
-                if prev.endswith(";") or prev.endswith("{"):
-                    continue
-                break
-        # Update brace depth BEFORE checking the line.
-        if stripped.endswith("{") and not stripped.startswith("#"):
-            depth += 1
-        if stripped.startswith("}"):
-            depth -= 1
-            if depth <= 0:
-                in_test = False
-                depth = 0
-        if i == lineno:
-            return in_test
-    return False
+    line_start = 0
+    for _ in range(lineno - 1):
+        next_newline = text.find("\n", line_start)
+        if next_newline < 0:
+            return False
+        line_start = next_newline + 1
+    return any(start <= line_start < end for start, end in spans)
 
 
 def check_expose_secret_callers() -> List[Finding]:

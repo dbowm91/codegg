@@ -60,7 +60,7 @@ pub struct UiState {
     /// Do not branch behavior on this: it looks like the answer and silently
     /// answers a coarser question than the one being asked.
     pub sidebar_visible: bool,
-    /// M006-D: whether the file-tree pane holds keyboard focus.
+    /// Whether the file-tree pane holds keyboard focus.
     ///
     /// Separate from the editor's own buffer/composer focus so the
     /// non-modal contract stays explicit: when the tree is focused its keys

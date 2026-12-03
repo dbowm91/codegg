@@ -272,7 +272,7 @@ const OVERLAY_LABEL_KEYS: [&str; 2] = ["accepted_efforts", "supported_efforts"];
 /// reaches the capability resolution — plus the provider's always-reasons
 /// claim, which is retained for reporting and deliberately **not** part of
 /// the record: the compiled baseline owns the always-reasons property
-/// (ADR-0050 §1), and a provider's advertisement is not an authority over
+/// (ADR-0050), and a provider's advertisement is not an authority over
 /// its own model's behaviour.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EggpoolThinkingOverlay {

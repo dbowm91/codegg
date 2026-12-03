@@ -1,6 +1,6 @@
 //! Follow-up prompt draining and pending-notification injection.
 //!
-//! Physical decomposition of [`super::r#loop`] (M003): notification recovery
+//! Physical decomposition of [`super::r#loop`]: notification recovery
 //! injection at safe turn boundaries and the non-blocking follow-up drain
 //! that powers goal-continuation turns. Queue ownership and recovery
 //! authority stay with the notification service and run control.
@@ -267,7 +267,7 @@ impl AgentLoop {
                         }),
                     ))
                 }
-                // M007 exposes coarse job status to same-session peer-group
+                // Exposes coarse job status to same-session peer-group
                 // members, excluding the observer's own job. Commands,
                 // environment, logs and artifacts remain in the durable job
                 // record and are never included in this hint.
@@ -400,7 +400,7 @@ impl AgentLoop {
                 tracing::error!(%error, "Tool Program notification recovery error");
             }
         }
-        // M004: advance due CI watches first (bounded daemon-owned
+        // Advance due CI watches first (bounded daemon-owned
         // observations), so watches that terminalize on this boundary flow
         // into the notice injection below in the same turn. At most
         // MAX_ADVANCE_PER_BOUNDARY observations; idle watches cost zero.
@@ -410,7 +410,7 @@ impl AgentLoop {
                 tracing::debug!(advanced, "advanced due CI watches at turn boundary");
             }
         }
-        // M001: generic job terminal notices share the same safe-boundary
+        // Generic job terminal notices share the same safe-boundary
         // injection. No consumption-only toast: every notice becomes one
         // durable session event plus one system message at the next turn.
         // The durable notice row is the authoritative channel for a
@@ -550,7 +550,7 @@ impl AgentLoop {
                             .resolve_adapter(Some(self.services.provider.id()), &request.model);
                     if let Some(profile) = adapter.text_tool_repair.as_deref() {
                         if !autonomy.adapter_repair_allowed() {
-                            // Repair budget exhausted: M002 permits at most one
+                            // Repair budget exhausted: the policy permits at most one
                             // bounded textual adapter repair.
                         } else {
                             match repair_text_as_tool_calls(

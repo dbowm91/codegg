@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn esc_ladder_clears_before_it_reverts() {
-        // §6: Insert to Normal keeps the query, the next Esc clears it, and only
+        // Insert to Normal keeps the query, the next Esc clears it, and only
         // the third leaves. A user who typed a filter must not lose the preview
         // on the keystroke that meant "stop typing".
         let mut picker = ThemePickerDialog::with_themes(
@@ -938,7 +938,7 @@ mod tests {
     #[test]
     fn the_docked_column_paints_the_filter_row() {
         // The docked column is the box's other surface; a filter that only
-        // worked in the modal would be a second grammar (§14).
+        // worked in the modal would be a second grammar.
         let mut picker = ThemePickerDialog::with_themes(
             Arc::new(Theme::dark()),
             make_display_named_themes(&[("cyber-red", "Cyber Red"), ("nord", "Nord")]),

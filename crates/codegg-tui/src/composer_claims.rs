@@ -437,13 +437,12 @@ impl ComposerClaim {
 /// fallthrough rule, and it is why a reserved `d` cannot quietly become
 /// `OpenDiff` — but the verb itself is pending.
 ///
-/// The live set grew in M004, when the motion verbs landed — `w`, `b`, `e`,
-/// `j` and `k` joined `i` — and again in M005, when the selection verbs
-/// landed: `v`, `x`, `d` and `p`. M006 closed the table: `u`, `U`, `a` and `o`
-/// joined them, and every claim is live. The status column stays because the
-/// distinction is what lets the guard tell "claimed and not yet live" apart
-/// from "not claimed" — and the next milestone that adds a verb will use it
-/// again.
+/// The live set grew as the verbs landed: the motion verbs `w`, `b`, `e`, `j`
+/// and `k` joined `i`; the selection verbs `v`, `x`, `d` and `p` followed; and
+/// `u`, `U`, `a` and `o` closed the table, so every claim is live. The status
+/// column stays because the distinction is what lets the guard tell "claimed
+/// and not yet live" apart from "not claimed" — and the next verb added will
+/// use it again.
 pub const COMPOSER_CLAIMS: &[ComposerClaim] = &[
     ComposerClaim {
         key: 'a',
@@ -494,7 +493,7 @@ pub const COMPOSER_CLAIMS: &[ComposerClaim] = &[
         // the caret", the caret stays where it is, and the next character is
         // typed at it — which is exactly what the app's gesture did. The
         // claim moves the app's existing transition into the table, and
-        // M006 refines it (insert-after, open-line-below, and the selection
+        // Refines it (insert-after, open-line-below, and the selection
         // interaction).
         status: ClaimStatus::Live,
         encodings: ClaimEncodings::Bare,
@@ -668,9 +667,9 @@ mod tests {
 
     #[test]
     fn every_claim_is_live() {
-        // M006 was the milestone that made the table whole: the motions
-        // (M004), the selection verbs (M005), and the undo/redo and insert
-        // transitions (M006) all landed, so no claim is left reserved.
+        // The table is whole: the motions, the selection verbs, and the
+        // undo/redo and insert
+        // transitions all landed, so no claim is left reserved.
         //
         // A reserved claim is not a harmless placeholder — it is a key the
         // composer swallows and does nothing with. The table having no
@@ -689,7 +688,7 @@ mod tests {
     #[test]
     fn the_table_is_the_adrs_fixed_letter_set() {
         // ADR-0042 part 4 gives the composer a closed set of Normal-mode
-        // letters. M006 completed the set with `a`; the table must not grow
+        // letters. completed the set with `a`; the table must not grow
         // past it, and must not quietly drop one.
         let keys: Vec<char> = COMPOSER_CLAIMS.iter().map(|claim| claim.key).collect();
         assert_eq!(

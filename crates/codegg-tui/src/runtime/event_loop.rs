@@ -141,7 +141,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
     let mut last_render: Option<Instant> = None;
     let mut needs_render = true;
 
-    // Provider reasoning control M004: the selection is daemon state, so a
+    // The selection is daemon state, so a
     // frontend that starts — or reconnects — reads it from the daemon
     // rather than from local state. The working strip's reserved row shows
     // it, so the user does not have to run `/reasoning` to find out what

@@ -129,12 +129,12 @@ pub async fn create_workspace(
         "workspace_register",
     )
     .await?;
-    // M005 corrective C004: creating a directory inside a checkout is a
+    // Creating a directory inside a checkout is a
     // checkout write. Refuse it while the checkout is reserved by a live
     // agent-run group, before the directory is created.
     //
-    // M005 corrective C008: a missing daemon is a **refusal**, not a skip.
-    // C004 mediated this route only when a daemon was present, so a server
+    // A missing daemon is a **refusal**, not a skip.
+    // Mediated this route only when a daemon was present, so a server
     // without one created the directory ungated — the exact failure the
     // gate exists to prevent. The route now requires the mediation
     // authority: without it the write is refused with the same conflict

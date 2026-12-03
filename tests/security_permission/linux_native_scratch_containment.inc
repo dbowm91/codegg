@@ -1,9 +1,9 @@
-//! C001 — native Linux scratch containment qualification.
+//! Native Linux scratch containment qualification.
 //!
 //! Scope: `plans/implementation/managed-agent-scratch-native-qualification-corrective/001-linux-native-scratch-containment-qualification.md`.
 //!
-//! This file is the **native Linux** half of the managed-scratch qualification
-//! gap left open by M003. It is a whole-file `cfg(target_os = "linux")`
+//! This file is the **native Linux** half of the managed-scratch
+//! qualification gap. It is a whole-file `cfg(target_os = "linux")`
 //! fixture on purpose: a qualification that cannot run on the target platform
 //! must not exist as a *passing* test on another platform, so on macOS and
 //! Windows this binary contains no tests at all.
@@ -503,7 +503,7 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// C001 WP-A — the host must be able to enforce Landlock at all, and the
+/// WP-A — the host must be able to enforce Landlock at all, and the
 /// qualification refuses to run anywhere else.
 #[test]
 fn native_linux_host_can_enforce_landlock() {
@@ -511,7 +511,7 @@ fn native_linux_host_can_enforce_landlock() {
     assert_eq!(capability.backend_id(), BackendId::LANDLOCK);
 }
 
-/// C001 WP-B — the admitted delegated run freezes exactly the granted scratch
+/// WP-B — the admitted delegated run freezes exactly the granted scratch
 /// into its durable record, and the effective scope is rebuilt from that
 /// record.
 #[tokio::test(flavor = "current_thread")]
@@ -614,7 +614,7 @@ async fn admitted_run_freezes_only_the_granted_scratch() {
     assert_eq!(runs[0].shared_scratch, admitted.record.shared_scratch);
 }
 
-/// C001 WP-C — a grant that the caller does not own, or that names an unknown
+/// WP-C — a grant that the caller does not own, or that names an unknown
 /// resource, must be refused at admission.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unowned_or_unknown_scratch_grant_is_refused_at_admission() {
@@ -731,7 +731,7 @@ async fn an_unowned_or_unknown_scratch_grant_is_refused_at_admission() {
     );
 }
 
-/// C001 WP-B/WP-C — the core native evidence.
+/// WP-B/WP-C — the core native evidence.
 ///
 /// The launch spec the test hands to the managed process names **only the
 /// workspace**. Every scratch write root is added by the production owner
@@ -844,7 +844,7 @@ async fn required_launch_confines_scratch_to_the_granted_roots() {
     assert!(!host_temp.path().join("host.txt").exists());
 }
 
-/// C001 WP-C — the same containment, observed at the model-owned tool
+/// WP-C — the same containment, observed at the model-owned tool
 /// boundary through the real `BashTool`.
 ///
 /// This is the path a model's shell call actually takes, so it proves the
@@ -910,7 +910,7 @@ async fn model_owned_bash_tool_confines_scratch_to_the_granted_roots() {
     assert!(!host_temp.path().join("host.txt").exists());
 }
 
-/// C001 WP-C — the negative observations above must not be vacuous.
+/// WP-C — the negative observations above must not be vacuous.
 ///
 /// This is the defect-injection control: a deliberately over-broad grant must
 /// make the very same ungranted sibling writable. If the control cannot
@@ -972,7 +972,7 @@ async fn an_over_broad_grant_is_observable_by_the_same_probe() {
     assert_allowed(&observations, "UNGRANTED_SIBLING_WRITE");
 }
 
-/// C001 WP-C — a sandbox setup failure must leave the target unexecuted.
+/// WP-C — a sandbox setup failure must leave the target unexecuted.
 #[tokio::test(flavor = "current_thread")]
 async fn a_sandbox_setup_failure_leaves_the_target_unexecuted() {
     let _home = ScratchHome::install();
@@ -1023,7 +1023,7 @@ async fn a_sandbox_setup_failure_leaves_the_target_unexecuted() {
     );
 }
 
-/// C001 WP-C — an accepted constrained policy may not be silently downgraded
+/// WP-C — an accepted constrained policy may not be silently downgraded
 /// to an uncontained launch.
 #[tokio::test(flavor = "current_thread")]
 async fn a_required_policy_refuses_a_containment_free_launch() {
@@ -1069,7 +1069,7 @@ async fn a_required_policy_refuses_a_containment_free_launch() {
     );
 }
 
-/// C001 WP-C — an attempt cancelled before it starts must never execute the
+/// WP-C — an attempt cancelled before it starts must never execute the
 /// target, so a cancelled attempt leaves no side effect behind.
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancelled_attempt_never_executes_the_target() {
@@ -1105,7 +1105,7 @@ async fn a_cancelled_attempt_never_executes_the_target() {
     );
 }
 
-/// C001 WP-C — the attempt lease must outlive the parent that took it, and
+/// WP-C — the attempt lease must outlive the parent that took it, and
 /// the shared scratch may only be reclaimed after the attempt is reaped.
 #[tokio::test(flavor = "current_thread")]
 async fn the_attempt_lease_outlives_its_parent_and_blocks_reclaim_until_release() {

@@ -714,7 +714,7 @@ pub fn can_transition_item(from: WorkItemStatus, to: WorkItemStatus) -> bool {
 }
 
 /// Allowed explicit plan transitions. Completion/cancellation are guarded
-/// explicit decisions in M002; completion arbitration belongs to M003.
+/// explicit decisions; completion arbitration belongs to the evaluator.
 pub fn can_transition_plan(from: WorkPlanStatus, to: WorkPlanStatus) -> bool {
     if from == to {
         return true;

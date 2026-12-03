@@ -63,7 +63,7 @@ pub struct ExecMode {
     quiet: bool,
     json_output: bool,
     session_id: Option<String>,
-    /// M007 explicit headless policy. `None` keeps the legacy permissive
+    /// Explicit headless policy. `None` keeps the legacy permissive
     /// exec behavior (documented compatibility alias for autonomous
     /// workspace execution); `Some` selects the same daemon
     /// `ApprovalMode`/`SandboxProfile` contract the TUI selector uses.
@@ -195,7 +195,7 @@ impl ExecMode {
         )
         .with_exec_mode();
         if let Some(policy) = &self.policy {
-            // M007: explicit headless contract. The legacy permissive
+            // Explicit headless contract. The legacy permissive
             // ruleset above stays (ordinary tools must not block headless
             // runs), but the execution snapshot carries the requested
             // mode/profile so security/sensitive escalations, receipts,
@@ -214,7 +214,7 @@ impl ExecMode {
         }
         // Bootstraps the search backend (eggsearch by default) before the agent
         // loop starts. Idempotent if already bootstrapped. The explicit
-        // runtime context (M005) flows into the registry so wrappers never
+        // runtime context flows into the registry so wrappers never
         // consult the deprecated process-global slots at execution time.
         let exec_workspace_root = project_root.clone().ok_or_else(|| {
             AppError::Other(anyhow::anyhow!("exec mode requires a workspace root"))
@@ -236,7 +236,7 @@ impl ExecMode {
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
             .as_str()
             .to_owned();
-        // M005 C003: exec mode has no managed checkout, so the fence
+        // Exec mode has no managed checkout, so the fence
         // contains native writers inside the project root and mints no
         // permit.
         let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> =

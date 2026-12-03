@@ -11,8 +11,12 @@ Exit code 0 if all checks pass, 1 if any fail.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -166,7 +170,189 @@ def check_audit_doc_exists() -> bool:
     return True
 
 
+# --- Self-test --------------------------------------------------------------
+
+# The guard's root-anchored paths, so a self-test can point every one of them
+# at a synthetic tree instead of re-reading the repository.
+_SELF_TEST_PATHS = {
+    "REPO_ROOT": "",
+    "AUDIT_MODULE": "crates/codegg-core/src/audit.rs",
+    "SCHEMA_MODULE": "crates/codegg-core/src/session/schema.rs",
+    "AUTHZ_MODULE": "crates/codegg-core/src/authorization.rs",
+    "AUTHZ_POLICY_MODULE": "crates/codegg-core/src/authorization/policy.rs",
+    "DAEMON_MODULE": "src/core/daemon.rs",
+    "PROTOCOL_CORE": "crates/codegg-protocol/src/core.rs",
+    "AUDIT_DOC": "architecture/audit.md",
+}
+
+_SELF_TEST_SOURCES = (
+    "crates/codegg-core/src/audit.rs",
+    "crates/codegg-core/src/session/schema.rs",
+    "crates/codegg-core/src/authorization.rs",
+    "crates/codegg-core/src/authorization/policy.rs",
+    "src/core/daemon.rs",
+    "src/core/daemon_ops.rs",
+    "src/core/daemon_family.rs",
+    "crates/codegg-protocol/src/core.rs",
+    "architecture/audit.md",
+)
+
+_CLEAN_RESULT = "All audit foundation invariants verified."
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = REPO_ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def rename(text: str, old: str, new: str) -> str:
+        if old not in text:
+            raise AssertionError(f"self-test could not locate {old!r}")
+        return text.replace(old, new)
+
+    # The migration is additive or it is not: a renamed or dropped migration
+    # leaves the tables uncreated on an upgraded store.
+    case(
+        "migration removed",
+        lambda tree: edit(
+            tree,
+            "crates/codegg-core/src/session/schema.rs",
+            lambda text: rename(text, "migrate_v54", "withdraw_v54"),
+        ),
+        1,
+        "migrate_v54 not found",
+    )
+    # ... and a row mutation in the store defeats append-only.
+    case(
+        "structural delete added",
+        lambda tree: edit(
+            tree,
+            "crates/codegg-core/src/audit.rs",
+            lambda text: text + '\nconst INJECTED: &str = "DELETE FROM audit_event";\n',
+        ),
+        1,
+        "audit_event has a mutating statement",
+    )
+    case(
+        "metadata bound removed",
+        lambda tree: edit(
+            tree,
+            "crates/codegg-core/src/audit.rs",
+            lambda text: rename(text, "MAX_BODY_BYTES", "BODY_BYTES"),
+        ),
+        1,
+        "audit module missing MAX_BODY_BYTES",
+    )
+    # The authorization matrix must name the read capability, and the daemon
+    # must dispatch the request: both halves are checked end to end.
+    def drop_daemon_dispatch(tree: Path) -> None:
+        # The dispatch is split across daemon.rs, daemon_ops.rs and
+        # daemon_family.rs, and the guard reads all three. A defect that
+        # survives in any of them is not a defect, so every copy is renamed.
+        touched = 0
+        for rel in ("src/core/daemon.rs", "src/core/daemon_ops.rs", "src/core/daemon_family.rs"):
+            path = tree / rel
+            text = path.read_text(encoding="utf-8")
+            if "CoreRequest::AuditQuery" not in text:
+                continue
+            path.write_text(
+                text.replace("CoreRequest::AuditQuery", "CoreRequest::AuditRead"),
+                encoding="utf-8",
+            )
+            touched += 1
+        if touched == 0:
+            raise AssertionError("self-test could not locate CoreRequest::AuditQuery")
+
+    case(
+        "daemon dispatch arm removed",
+        drop_daemon_dispatch,
+        1,
+        "daemon dispatch missing CoreRequest::AuditQuery",
+    )
+    case(
+        "operator documentation loses a bound",
+        lambda tree: edit(
+            tree,
+            "architecture/audit.md",
+            lambda text: rename(text, "backpressure", "flow control"),
+        ),
+        1,
+        "audit doc missing",
+    )
+
+    # Anti-vacuity: every rule reads one of a fixed list of files. A relocated
+    # file would make its rule read nothing, so each entry is asserted to exist
+    # and carry content in the fixture.
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            failures.append(f"anti-vacuity: a file this guard reads is missing or empty: {rel}")
+
+    if failures:
+        for failure in failures:
+            print(f"audit-invariants self-test failed: {failure}")
+        return 1
+    print("audit-invariants self-test ok (6 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     verbose = "--verbose" in sys.argv or "-v" in sys.argv
     checks: list[tuple[str, object]] = [
         ("audit migration is additive with sequence authority", check_migration_additive),

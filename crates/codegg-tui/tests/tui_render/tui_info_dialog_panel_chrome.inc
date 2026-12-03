@@ -661,7 +661,7 @@ fn the_hint_does_not_describe_a_caller_supplied_modal_footer() {
 
 #[test]
 fn the_two_unreachable_info_types_are_still_unreachable() {
-    // M001's guards own these two. This milestone must not disturb either,
+    // The guards own these two. This milestone must not disturb either,
     // and a test that only checked the reachable cases would not notice it.
     let terminal = dialog(InfoType::TerminalShow, &["$ htop"]);
     assert_eq!(

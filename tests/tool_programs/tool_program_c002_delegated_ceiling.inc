@@ -1,7 +1,7 @@
-//! C002 (M005): the delegated Tool Program child job inherits the accepted
+//! The delegated Tool Program child job inherits the accepted
 //! execution ceiling.
 //!
-//! Before C002 the delegated child payload hard-coded
+//! Before the delegated child payload hard-coded
 //! `network_intent: LegacyUnrestricted` and `sandbox_profile: None`, so a
 //! principal that had accepted offline execution still got a delegated child
 //! job with host network. These tests pin the corrected behaviour:
@@ -234,7 +234,7 @@ fn a_missing_authorization_keeps_the_historical_meaning() {
     assert_eq!(core.sandbox_profile, Some(SandboxProfile::WorkspaceWrite));
 }
 
-/// A payload persisted before M005 has neither field. It must still decode,
+/// A payload persisted by the earlier schema has neither field. It must still decode,
 /// with the historical meaning preserved.
 #[test]
 fn a_pre_m005_payload_still_decodes() {

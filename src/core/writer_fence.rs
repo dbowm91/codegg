@@ -1,4 +1,4 @@
-//! M005 C003 — the daemon's checkout writer fence.
+//! The daemon's checkout writer fence.
 //!
 //! # What this adapter is
 //!
@@ -144,7 +144,7 @@ impl DaemonWriterFence {
     /// the scope the daemon resolved for it.
     async fn worktree_id(&self) -> Result<Option<WorktreeId>, WriterFenceError> {
         if let Some(run) = self.run_id.as_ref() {
-            // M005 corrective C009 (implementation review): an unreadable
+            // An unreadable
             // run record is an **unresolved** scope, not an absent one. The
             // old `if let Ok(Some(record))` swallowed the error and fell
             // through to the scope's own identifier, so a store failure
@@ -171,7 +171,7 @@ impl DaemonWriterFence {
     /// reservation that authorizes the second writer; without it, the lease
     /// owner is the only writer and the checkout is private.
     ///
-    /// M005 corrective C009 (implementation review): a store error is
+    /// A store error is
     /// **not** "this checkout is private". The old `.ok()?` chain collapsed
     /// a failed read into `None`, so the shared profile never came into
     /// force: no writer permit was taken and no principal was required,
@@ -326,7 +326,7 @@ impl CheckoutWriterFence for DaemonWriterFence {
         // 4. The checkout's share is derived from durable state, never
         //    asserted by the caller.
         //
-        //    M005 corrective C009 (implementation review): the derivation
+        // The derivation
         //    fails closed. An unreadable group store is an unresolved
         //    share, not a private checkout, so the effect is refused
         //    rather than admitted without a permit.
@@ -334,7 +334,7 @@ impl CheckoutWriterFence for DaemonWriterFence {
 
         // 5. Fail closed on effect classes this milestone has no profile
         //    for, but only where a shared profile is in force: an isolated
-        //    checkout keeps its pre-M005 behaviour exactly.
+        //  checkout keeps its older behaviour exactly.
         let Some(group_id) = shared_group.clone() else {
             return Ok(None);
         };
@@ -505,7 +505,7 @@ pub fn local_principal() -> AuthenticatedPrincipal {
 
 /// Builds the fence for one run's checkout.
 ///
-/// M005 C006. This is the daemon-side implementation of the tool layer's
+/// This is the daemon-side implementation of the tool layer's
 /// `WriterFenceFactory` seam, and it is the piece that makes the shared
 /// profile *real*: the authority behind the fence — the permit service, the
 /// worktree service, the durable run store and the group service — lives
@@ -527,12 +527,12 @@ pub struct DaemonWriterFenceFactory {
     /// that arrives without a bound actor is refused rather than written
     /// anonymously.
     ///
-    /// M005 corrective C009: this is the *single-user* default. It is only
+    /// This is the *single-user* default. It is only
     /// the effective answer when the daemon has no team state at all; when a
     /// team store is bound, the effective answer is derived from that
     /// durable state — see [`Self::effective_local_principal_fallback`].
     local_principal_fallback: bool,
-    /// M005 corrective C009: the daemon's durable team state.
+    /// The daemon's durable team state.
     ///
     /// `None` means the daemon owns no team model, so it is single-user and
     /// the fallback above stands. `Some` means the daemon owns a durable
@@ -569,7 +569,7 @@ impl DaemonWriterFenceFactory {
 
     /// Build the factory bound to the daemon's durable team state.
     ///
-    /// M005 corrective C009. The local-principal fallback is **derived** from
+    /// The local-principal fallback is **derived** from
     /// that state instead of being asserted by the caller: a daemon whose
     /// team store names any principal other than the local owner has a team
     /// policy, installs no fallback, and therefore refuses a shared-checkout
@@ -645,7 +645,7 @@ impl crate::tool::writer_fence::WriterFenceFactory for DaemonWriterFenceFactory 
         // run holds. Without a record there is no lease, and a run with no
         // lease has nothing to fence.
         let worktree_id = match run_id.as_ref() {
-            // M005 corrective C009 (implementation review): an unreadable
+            // An unreadable
             // run record is an **unresolved** lease, not an absent one. The
             // old `.ok().flatten()` turned a store failure into "this run
             // holds no checkout", so the caller received no fence at all

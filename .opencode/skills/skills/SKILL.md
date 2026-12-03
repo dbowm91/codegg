@@ -31,7 +31,7 @@ This repository also keeps agent-facing maintenance copies of its own skill docs
 | File | Purpose |
 |------|---------|
 | `mod.rs` | Legacy `Skill`, `SkillIndex` facade + re-exports |
-| `registry.rs` | `AssetRegistry` — primary public type; builds an immutable source-aware snapshot (`effective`, `diagnostics`, `sources`) |
+| `src/skills/registry.rs` | `AssetRegistry` — primary public type; builds an immutable source-aware snapshot (`effective`, `diagnostics`, `sources`) |
 | `candidate.rs` | `SkillCandidate`, `EffectiveSkill`, `ResourceDescriptor`, `ShadowedAlternative` |
 | `source.rs` | `SourceKind` (23 variants), `SourceRoot`, `SourceSummary`, `AssetDiscoveryConfig` |
 | `parser.rs` | Frontmatter/package parsing, SHA-256 digests, `validate_portable_document` shared proposal seam |
@@ -53,7 +53,7 @@ This repository also keeps agent-facing maintenance copies of its own skill docs
 | 21 | `.pi/skills/` (project) |
 | 22 | `.cursor/skills/` (project) |
 | 24 | `.gemini/skills/` (project) |
-| 26 | `.github/skills/` (project) |
+| 26 | `.opencode/skills/` (project) |
 | 27 | `.cline/skills/`, `.clinerules/skills/` (project) |
 | 28 | `.roo/skills/` (project; mode-specific roots excluded) |
 | 29 | `.factory/skills/` (project) |
@@ -75,7 +75,7 @@ Discovery is bounded by `AssetDiscoveryConfig` (max file size 256 KiB, max front
 
 ### Global roots are parent directories
 
-`resolve_source_roots_with_home` (`registry.rs:249`) appends `<vendor>/skills`
+`resolve_source_roots_with_home` (`src/skills/registry.rs`) appends `<vendor>/skills`
 to every
 global root it is given, so a global root is the **config directory itself**,
 not the skills directory. Pass `default_global_discovery_root()`
@@ -87,7 +87,7 @@ Passing an already-joined path silently discovers nothing: the root resolves to
 without
 emitting a diagnostic. There is no user-visible symptom other than global
 skills simply never appearing. `already_joined_global_root_discovers_nothing`
-in `registry.rs` pins this failure mode.
+in `src/skills/registry.rs` pins this failure mode.
 
 The registry checks explicit home roots for supported vendors; it does not
 recursively scan home directories. At most 16 injected global parent
@@ -118,7 +118,7 @@ because remote skill fetching is unimplemented.
 Pinned by `configured_root_is_used_as_a_skills_directory`,
 `configured_root_is_not_treated_as_a_global_parent`,
 `disabled_sources_suppress_project_skills`, and
-`nonexistent_configured_root_is_skipped` in `registry.rs`.
+`nonexistent_configured_root_is_skipped` in `src/skills/registry.rs`.
 
 ## Key Types
 
@@ -230,7 +230,7 @@ the rendered body. There is no standalone `list_skill_resources()` function.
 |----------|-------|
 | `src/tool/skill.rs` | The `skill` model tool; renders effective skills and their bounded resources |
 | `src/tool/skill_proposal.rs` | Collision diagnostics for a submitted proposal |
-| `src/tui/app/mod.rs` | `/skill-promote` habit listing and `/skill-proposal` live-collision view |
+| `crates/codegg-tui/src/app/mod.rs` | `/skill-promote` habit listing and `/skill-proposal` live-collision view |
 | `src/skills/compat.rs` | `SkillIndexCompat::load` — the legacy facade's own registry build |
 | `src/agent/asset_snapshot_builder.rs` | `ProjectAssetSnapshotBuilder::build_skills` — filesystem registry + plugin sources |
 | `src/core/daemon_refresh.rs` | Daemon-side registry construction and `/reload` refresh |
@@ -266,74 +266,4 @@ See `architecture/skills.md` for the authoritative module contract.
 
 ## Source verification
 
-Re-verified 2026-10-06 against `src/skills/{mod,registry,parser,source,publish,promotion,compat}.rs`,
-`src/agent/asset_context.rs`, `src/core/daemon_refresh.rs:187-191`,
-`src/tool/skill.rs`, `src/tool/skill_proposal.rs`,
-`src/tui/app/mod.rs:4482-4489,4641-4652`, and `ls -la .skills .agents/skills`.
-Corrected: the global-root contract, which was documented only for the daemon
-path — `AssetRegistry::build` appends `<vendor>/skills` to each root
-(`registry.rs:250-303`), but `src/tui/app/mod.rs` (two sites),
-`src/tool/skill.rs`, `src/tool/skill_proposal.rs`, and `src/skills/compat.rs`
-each passed an already-joined `…/codegg/skills` path, resolving to
-`…/codegg/skills/codegg/skills`. Because `resolve_source_roots` skips missing
-directories silently, global skills were dropped with no diagnostic in every
-one of those paths. `default_global_skills_root()` was replaced by
-`default_global_discovery_root()` (exactly `dirs::config_dir()`) and all five
-call sites now pass the parent directory;
-`already_joined_global_root_discovers_nothing` and
-`global_discovery_root_is_the_unjoined_config_dir` pin both halves of the
-contract. Note `src/skills/compat.rs` previously took `.parent()` of the
-already-joined path, landing on `<config>/codegg` and still double-joining.
-The integration-points table previously listed only the daemon, tool, and
-snapshot call sites and omitted these four.
-
-Also corrected earlier and still confirmed: the Agents/OpenCode/Claude global
-roots resolve under the daemon-registered config directory rather than `$HOME`;
-the daemon integration path is `src/core/daemon_refresh.rs`, not
-`src/core/daemon.rs`; and the native `.md` fallback name is the file stem
-(`parser.rs:105-110`), not the directory name. Claims without a traceable
-source were removed rather than guessed.
-
-Re-verified 2026-10-23 against `src/skills/{mod,registry,parser,source,publish,promotion,compat,candidate,resource,diagnostic}.rs`,
-`src/agent/asset_context.rs`, `src/agent/asset_snapshot_builder.rs`,
-`src/core/daemon_refresh.rs`, `src/tool/skill.rs`,
-`src/tool/skill_proposal.rs`, `src/tui/app/mod.rs`, `src/skills/compat.rs`,
-and `ls -la .skills .agents/skills`.
-
-Confirmed unchanged: all ten `src/skills/` modules listed in the structure
-table; `SourceKind` having **23** variants with the ranks in the precedence
-table (`src/skills/source.rs:7-37` — including `Plugin = 35` and
-`Configured = 90`); the `CopilotProject = 26` rank mapping to `.github/skills`
-(`src/skills/registry.rs:264`), which is why the table's rank-26 row reads
-`.github/skills/`; the discovery bounds — max skill file size 256 KiB, max
-frontmatter 64 KiB, max 256 skills per root, max 64 resources per skill
-(`src/skills/source.rs:190-193`); the native `.md` fallback name being the
-file stem (`src/skills/parser.rs:108-113`); the `already_joined_global_root_discovers_nothing`
-pin; the `allowed-tools` is metadata-only rule; the publication boundary
-(project writes only to `<project>/.codegg/skills/<name>/SKILL.md`, global only
-to `<config>/codegg/skills/<name>/SKILL.md`); and `SkillTool`
-(`src/tool/skill.rs`) returning name, description, body, and resources with
-resource enumeration inside `render_skill()`.
-
-Corrected: the root-resolution function is named
-`resolve_source_roots_with_home` (`src/skills/registry.rs:249`) — there is no
-bare `resolve_source_roots`; the body now names the real function. The
-2026-10-06 note's integration-point line references had drifted badly —
-`src/core/daemon_refresh.rs:187-191` is now job-store ordering code; the
-skills registry construction (the `dirs::config_dir()` parent-root comment
-and `with_global_root(config_dir)`) is at `src/core/daemon_refresh.rs:314-320`.
-`src/tui/app/mod.rs:4482-4489,4641-4652` are now docking-gesture and
-dialog-close code; `/skill-promote` is parsed at `src/tui/app/mod.rs:6800` and
-`/skill-proposal` at `:6897`.
-
-Corrected 2026-10-27: those corrected references drifted again —
-`daemon_refresh.rs:314-320` is now worktree code; the two
-`with_global_root(config_dir)` registry constructions (with the
-`dirs::config_dir()` parent-root comment) are at
-`src/core/daemon_refresh.rs:530` and `:717`. `/skill-promote` dispatches at
-`src/tui/app/mod.rs:6896` and `/skill-proposal` at `:6995`. The
-`CopilotProject = 26` rank mapping is at `src/skills/registry.rs:288`
-(was `:264`).
-
-Added the missing `## See Also` section, naming the authoritative
-`architecture/skills.md` that the body already pointed at.
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

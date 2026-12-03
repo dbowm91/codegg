@@ -229,13 +229,13 @@ pub async fn write_file(
         "file_modify",
     )
     .await?;
-    // M005 corrective C004: refuse a write into a checkout reserved by a
+    // Refuse a write into a checkout reserved by a
     // live agent-run group, before any filesystem mutation. The refusal is
     // a conflict, not an authorization failure: the caller's own authority
     // is untouched and it may retry once the group finishes.
     //
-    // M005 corrective C008: a missing daemon is a **refusal**, not a skip.
-    // C004 mediated this route only when a daemon was present, so a server
+    // A missing daemon is a **refusal**, not a skip.
+    // Mediated this route only when a daemon was present, so a server
     // without one wrote ungated — the exact failure the gate exists to
     // prevent. The route now requires the mediation authority: without it
     // the write is refused with the same conflict disposition the daemon
@@ -299,10 +299,10 @@ pub async fn delete_file(
         "file_modify",
     )
     .await?;
-    // M005 corrective C004: same pre-effect reservation refusal as the
+    // Same pre-effect reservation refusal as the
     // write route. A delete is a checkout write too.
     //
-    // M005 corrective C008: a missing daemon is a refusal, not a skip — see
+    // A missing daemon is a refusal, not a skip — see
     // the write route above.
     let daemon = state.daemon.as_ref().ok_or_else(|| {
         AppError::Storage(StorageError::Conflict(

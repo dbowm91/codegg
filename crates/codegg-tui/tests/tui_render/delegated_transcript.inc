@@ -1,4 +1,4 @@
-//! C003 — the delegated tab renders the delegated run's recorded transcript.
+//! The delegated tab renders the delegated run's recorded transcript.
 //!
 //! The delegated tab used to be a run inspector: it named the agent, the
 //! task, the status and the ids, and deliberately showed no conversation.

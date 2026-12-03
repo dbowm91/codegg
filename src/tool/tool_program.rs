@@ -230,7 +230,7 @@ impl Tool for ToolProgramTool {
         ToolCategory::ReadOnly
     }
 
-    /// M002: program submission is specialist next to `task` delegation;
+    /// Program submission is specialist next to `task` delegation;
     /// deferred for ordinary turns. Contract-based callability (DirectOnly
     /// for the loop) is independent of prompt disclosure.
     fn defer_loading(&self) -> bool {
@@ -428,7 +428,7 @@ impl ToolProgramTool {
                 return Err(ToolError::Disabled(reason));
             }
             codegg_providers::ResolvedBackend::Hosted => {
-                // M013-C-38: Non-native backends are not supported for Tool
+                // Non-native backends are not supported for Tool
                 // Programs. Reject hosted_required and hosted_preferred
                 // instead of silently falling back to native.
                 return Err(ToolError::Disabled(format!(
@@ -475,7 +475,7 @@ impl ToolProgramTool {
             ));
         }
 
-        // W001: the parent session context is the only source of a root.
+        // The parent session context is the only source of a root.
         // The check above already refused execution without one.
         let workspace_root = execution_context
             .as_ref()

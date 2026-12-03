@@ -327,7 +327,7 @@ fn a_malformed_selection_override_falls_back_to_the_derivation() {
 #[test]
 fn every_static_palette_derives_a_legible_selection_foreground() {
     let themes = codegg_tui::theme::all_themes();
-    // 31, not the 32 the M003 plan recorded. Verified against the literals:
+    // 31, not the 32 the plan recorded. Verified against the literals:
     // `grep -c '^    ThemeData {' crates/codegg-tui/src/theme.rs` is 31, and there are 31
     // `THEMES[n]` accessors. The plan's count was off by one; it changed no
     // work here because the tokens are derived rather than authored per

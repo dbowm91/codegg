@@ -71,11 +71,11 @@ pub struct SessionProjectionSnapshot {
     pub tool_contracts: VecDeque<crate::projection::dto::ToolContractProjection>,
     /// The plugin catalogue the daemon published for the session.
     ///
-    /// M007-G (ADR-0057): the daemon's plugin registry is the authority.
+    /// The daemon's plugin registry is the authority.
     #[serde(default)]
     pub plugin_catalogue: VecDeque<crate::projection::dto::PluginCatalogueEntryProjection>,
     /// The session's work plan and test state, as the daemon published them.
-    /// M007-H (D3, D4): the daemon owns both, so the snapshot carries the
+    /// The daemon owns both, so the snapshot carries the
     /// daemon's answer and no frontend keeps a second copy.
     #[serde(default)]
     pub work_plan: Option<crate::projection::dto::WorkPlanProjection>,
@@ -332,7 +332,7 @@ impl SessionProjectionSnapshot {
         self.plugin_catalogue = entries.into();
     }
 
-    /// Record the daemon's published work plan. M007-H (D3): the item list
+    /// Record the daemon's published work plan. The item list
     /// is bounded, because the projection is what every frontend receives.
     pub fn set_work_plan(&mut self, mut plan: crate::projection::dto::WorkPlanProjection) {
         plan.items.truncate(MAX_PROJECTION_WORK_PLAN_ITEMS);

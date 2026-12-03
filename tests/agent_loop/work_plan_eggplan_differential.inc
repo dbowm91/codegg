@@ -1,4 +1,4 @@
-//! Eggplan M002 differential qualification: legacy vs Eggplan engines.
+//! Eggplan differential qualification: legacy vs Eggplan engines.
 //!
 //! Runs both engines over the same structured cases. The hard-stop rule:
 //! for any `EggplanGit` case, `allows_completion == true` while legacy

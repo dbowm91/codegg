@@ -3,9 +3,9 @@
 //!
 //! ## Why these three are recorded rather than asserted
 //!
-//! The roadmap assigns each to a later milestone (I4 → M006, I5 → M007,
-//! I6 → M005). The defects are real, so asserting them would fail this
-//! milestone; leaving them unmeasured would let them grow unnoticed. The
+//! Each is assigned to a later pass (I4 → later, I5 → later, I6 → later).
+//! The defects are real, so asserting them would fail here; leaving them
+//! unmeasured would let them grow unnoticed. The
 //! compromise is the one `docs/comment-budget.toml` already established: a
 //! checked-in record of the failures that exist now, enforced in both
 //! directions — a new failure is an error, and a recorded failure that no
@@ -26,7 +26,7 @@
 //!   theme. The bar is the shipped constant; this module defines no threshold.
 //! * **I6** — a hint row that shows any part must still carry its exit key.
 //!   Measured through `App::composer_hint_text_bounded` at fixed budgets,
-//!   because `fit_parts` is private and this milestone may not widen it.
+//!   because `fit_parts` is private and is not widened here.
 //!
 //! Each measurement has a synthetic negative case that proves it bites:
 //! [`the_i4_measurement_detects_an_advertised_key_that_does_nothing`],
@@ -60,7 +60,7 @@ use super::fixtures;
 /// Where the recorded baseline lives, relative to the package root.
 pub const MANIFEST_PATH: &str = "../../docs/tui-render-invariant-baseline.toml";
 
-/// The budgets I6 measures. `0` is unbounded; the rest are the ones §10 names.
+/// The budgets I6 measures. `0` is unbounded; the rest are the ones names.
 pub const HINT_BUDGETS: &[usize] = &[0, 1, 5, 20, 80];
 
 /// The largest fraction of a theme's painted cells the I5 sweep may skip.
@@ -434,7 +434,7 @@ fn is_decoration(ch: char) -> bool {
 /// it before it is tokenised. A bordered box glues its edge to the first part
 /// (`│↑/↓ navigate`), which tokenises as `│↑` — so the up arrow parsed as
 /// nothing and `↑` was silently absent from every numbered surface's announced
-/// set while `↓` survived. That is the asymmetry the M006 record could not
+/// set while `↓` survived. That is the asymmetry the record could not
 /// derive from the source.
 fn advertised_parts(line: &str) -> Vec<&str> {
     line.split(PART_SEPARATORS)
@@ -1284,7 +1284,7 @@ fn the_i4_measurement_detects_an_advertised_key_that_does_nothing() {
 
 #[test]
 fn the_i5_measurement_detects_an_unreadable_cell() {
-    // §10's negative case: a theme whose foreground is its own background, and
+    // negative case: a theme whose foreground is its own background, and
     // the shipped theme beside it. A measurement that reported nothing for the
     // first would report nothing anywhere.
     let mut unreadable = Theme::dark();

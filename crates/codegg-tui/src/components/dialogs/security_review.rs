@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
@@ -37,10 +38,7 @@ use codegg::security::workflow::{
 ///   written next to the arms rather than next to the footer.
 ///
 /// The page verb is spelled `PgUp/PgDn` because those are the keys
-/// `handle_key` answers; the hint used to say `^d/^u`, which no arm has ever
-/// seen, while the footer painted a few rows below it already named `PgUp` and
-/// `PgDn`. Two advertisements on one surface disagreeing about one verb is the
-/// defect this spelling removes.
+/// `handle_key` answers; no arm has ever seen `^d/^u`.
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
     hint.push("j/k", "move")
@@ -66,7 +64,11 @@ pub struct SecurityReviewDialog {
     pub receipt: Box<Option<SecurityReviewReceipt>>,
     pub all_items: Vec<SecurityReviewPanelItem>,
     pub visible_items: Vec<SecurityReviewPanelItem>,
-    pub selected_index: usize,
+    /// One cursor for the finding list. The box renders every row and lets
+    /// the list widget clip, so the window is the whole list; the cursor still
+    /// owns the index because pressure to add a window later is what produced
+    /// the hand-rolled clamps this replaces.
+    pub cursor: ListCursor,
     pub detail_scroll: u16,
     pub detail_section: SecurityReviewDetailSection,
     pub filter: SecurityReviewFilter,
@@ -78,7 +80,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(None),
             all_items: Vec::new(),
             visible_items: Vec::new(),
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -92,7 +94,7 @@ impl SecurityReviewDialog {
             receipt: Box::new(Some(receipt)),
             all_items,
             visible_items,
-            selected_index: 0,
+            cursor: ListCursor::new(),
             detail_scroll: 0,
             detail_section: SecurityReviewDetailSection::Summary,
             filter: SecurityReviewFilter::All,
@@ -115,28 +117,32 @@ impl SecurityReviewDialog {
 
     fn recompute_visible(&mut self) {
         self.visible_items = filter_panel_items(&self.all_items, self.filter);
-        if self.selected_index >= self.visible_items.len() {
-            self.selected_index = self.visible_items.len().saturating_sub(1);
-        }
+        self.cursor.place(
+            self.cursor.index(self.visible_items.len()),
+            self.visible_items.len(),
+            self.visible_items.len(),
+        );
         self.detail_scroll = 0;
     }
 
     pub fn selected_item(&self) -> Option<&SecurityReviewPanelItem> {
-        self.visible_items.get(self.selected_index)
+        self.visible_items.get(self.selected_index())
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.cursor.index(self.visible_items.len())
     }
 
     fn select_up(&mut self) {
-        if self.selected_index > 0 {
-            self.selected_index -= 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .up(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn select_down(&mut self) {
-        if self.selected_index + 1 < self.visible_items.len() {
-            self.selected_index += 1;
-            self.detail_scroll = 0;
-        }
+        self.cursor
+            .down(self.visible_items.len(), self.visible_items.len());
+        self.detail_scroll = 0;
     }
 
     fn cycle_filter(&mut self) {
@@ -192,12 +198,12 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = (idx + 1) % self.visible_items.len();
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -213,7 +219,7 @@ impl SecurityReviewDialog {
         if self.visible_items.is_empty() {
             return;
         }
-        let start = self.selected_index;
+        let start = self.selected_index();
         let mut idx = start;
         loop {
             idx = if idx == 0 {
@@ -222,7 +228,7 @@ impl SecurityReviewDialog {
                 idx - 1
             };
             if self.visible_items[idx].hunk.is_some() {
-                self.selected_index = idx;
+                self.cursor.set_index(idx);
                 self.detail_scroll = 0;
                 self.detail_section = SecurityReviewDetailSection::Summary;
                 return;
@@ -387,7 +393,6 @@ impl Component for SecurityReviewDialog {
         }
     }
 
-    /// The verbs this box owns, spelled the way this box spells them.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(hint())
     }
@@ -561,7 +566,7 @@ impl SecurityReviewDialog {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let is_selected = i == self.selected_index;
+                let is_selected = i == self.selected_index();
                 let base_style = if is_selected {
                     Style::default()
                         .bg(theme.selection)
@@ -749,8 +754,7 @@ impl SecurityReviewDialog {
     }
 }
 
-/// These constructors lost their theme parameter when the render body stopped
-/// caching one, which leaves `new()` shaped like `Default` — so it has one.
+/// `new()` is shaped like `Default`, so the type has one.
 impl Default for SecurityReviewDialog {
     fn default() -> Self {
         Self::new()

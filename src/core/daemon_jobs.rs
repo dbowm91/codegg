@@ -1,4 +1,4 @@
-//! M002: `jobs` request family for `CoreDaemon`.
+//! `Jobs` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreRequest, CoreResponse};
@@ -88,7 +88,7 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // M005: apply the principal's authenticated execution policy to
+                // Apply the principal's authenticated execution policy to
                 // a payload that was submitted without one. The daemon owns the
                 // persisted per-principal preference, so it is the only place
                 // that can apply it to a client that has no authenticated
@@ -108,7 +108,7 @@ impl CoreDaemon {
                         message: "tool_program jobs must be submitted through the authorized tool_program invocation boundary".to_string(),
                     });
                 }
-                // M001: remote targets cross a trust boundary, so the
+                // Remote targets cross a trust boundary, so the
                 // host boundary admits them before anything is enqueued.
                 // A refusal here creates no job at all — not even a
                 // local one.
@@ -149,7 +149,7 @@ impl CoreDaemon {
                         // JobCreated event after durable admission. Keeping a
                         // second publication here duplicated rows and missed
                         // direct JobSubmissionService callers.
-                        // M003: capture originating-principal attribution.
+                        // Capture originating-principal attribution.
                         self.record_origin_with_decision(
                             &authority,
                             &authz_decision,
@@ -157,7 +157,7 @@ impl CoreDaemon {
                             job_id.as_str(),
                         )
                         .await;
-                        // M005: structural job-submit event with
+                        // Structural job-submit event with
                         // causation back to the submitting session/turn.
                         {
                             let provenance =
@@ -394,7 +394,7 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // M001: a schedule that targets a remote node admits the
+                // A schedule that targets a remote node admits the
                 // same jobs its occurrences would produce. The check runs
                 // before the schedule becomes durable, so a refused
                 // schedule never fires a local job later.
@@ -418,7 +418,7 @@ impl CoreDaemon {
                 match self.deps.schedule_store.create(template).await {
                     Ok(record) => {
                         let schedule_id = record.schedule_id.as_str().to_string();
-                        // M004: wake the materialization driver so a
+                        // Wake the materialization driver so a
                         // schedule that is already due fires now instead of
                         // waiting for the driver's next sleep.
                         if let Some(driver) = self.schedule_driver.as_ref() {
@@ -518,7 +518,7 @@ impl CoreDaemon {
                     .await
                 {
                     Ok(_record) => {
-                        // M004: a resumed schedule may already be due, so
+                        // A resumed schedule may already be due, so
                         // the driver wakes rather than waiting out its
                         // sleep.
                         if let Some(driver) = self.schedule_driver.as_ref() {
@@ -585,7 +585,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // ── C005 (ADR-0031): authenticated idle-continuation grants ──
+            // ── Authenticated idle-continuation grants ──
             // Grant management is ordinary principal-authorized project
             // mutation on the daemon-owned continuation store. The gate
             // already resolved principal/project/capability; the handlers
@@ -848,14 +848,14 @@ impl CoreDaemon {
                     });
                 };
                 let mut child_job = crate::run_rerun::to_job(validated, workspace.clone());
-                // M005: the rerun child is submitted straight to the scheduler
+                // The rerun child is submitted straight to the scheduler
                 // rather than through `CoreRequest::JobSubmit`, so the
                 // principal's policy has to be stamped here as well.
                 self.stamp_principal_execution_policy(&authority, &mut child_job)
                     .await;
                 match submission.submit(None, child_job).await {
                     Ok(submitted) => {
-                        // M003: the rerun child job carries the requesting
+                        // The rerun child job carries the requesting
                         // principal's origin, not the parent run's.
                         self.record_origin_with_decision(
                             &authority,
@@ -1095,7 +1095,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M001: host-boundary admission for an explicit remote target.
+    /// Host-boundary admission for an explicit remote target.
     ///
     /// A remote target moves work off the local machine, so it passes
     /// three independent gates before anything is enqueued:
@@ -1204,7 +1204,7 @@ impl CoreDaemon {
 }
 
 impl CoreDaemon {
-    /// M005: apply the principal's persisted execution policy to a job
+    /// Apply the principal's persisted execution policy to a job
     /// payload that was submitted without one.
     ///
     /// A payload produced by a client that has no authenticated snapshot of

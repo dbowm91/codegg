@@ -176,7 +176,7 @@ pub(crate) fn create_m004_lsp_service_scope(
 pub struct TurnRunInput {
     /// Session identifier.
     pub session_id: String,
-    /// C002 (ADR-0060): the session's pending compaction request, shared
+    /// The session's pending compaction request, shared
     /// with the session's runtime so a request that arrives mid-turn
     /// reaches this loop.
     pub compaction_requested: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -253,29 +253,29 @@ pub struct TurnRunInput {
     /// separate from the `Arc` so run/agent metadata can record provenance
     /// without serializing asset bodies or paths.
     pub asset_pin: Option<Arc<std::sync::Mutex<crate::agent::asset_snapshot::RuntimeAssetPin>>>,
-    /// M003: resolved effective approval mode for this turn. `None` means
+    /// Resolved effective approval mode for this turn. `None` means
     /// the `Interactive` default; the daemon resolves the persisted
     /// principal preference before spawning the turn.
     pub approval_mode: Option<codegg_core::approval::ApprovalMode>,
-    /// M003: sandbox profile preference, separate from approval mode.
+    /// Sandbox profile preference, separate from approval mode.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005: principal network intent, captured with the immutable turn
+    /// Principal network intent, captured with the immutable turn
     /// policy and passed to canonical process owners.
     pub network_intent: Option<codegg_core::approval::NetworkIntent>,
-    /// M010: runtime inference feedback bound to one concrete durable provider
+    /// Runtime inference feedback bound to one concrete durable provider
     /// connection revision. `None` when the turn is not bound to a durable
     /// connection, in which case no credential verdict is inferred or
     /// written.
     pub credential_observer:
         Option<crate::agent::provider_qualification::SharedProviderCredentialObserver>,
-    /// C001 daemon-scoped singleton notifier. `Some` in production daemon
+    /// Daemon-scoped singleton notifier. `Some` in production daemon
     /// turns (injected from `CoreRuntimeDeps`); `None` in legacy/test turns
     /// where the runtime constructs a per-turn fallback. When present, the
     /// runtime must reuse the shared `Arc` (pointer identity) and must not
     /// create a competing notifier that would reset scheduler pointers.
     pub shared_job_notification_service:
         Option<Arc<crate::scheduler::job_notifications::JobNotificationService>>,
-    /// C001 daemon-scoped singleton watch service. Same lifetime rules as
+    /// Daemon-scoped singleton watch service. Same lifetime rules as
     /// the notifier above; closing one turn must leave watchers live.
     pub shared_ci_watch_service: Option<Arc<crate::scheduler::ci_watch::CiWatchService>>,
     /// Credential-store locator for the durable provider connection this turn
@@ -289,12 +289,11 @@ pub struct TurnRunInput {
     /// fallback in place, where several usable records for the turn's provider
     /// are refused as ambiguous rather than picked by file order.
     pub credential_locator: Option<crate::provider::TurnCredentialLocator>,
-    /// M005 corrective C005: the process admission policy for this turn.
+    /// The process admission policy for this turn.
     ///
     /// The policy is built by the daemon over the turn's daemon-resolved
     /// workspace root. `None` means the turn is not under the restricted
     /// shared profile, and processes behave exactly as they did before
-    /// C005.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
 }
 
@@ -570,7 +569,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         if let Err(error) = notification_service.recover_from_pool().await {
             tracing::warn!(error = %error, "failed to recover tool-program notifications");
         }
-        // M001/C001: generic job terminal notices share the daemon pool; the
+        // Generic job terminal notices share the daemon pool; the
         // injected daemon handle is reused by pointer identity.
         let job_notification_service = match shared_job_notification_service {
             Some(shared) => shared,
@@ -589,8 +588,8 @@ impl TurnRuntime for DefaultTurnRuntime {
                 .set_job_notification_service(job_notification_service.clone())
                 .await;
         }
-        // M004/C001: daemon-owned CI watch service over the same pool and the
-        // M001 notifier. The daemon singleton is reused when injected; the
+        // Daemon-owned CI watch service over the same pool and the
+        // Notifier. The daemon singleton is reused when injected; the
         // fallback constructs a per-turn instance for legacy/test paths.
         let ci_watch_service = match shared_ci_watch_service {
             Some(shared) => shared,
@@ -696,7 +695,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         let task_state_policy = model_profile.task_state_policy.clone();
 
         // ── Search backend bootstrap ─────────────────────────────
-        // M005: bootstrap BEFORE the tool registry so wrappers are
+        // Bootstrap BEFORE the tool registry so wrappers are
         // constructed with the explicit runtime context (owned config
         // snapshot + shared daemon MCP handle) and never consult the
         // deprecated process-global slots at execution time.
@@ -771,7 +770,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                 // extraction and semantic verification stay model-backed.
                 research_provider: Some(Arc::from(provider.clone_box())),
                 research_model: Some(model.clone()),
-                // M005: thread the daemon-resolved sandbox profile into
+                // Thread the daemon-resolved sandbox profile into
                 // ToolRegistry/BashTool construction so constrained turns
                 // receive the Landlock policy for the authoritative
                 // workspace root. `None` falls back to WorkspaceWrite.
@@ -779,7 +778,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                 memory_store: memory_store.clone(),
                 project_identity: memory_project_identity,
                 extension_catalog,
-                // M005 corrective C005: the turn's process admission policy.
+                // The turn's process admission policy.
                 // The registry carries it so the broker's final dispatch and
                 // every process-capable tool's own pre-spawn check consult
                 // the same authority.
@@ -975,7 +974,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             ));
         }
 
-        // Current-state projection (M002 §6.8): typed Goal fields are the
+        // Current-state projection: typed Goal fields are the
         // authority.
         let goal_context = if let Some(ref p) = pool {
             let goal_store = crate::goal::GoalStore::new(p.clone());
@@ -1136,7 +1135,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             sandbox_profile,
             network_intent,
             credential_observer,
-            // M005 corrective C005: the turn's process admission policy.
+            // The turn's process admission policy.
             process_admission: process_admission.clone(),
         };
         let mut agent_loop = crate::agent::agent_loop_factory::build_agent_loop(agent_loop_input);

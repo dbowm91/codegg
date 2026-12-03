@@ -1,4 +1,4 @@
-//! M009: the Workspace picker side panel.
+//! The Workspace picker side panel.
 //!
 //! A bespoke surface in the column: the project catalog with its own
 //! NOR/INS filter, and `Enter` opens or focuses the selected project's tab.

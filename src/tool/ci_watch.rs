@@ -1,4 +1,4 @@
-//! Model-facing `ci_watch` tool (async-background-jobs M004).
+//! Model-facing `ci_watch` tool.
 //!
 //! One small discoverable action over the daemon-owned GitHub Actions
 //! watcher: `create` registers an explicit run id (or an immutable commit
@@ -6,7 +6,7 @@
 //! `status` reports the bounded watch state (advancing it with one
 //! daemon-owned observation when due); `cancel` stops watching (never the
 //! remote workflow); `list` shows the session's bounded watches. The model
-//! never polls GitHub itself: one terminal M001/M003 notification arrives
+//! never polls GitHub itself: one terminal notification arrives
 //! without repeated tool calls.
 
 use std::sync::Arc;
@@ -109,7 +109,7 @@ impl Tool for CiWatchTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: refuse a process launch under the restricted shared
+        // Refuse a process launch under the restricted shared
         // profile, before the tool runs and before any process exists.
         crate::tool::process_admission::admit_tool_process("ci_watch", ctx.as_ref()).await?;
         let value = self.execute_impl(input.clone(), ctx).await?;

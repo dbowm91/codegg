@@ -1,4 +1,4 @@
-//! M002: `projects` request family for `CoreDaemon`.
+//! `Projects` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -278,7 +278,7 @@ impl CoreDaemon {
                 limit,
                 include_archived,
             } => {
-                // M004: bounded global aggregate over the catalog plus
+                // Bounded global aggregate over the catalog plus
                 // cheap durable/in-memory counts. No project activation,
                 // no service probing (see `daemon_workspace_dashboard`).
                 self.handle_workspace_dashboard_request(
@@ -307,7 +307,7 @@ impl CoreDaemon {
                 let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool);
                 match catalog.list_projects(include_archived).await {
                     Ok(records) => {
-                        // M003: enumeration is privacy-filtered to the
+                        // Enumeration is privacy-filtered to the
                         // caller's `project.read` grants.
                         let records = self
                             .filter_projects_for_principal(trusted_client_id, records)
@@ -661,7 +661,7 @@ impl CoreDaemon {
                         let input_tokens = snap.input_tokens;
                         let output_tokens = snap.output_tokens;
                         let active_subagents = snap.active_subagents;
-                        // M004: safe controller projection from the
+                        // Safe controller projection from the
                         // in-memory handle (principal id plus coarse
                         // revision only). Durable daemons mirror the
                         // store into the handle on every mutation, so

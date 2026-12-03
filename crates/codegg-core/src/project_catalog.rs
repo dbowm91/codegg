@@ -381,7 +381,7 @@ pub struct RegisterLocalProject {
 // DTO support
 // ---------------------------------------------------------------------------
 
-/// Project summary for closure-record evidence (NOT used in production).
+/// Project summary for test evidence (NOT used in production).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectSummary {
     pub id: ProjectId,

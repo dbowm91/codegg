@@ -27,7 +27,6 @@ use crate::identity::{validate_identity, IdentityParseError};
 pub struct WorkspaceId(String);
 
 impl WorkspaceId {
-    /// Generate a fresh opaque workspace identity.
     pub fn new() -> Self {
         Self(uuid::Uuid::new_v4().to_string())
     }
@@ -116,7 +115,6 @@ impl<'de> Deserialize<'de> for RemoteHostRef {
     }
 }
 
-/// Maximum UTF-8 byte length of a host-canonicalized target root.
 pub const MAX_TARGET_ROOT_LENGTH: usize = 4096;
 
 /// An absolute remote root represented only as validated text. It deliberately
@@ -539,7 +537,6 @@ impl WorkspaceStore for SqliteWorkspaceStore {
     }
 }
 
-/// In-memory implementation of [`WorkspaceStore`] for unit tests.
 #[derive(Default)]
 pub struct InMemoryWorkspaceStore {
     inner: Mutex<Vec<WorkspaceRecord>>,
@@ -668,7 +665,6 @@ impl WorkspaceRegistry {
         })
     }
 
-    /// Hydrate the in-memory index from the backing store.
     pub async fn hydrate_from_store(&self) -> Result<(), WorkspaceError> {
         let records = self.store.list(true).await?;
         for record in records {
@@ -1294,6 +1290,9 @@ fn remote_path_within_any(candidate: &str, roots: &[TargetRoot]) -> bool {
 /// trailing segments. Returns an `OutsideWorkspace` error when the
 /// nearest existing ancestor is *not* under the workspace root (which
 /// catches attempted escapes that target a not-yet-existing `..`).
+///
+/// Canonicalize a path that may not yet exist, refusing an escape with a typed
+/// error. The shared prefix helper is synchronous and cannot fail.
 async fn canonicalize_existing(path: &Path) -> Result<PathBuf, PathPolicyError> {
     if path.as_os_str().is_empty() {
         return Err(PathPolicyError::EmptyPath);

@@ -40,7 +40,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_test_scan  # noqa: E402  (path is set above)
 
 PROVIDERS = ROOT / "crates" / "codegg-providers" / "src"
-TUI = ROOT / "src" / "tui"
+# The TUI is its own crate; src/tui/ no longer exists, so this path made the
+# frontend half of the guard scan nothing and pass vacuously.
+TUI = ROOT / "crates" / "codegg-tui" / "src"
 
 # Modules whose entire reason for existing is a shipped model list.
 FORBIDDEN_MODULES = (
@@ -162,6 +164,91 @@ def check_tui_source(rel: str, src: str) -> list[str]:
     return failures
 
 
+def _self_test() -> int:
+    """Inject each defect and assert the guard rejects it for the reason stated.
+
+    The first case is the scan set itself. Both roots once named src/tui,
+    which the crate split deleted, so the frontend half of this guard scanned
+    zero files and reported success: a guard whose scan set is empty asserts
+    nothing and cannot fail. That case is the anti-vacuity property the rest
+    of this self-test rests on.
+    """
+    failures = 0
+
+    def check(name: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  ok: {name}")
+        else:
+            print(f"  FAIL: {name} {detail}")
+            failures += 1
+
+    for label, root in (("providers", PROVIDERS), ("tui", TUI)):
+        if not root.is_dir():
+            check(f"the {label} scan root exists", False, f"{root} is not a directory")
+            continue
+        count = sum(1 for _ in root.rglob("*.rs"))
+        check(f"the {label} scan root yields source files", count > 0, f"got {count}")
+
+    # A literal catalog returned from models() is the shipped-catalog shape.
+    check(
+        "a models() body that is a literal ModelInfo list is rejected",
+        bool(
+            check_provider_source(
+                "x.rs",
+                'async fn models(&self) -> Vec<ModelInfo> { vec![ModelInfo { id: "a".into() }] }',
+            )
+        ),
+    )
+    check(
+        "a discovery-backed models() body is accepted",
+        not check_provider_source(
+            "x.rs", "async fn models(&self) -> Vec<ModelInfo> { self.discover().await }"
+        ),
+    )
+    check(
+        "a builtin_models() definition is rejected",
+        bool(check_provider_source("x.rs", "fn builtin_models() -> Vec<ModelInfo> { }")),
+    )
+    check(
+        "a local seeded ModelInfo list is rejected",
+        bool(
+            check_provider_source(
+                "x.rs", "fn f() { let models = vec![ModelInfo { id: 1 }]; }"
+            )
+        ),
+    )
+    # A #[cfg(test)] fixture is not a shipped catalog: the production view
+    # must hide it, or every provider test would have to be allowlisted.
+    fixture = (
+        "pub fn production() -> u8 { 1 }\n"
+        "#[cfg(test)]\nmod tests {\n"
+        "    fn fixture() { let _ = vec![ModelInfo { id: 1 }]; }\n}\n"
+    )
+    check(
+        "a #[cfg(test)] ModelInfo fixture is not a shipped catalog",
+        not check_provider_source("x.rs", strip_test_modules(fixture)),
+    )
+    check(
+        "a frontend literal model list is rejected",
+        bool(check_tui_source("x.rs", 'let models = vec!["a".to_string()];')),
+    )
+    check(
+        "current_model defaulting to models[0] is rejected",
+        bool(check_tui_source("x.rs", "current_model = models[0].clone();")),
+    )
+    check(
+        "a discovered model list is accepted",
+        not check_tui_source("x.rs", "let models = discover_models().await;"),
+    )
+
+    if failures:
+        print(f"hardcoded-model guard self-test: {failures} failing")
+        return 1
+    print("hardcoded-model guard self-test: all checks pass")
+    return 0
+
+
 def main() -> int:
     failures: list[str] = []
 
@@ -194,4 +281,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        raise SystemExit(_self_test())
     raise SystemExit(main())

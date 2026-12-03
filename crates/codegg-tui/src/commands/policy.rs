@@ -1,4 +1,4 @@
-//! Runtime-policy (approval/sandbox) TUI commands (M007).
+//! Runtime-policy (approval/sandbox)Runtime-policy (approval/sandbox) TUI commands.
 //!
 //! The TUI is never the source of security truth: every read goes through
 //! the daemon-owned `ApprovalPreferenceGet` / `ExecutionPolicyGet`
@@ -171,7 +171,7 @@ pub(crate) fn start_snapshot_refresh(app: &mut App, reason: PolicySnapshotReason
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The approval preference and the
+    // The daemon owns the effect. The approval preference and the
     // effective policy are two catalog commands, so they are executed as
     // two `command.execute` requests. The scope names the session the
     // reading is made in; neither row reads a session out of it.
@@ -553,7 +553,7 @@ pub(crate) fn start_policy_update(
     };
     let request_id = app.policy_ui.request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the refresh is the catalog's `policy` command.
+    // The refresh is the catalog's `policy` command.
     let scope = crate::command_route::scope_for(app);
     spawn_registered_tui_task(
         tx,
@@ -602,7 +602,7 @@ pub(crate) fn start_policy_update(
             // effective snapshot (enforcement + reviewer availability)
             // so the cache never shows a request as enforcement truth.
             //
-            // M007-D: the refresh is the catalog's `policy` command.
+            // The refresh is the catalog's `policy` command.
             match crate::command_route::send_command(&core_client, scope, "policy", "", "").await {
                 Ok(CoreResponse::ExecutionPolicy { snapshot }) => {
                     Some(TuiCommand::PolicyUpdateFinished {
@@ -634,7 +634,7 @@ pub(crate) fn request_network_intent_change(app: &mut App, intent: NetworkIntent
             .error("Network policy update unavailable: no core connection");
         return;
     };
-    // M007-D: the daemon owns the effect. The intent travels as the
+    // The daemon owns the effect. The intent travels as the
     // command's argument and the revision the caller holds as its second
     // token, so the compare-and-swap the policy read published survives
     // the migration.

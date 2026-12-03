@@ -1,4 +1,4 @@
-//! Long-horizon M003 integration: WorkPlan tools, Todo sync, and arbiter.
+//! Long-horizon integration: WorkPlan tools, Todo sync, and arbiter.
 //!
 //! Deterministic store-backed coverage for the model-facing projection,
 //! host-evidence authority, Goal-bound gating, Todo one-way contract, and

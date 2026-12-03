@@ -1,4 +1,4 @@
-//! Installation-owned runfile resolution (self-contained-installation M002).
+//! Installation-owned runfile resolution.
 //!
 //! Contract:
 //! - `current_exe` canonical parent is authoritative. `cwd`, `PATH`, and
@@ -210,7 +210,7 @@ pub fn trusted_sandbox_helper_path_for(current_exe: &Path) -> Result<PathBuf, St
     validate_installation_sibling(&dir, &sandbox_helper_name())
 }
 
-/// Resolve the eggsearch spawn command per the M002 contract:
+/// Resolve the eggsearch spawn command per the contract:
 ///
 /// 1. explicit `[search.eggsearch].command` wins when set;
 /// 2. otherwise the installation-owned `codegg-eggsearch` sibling wins;

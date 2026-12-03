@@ -1,9 +1,9 @@
-//! Project Work Orders M007 — end-to-end trajectory, recovery, contention,
+//! End-to-end trajectory, recovery, contention,
 //! and security qualification.
 //!
-//! Closure qualification for
+//! Qualification for
 //! `plans/implementation/project-work-orders-task-view/007-work-order-trajectory-and-recovery-qualification.md`.
-//! This file does not redesign the domain: it composes the landed M001-M006
+//! This file does not redesign the domain: it composes the landed
 //! substrate (store/CAS/idempotency, coordinator/materialization, Task view,
 //! dashboard, trigger, agent batch) and proves the composed invariants under
 //! restart, duplicate delivery, concurrent mutation, policy/model drift,
@@ -24,8 +24,8 @@
 //! - J: `j_agent_batch_idempotency_bounds`
 //! - K: `k_team_contention_and_privacy`
 //! - L: `l_tui_stale_completion_and_navigation`
-//! - §7 representative trajectory: `trajectory_fifteen_plan_end_to_end`
-//! - §9 static ownership: `ownership_single_scheduler_and_boundaries`
+//! - representative trajectory: `trajectory_fifteen_plan_end_to_end`
+//! - static ownership: `ownership_single_scheduler_and_boundaries`
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1743,7 +1743,7 @@ async fn i_trigger_replay_security_matrix() {
 
     // The trigger bearer authorizes nothing beyond its one gate: it is not
     // a Core principal credential (fire path never resolves a principal;
-    // management travels the authenticated project protocol — M005).
+    // management travels the authenticated project protocol).
     // Logs/audit never contain the bearer secret: harvest the debug shapes.
     let fire_debug = format!("{first:?}");
     assert!(!fire_debug.contains(&bearer));
@@ -1756,7 +1756,7 @@ async fn j_agent_batch_idempotency_bounds() {
     let pool = test_pool().await;
     let service = WorkOrderService::with_defaults(Some(pool.clone()));
 
-    // Host bounds are hard and restart-durable (M006 tool constants pin
+    // Host bounds are hard and restart-durable (tool constants pin
     // the agent surface below the human surface).
     const {
         assert!(codegg::tool::work_order::MAX_AGENT_WORK_ORDER_BATCH == 16);
@@ -2060,7 +2060,7 @@ async fn k_team_contention_and_privacy() {
 
     // Unauthorized project/task lookups use the not-found convention (the
     // store returns None rather than a denial shape; the daemon maps both
-    // to the privacy-preserving error — M001/M004 suites pin the wire
+    // to the privacy-preserving error — suites pin the wire
     // shape and the dashboard counts below exclude unauthorized rows by
     // construction: per-row counts additionally require session.read).
     let page = service
@@ -2135,7 +2135,7 @@ async fn l_tui_stale_completion_and_navigation() {
     );
 }
 
-// ── §7 representative 15-plan trajectory ─────────────────────────────────
+// ── representative 15-plan trajectory ────────────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn trajectory_fifteen_plan_end_to_end() {
@@ -2521,7 +2521,7 @@ async fn trajectory_fifteen_plan_end_to_end() {
     }
 }
 
-// ── §9 static ownership and duplication audit ────────────────────────────
+// ── static ownership and duplication audit ───────────────────────────────
 
 #[tokio::test(flavor = "current_thread")]
 async fn ownership_single_scheduler_and_boundaries() {

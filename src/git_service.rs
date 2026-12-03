@@ -356,7 +356,7 @@ impl GitExecutionService {
     /// This adapter exists only behind `linux-git-test-support` for native
     /// qualification. It is not used by ordinary Git dispatch and does not
     /// provide production authorization or admission. The managed-process
-    /// owner must obtain both M004 process/IPC and M005 offline-network
+    /// owner must obtain both process/IPC and offline-network
     /// enforcement; any missing requirement fails closed.
     ///
     /// The returned [`GitReadFact`] carries
@@ -493,7 +493,7 @@ impl GitExecutionService {
     }
 
     /// Run one private-index `git add` through the managed-process owner for
-    /// the C004 native prototype. This deliberately has no production caller:
+    /// the native prototype. This deliberately has no production caller:
     /// publication, authorization and durable recovery remain test-only.
     #[cfg(all(feature = "linux-git-test-support", target_os = "linux"))]
     pub async fn execute_private_git_add_staging_test_only(

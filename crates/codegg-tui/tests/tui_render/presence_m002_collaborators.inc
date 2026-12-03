@@ -1,4 +1,4 @@
-//! Presence M002 — TUI collaborator and presence surface.
+//! TUI collaborator and presence surface.
 //!
 //! TUI-side projection proof: daemon-owned snapshots render as bounded
 //! per-project collaborator state with stable ordering and stale guards.
@@ -84,7 +84,7 @@ impl CoreClient for FakePresenceClient {
             CoreRequest::PresenceCapabilities => Ok(CoreResponse::PresenceCapabilities {
                 capabilities: self.capabilities(),
             }),
-            // M007-017: the read is a catalog form now, so the request is
+            // The read is a catalog form now, so the request is a command execution.
             CoreRequest::CommandExecute { request } => {
                 let ctx = codegg::core::daemon_commands::CommandContext {
                     project_id: &request.scope.project_id,

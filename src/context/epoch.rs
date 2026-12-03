@@ -1,4 +1,4 @@
-//! Fresh provider context-epoch reconstruction (long-horizon M004).
+//! Fresh provider context-epoch reconstruction.
 //!
 //! This module is a **consumer/path of the existing compaction owner**, not a
 //! second compaction engine. It owns no token-accounting algorithm, no

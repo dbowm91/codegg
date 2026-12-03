@@ -1,4 +1,4 @@
-//! M003 — Operation-scoped Git/LSP read adapters for Tool Programs.
+//! Operation-scoped Git/LSP read adapters for Tool Programs.
 //!
 //! Allow/deny effect table, bounded read-subset selection with canonical
 //! delegation, hidden `ProgrammaticOnly` contracts, brokered program
@@ -206,7 +206,7 @@ fn commit_file(dir: &Path, name: &str, content: &str) {
         .unwrap();
 }
 
-/// M003 eligibility rule: programmatic admission requires an explicit
+/// Eligibility rule: programmatic admission requires an explicit
 /// program-capable caller policy (`DirectOrProgrammatic` for ordinary
 /// reads, `ProgrammaticOnly` for the hidden operation-scoped
 /// adapters), a read-side effect class, and a declared output schema.
@@ -1112,7 +1112,7 @@ fn contract_snapshot_admits_programmatic_only_and_hash_covers_policy() {
     let (_dir, registry) = workspace_registry();
     let broker = ToolBroker::new(&registry);
 
-    // M003 fix: `ProgrammaticOnly` adapters resolve alongside the
+    // Fix: `ProgrammaticOnly` adapters resolve alongside the
     // `DirectOrProgrammatic` palette.
     let entries = codegg::tool::tool_program_context::resolve_contract_snapshot(
         &broker,
@@ -1333,7 +1333,7 @@ async fn program_lsp_unavailable_fails_closed_never_success() {
 #[test]
 fn candidate_census_no_other_tool_promoted_by_m003() {
     let (_dir, registry) = workspace_registry();
-    // Admitted after M003: the M001/M002 palette plus the two hidden
+    // Admitted: the earlier palette plus the two hidden
     // operation-scoped adapters.
     let admitted = [
         "read",

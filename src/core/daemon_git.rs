@@ -54,7 +54,7 @@ pub(crate) async fn handle_git_family_request(
     }
 }
 
-/// The daemon's `/review-change patch` read (M007-I, work package A).
+/// The daemon's `/review-change patch` read.
 ///
 /// The two branches stay mutually exclusive, exactly as the frontend's own
 /// read was. The `patch <path>` branch reads **one** file's bytes at `HEAD`
@@ -168,11 +168,11 @@ async fn handle_git_diff(
     })
 }
 
-/// M003 aggregate bound: the most files one bare diff answer carries.
+/// Aggregate bound: the most files one bare diff answer carries.
 const MAX_DIFF_FILES: usize = 200;
-/// M003 aggregate bound: the most patch bytes one file may carry.
+/// Aggregate bound: the most patch bytes one file may carry.
 const MAX_DIFF_FILE_BYTES: usize = 256 * 1024;
-/// M003 aggregate bound: the most patch bytes the whole answer may carry.
+/// Aggregate bound: the most patch bytes the whole answer may carry.
 const MAX_DIFF_TOTAL_BYTES: usize = 1024 * 1024;
 
 /// Split one unified working-tree patch into per-file sections.
@@ -551,7 +551,7 @@ index 3333333..4444444 100644
 +new b
 ";
 
-    /// M003: one git answer, two file sections, no second read.
+    /// One git answer, two file sections, no second read.
     #[test]
     fn splits_one_patch_into_named_file_sections() {
         let (files, truncated) = split_unified_diff(TWO_FILES);

@@ -1,4 +1,4 @@
-//! M006-B: the native LSP **read** surface (ADR-0012).
+//! The native LSP **read** surface (ADR-0012).
 //!
 //! This module owns read authority only. The ADR-0008 write path,
 //! `CoreRequest::LspPreviewApply`, stays in `daemon_goals.rs` and is not
@@ -12,8 +12,8 @@
 //!   through [`resolve_warm_client`] and hands *that key* to the query, which
 //!   reaches the server through an `*_for_warm_client` entry point. Neither
 //!   step can reach `get_or_create_client`, so a cold read returns `NotReady`
-//!   and cannot spawn a language server. M013 replaced a weaker version of
-//!   this: the gate resolved a client and then the query discarded it and
+//!   and cannot spawn a language server. The earlier shape was weaker: the
+//!   gate resolved a client and then the query discarded it and
 //!   resolved another from the file's own project root and language — a path
 //!   that *could* create. Warm-only has to be a property of the call graph,
 //!   not of a check someone remembered to write first.
@@ -68,7 +68,7 @@ pub enum LspReadDenial {
     SessionNotFound,
     /// The daemon has no `LspService` in this process.
     ServiceUnavailable,
-    /// M003: the document attachment id is unknown, or the attachment does
+    /// The document attachment id is unknown, or the attachment does
     /// not live under the session's workspace.
     AttachmentNotFound,
     /// The request's server generation was superseded by a restart.
@@ -77,7 +77,7 @@ pub enum LspReadDenial {
     ServerTimedOut,
     /// The daemon's bounded live-server process budget refused a start.
     ServerCapacityExhausted,
-    /// M003: the language server request failed after all preconditions
+    /// The language server request failed after all preconditions
     /// passed. Distinct from `NotReady`: the server was warm, but the query
     /// itself errored.
     ServerFailed,
@@ -132,7 +132,7 @@ impl LspReadDenial {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WarmClient {
     /// No client is running for this root. `NotReady`, and never a create
-    /// (ADR-0012 §3).
+    /// (ADR-0012).
     Cold,
     /// Exactly one client, selected by an explicit id, extension claim, or a
     /// recognized extension-less filename.
@@ -390,7 +390,7 @@ mod lsp_read_mapping_tests {
 }
 
 impl CoreDaemon {
-    /// Dispatch one M006-B LSP read request.
+    /// Dispatch one LSP read request.
     pub(crate) async fn handle_lsp_request(
         &self,
         request: CoreRequest,
@@ -1505,7 +1505,7 @@ impl CoreDaemon {
                 }
             }
             // The two preview reads. They return what *would* change, and —
-            // since M016 — the material the apply path needs when the preview
+            // as well — the material the apply path needs when the preview
             // is complete enough to become a candidate. The write path itself
             // is ADR-0008's, in `daemon_goals.rs`; a preview never applies
             // anything.
@@ -1704,7 +1704,7 @@ impl CoreDaemon {
 
     /// The authoritative current diagnostics for a project.
     ///
-    /// This is the resync authority ADR-0012 §2 depends on. It reads the
+    /// This is the resync authority ADR-0012 depends on. It reads the
     /// publisher's recorded sets, **not** `DiagnosticsCollector::
     /// get_diagnostics_for_file`: that accessor debounces and can return an
     /// *empty* set with `diagnostics_may_still_be_warming: false`, which as an
@@ -2319,7 +2319,7 @@ struct DiagnosticsTarget {
 impl CoreDaemon {
     /// Start the daemon-owned diagnostics cadence.
     ///
-    /// M013 found [`publish_changed_diagnostics`] with **zero callers**: the
+    /// Found [`publish_changed_diagnostics`] with **zero callers**: the
     /// store, the digest tracker, the resync authority and this cadence all
     /// existed and nothing ran them, so every client saw a cold stream.
     ///

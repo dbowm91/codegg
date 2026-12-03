@@ -1,4 +1,4 @@
-//! Team collaboration corrective M004: turn-scoped shared-session controller lease (ADR-0007).
+//! Turn-scoped shared-session controller lease (ADR-0007).
 //!
 //! An idle session has no controller. Successful `TurnSubmit` atomically
 //! establishes a lease attributed to the submitting principal keyed by
@@ -228,7 +228,7 @@ impl From<sqlx::Error> for SessionControlError {
     }
 }
 
-/// Canonical `CREATE TABLE` statements for the M004 controller domain.
+/// Canonical `CREATE TABLE` statements for the controller domain.
 ///
 /// Executed by the session-schema migration (v65); this helper keeps
 /// tests and pool-less guards on the identical shape. All additive

@@ -14,6 +14,10 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 CATALOG_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "project_catalog.rs"
 SCHEMA_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "session" / "schema.rs"
 WORKSPACE_MODULE = REPO_ROOT / "crates" / "codegg-core" / "src" / "workspace.rs"
@@ -225,8 +229,13 @@ def check_catalog_module_exists() -> bool:
 
 
 def _strip_rust_comments(source: str) -> str:
-    """Remove comments before checking Rust declarations and expressions."""
-    return re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.DOTALL)
+    """Remove comments before checking Rust declarations and expressions.
+
+    The comment spans are the scanner's, not a regular expression's: a regex
+    also strips a `//` that sits inside a string literal, and it renumbers the
+    lines it collapses.
+    """
+    return rust_test_scan.scan_source(source).code()
 
 
 def _braced_body(source: str, opening: int) -> str | None:

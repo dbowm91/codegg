@@ -573,7 +573,7 @@ impl DaemonLookupSnapshot {
     }
 }
 
-/// M004: reconcile a restored tab's display-hint model with the
+/// Reconcile a restored tab's display-hint model with the
 /// daemon-owned durable selection.
 ///
 /// The manifest hint is applied first by [`apply_restore_plan`] so the

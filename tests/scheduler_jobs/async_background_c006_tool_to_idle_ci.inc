@@ -1,4 +1,4 @@
-//! C006 qualification of the model-facing `ci_watch` -> daemon idle driver ->
+//! Qualification of the model-facing `ci_watch` -> daemon idle driver ->
 //! durable owner completion -> authenticated delegated-turn path.
 //!
 //! The model transport and GitHub REST API are loopback fixtures. TurnSubmit,

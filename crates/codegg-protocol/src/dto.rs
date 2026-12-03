@@ -197,7 +197,7 @@ impl<'de> Deserialize<'de> for RemoteResourceLimitDto {
 /// A set of remote resource limits on the wire.
 ///
 /// An absent dimension means the dimension is *not requested*. The whole
-/// set is optional: omitting it preserves the pre-M003 behavior of running
+/// set is optional: omitting it preserves the older behavior of running
 /// remote work without resource limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -688,7 +688,7 @@ pub struct NodeNetworkDto {
     pub tx_bytes_per_sec: Option<u64>,
 }
 
-/// One node's sanitized host telemetry (Eggwork M002).
+/// One node's sanitized host telemetry.
 ///
 /// The shape is CodeGG-owned. It projects the node's authenticated
 /// telemetry document into a bounded operator view and deliberately carries
@@ -1459,7 +1459,7 @@ pub struct ScheduleRecordDto {
     pub target_node_id: Option<String>,
 }
 
-/// C005 (ADR-0031): durable host grant for one background wait, as
+/// Durable host grant for one background wait, as
 /// projected to clients. Identity fields are server-resolved at grant
 /// time; the client never supplies them, so the request shapes carry
 /// only locators and bounds (see `CoreRequest::ContinuationGrantCreate`).
@@ -1799,7 +1799,7 @@ mod execution_target_tests {
         assert_eq!(decoded, target);
     }
 
-    // ── M003: remote resource limits ────────────────────────────────────
+    // ── Remote resource limits ──────────────────────────────────────────
 
     #[test]
     fn remote_limits_decode_into_their_dimensions() {

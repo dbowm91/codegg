@@ -1,5 +1,5 @@
 //! Recorded-session replay: the fixture format, its test-local DTO, and the
-//! scenario runner (harness-practice-adoption M001).
+//! scenario runner.
 //!
 //! A **fixture** is one recorded turn: a schema version, a scenario identity,
 //! the user input, the ordered scripted responses a model produced, and the

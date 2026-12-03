@@ -33,8 +33,12 @@ Exit code 0 on success, 1 on failure.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,7 +86,233 @@ def is_test_path(path: str) -> bool:
     return path.startswith("tests/") or "/tests/" in path or path.endswith("_test.rs")
 
 
+# --- Self-test --------------------------------------------------------------
+
+# Every path this guard reads is derived from ROOT, so pointing ROOT at a
+# fixture repoints the whole guard: the file reads and the src/crates/tests
+# walks alike.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/work_plan_repository_binding.rs",
+    "src/work_plan_arbiter.rs",
+    "crates/codegg-core/src/session/schema.rs",
+    "crates/codegg-core/src/storage/mod.rs",
+    "crates/codegg-core/src/work_plan/repository_binding.rs",
+    "crates/egggit/src/subject.rs",
+    "crates/codegg-core/Cargo.toml",
+)
+
+_CLEAN_RESULT = "repository-binding ownership check passed"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_failures = list(FAILURES)
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        del FAILURES[:]
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        FAILURES[:] = saved_failures
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def write(tree: Path, rel: str, text: str) -> None:
+        path = tree / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def store_opened_outside_the_binding(tree: Path) -> None:
+        write(
+            tree,
+            "src/work_plan_tool.rs",
+            "fn open() { let _ = RepositoryStore::open(path); }\n",
+        )
+
+    def read_only_open_in_the_capture_helper(tree: Path) -> None:
+        # C001 allows the attempt-capture helper a read-only open for its
+        # best-effort digest, and nothing more.
+        write(
+            tree,
+            "src/execution_subject_capture.rs",
+            "fn digest() { let _ = RepositoryStore::open_read_only(path); }\n",
+        )
+
+    def eggplan_dependency_in_a_member(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/Cargo.toml",
+            lambda text: text + '\neggplan-repo = "0.1"\n',
+        )
+
+    def arbiter_stops_refusing_bound_plans(tree: Path) -> None:
+        edit(
+            tree,
+            "src/work_plan_arbiter.rs",
+            lambda text: text.replace(
+                "repository_bound_plan_requires_guarded_closure", "completion_allowed"
+            ),
+        )
+
+    def closure_owned_outside_the_binding(tree: Path) -> None:
+        write(
+            tree,
+            "src/work_plan_closure.rs",
+            "fn close() { finalize_closure(binding); }\n",
+        )
+
+    def state_root_copied_into_a_worktree(tree: Path) -> None:
+        write(
+            tree,
+            "src/worktree_injected.rs",
+            'fn copy_state() { let _ = ".eggplan"; }\n',
+        )
+
+    def migration_withdrawn(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/session/schema.rs",
+            lambda text: text.replace("async fn migrate_v68", "async fn withdraw_v68"),
+        )
+
+    def layout_version_mismatch(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-core/src/storage/mod.rs",
+            lambda text: text.replace("STORAGE_LAYOUT_VERSION: u32 = ", "STORAGE_LAYOUT_VERSION: u32 = 1; // "),
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "store opened outside the binding module",
+        store_opened_outside_the_binding,
+        1,
+        "RepositoryStore construction outside the approved",
+    )
+    case(
+        "read-only open in the capture helper",
+        read_only_open_in_the_capture_helper,
+        0,
+        _CLEAN_RESULT,
+    )
+    case(
+        "Eggplan dependency in a member manifest",
+        eggplan_dependency_in_a_member,
+        1,
+        "Eggplan crate dependency must stay in the root manifest",
+    )
+    case(
+        "arbiter stops refusing a bound plan",
+        arbiter_stops_refusing_bound_plans,
+        1,
+        "must refuse a repository-bound plan",
+    )
+    case(
+        "closure finalised outside the binding module",
+        closure_owned_outside_the_binding,
+        1,
+        "guarded repository closure is owned by",
+    )
+    case(
+        "state root reaches a managed worktree",
+        state_root_copied_into_a_worktree,
+        1,
+        "must never be copied into a managed worktree",
+    )
+    case("v68 migration withdrawn", migration_withdrawn, 1, "migrate_v68 is missing")
+    case(
+        "layout version disagrees with the migrations",
+        layout_version_mismatch,
+        1,
+        "STORAGE_LAYOUT_VERSION must match",
+    )
+
+    # Anti-vacuity: rules 1, 3, 4, 5 read rust_sources(), a four-root walk. A
+    # tree whose sources moved would leave the whole guard scanning nothing but
+    # its fixed reads, and rule 2 would find no manifest to inspect.
+    walked = len(
+        [
+            path
+            for base in ("src", "crates")
+            for path in (real_root / base).rglob("*.rs")
+        ]
+    )
+    if walked == 0:
+        failures.append(
+            "anti-vacuity: the src/ and crates/ walks find no Rust files, so the "
+            "ownership rules would check nothing"
+        )
+    manifests = [path for path in real_root.rglob("Cargo.toml") if path.name == "Cargo.toml"]
+    if len(manifests) < 2:
+        failures.append(
+            "anti-vacuity: fewer than two manifests are reachable, so the member "
+            "dependency rule would inspect nothing"
+        )
+
+    if failures:
+        for failure in failures:
+            print(f"work-plan-repository-binding self-test failed: {failure}")
+        return 1
+    print(f"work-plan-repository-binding self-test ok (9 cases, {walked} sources)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     if not (ROOT / APPROVED_OWNER).exists():
         fail(f"missing approved binding module: {APPROVED_OWNER}")
 

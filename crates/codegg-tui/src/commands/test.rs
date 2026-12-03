@@ -105,7 +105,7 @@ pub(crate) fn start_test_run(app: &mut App, scope: String, args: String) {
         return;
     };
     let request_id = app.dialog_state.test_run_request.begin();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let command_scope = crate::command_route::scope_for(app);
 
     spawn_registered_tui_task(
@@ -254,7 +254,7 @@ pub(crate) fn start_test_run(app: &mut App, scope: String, args: String) {
                     });
                 }
             };
-            // M007-D: the daemon owns the effect. The argument carries the
+            // The daemon owns the effect. The argument carries the
             // job id and, when the frontend asked for a bound, that bound
             // in milliseconds.
             let timeout_ms = request

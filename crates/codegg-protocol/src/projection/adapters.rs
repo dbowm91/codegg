@@ -898,7 +898,7 @@ pub fn projection_events_from_core(env: &EventEnvelope<CoreEvent>) -> Vec<Projec
             summary,
             ..
         } => {
-            // Idle-delivery completion (C004 fanout, ADR-0031): adapt to
+            // Idle-delivery completion: adapt to
             // the existing session job list, mirroring the `JobFailed`
             // shape above. `workspace_id` stays empty: the envelope
             // carries no workspace and adapters must not fabricate one.
@@ -1190,7 +1190,7 @@ mod tests {
         assert_eq!(multi.primary.event_seq, 42);
     }
 
-    /// C004: the name and the durable run id must survive the adapter.
+    /// The name and the durable run id must survive the adapter.
     ///
     /// These two fields are copied from the event and never re-derived. That is
     /// the whole reason they exist — a name re-drawn here would make replay
@@ -1198,7 +1198,7 @@ mod tests {
     /// stops being copied without any other test noticing, because nothing
     /// else in the adapter's output depends on it.
     ///
-    /// C005 extends that same contract to the descriptors, so they are asserted
+    /// The same contract extends to the descriptors, so they are asserted
     /// here rather than in a parallel test: this is the one adapter seam, and a
     /// second test for the same hop would be a second thing to keep in step.
     #[test]

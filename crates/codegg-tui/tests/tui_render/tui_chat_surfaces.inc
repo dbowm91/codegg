@@ -475,7 +475,7 @@ async fn sending_consumes_the_seed_so_a_second_enter_is_a_plain_send() {
 /// The name is the file-picker workstream's citation and it is kept for that
 /// reason: that workstream's contract is that an empty or unfocused panel says
 /// nothing, and this test is the vehicle for it. The *row* is not empty — the
-/// composer's own verbs are what the row is for (M007) — so the row's content
+/// composer's own verbs are what the row is for — so the row's content
 /// is asserted alongside: the composer speaks for itself and no panel speaks
 /// through it.
 #[tokio::test(flavor = "current_thread")]

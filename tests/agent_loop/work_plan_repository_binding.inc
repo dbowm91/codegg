@@ -1,4 +1,4 @@
-//! Eggplan M003 qualification: repository Plan binding, cross-store
+//! Eggplan qualification: repository Plan binding, cross-store
 //! reconciliation, terminal evidence writeback, and guarded closure.
 //!
 //! The tests here own the *repository* side (they initialize `.eggplan` the
@@ -142,7 +142,7 @@ fn create_active_repository_plan(store: &RepositoryStore, plan: &mut Plan) {
 fn one_item_plan(objective: &str) -> Plan {
     Plan {
         // Schema v2 is required for a requirement to carry an authoritative
-        // verification binding, which the M003 evidence path requires.
+        // verification binding, which the evidence path requires.
         schema_version: 2,
         id: PlanId::generate(),
         revision: 0,
@@ -896,7 +896,7 @@ async fn closed_plan_without_valid_closure_is_never_complete() {
         .await
         .expect("bind");
 
-    // Force the plan file to Closed with no closure record. Loading a Closed
+    // Force the plan file to Closed with no `ClosureRecord`. Loading a Closed
     // plan without a valid record is corruption, so the error surfaces as a
     // repository-state failure and the mirror never becomes Completed.
     let path = f
@@ -1016,12 +1016,12 @@ async fn drifted_or_unstable_evidence_is_never_written_back_as_pass() {
     assert!(f.store.list_observations(&plan.id).expect("obs").is_empty());
 }
 
-// ── C001 dirty-subject provenance and bound evidence ─────────────────────
+// ── Dirty-subject provenance and bound evidence ──────────────────────────
 
 use codegg::execution_subject_capture::capture_attempt_revision;
 
 /// Capture start/seal revisions through the production v2 helper at the
-/// current dirty worktree state, asserting the C001 shape: native digest
+/// current dirty worktree state, asserting the shape: native digest
 /// plus the exact Eggplan-compatible digest.
 async fn capture_stable_dirty_pair(
     f: &Fixture,

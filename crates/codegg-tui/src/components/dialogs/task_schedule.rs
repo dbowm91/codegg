@@ -1,4 +1,4 @@
-//! Project Work Orders M003: Task scheduling sheet dialog.
+//! Task scheduling sheet dialog.
 //!
 //! FocusManager-owned modal opened by Enter in Task composer mode.
 //! The component owns its editable buffers (seeded from
@@ -47,12 +47,12 @@ pub struct TaskScheduleSeed {
     pub workspace_summary: String,
     pub queue_summary: String,
     pub capabilities_supported: bool,
-    /// C001: per-lane queue preview for the focused queue editor.
+    /// Per-lane queue preview for the focused queue editor.
     /// Parallel to `lanes`: member order, revision, and pinned head.
     pub queue_orders: Vec<Vec<String>>,
     pub queue_revisions: Vec<u64>,
     pub queue_pinned_heads: Vec<Option<String>>,
-    /// C001: whether the server supports M005 trigger management.
+    /// Whether the server supports trigger management.
     /// Current daemons advertise this via WorkOrder capability; older
     /// servers leave the external-trigger row disabled.
     pub trigger_capable: bool,
@@ -265,7 +265,7 @@ impl Component for TaskScheduleDialog {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Enter {
             return Some(self.confirm_msg());
         }
-        // C001 §6.2: when the queue editor owns focus, j/k and Up/Down
+        // When the queue editor owns focus, j/k and Up/Down
         // directly move the insertion marker for eligible future work.
         // Pinned running/claimed heads cannot be crossed; the move is a
         // local insertion intention until the post-create CAS placement.

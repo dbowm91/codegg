@@ -1,4 +1,4 @@
-//! The `/review-change patch` handler (M007-I, work package A).
+//! The `/review-change patch` handler.
 //!
 //! The diff view is a **daemon** effect: the daemon resolves the checkout
 //! from its own durable binding and reads the bytes through the read-only
@@ -120,7 +120,7 @@ pub(crate) fn apply_diff_finished(
                 return;
             }
             if panel_waiting && !result.files.is_empty() {
-                // M003: the panel is the surface that can show an index and
+                // The panel is the surface that can show an index and
                 // one patch at a time. The unified patch in new_content is
                 // kept for the modal path and for an older daemon that sends
                 // no split.
@@ -160,7 +160,7 @@ pub(crate) fn apply_diff_finished(
 pub(crate) fn dispatch_diff(app: &mut App, argument: &str) {
     let path_arg = argument;
     app.ui_state.command_mode = false;
-    // M007-I (work package A): the daemon owns the read. The TUI
+    // The daemon owns the read. The TUI
     // no longer spawns `git` and no longer reads the working
     // tree for this.
     crate::commands::diff::start_diff(app, path_arg.to_string());

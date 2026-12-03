@@ -1,4 +1,4 @@
-//! Consolidated the daemon core, session lifecycle, identity authority, and work orders integration test family (M004).
+//! Consolidated the daemon core, session lifecycle, identity authority, and work orders integration test family.
 //!
 //! History: each member lived as its own `tests/<NAME>.rs` file and was
 //! therefore its own Cargo test executable — N executables for N files.
@@ -18,7 +18,7 @@
 //! directory up under `tests/common/mod.rs`, so it is bound here with an
 //! explicit `#[path]`; the members reach it with `use super::common;`.
 
-// M007-D: the daemon's request future grew a layer when the daemon took
+// The daemon's request future grew a layer when the daemon took
 // ownership of the command catalog (ADR-0052), and proving that future is
 // `Send` inside this crate now costs more than the default recursion
 // budget. The limit is raised here rather than in the library, because the

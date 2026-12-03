@@ -1,4 +1,4 @@
-//! M002 — Model-visible tool-surface minimization contract tests.
+//! Model-visible tool-surface minimization contract tests.
 //!
 //! Asserts visibility / discoverability / invocability rather than brittle
 //! raw counts alone:
@@ -56,7 +56,7 @@ fn partition_immediate_deferred(registry: &ToolRegistry) -> (Vec<String>, Vec<St
 #[test]
 fn deferred_specialists_remain_registered_but_deferred() {
     let registry = workspace_registry();
-    // Representative M002 deferred set: research/evidence/specialist and
+    // Representative deferred set: research/evidence/specialist and
     // overlapping edit-loop variants. Canonical `repo_search` stays core.
     let deferred_expected = [
         "research",
@@ -108,7 +108,7 @@ fn deferred_specialists_remain_registered_but_deferred() {
         disclosure::disclosure_for("repo_search"),
         disclosure::ToolDisclosure::Core
     );
-    // `codesearch` is the M001 compat alias over canonical `repo_search`:
+    // `codesearch` is the compat alias over canonical `repo_search`:
     // still registered and callable for compat, but hidden from listings
     // so agents pick one.
     let alias = registry
@@ -554,8 +554,8 @@ fn fresh_registries_produce_deterministic_classifications() {
 
 #[test]
 fn m001_canonical_names_consumed_without_reopening_compat() {
-    // `codesearch` remains the retained M001 alias delegating to the
-    // canonical `repo_search` backend; M002 only changes advertisement.
+    // `codesearch` remains the retained alias delegating to the
+    // canonical `repo_search` backend; only the advertisement changes.
     let registry = workspace_registry();
     assert!(registry.contains("repo_search"));
     assert!(registry.contains("codesearch"));

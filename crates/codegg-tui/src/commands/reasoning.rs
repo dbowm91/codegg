@@ -1,4 +1,4 @@
-//! Provider reasoning control (M004): the `/reasoning` option surface and
+//! Provider reasoning control: the `/reasoning` option surface and
 //! its daemon write path.
 //!
 //! The daemon owns the selection. `/reasoning` derives the options the
@@ -259,7 +259,7 @@ pub(crate) fn start_preference_refresh(app: &mut App) {
     };
     let request_id = app.ui_state.reasoning_request.begin();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The selection is the catalog's
+    // The daemon owns the effect. The selection is the catalog's
     // `reasoning` command; its request is a unit variant, so the scope
     // names where the reading is made and nothing more.
     let scope = crate::command_route::scope_for(app);

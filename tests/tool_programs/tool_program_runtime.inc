@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program runtime execution (M005).
+//! Integration tests for Tool Program runtime execution.
 //!
 //! Tests that fixture programs execute through the production
 //! [`ToolProgramExecutor`] and return typed terminal results.

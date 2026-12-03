@@ -1133,7 +1133,7 @@ impl SessionStore {
     /// one: ordering ascending before the `LIMIT` silently keeps the oldest
     /// messages and drops the recent turn a fork was made to branch from.
     ///
-    /// M006: move a session to a different workspace root.
+    /// Move a session to a different workspace root.
     ///
     /// A fork launched into a new checkout must leave the parent's
     /// workspace behind. The *canonical* binding lives in
@@ -1208,7 +1208,7 @@ impl SessionStore {
     /// Fork a session under a caller-chosen child id, converging if that
     /// child already exists.
     ///
-    /// M006: a launch derives the child's id from the launch, so a retry
+    /// A launch derives the child's id from the launch, so a retry
     /// — or a resume after a crash between the fork and the launch
     /// record's advance — finds the child the first attempt made instead
     /// of forking a second time. A child that already exists is returned
@@ -3326,11 +3326,11 @@ mod event_store_idempotency_tests {
         assert!(error.to_string().contains("identity collision"));
     }
 
-    // ── M016 Work Package A: reconstructed notification event collision ──
+    // ── Reconstructed notification event collision ──
 
     /// A reconstructed event with a different `created_at` but identical
     /// semantic fields must be accepted as the same logical event.
-    /// This reproduces the post-M015 restart defect: process B reconstructs
+    /// This reproduces the later restart defect: process B reconstructs
     /// the notification event with a fresh timestamp after process A
     /// appended it but crashed before `mark_injected`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3539,7 +3539,7 @@ mod event_store_idempotency_tests {
         );
     }
 
-    // ── M016 hardening: cross-process recovery via fresh EventStore ──
+    // ── Hardening: cross-process recovery via fresh EventStore ──
 
     /// Process A persists the parent-session event, then process B (a
     /// fresh `EventStore` over the same pool) reconstructs the event

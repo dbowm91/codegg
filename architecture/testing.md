@@ -1454,6 +1454,155 @@ ordering test exists rather than a larger golden frame. A reordering is caught
 by the first assertion in `the_carve_order_is_the_order_on_screen` that breaks,
 and that failure names the region that landed on the wrong row.
 
+## Guard catalogue
+
+`scripts/check_*` are the repository's static guards. `scripts/verify.sh quick`
+runs the set inside `run_guards()`; CI runs a strict subset of it. Two rules
+follow from that: a guard nothing runs protects nothing, and a guard that cannot
+fail on an injected defect is not evidence. So a guard whose defect fails
+**silently** is wired into both, carries a `--self-test` that injects the
+defect and proves rejection, and is never weakened to make a tree pass.
+
+### Re-deriving what runs
+
+`AGENTS.md` deliberately states no guard count. Derive the sets instead:
+
+```bash
+diff <(awk '/^run_guards\(\)/,/^}/' scripts/verify.sh | grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' | sort -u) \
+     <(grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' .github/workflows/ci.yml | sort -u)
+```
+
+Every line the first list has and the second lacks is a quick-only guard; that
+is expected. A guard in neither list is a guard nothing runs. CI is a strict
+subset by policy, so a green CI run does not imply a green `quick`.
+
+### Reading Rust source
+
+**Never scan Rust with a regex.** `scripts/rust_test_scan.py` is the shared
+Rust-aware scanner: it inventories literals and comments, blanks them while
+preserving offsets and newlines, and recovers attributes and test bodies. A
+regex misreads lifetimes as character literals and undercounts `tests/` badly
+— measured at 76% before the scanner existed. Guards that need a comment
+stripper, a manifest loader or the repository root import it rather than
+shipping a private copy.
+
+### Comment and document budgets
+
+`check_comment_budget.py` measures comment mass through the scanner and
+enforces seven rules: a stale path reference (R1), an unresolvable
+`architecture/` pointer (R2), an oversized comment block (R3), the per-file and
+global budget (R4), a comment that cites a milestone id, a planning closure or a
+section symbol (R5), a contract landmark that a guard greps for having been
+removed (R6), and an oversized block that restates a contract the architecture
+document owns (R7). ADR identifiers are deliberately outside R5: the tool cannot
+tell a binding rule from a history, and a judgement the tool cannot make is not
+encoded.
+
+The budget is a **ratchet**. `docs/comment-budget.toml` is written only by
+`python3 scripts/check_comment_budget.py --bank`, never by hand. A reduction
+may lower a ceiling freely; nothing may exceed one. The only way to spend what a
+reduction frees is an edit to the manifest in the same diff as the comment that
+took the lines.
+
+Two details are load-bearing:
+
+- The scanner blanks **string and character literals** as well as comments while
+  keeping newlines. `check_toast_disposition.py` depends on that: 641 of the
+  tree's 1,142 toast calls put `.toasts` and the level call on separate lines, so
+  a single-line grep finds 501 of them and reports success.
+- `docs/comment-budget.toml`'s `[known_stale]` and `[oversized]` tables are
+  exception lists that may only shrink. A recorded stale reference names the
+  owner that will fix it; an oversized block names why its lines are one rule
+  each.
+
+`audit_legibility.py` generalises the same shape to seven metrics — artifact
+comments, history narration, `allow(dead_code)` sites, duplicate render bodies,
+unwired guards, wired guards without a self-test, and the `AGENTS.md` byte
+budget — plus a coverage floor so a metric cannot fall because the scan read
+fewer files. `docs/legibility-baseline.toml` is written only by
+`audit_legibility.py --bank`.
+
+One duplicate render body is deliberately retained and so is named in the
+metric's detail rather than deleted: `ShareDialog` keeps `impl Widget for
+&ShareDialog` beside its `Component` implementation because
+`widget_and_component_render_paths_are_equivalent` draws through both and
+asserts they agree. The duplicate is the subject of a test there, not a second
+behaviour nobody reaches. Any other Widget body beside a live Component body
+fails the metric, which is why the count is gated at one.
+
+`check_doc_budget.py` enforces the other direction of the same file: `AGENTS.md`
+is at most 32768 bytes, its Skills index starts before that offset, and every
+`.opencode/skills/<name>/SKILL.md` has a row inside it. The completeness check is
+the one that used to fail silently — a skill could be added and its row
+forgotten while every other guard stayed green.
+
+### Disposition manifests
+
+A manifest records a decision the code cannot express, and it may only shrink:
+
+- `docs/writer-disposition.toml` — every writer surface (a tool that mutates a
+  checkout, a daemon module with a filesystem effect, a managed process
+  launcher) has an explicit disposition. `check_writer_disposition.py` requires
+  it, and its `PROCESS_SURFACE_FILES` list makes a new launcher a deliberate
+  addition rather than a silent omission.
+- `docs/toast-disposition.toml` — every toast-emitting call site in
+  `crates/codegg-tui/src` has a recorded disposition keyed by path, symbol and
+  constructor, never by line number. `check_toast_disposition.py` fails on an
+  unrecorded site **and** on a stale entry, and a `removed` tombstone fails if its
+  call comes back.
+- `docs/test-assertion-quality.toml` — a test body that asserts nothing checkable
+  is recorded with the reason, or it fails. `docs/test-duplication.toml` records
+  the survivor when two bodies assert the same thing.
+- `docs/execution-ownership.toml` — the owner of each process-spawning surface.
+
+### Test-corpus guards
+
+`check_test_assertion_quality.py` and `check_test_duplication.py` are built on
+`rust_test_scan.py`'s test inventory; `check_test_self_reexec_paths.py` proves
+that a `--exact` argument names a full test path defined in the same file (a
+name that matches nothing selects zero tests and still exits 0, so the child
+does no work and the parent reads an empty success as evidence), and
+`check_test_common_binding.py` proves every binder of the root package's
+`tests/common/` uses `pub mod common;` — a private binding makes the tree's
+`pub` items unreachable and rustc reports them as dead code.
+
+### Generated assets
+
+Three generators own their output outright; never edit a generated file.
+
+| Generator | Owns |
+|---|---|
+| `scripts/generate_builtin_agents.py` | `src/agent/builtins/mod.rs` and `generated.rs` |
+| `scripts/generate_subagent_names.py` | `src/agent/subagent_names/generated.rs` |
+| `scripts/generate_causal_m005_holdout.py` | the causal holdout corpus |
+
+`generate_decision_runtime_fixtures.py` and `generate_tool_advisor_corpus.py`
+own their corpora too. A generator's `--check` must regenerate into a temporary
+directory and write nothing; running it on a clean tree must leave
+`git status --porcelain` empty.
+
+### Provider, projection and transport guards
+
+The provider family (`check_provider_catalog_consistency.py`,
+`check_provider_multi_surface_dispatch.py`, `check_provider_qualification.py`,
+`check_provider_resilience_ownership.py`, `check_provider_wire_boundary.py`,
+`check_provider_wire_cutover.py`, `check_provider_connections_*.sh`) covers one
+lifecycle: discovery, dispatch, qualification, resilience ownership, wire
+boundary and connection teardown. The projection family
+(`check_projection_disclosure.sh`, `check_projection_publication_seam.sh`,
+`check_projection_transport_isolation.py`, `check_projection_transport_lifecycle.py`,
+`check_websocket_bounds.py`) covers one seam: what a projection discloses, where
+it is published, and the bound on the transport.
+
+### Adding or retiring a guard
+
+A new invariant that fails silently gets a guard with a `--self-test`, wired into
+`run_guards()`. A guard whose surface still exists is never retired because it
+is awkward or red: the finding is the work. A guard is retired only with the
+surface that disappeared named in the change, and a caller set (queue delivery's
+three callers, for instance) is widened only as a recorded decision with the
+guard edited deliberately.
+
 ## Related Docs
 
 - `AGENTS.md` — full test command catalog
@@ -1466,6 +1615,14 @@ Verified 2026-10-06 against `scripts/verify.sh`, `.config/nextest.toml`,
 `.github/workflows/ci.yml`, `tests/common/pool.rs`, and the workspace tree.
 The many dated CI wall-clock/baseline measurements further down this document
 are historical records and were deliberately left untouched.
+
+Re-verified 2026-12-03 for the guard catalogue and the generated budgets: the
+guard set was re-derived from `run_guards()` in `scripts/verify.sh` and from
+`.github/workflows/ci.yml` (128 run by `quick`, 112 by CI, 0 CI-only, 0
+unwired), and `scripts/audit_legibility.py`, `scripts/check_comment_budget.py`,
+`scripts/check_doc_budget.py` and `scripts/check_first_party_skills.py` were
+run. The taxonomy and pool sections were not re-checked and remain as the
+2026-10-06 pass left them.
 
 Corrected:
 - **`verify.sh quick` step list 10 → 19 steps.** Nine guards were added after
@@ -1497,3 +1654,102 @@ Confirmed accurate, no change:
   `--profile ci`, not `--all-features`, avoiding `lsp-real-server-tests`.
 - Plain `cargo test` broad runs keep `--test-threads=1`
   (`scripts/verify.sh:43`).
+
+## Guarded source: one scanner, one stripper, no regex over Rust
+
+Every guard that reads Rust source goes through `scripts/rust_test_scan.py`.
+A regular expression over Rust source is not a substitute for it, and the
+reason is measurable rather than stylistic:
+
+- **A lifetime reads as a character literal.** A pattern shaped like
+  `'(?:\\.|[^'\\])'` matches `&'a T` and swallows code up to the next
+  apostrophe. A scanner built that way found 1,204 of the 4,978 test
+  functions in `tests/` -- a 76% undercount.
+- **A brace counter cannot find the end of a block.** Counting `{`/`}` over
+  raw text reads a brace inside a string literal, a format template or a
+  `macro_rules!` body as structural, so the depth never returns to zero. The
+  execution-subject guard used that shape to decide whether a line sat inside
+  a `#[cfg(test)]` module; the counter drifted before the first test module,
+  and the guard reported twenty *test-only* `Command::new("git")` calls as
+  new production owners. Its own rule was correct; its notion of where the
+  module ended was not.
+- **Comments and literals are not code.** A rule about the code must not fire
+  on prose that documents the rule, and must fire on a literal only when the
+  rule is about what the literal says.
+
+### The shared views
+
+`rust_test_scan` exposes four, and a guard picks the one its question needs:
+
+| view | comments | literals | use it for |
+| --- | --- | --- | --- |
+| `scan_source(text).code()` / `strip_comments(text)` | blanked | kept | a rule about the code, where a literal may satisfy it |
+| `mask()` | blanked | blanked | structure: where a brace or block ends |
+| `production_view(text)` | kept | kept | the shipping text, with `#[cfg(test)]` modules removed |
+| `production_mask(text)` | kept | kept | the same, keeping length and line numbers |
+
+All four preserve the original length and newline count, so a line number
+computed on a view is the file's own line. `strip_comments` also keeps every
+line break, which matters for a guard that matches a receiver and its call on
+separate lines -- 641 of the 1,142 toast call sites in the TUI put `.toasts`
+and the level call on different lines, and a stripper that joined them would
+see none of those sites.
+
+`production_view` and `production_mask` decide a module's extent over the
+mask, so a brace spelled inside a fixture string cannot end the module early
+and an unbalanced brace cannot run the removal to end-of-file. The predicate
+is deliberately narrow: only a `mod` **with a body** governed by `cfg(test)`
+is removed, because widening to every `#[cfg(test)]` item would hide a
+test-only helper that production code legitimately calls. A guard that must
+treat a compound gate such as `#[cfg(all(test, unix))]` as test-only passes
+its own `is_gate` predicate instead of widening the default.
+
+A private Rust comment stripper is a defect, not a shortcut. Two of the
+guards this repository retired such a copy from had drifted past their
+targets: one scanned a directory the TUI crate split had deleted and passed
+by scanning nothing, and one carried a brace counter whose depth was already
+wrong at the first test module.
+
+### Proving a guard bites
+
+Every guard in `verify.sh quick` is invoked automatically, and the ones whose
+defects fail silently carry a `--self-test` that injects the defect and
+asserts rejection. Two properties are required of such a test:
+
+- **it rejects the defect**, not merely returns non-zero; and
+- **it is not vacuous** -- disabling the rule it is supposed to protect must
+  make the self-test fail.
+
+The second property is the one that is usually missing. A self-test that
+still passes with its rule deleted has shown that the *scenario* runs, not
+that the *guard* works. It is also why a scan-set assertion belongs in the
+self-test of any guard that discovers its files: a glob that resolves to no
+file turns every rule built on it into a tautology.
+
+### Guards, generators and the unwired set
+
+`scripts/check_*` is the guard surface. A guard file that neither
+`run_guards()` nor `.github/workflows/ci.yml` names protects nothing, so the
+set is derived rather than remembered:
+
+```bash
+ls scripts/ | grep -E '^check[-_]'
+```
+
+Note `check[-_]`: three guards are spelled `check-core-boundary.sh`,
+`check-client-boundary.sh` and `check-desktop-boundary.sh`, and a
+`scripts/check_*` glob cannot see them.
+
+A generator's `--check` regenerates in memory and compares. It must not
+write: a check that repairs what it is checking reports success for a tree
+nobody reviewed. `generate_builtin_agents.py`, `generate_subagent_names.py`,
+`generate_decision_runtime_fixtures.py`, `generate_tool_advisor_corpus.py`
+and `generate_causal_m005_holdout.py` all carry that mode, and `quick` runs
+it for each.
+
+`scripts/check_sdm_compatibility.sh` is the one guard whose product assertion
+cannot run unattended: it needs an external SDM checkout and a pinned
+40-character commit SHA. Its gate is still automatic -- `--self-test` proves
+the usage contract, the SHA-shape check and the revision comparison each
+reject what they must, and that a matching revision passes the gate -- and
+that is what `quick` and CI run.

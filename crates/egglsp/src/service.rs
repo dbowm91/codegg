@@ -1360,7 +1360,7 @@ impl LspService {
     /// The readiness policy is the server profile's, so a qualification or
     /// restart caller observes the configured wait. Interactive document
     /// opens use [`Self::get_or_create_client_with_readiness`] instead
-    /// (ADR-0065 §3).
+    /// (ADR-0065).
     pub async fn get_or_create_client(
         &self,
         file_path: &Path,
@@ -1619,7 +1619,7 @@ impl LspService {
 
     /// [`open_file`](Self::open_file) against an already-warm client key.
     ///
-    /// Warm-only by construction (ADR-0012 §3): the caller resolved `key`
+    /// Warm-only by construction (ADR-0012): the caller resolved `key`
     /// itself, so synchronizing a document onto an already-running server can
     /// never transitively reach `get_or_create_client` and launch one. A read
     /// that has to open the file to see its text must be able to fail instead
@@ -1680,7 +1680,7 @@ impl LspService {
 
     /// Synchronize canonical text for an *interactive* editor open.
     ///
-    /// ADR-0065 §3: the publication that gates `didOpen` for an interactive
+    /// ADR-0065: the publication that gates `didOpen` for an interactive
     /// open must not wait on `WaitForDiagnosticsOrTimeout`, because the
     /// diagnostic it would wait for is one this `didOpen` has not caused yet.
     /// A cold client is published with `InitializedIsReady`; qualification
@@ -4728,7 +4728,7 @@ async fn run_init_task_wrapper(
 
 /// The readiness policy an interactive document open publishes under.
 ///
-/// ADR-0065 §3 fixes this to `InitializedIsReady`: the
+/// ADR-0065 fixes this to `InitializedIsReady`: the
 /// `WaitForDiagnosticsOrTimeout` profile policy would make the requested
 /// file's `didOpen` wait for a diagnostic that only that `didOpen` can
 /// cause. Qualification and restart never reach this function — they pass
@@ -4739,7 +4739,7 @@ fn interactive_readiness_policy() -> LspReadinessPolicy {
 }
 
 /// Apply an interactive open's readiness override to this attempt's
-/// descriptor (ADR-0065 §3).
+/// descriptor (ADR-0065).
 ///
 /// A free function so the narrowing rule is testable without a live server:
 /// `Some(policy)` replaces the profile policy for this attempt only, and
@@ -4934,7 +4934,7 @@ async fn run_initialization_attempt(
             )
         };
 
-        // ADR-0065 §3: an interactive open supplies a non-waiting policy, so
+        // ADR-0065: an interactive open supplies a non-waiting policy, so
         // the requested file's `didOpen` is not sequenced behind a
         // diagnostic this open has not caused. Qualification and restart
         // pass `None` and keep the profile constant untouched.
@@ -8571,7 +8571,7 @@ mod tests {
         );
     }
 
-    /// ADR-0065 §3, as a property of the mechanism rather than of a live
+    /// ADR-0065, as a property of the mechanism rather than of a live
     /// server: the interactive policy replaces the profile wait, and the
     /// awaited callers keep it untouched.
     ///
@@ -8616,7 +8616,7 @@ mod tests {
         );
     }
 
-    // M006: debounced managed didChange.
+    // Debounced managed didChange.
 
     /// A service with one stub client published for a real rust-analyzer
     /// root, and the file already open on that client.

@@ -1,4 +1,4 @@
-//! M006-E trajectory: an agent change is reviewed before it reaches disk,
+//! Trajectory: an agent change is reviewed before it reaches disk,
 //! and a daemon refusal is surfaced with the daemon's own words.
 //!
 //! This qualifies the boundary the milestone exists to protect: the review

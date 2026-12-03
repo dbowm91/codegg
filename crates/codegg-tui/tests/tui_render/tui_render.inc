@@ -1355,7 +1355,7 @@ fn render_model_dialog_populated() {
 // 20. Agent management (the selector is deleted)
 // ===========================================================================
 
-/// The agent **selector** is deleted (M004, ADR-0078 D5), so `DialogType::Agent`
+/// The agent **selector** is deleted, so `DialogType::Agent`
 /// survives only as the type token shared by the Agents panel and the `/agents
 /// show` report — which must still render, or the box dies a frame after it opens.
 #[test]

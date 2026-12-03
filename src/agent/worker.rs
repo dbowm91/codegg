@@ -136,21 +136,21 @@ pub struct SubAgentRequest {
     pub workspace_id: Option<codegg_core::workspace::WorkspaceId>,
     /// Shared with the owning turn when the child runs in the same workspace.
     pub workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
-    /// M005: parent turn sandbox ceiling (`None` = pre-M005 default
+    /// Parent turn sandbox ceiling (`None` = older default
     /// `WorkspaceWrite`). The child effective profile is narrowed against
     /// this and can never broaden it.
     pub parent_sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005: explicitly requested child profile (`None` = inherit parent).
+    /// Explicitly requested child profile (`None` = inherit parent).
     /// A request for `FullHost` under a constrained parent fails closed.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
-    /// M005 corrective C005: the parent's process admission policy.
+    /// The parent's process admission policy.
     ///
     /// A nested subagent **inherits the narrow profile**: it can never be
     /// handed a wider authority than the execution that delegated to it.
     /// The child builds its own scope over its own workspace root, but the
     /// authority it consults is the same one.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
-    /// M005 corrective C006: the writer fence for this child's checkout.
+    /// The writer fence for this child's checkout.
     ///
     /// The daemon resolves it from the child's own durable run record, so a
     /// child placed on a shared checkout takes that checkout's writer permit
@@ -158,7 +158,7 @@ pub struct SubAgentRequest {
     /// profile it always had. When it is absent the child falls back to
     /// containment over its workspace root.
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
-    /// M005 corrective C009: the dispatching turn's transport-bound actor,
+    /// The dispatching turn's transport-bound actor,
     /// carried so the child's own writes are attributed to it.
     ///
     /// A delegated child has no daemon-owned turn of its own, so it cannot
@@ -491,7 +491,7 @@ pub struct SubAgentPool {
     /// happens to own. Held on the pool because the pool is the one
     /// thing both the spawn site and the completion paths can reach.
     name_registry: Arc<crate::agent::subagent_names::SubagentNameRegistry>,
-    /// M002: the post-commit publisher a delegated child uses to announce
+    /// The post-commit publisher a delegated child uses to announce
     /// that its run's committed transcript advanced.
     ///
     /// It is installed **after** the pool is built, by the daemon that owns
@@ -906,11 +906,11 @@ impl SubAgentPool {
     }
 
     /// Install the post-commit publisher a delegated child uses to announce
-    /// that its run's committed transcript advanced (M002).
+    /// that its run's committed transcript advanced.
     ///
     /// The daemon that owns this pool installs it once the daemon's event
     /// log exists. A pool with no publisher installed records transcripts
-    /// exactly as it did before M002.
+    /// exactly as it does with no publisher installed.
     pub fn set_transcript_publisher(
         &self,
         publisher: Arc<dyn crate::agent::transcript_publisher::TranscriptAdvancePublisher>,
@@ -1853,7 +1853,7 @@ async fn execute_agent_task(
         .clone_box();
 
     // Bootstraps the search backend (eggsearch by default) before the
-    // agent loop starts, returning an explicit runtime context (M005).
+    // agent loop starts, returning an explicit runtime context.
     // The bootstrap is idempotent: if the parent process has already
     // populated the shared daemon `McpService`, this reuses the
     // existing service without spawning a new eggsearch connection. If
@@ -1863,9 +1863,9 @@ async fn execute_agent_task(
     let (search_runtime, _report) =
         crate::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
 
-    // M005: child sandbox ceiling is the intersection/no-broader-than
+    // Child sandbox ceiling is the intersection/no-broader-than
     // parent plus child worktree ownership. `None` parent means the
-    // pre-M005 default (WorkspaceWrite, never FullHost). A requested
+    // older default (WorkspaceWrite, never FullHost). A requested
     // FullHost under a constrained parent fails closed here, before any
     // child loop or tool registry exists. The child's writable sandbox
     // root is its own workspace_root: for isolated worktree children that
@@ -1954,7 +1954,7 @@ async fn execute_agent_task(
         search_runtime: Some(search_runtime.clone()),
         sandbox_profile: Some(effective_child),
         lsp_service: lsp_service.clone(),
-        // M005 corrective C005: a nested subagent inherits the parent's
+        // A nested subagent inherits the parent's
         // process admission policy. The child can never be handed a wider
         // profile than the execution that delegated to it.
         process_admission: request.process_admission.clone(),
@@ -2168,7 +2168,7 @@ async fn execute_agent_task(
         .collect();
     available_tools.sort();
 
-    // M003: subagents receive an ephemeral (non-durable) decision store.
+    // Subagents receive an ephemeral (non-durable) decision store.
     // They must not get an independent global store; the parent ceiling
     // remains authoritative and subagent `Always` choices stay in-memory.
     // Subagent loops also default to `Interactive` so they never exceed a
@@ -2191,17 +2191,17 @@ async fn execute_agent_task(
         .workspace_root
         .clone()
         .ok_or_else(|| "subagent execution requires an explicit workspace root".to_string())?;
-    // M005 C003: a delegated run executes inside the managed checkout the
+    // A delegated run executes inside the managed checkout the
     // scheduler leased for it, so that checkout is the scope its native
     // writers are contained to.
     //
-    // M005 corrective C006: when the daemon resolved a writer fence for this
+    // When the daemon resolved a writer fence for this
     // run, that fence is authoritative — it is the one that knows whether the
     // checkout is shared and takes the writer permit when it is. The
     // containment-only fence below is the fallback for a run that holds no
     // managed checkout.
     //
-    // M005 corrective C009: that fallback is now CONDITIONAL. The
+    // That fallback is now CONDITIONAL. The
     // containment-only fence can never take the writer permit, so using it
     // for a run that holds a managed checkout lets a nested child write
     // into the shared checkout while a group sibling holds the permit. A
@@ -2236,11 +2236,11 @@ async fn execute_agent_task(
         workspace_root.clone(),
         subagent_session_id,
         writer_fence,
-        // M005 corrective C005: the inherited process admission policy.
+        // The inherited process admission policy.
         request.process_admission.clone(),
     );
     agent_loop.set_usage_session_id(usage_session_id);
-    // M005 corrective C009: the child's writes run on behalf of the actor
+    // The child's writes run on behalf of the actor
     // that admitted the dispatching turn. The child has no turn of its own,
     // so the dispatch site's attribution is what resolves its writer.
     agent_loop.set_inherited_execution_audit(request.execution_audit.clone());
@@ -2251,7 +2251,7 @@ async fn execute_agent_task(
     // opens the child's transcript mid-run sees what the child has already
     // done, and a child that dies mid-turn leaves the observations it had
     // already made.
-    // M002: the delegated child's runtime obtains the post-commit
+    // The delegated child's runtime obtains the post-commit
     // publisher from the runtime it was dispatched through — the subagent
     // pool the daemon owns and installed it on. There is no process-wide
     // registry, no TUI dependency, and no lookup at write time: a pool
@@ -2339,7 +2339,7 @@ async fn execute_agent_task(
     agent_loop.set_workspace_path_policy(
         codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
     );
-    // M005: child loop carries the narrowed sandbox ceiling; approval
+    // Child loop carries the narrowed sandbox ceiling; approval
     // stays Interactive (never broader than the parent without explicit
     // narrowing through the snapshot ceiling).
     agent_loop.set_sandbox_profile(effective_child);
@@ -2589,7 +2589,7 @@ async fn execute_agent_task(
             );
         }
     }
-    // M002: the run is over, so the advisory that was coalesced away must
+    // The run is over, so the advisory that was coalesced away must
     // not be left waiting for an append that will never come. The flush
     // publishes the run's final committed watermark.
     if let (Some(publisher), Some(run_id)) =
@@ -2702,7 +2702,7 @@ fn extract_validation_evidence(
     (validation, artifacts)
 }
 
-/// M005 corrective C009: does this request's workspace root belong to a
+/// Does this request's workspace root belong to a
 /// managed checkout?
 ///
 /// The durable run record is the authority. A run bound to a worktree
@@ -3245,7 +3245,7 @@ mod admission_tests {
     }
 }
 
-/// M005 corrective C009: the containment-only fence is never substituted for a
+/// The containment-only fence is never substituted for a
 /// run that holds a managed checkout.
 ///
 /// The containment-only fence can never take the writer permit, so using it
@@ -3364,7 +3364,7 @@ mod writer_fence_tests {
         );
     }
 
-    /// M005 corrective C009 (implementation review): a delegated child is
+    /// A delegated child is
     /// judged by its **own** durable record, not by its parent's.
     ///
     /// A delegated child of an isolated (mutating) parent holds no checkout

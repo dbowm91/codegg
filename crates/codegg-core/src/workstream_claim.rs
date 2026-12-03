@@ -311,7 +311,7 @@ impl WorkstreamClaimStore {
         rows.iter().map(row_to_claim).collect()
     }
 
-    /// Build the M002 workstream projection from an already-authorized source
+    /// Build the workstream projection from an already-authorized source
     /// snapshot and claims read through the same group actor check.
     pub async fn project_group(
         &self,

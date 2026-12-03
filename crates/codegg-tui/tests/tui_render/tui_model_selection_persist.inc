@@ -44,7 +44,7 @@ impl CoreClient for FakeSelectionDaemon {
                 reasoning,
                 expected_revision,
             } => {
-                // M004: the level travels in the same request as the model,
+                // The level travels in the same request as the model,
                 // under the revision the client last saw. This fixture
                 // selects no level, so the fields are forwarded as absent.
                 assert!(reasoning.is_none(), "no level was chosen");

@@ -152,6 +152,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_test_scan  # noqa: E402  (path is set above)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Deleted mechanisms and the helpers that only existed to service them.
@@ -283,50 +287,16 @@ def rust_sources(root: Path) -> list[Path]:
     return sorted(src.rglob("*.rs"))
 
 
-def strip_comment(line: str) -> str:
-    """Drop a trailing `//` comment, respecting string and char literals.
+def strip_comments(text: str):
+    """Comment-free Rust, through the shared scanner.
 
-    Comments are where the *history* lives — `EditorPrefix`'s doc comment
-    explains that it replaced `pending_command` and `yank_prefix_pending`, and
-    that prose is worth keeping. Only code is forbidden, so the scan runs over
-    comment-free text with the line count preserved.
+    The private stripper this replaced could not tell a double-slash
+    inside a string literal from a comment, and a hand-rolled scanner
+    cannot decide where a block comment ends. rust_test_scan.strip_comments
+    blanks every comment, keeps the literals, and preserves the newline
+    count so a reported line number stays true.
     """
-    # The only edit this function makes is truncating at a `//` outside a
-    # literal, so a line without `//` is already the answer. The fast path is
-    # the difference between scanning the tree in a second and in ten, and it
-    # is exact rather than a heuristic: nothing else can be removed.
-    if "//" not in line:
-        return line
-    in_string = False
-    in_char = False
-    escaped = False
-    index = 0
-    while index < len(line):
-        char = line[index]
-        if escaped:
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif in_string:
-            if char == '"':
-                in_string = False
-        elif in_char:
-            if char == "'":
-                in_char = False
-        elif char == '"':
-            in_string = True
-        elif char == "'":
-            in_char = True
-        elif char == "/" and line[index : index + 2] == "//":
-            return line[:index]
-        index += 1
-    return line
-
-
-def strip_comments(text: str) -> str:
-    """Comment-free text with the line count preserved, so lines stay true."""
-    return "\n".join(strip_comment(line) for line in text.splitlines())
-
+    return rust_test_scan.strip_comments(text)
 
 def check_mismatch_policy(code_text: str) -> list[str]:
     """The `swallows_unmatched` body must answer for `Goto` and `View` only.

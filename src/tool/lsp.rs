@@ -626,7 +626,7 @@ impl PartialEq for LspTool {
     }
 }
 
-/// M003 operation-scoped read request: the six program-readable LSP
+/// Operation-scoped read request: the six program-readable LSP
 /// operations with only their read fields.
 ///
 /// This is the single typed entry point behind both the model-facing
@@ -2795,7 +2795,7 @@ impl Tool for LspTool {
         let file_path_str = parsed.file_path.clone();
 
         let result = match parsed.operation.as_str() {
-            // M003 operation-scoped reads share one typed implementation
+            // Operation-scoped reads share one typed implementation
             // (`execute_scoped_read`) with the hidden `lsp_read` program
             // adapter, so programs observe the exact canonical behavior.
             "goToDefinition" | "findReferences" | "hover" | "documentSymbol"
@@ -5064,7 +5064,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5077,7 +5077,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5243,7 +5243,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5261,7 +5261,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5284,7 +5284,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5304,7 +5304,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5333,7 +5333,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5352,7 +5352,7 @@ mod tests {
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5400,7 +5400,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5417,7 +5417,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5433,7 +5433,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5454,7 +5454,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5477,7 +5477,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5834,7 +5834,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -5871,7 +5871,7 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     // ── securityContext preset tests ─────────────────────────────────────
 
-    /// W001: these tests pass repo-relative `file_path`s, so the allowed root
+    /// These tests pass repo-relative `file_path`s, so the allowed root
     /// must be the repo rather than the process cwd they used to inherit
     /// implicitly through `LspTool::default()`.
     fn live_security_tool() -> LspTool {
@@ -6059,7 +6059,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -6257,7 +6257,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -6553,7 +6553,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -9006,7 +9006,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         let tool = LspTool::new(crate::lsp::service::LspService::new_arc(
             crate::lsp::config_lsp_to_egglsp(crate::config::schema::LspConfig::default()),
         ))
-        // W001: these tests resolve *repo-relative* paths (e.g.
+        // These tests resolve *repo-relative* paths (e.g.
         // `src/tool/mod.rs`), so the allowed root must be the repo, not
         // the process cwd they used to inherit implicitly.
         .with_allowed_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));

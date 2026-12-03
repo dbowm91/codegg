@@ -184,7 +184,7 @@ async fn request_workspace_schedules(
     core_client: &std::sync::Arc<dyn CoreClient>,
     scope: &codegg::protocol::core::CommandCatalogScopeDto,
 ) -> Result<Vec<codegg::protocol::dto::ScheduleSummaryDto>, String> {
-    // M007-D: the daemon owns the effect. The schedule listing is the
+    // The daemon owns the effect. The schedule listing is the
     // catalog's `schedules` command, and the workspace it reads is the
     // one the scope names.
     match crate::command_route::send_command(core_client, scope.clone(), "schedules", "", "").await
@@ -230,7 +230,7 @@ pub(crate) fn start_list_tasks(app: &mut App) {
     let request_id = app.dialog_state.task_list_request.begin();
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect.
+    // The daemon owns the effect.
     let scope = crate::command_route::scope_for(app);
 
     spawn_registered_tui_task(

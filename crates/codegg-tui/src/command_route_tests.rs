@@ -1,4 +1,4 @@
-//! M007-D — the TUI's daemon-effect commands go through the daemon.
+//! The TUI's daemon-effect commands go through the daemon.
 //!
 //! The milestone's rule is that a **daemon effect** is executed by the
 //! daemon: the frontend asks the daemon to run the command, and the daemon
@@ -811,7 +811,7 @@ fn app_with_project(recorder: Arc<RecordingClient>) -> App {
 /// The policy reads are executed by the daemon, and neither carries a
 /// session.
 ///
-/// M007-D, decision shape one, on the TUI's side: the effective policy
+/// Decision shape one, on the TUI's side: the effective policy
 /// is a global reading, so the command carries no argument and the daemon
 /// reads no session out of the scope. The approval preference is a unit
 /// read for the same reason.
@@ -866,7 +866,7 @@ async fn the_network_write_carries_the_intent_and_the_revision() {
 
 /// The share, unshare and export commands carry the session they act on.
 ///
-/// M007-D, decision shape two, on the TUI's side: the session travels as
+/// Decision shape two, on the TUI's side: the session travels as
 /// the argument, because the share surface can name a session other than
 /// the attached one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1109,7 +1109,7 @@ async fn the_principal_listing_is_executed_by_the_daemon() {
 /// The addressed reply is executed by the daemon, as the `subagent_send`
 /// command.
 ///
-/// M007-H moved `/subagent-send` behind the daemon's command executor. The
+/// `/subagent-send` runs behind the daemon's command executor. The
 /// frontend names the command, the session and the text; the **daemon**
 /// resolves the turn, because `TurnSteer` is keyed on a session turn and the
 /// frontend holds no turn id it could name safely.
@@ -1222,16 +1222,16 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
             }
         }
     }
-    // The count moved from 63 to 64 because M007's `/statusline` and M005's
-    // `/advisor` each added a frontend form; it stays pinned so a lost route cannot hide.
+    // The count moved from 63 to 64 because `/statusline` and `/advisor`
+    // each added a frontend form; it stays pinned so a lost route cannot hide.
     assert_eq!(checked, 64, "64 forms are frontend effects");
 }
 
-// ── The projection consumption (M007-H, D3/D4) ─────────────────────────────
+// ── The projection consumption ─────────────────────────────────────────────
 
 /// The derived plan and test state carry the daemon's published answer.
 ///
-/// M007-H (D3, D4): before this, `session_state_derived.plan` was only ever
+/// Before this, `session_state_derived.plan` was only ever
 /// what the frontend's own `/plan add` wrote and `test_state` was
 /// permanently `Unknown`.
 #[test]
@@ -1331,7 +1331,7 @@ fn the_derived_state_carries_the_daemons_published_plan_and_test_state() {
     );
 }
 
-// ── The advisor picker (M005, ADR-0079) ──────────────────────────────────
+// ── The advisor picker ───────────────────────────────────────────────────
 
 /// `/advisor` opens the model box in advisor mode.
 ///

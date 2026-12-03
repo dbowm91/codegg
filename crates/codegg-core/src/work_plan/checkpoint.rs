@@ -220,7 +220,7 @@ pub fn validate_provenance(value: &WorkPlanCheckpointProvenance) -> Result<(), S
 
 /// Decode optional provenance from a checkpoint body.
 ///
-/// Missing `work_plan` (pre-M004 checkpoints) yields `None` and remains a
+/// Missing `work_plan` (older checkpoints) yields `None` and remains a
 /// valid legacy handoff. A present but malformed `work_plan` yields `Err`
 /// so callers fail closed rather than installing a misleading handoff.
 pub fn provenance_from_body(

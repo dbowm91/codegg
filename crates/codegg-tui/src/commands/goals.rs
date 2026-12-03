@@ -88,7 +88,7 @@ pub(crate) fn handle_goal_from_file(
 
 pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
-    // M007-D: the scope names the project, the workspace and the session
+    // The scope names the project, the workspace and the session
     // the command acts on. The command named the session, so the scope
     // carries that one rather than the app's attached session.
     let mut scope = crate::command_route::scope_for(app);
@@ -109,7 +109,7 @@ pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
                 });
             };
-            // M007-D: the daemon owns the effect. The goal read is executed
+            // The daemon owns the effect. The goal read is executed
             // as the catalog's `goal` command, scoped to the session the
             // command named.
             let response =
@@ -312,7 +312,7 @@ pub(crate) fn start_goal_budget_raise(
 pub(crate) fn start_refresh_session_state(app: &mut App, session_id: String) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
-    // M007-D: the daemon owns the effect. The active goal is the
+    // The daemon owns the effect. The active goal is the
     // catalog's `state` command, and the session it reads is the one the
     // caller named.
     let scope = crate::command_route::scope_for(app);

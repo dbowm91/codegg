@@ -1,7 +1,7 @@
 //! Lifecycle, recovery, contention, and security tests for background
 //! tool programs.
 //!
-//! These tests verify the invariants from plan M008 sections 8
+//! These tests verify the invariants from plan sections 8
 //! (failure/recovery), 10 (required tests), and 13 (acceptance
 //! criteria).
 

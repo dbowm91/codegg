@@ -5,7 +5,7 @@
 //! developer tools keep their syscall surface; namespace changes, tracing,
 //! kernel attack-surface interfaces, and privileged host operations are
 //! denied with ENOSYS so glibc can fall back from clone3 to clone. Network
-//! policy is owned by M005, not this filter.
+//! policy is owned elsewhere, not by this filter.
 
 use std::collections::BTreeMap;
 use std::convert::TryInto;

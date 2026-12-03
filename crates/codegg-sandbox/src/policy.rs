@@ -46,8 +46,8 @@ pub struct BackendPolicy {
 
 /// Resolve a policy root for later backend compilation. On Windows this is a
 /// conservative lexical and reparse-point check only; it is not a security
-/// boundary against a path being replaced after the check. M004 must bind
-/// enforcement to opened handles and ACL identity before constrained runs are
+/// boundary against a path being replaced after the check. Enforcement must
+/// be bound to opened handles and ACL identity before constrained runs are
 /// enabled.
 pub fn resolve_policy_path(path: &std::path::Path) -> Result<PathBuf, String> {
     #[cfg(unix)]
@@ -398,7 +398,7 @@ pub fn tool_read_allowances() -> Vec<PathBuf> {
     .map(PathBuf::from)
     .collect();
 
-    // `/proc` and `/var/run` were granted as trees until C002. A tree grant on
+    // `/proc` and `/var/run` are not granted as trees. A tree grant on
     // `/proc` makes `/proc/<other-pid>/environ` readable for a same-uid
     // process, and Landlock cannot subtract from a granted tree, so the two
     // are named narrowly instead of granted whole.
@@ -570,7 +570,7 @@ pub fn tool_write_allowances() -> Vec<PathBuf> {
 }
 
 /// Temporary and package-cache write roots used by native developer tools.
-/// M004 must replace ambient TEMP/TMP authority with per-run scratch before
+/// Must replace ambient TEMP/TMP authority with per-run scratch before
 /// it advertises constrained Windows execution.
 #[cfg(windows)]
 pub fn tool_write_allowances() -> Vec<PathBuf> {
@@ -863,7 +863,7 @@ mod tests {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        // A tree grant on either root is the C002 finding: `/proc` makes
+        // A tree grant on either root is the finding: `/proc` makes
         // `/proc/<other-pid>/environ` readable for a same-uid process, and
         // `/var/run` exposes whatever a distribution keeps under `/run`.
         for tree in ["/proc", "/var/run", "/run"] {

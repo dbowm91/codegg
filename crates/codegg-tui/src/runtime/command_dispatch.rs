@@ -700,7 +700,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             // Liveness hint only: flag for a bounded re-fetch when the
             // project is not already loading. No task per hint.
-            // M005: Workspace selection owns the target while active.
+            // Workspace selection owns the target while active.
             if app.chat.note_hint(&project_id) {
                 let is_target =
                     app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -739,7 +739,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             // Action liveness hint: flag for a bounded action re-fetch
             // when the project is the chat target; otherwise mark resync.
-            // M005: Workspace selection owns the target while active.
+            // Workspace selection owns the target while active.
             if app.chat.note_hint(&project_id) {
                 let is_target =
                     app.chat_target_project_id().as_deref() == Some(project_id.as_str());
@@ -1261,7 +1261,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             }
             match result {
                 Ok(result) => {
-                    // M010: state catalog reachability and credential
+                    // State catalog reachability and credential
                     // verification as the separate facts they are. A single
                     // "connected" message implied the credential had been
                     // validated, which catalog discovery never establishes for
@@ -2878,7 +2878,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let core_client = app.core_client.clone();
             let sid = session_id.clone();
             let wid = workspace_id.clone();
-            // M007-D: the daemon owns the effect. The command named the
+            // The daemon owns the effect. The command named the
             // session and the workspace, so the scope carries those two
             // rather than the app's attached session.
             let mut scope = crate::command_route::scope_for(app);
@@ -2893,7 +2893,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         error: Some("Core unavailable".into()),
                     });
                 };
-                // M007-D: the undo is executed as the catalog's
+                // The undo is executed as the catalog's
                 // `edit_undo` command; the response the presentation reads
                 // is the one the daemon produced.
                 let req = codegg::core::new_request(
@@ -2935,7 +2935,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let core_client = app.core_client.clone();
             let sid = session_id.clone();
             let wid = workspace_id.clone();
-            // M007-D: the daemon owns the effect. The command named the
+            // The daemon owns the effect. The command named the
             // session and the workspace, so the scope carries those two
             // rather than the app's attached session.
             let mut scope = crate::command_route::scope_for(app);
@@ -2950,7 +2950,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         error: Some("Core unavailable".into()),
                     });
                 };
-                // M007-D: the reapply is executed as the catalog's
+                // The reapply is executed as the catalog's
                 // `edit_reapply` command.
                 let req = codegg::core::new_request(
                     format!("edit-reapply-{}", uuid::Uuid::new_v4()),
@@ -3100,7 +3100,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             let sid = session_id.clone();
             let wid = workspace_id.clone();
             let tx = app.tui_cmd_tx.clone();
-            // M007-D: the daemon owns the effect. The checkpoint listing
+            // The daemon owns the effect. The checkpoint listing
             // is the catalog's `/edit checkpoints` form, and the scope
             // names the workspace and the session it reads.
             let scope = crate::command_route::scope_for(app);

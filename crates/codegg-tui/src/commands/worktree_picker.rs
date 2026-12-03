@@ -455,7 +455,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
         // Creation was not reachable from the box until it worked end to end;
         // an affordance that does nothing is the defect this line removes.
         KeyCode::Char('n') => create(app, ""),
-        // M006: removal. One press arms and names the target, the second one
+        // Removal. One press arms and names the target, the second one
         // sends; a single keypress never destroys a checkout.
         KeyCode::Char('d') => begin_delete(app),
         KeyCode::Up | KeyCode::Char('k') => {

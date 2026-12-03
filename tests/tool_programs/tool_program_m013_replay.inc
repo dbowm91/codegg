@@ -1,4 +1,4 @@
-//! M013 checkpoint restoration and replay fingerprint tests.
+//! Checkpoint restoration and replay fingerprint tests.
 //!
 //! Covers closure criteria related to F06 / F1-F5:
 //! - F1: Versioned replay identity binds all safety-gated fields.
@@ -14,7 +14,7 @@ use codegg_core::tool_program::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Helper to build a ReplayFingerprint with all M013-F1 fields populated.
+/// Helper to build a ReplayFingerprint with all fields populated.
 fn make_fingerprint(
     authority_digest: &str,
     source_digest: &str,

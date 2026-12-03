@@ -1,4 +1,4 @@
-//! Integration tests for Tool Program fault injection (M005).
+//! Integration tests for Tool Program fault injection.
 //!
 //! Deterministic injection at storage, broker, checkpoint, heartbeat,
 //! worker, cancellation, and terminal-publication boundaries.
@@ -590,8 +590,8 @@ emit(result)
     let mut interp = MeteredInterpreter::new(compilation.ir, limits);
     let broker = EffectBroker;
 
-    // In M005 with FixtureBroker, this succeeds because there's no manifest enforcement.
-    // The test documents that manifest enforcement is a M006 concern.
+    // In with FixtureBroker, this succeeds because there's no manifest enforcement.
+    // The test documents that manifest enforcement is a concern.
     let result = interp.run(&broker, None).await;
     assert_eq!(result.status, ProgramStatus::Completed);
 }
@@ -807,7 +807,7 @@ async fn authority_digest_validated_at_admission() {
 #[tokio::test]
 async fn storage_failure_before_call_prevents_execution() {
     // Simulate what happens when the program store is unavailable.
-    // In M005, the interpreter doesn't depend on external storage
+    // The interpreter doesn't depend on external storage
     // during execution (completed calls are in-memory). This test
     // documents that storage failures at admission time (IR not found)
     // would prevent execution.
@@ -826,7 +826,7 @@ async fn storage_failure_before_call_prevents_execution() {
 async fn storage_failure_after_call_is_terminal() {
     // After a call completes, if storage fails to persist the result,
     // the call is still tracked in-memory and the program continues.
-    // Durable persistence is M006 scope.
+    // Durable persistence is scope.
     use codegg_core::tool_program::{
         CallRequest, InterpreterError, MeteredInterpreter, RuntimeLimits,
     };
@@ -864,7 +864,7 @@ emit(result)
 
     let result = interp.run(&broker, None).await;
     assert_eq!(result.status, ProgramStatus::Completed);
-    // Call was executed in-memory (no storage persistence needed for M005)
+    // Call was executed in-memory (no storage persistence needed)
     assert_eq!(
         broker.call_count.load(std::sync::atomic::Ordering::Relaxed),
         1

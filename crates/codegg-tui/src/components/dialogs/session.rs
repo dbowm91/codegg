@@ -167,7 +167,7 @@ enum RowIdentity {
 
 /// What the TUI knows about the checkout a session runs in.
 ///
-/// M006: a session's *directory* is where it runs, but a directory is
+/// A session's *directory* is where it runs, but a directory is
 /// not an answer. The answer is "a CodeGG-managed checkout on branch
 /// `feature/x`", or "the project's own root". This is the small fact
 /// the session dialog needs to answer that, and the fact a launch
@@ -215,7 +215,7 @@ impl CheckoutInfo {
 
 /// Which sessions the list shows.
 ///
-/// M012: a session launched into a managed checkout runs in the *checkout's*
+/// A session launched into a managed checkout runs in the *checkout's*
 /// workspace, not the project's. Grouping by lineage puts it back under the
 /// workspace it was launched from without rewriting any row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -271,13 +271,13 @@ pub struct SessionDialog {
     subagents: Vec<SubagentListRow>,
     /// Live jobs shown under the subagents.
     jobs: Vec<JobListRow>,
-    /// M006: the managed checkouts, keyed by the checkout's path.
+    /// The managed checkouts, keyed by the checkout's path.
     checkouts: HashMap<String, CheckoutInfo>,
-    /// M005: the list defaults to the active workspace, not the project.
+    /// The list defaults to the active workspace, not the project.
     pub scope: SessionScope,
-    /// M005: message-less historical rows are hidden unless asked for.
+    /// Message-less historical rows are hidden unless asked for.
     pub show_empty: bool,
-    /// M005: the number of rows an armed cleanup would delete.
+    /// The number of rows an armed cleanup would delete.
     pub cleanup_arm: Option<usize>,
     /// The workspace the scoped list is taken in.
     pub active_workspace_id: Option<String>,
@@ -413,19 +413,19 @@ impl SessionDialog {
 
     pub fn set_message_count(&mut self, session_id: &str, count: usize) {
         self.message_counts.insert(session_id.to_string(), count);
-        // M005: the count decides whether a row is listed at all, so it
+        // The count decides whether a row is listed at all, so it
         // invalidates the row cache whatever the current sort is.
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// M005/M012: bind the list's scope to the active tab.
+    /// Bind the list's scope to the active tab.
     pub fn set_active_scope(&mut self, workspace_id: Option<String>, session_id: Option<String>) {
         self.active_workspace_id = workspace_id;
         self.active_session_id = session_id;
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// M006: set the managed checkouts the sessions may run in.
+    /// Set the managed checkouts the sessions may run in.
     ///
     /// Keyed by the checkout's path, because that is what a session
     /// records: a session's `directory` is the checkout's path when the
@@ -433,11 +433,11 @@ impl SessionDialog {
     /// otherwise. A session with no entry runs in the root.
     pub fn set_checkouts(&mut self, checkouts: HashMap<String, CheckoutInfo>) {
         self.checkouts = checkouts;
-        // M012: the checkout decides which workspace a row groups under.
+        // The checkout decides which workspace a row groups under.
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// M006: the checkout the selected session runs in.
+    /// The checkout the selected session runs in.
     pub fn selected_checkout(&self) -> Option<&CheckoutInfo> {
         let session = self.selected_session()?;
         self.checkouts.get(session.directory.as_str())
@@ -727,7 +727,7 @@ impl SessionDialog {
             sessions.retain(|s| s.time_archived.is_none());
         }
 
-        // M012: the lineage projection. A session launched into a managed
+        // The lineage projection. A session launched into a managed
         // checkout runs in the checkout's workspace; it belongs to the
         // workspace that launched it. No row is rewritten — this is a filter.
         if self.scope == SessionScope::Workspace {
@@ -742,7 +742,7 @@ impl SessionDialog {
             }
         }
 
-        // M005: a durable session with no messages is a historical empty. The
+        // A durable session with no messages is a historical empty. The
         // active session is never hidden, because hiding the row a reader is
         // sitting in reads as a deletion.
         // A missing count is not evidence of an empty session: the count
@@ -839,14 +839,14 @@ impl SessionDialog {
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// M005: switch between the active workspace and the whole project.
+    /// Switch between the active workspace and the whole project.
     pub fn toggle_scope(&mut self) {
         self.scope = self.scope.next();
         self.selected = 0;
         self.sorted_cache = RefCell::new(None);
     }
 
-    /// M005: reveal or hide the message-less historical rows.
+    /// Reveal or hide the message-less historical rows.
     pub fn toggle_show_empty(&mut self) {
         self.show_empty = !self.show_empty;
         self.selected = 0;
@@ -1037,7 +1037,7 @@ impl SessionDialog {
                 hint.push("Enter", "open child transcript")
                     .push("i", "inspect linked run/job");
             }
-            // M006: the launch actions are on the edge because a key nobody
+            // The launch actions are on the edge because a key nobody
             // can find is a feature nobody has. `f` and `F` are different
             // acts, so the hint says which is which.
             hint.push("d", "delete")
@@ -1145,7 +1145,7 @@ impl Component for SessionDialog {
             crossterm::event::KeyCode::Char('w') => Some(TuiMsg::ToggleSessionScope),
             crossterm::event::KeyCode::Char('e') => Some(TuiMsg::ToggleSessionShowEmpty),
             crossterm::event::KeyCode::Char('C') => Some(TuiMsg::CleanupEmptySessions),
-            // M006: the launch actions.
+            // The launch actions.
             //
             // `n` places a *new* session in a *new* managed checkout.
             // `W` places a new session in the selected session's
@@ -1384,7 +1384,7 @@ impl Component for SessionDialog {
                             .unwrap_or_else(|| "unknown".to_string());
                         let msg_count = self.message_counts.get(&s.id).unwrap_or(&0);
 
-                        // M006: fork ancestry. The parent's title is
+                        // Fork ancestry. The parent's title is
                         // what the user recognises; the parent's id is
                         // what they cannot.
                         let parent_title = s
@@ -1411,7 +1411,7 @@ impl Component for SessionDialog {
                             String::new()
                         };
 
-                        // M006: where the session actually runs. A
+                        // Where the session actually runs. A
                         // managed checkout shows its branch; the
                         // project's own root shows `root`; a checkout
                         // that needs an operator is marked.
@@ -1645,7 +1645,7 @@ mod vim_key_tests {
     }
 }
 
-/// C002 — the sections under the session list.
+/// The sections under the session list.
 #[cfg(test)]
 mod pending_section_tests {
     use super::*;
@@ -2093,7 +2093,7 @@ mod pending_section_tests {
     }
 }
 
-/// M006: the checkout surface.
+/// The checkout surface.
 ///
 /// A session's row has to say *where the session runs* — a CodeGG-managed
 /// checkout on a branch, or the project's own root — and *when that
@@ -2306,7 +2306,7 @@ mod checkout_surface_tests {
 
     #[test]
     fn the_plain_fork_key_still_forks_into_the_same_workspace() {
-        // The lowercase `f` is the pre-existing plain fork. M006's fork
+        // The lowercase `f` is the pre-existing plain fork; the fork
         // into a checkout is `F`; neither may take the other's key.
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
         d.load_sessions(vec![session("s1", "/repo")]);
@@ -2320,7 +2320,7 @@ mod checkout_surface_tests {
         );
     }
 
-    /// M012: a session running in a managed checkout groups under the
+    /// A session running in a managed checkout groups under the
     /// workspace that launched it, not under the checkout's own workspace.
     #[test]
     fn a_checkout_session_groups_under_the_workspace_that_launched_it() {
@@ -2368,7 +2368,7 @@ mod checkout_surface_tests {
         );
     }
 
-    /// M005: a durable session with no messages is hidden, except the one the
+    /// A durable session with no messages is hidden, except the one the
     /// reader is sitting in.
     #[test]
     fn empty_rows_are_hidden_but_the_active_session_is_kept() {
@@ -2402,7 +2402,7 @@ mod checkout_surface_tests {
         );
     }
 
-    /// M005: the cleanup counts what it would delete, keeps the active
+    /// The cleanup counts what it would delete, keeps the active
     /// session, and refuses to act on counts it never received.
     #[test]
     fn cleanup_counts_only_known_empty_rows_and_keeps_the_active_session() {

@@ -42,6 +42,7 @@ pub mod file_tree;
 pub mod hint_line;
 pub mod image;
 pub mod list_filter;
+pub mod list_paint;
 pub mod messages;
 pub mod notification;
 pub mod plugin_renderer;

@@ -1,4 +1,4 @@
-//! The skill-promotion commands (M007-I, work packages B and C).
+//! The skill-promotion commands.
 //!
 //! The promotion workflow is **daemon-owned**: the durable record lives in
 //! the daemon's session storage, keyed on the canonical `WorkspaceId`, and
@@ -7,7 +7,7 @@
 //! never writes a skill root — it sends the request and renders the
 //! daemon's answer.
 //!
-//! The publication is mediated by the daemon's C004 checkout reservation
+//! The publication is mediated by the daemon's checkout reservation
 //! gate, so a reserved checkout refuses the publication before its first
 //! effect and the refusal is recorded durably. The frontend reports that
 //! refusal as the daemon returned it.
@@ -232,7 +232,7 @@ pub(crate) fn dispatch_skill_promote(app: &mut App, argument: &str) {
     let Some(workspace_id) = app.active_workspace_id().map(str::to_owned) else {
         return;
     };
-    // M007-I (work package B): the daemon owns the promotion
+    // The daemon owns the promotion
     // store, so the frontend stages nothing itself. It asks the
     // daemon, and the daemon records the request against the
     // canonical workspace.

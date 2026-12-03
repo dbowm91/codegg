@@ -1,4 +1,4 @@
-//! M007-D: the daemon-owned command catalog and the daemon-effect command
+//! The daemon-owned command catalog and the daemon-effect command
 //! executor.
 //!
 //! ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon.
@@ -183,9 +183,9 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        // 134 until M003 folded `diff`, `security_review_show` and
-        // `security_review_cancel` into forms of `review` and `security_review`;
-        // 88: M003 folded twenty leaf commands into their eight parent families;
+        // 134 before `diff`, `security_review_show` and
+        // `security_review_cancel` became forms of `review` and `security_review`;
+        // 88: the fold put twenty leaf commands into their eight parent families;
         // 90: the reconciliation restored `/advisor` and `/toast`, which the
         // fold could not see because they landed on this branch after the fork;
         // 82: the consolidation retired ten identities and added two parents.
@@ -194,15 +194,15 @@ async fn command_catalog_carries_the_reviewed_classification() {
     );
     assert_eq!(
         daemon_effect + frontend_effect,
-        // 156 until M003 fused `diff`/`review` and added `review files`;
+        // 156 until fused `diff`/`review` and added `review files`;
         // 149: the reconciliation adds one form each for `/advisor` and `/toast`;
         // 148: the consolidation folded the retired spellings; `/statusline` added one;
-        // 152: M005 gave `/advisor` the `on`, `off`, `model` and `status` forms.
+        // 152: `/advisor` carries the `on`, `off`, `model` and `status` forms.
         152,
         "the catalog holds 152 command forms"
     );
     // 85/63: the consolidation folded the retired spellings; `/statusline` added one;
-    // 88/64: M005 moved `/advisor`'s bare form to the frontend and gave it three
+    // 88/64: `/advisor`'s bare form is served by the frontend, leaving three
     // daemon forms (`on`, `off`, `model`) plus the `status` read.
     assert_eq!(daemon_effect, 88, "88 forms are daemon effects");
     assert_eq!(frontend_effect, 64, "64 forms are frontend effects");
@@ -570,7 +570,7 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
         }
     }
     // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
-    // 64: M005 moved `/advisor`'s bare form to the frontend.
+    // 64: `/advisor`'s bare form is served by the frontend.
     assert_eq!(frontend, 64, "64 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
@@ -620,6 +620,6 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
         }
     }
     // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
-    // 64: M005 moved `/advisor`'s bare form to the frontend.
+    // 64: `/advisor`'s bare form is served by the frontend.
     assert_eq!(frontend, 64, "64 forms are frontend effects");
 }

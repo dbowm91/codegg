@@ -1,4 +1,4 @@
-//! The detail view shows a formatted document (milestone M002).
+//! The detail view shows a formatted document.
 //!
 //! The search backend wraps every external result in a trust frame before it
 //! reaches the model: an opening marker, a prose banner, the payload, and a

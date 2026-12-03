@@ -218,7 +218,7 @@ pub enum RunKind {
     Search,
     Python,
     NativeTool,
-    /// M007-D: a daemon-effect slash command, audited as a canonical
+    /// A daemon-effect slash command, audited as a canonical
     /// `Run` under the `command.execute` capability.
     Command,
 }
@@ -573,7 +573,7 @@ pub struct RunManifest {
     /// failed and fell back to raw shell).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackRecord>,
-    /// Resource-limit outcome of a remote execution (M003).
+    /// Resource-limit outcome of a remote execution.
     ///
     /// `None` for every local run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,7 +684,7 @@ pub struct RunCompletion {
     /// Set if execution diverged from the planned backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<FallbackRecord>,
-    /// Resource-limit outcome of a remote execution (M003).
+    /// Resource-limit outcome of a remote execution.
     ///
     /// `None` for every local run: a local execution has no node-enforced
     /// limits, and a missing record must not be read as "limits applied".
@@ -1682,7 +1682,7 @@ impl RunStore for FsRunStore {
         manifest.projection = completion.projection;
         manifest.changes = completion.changes;
         manifest.rerun = completion.rerun;
-        // M003: promote the remote resource-limit outcome into the
+        // Promote the remote resource-limit outcome into the
         // manifest so the durable record shows what the node actually
         // did with each requested limit.
         if completion.remote_resources.is_some() {
@@ -2082,7 +2082,7 @@ impl RunStore for MemRunStore {
         manifest.projection = completion.projection;
         manifest.changes = completion.changes;
         manifest.rerun = completion.rerun;
-        // M003: promote the remote resource-limit outcome into the
+        // Promote the remote resource-limit outcome into the
         // manifest so the durable record shows what the node actually
         // did with each requested limit.
         if completion.remote_resources.is_some() {

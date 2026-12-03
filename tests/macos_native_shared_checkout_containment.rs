@@ -1,4 +1,4 @@
-//! M005 C006 — native macOS containment qualification for the shared checkout.
+//! Native macOS containment qualification for the shared checkout.
 //!
 //! Scope: `plans/implementation/agent-workstream-m005-writer-containment-corrective/006-restricted-shared-checkout-qualification.md` (Q4 native matrix).
 //!

@@ -1,4 +1,4 @@
-//! M002: `projection` request family for `CoreDaemon`.
+//! `Projection` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -146,7 +146,7 @@ impl CoreDaemon {
                         message: e.to_string(),
                     });
                 }
-                // Presence M003: canonical `session.observe` integration.
+                // Canonical `session.observe` integration.
                 // The daemon gate already enforced `project.observe` for
                 // this operation; session scope additionally requires
                 // `session.observe` on the owning project. Denials use
@@ -207,7 +207,7 @@ impl CoreDaemon {
 
                 // Resolve canonical binding for Session scope so the
                 // subscription lands on the same stream publications use.
-                // Presence M003: when no binding row exists (test-injected
+                // When no binding row exists (test-injected
                 // session rows, legacy sessions), fall back to the canonical
                 // session-table project already authorized above so local
                 // observation keeps working without fabricating a stream.
@@ -379,7 +379,7 @@ impl CoreDaemon {
                         });
                     }
                 };
-                // Presence M003: recheck canonical authorization on resume.
+                // Recheck canonical authorization on resume.
                 // `ProjectionResume` is global at the gate (no project
                 // locator), so this handler is the authority boundary.
                 // Session streams require `session.observe` on the owning
@@ -679,7 +679,7 @@ impl CoreDaemon {
                 };
 
                 // Build access context for the calling principal.
-                // Presence M003: use the canonical team-derived context for
+                // Use the canonical team-derived context for
                 // the target project (no synthetic allow-all). The gate
                 // already enforced `project.observe`; this recheck binds
                 // the artifact policy to the same membership so revocation
@@ -798,7 +798,7 @@ impl CoreDaemon {
                     });
                 };
 
-                // Presence M003: canonical scope check for artifact listing.
+                // Canonical scope check for artifact listing.
                 // The gate enforced `project.observe`; re-enforce the
                 // team-derived context here so the handle list cannot leak
                 // across projects via a stale gate decision. Artifact

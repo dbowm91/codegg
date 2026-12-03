@@ -123,7 +123,7 @@ impl ToolExecutionOutcome {
             // (rather than a transport fault) keeps it on the same recovery
             // path as any other refusal.
             | crate::error::ToolError::MissingWorkspaceRoot { .. }
-            // M005 C005: a refused process launch is a deterministic
+            // A refused process launch is a deterministic
             // refusal, exactly like a missing workspace root: the call was
             // not permitted by the checkout's profile, and the same call
             // will be refused again while the reservation holds. It is not

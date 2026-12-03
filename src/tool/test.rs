@@ -88,7 +88,7 @@ impl TestTool {
     }
 }
 
-/// Execution mode for the `test` tool (M001).
+/// Execution mode for the `test` tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestExecutionMode {
     Foreground,
@@ -209,7 +209,7 @@ impl Tool for TestTool {
         input: serde_json::Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        // M005 C005: refuse a process launch under the restricted shared
+        // Refuse a process launch under the restricted shared
         // profile, before the tool runs and before any process exists.
         crate::tool::process_admission::admit_tool_process("test", ctx.as_ref()).await?;
         use crate::live_execution_audit as live;
@@ -307,7 +307,7 @@ impl Tool for TestTool {
         let (output, status) = match self.run_scheduled_test(request, Some(profile)).await {
             Ok(pair) => pair,
             Err(ToolError::Timeout(message)) => {
-                // M002: dispatched then reaped by the deadline — emit
+                // Dispatched then reaped by the deadline — emit
                 // the timeout outcome, then propagate.
                 emit_test_audit(ctx.as_ref(), &digest, live::OUTCOME_TIMEOUT).await;
                 return Err(ToolError::Timeout(message));
@@ -319,7 +319,7 @@ impl Tool for TestTool {
             .unwrap_or(output);
         let elapsed_ms = start.elapsed().as_millis() as u64;
 
-        // M002: one structural `command_execute` event (family `test`)
+        // One structural `command_execute` event (family `test`)
         // for the real scheduler-owned dispatch. Denied/pre-dispatch
         // failures return above without emitting.
         let terminal = match status {
@@ -371,7 +371,7 @@ impl TestTool {
         input
     }
 
-    /// M001 background path: validate, submit durably, subscribe for terminal
+    /// Background path: validate, submit durably, subscribe for terminal
     /// delivery, and return a stable `JobHandle` without blocking.
     ///
     /// The handle is returned only after both durable acceptance and durable
@@ -609,7 +609,7 @@ impl TestTool {
     }
 }
 
-/// M002: emit one structural `command_execute` event (family `test`)
+/// Emit one structural `command_execute` event (family `test`)
 /// for a real scheduler-owned test dispatch, or stay silent without
 /// the threaded audit pair.
 async fn emit_test_audit(ctx: Option<&ToolExecutionContext>, digest_hex: &str, outcome: &str) {

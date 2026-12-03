@@ -1,4 +1,4 @@
-//! M014 notification delivery tests.
+//! Notification delivery tests.
 //!
 //! Covers C-31 through C-38: notification persistence returns errors,
 //! SQLite compare-and-set is authoritative for claims, injection key is

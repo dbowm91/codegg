@@ -1,4 +1,4 @@
-//! Presence and Observation M003 — authorized read-only session observation.
+//! Authorized read-only session observation.
 //!
 //! Boundary proof for the plan: observation is an authorized specialization
 //! of the existing projection subscription path. The daemon gate plus the

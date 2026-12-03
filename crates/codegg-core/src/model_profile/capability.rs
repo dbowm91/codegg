@@ -363,7 +363,7 @@ pub fn merge_capability(
 
 /// Resolve the effective reasoning capability for one model.
 ///
-/// ADR-0050 §1's authority order: operator/config override ▸ adapter
+/// ADR-0050 authority order: operator/config override ▸ adapter
 /// baseline ▸ discovery overlay ▸ unknown.
 ///
 /// The resolution is **read-only**: it never mutates the baseline, the

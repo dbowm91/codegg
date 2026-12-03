@@ -1,4 +1,4 @@
-//! M007-D: the daemon-owned command catalog.
+//! The daemon-owned command catalog.
 //!
 //! This module is the single definition of what commands exist. ADR-0052 (accepted 2026-10-24) moved command ownership into the daemon:
 //! the catalog names every command's identity, display name, aliases, description,
@@ -301,7 +301,7 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Versions 3–11 captured earlier catalog compatibility breaks; version 12
-    // completed M003's two-level family migration, version 13 records M004's
+    // completed the two-level family migration, version 13 records the
     // regrouping of the LSP forms into nested paths, version 14 records the
     // reconciliation that restored `/advisor` and `/toast` onto that catalog,
     // version 15 folds `/models-refresh` into `/models refresh`, version 16
@@ -735,7 +735,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Compact session",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
-            // C002 (ADR-0060): the daemon owns compaction, so the form is a
+            // The daemon owns compaction, so the form is a
             // daemon effect under `command.execute`.
             kind: CommandKind::DaemonEffect,
             capability: Some(CommandCapability::CommandExecute),
@@ -1716,7 +1716,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             description: "Show recent daemon log lines and past notifications",
             category: CommandCategory::System,
             domain: CommandDomain::System,
-            // M007-H (D6): the log tail is permanently frontend-local. The
+            // The log tail is permanently frontend-local. The
             // daemon discloses no log contents to a frontend, so the form is a
             // frontend effect and the declared action names it.
             kind: CommandKind::FrontendEffect,
@@ -2277,7 +2277,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_required: false,
                     ..CommandForm::DEFAULT
                 },
-                // M007-017: the presence panel's own effect.
+                // The presence panel's own effect.
                 CommandForm {
                     form: "presence",
                     kind: CommandKind::DaemonEffect,
@@ -2678,7 +2678,7 @@ pub fn check_catalog_bounds(catalog: &CommandCatalog) -> Result<(), CatalogBound
 mod tests {
     use super::*;
 
-    /// M003: the seventeen `/lsp` operations are forms of one identity, and
+    /// The seventeen `/lsp` operations are forms of one identity, and
     /// each form speaks for itself — the composer lists forms by their own
     /// summary, so a form without one advertises what it cannot describe.
     #[test]
@@ -2865,7 +2865,7 @@ mod tests {
         }))
     }
 
-    /// M003: `/edit` and `/tool` are **parents**, and their bare form is a
+    /// `/Edit` and `/tool` are **parents**, and their bare form is a
     /// placeholder — it requires an argument, so the composer refuses it and
     /// prints the verbs in `argument_hint`, and it names no capability of its
     /// own. The verbs beneath it carry the effect the retired spellings
@@ -2945,7 +2945,7 @@ mod tests {
         }
     }
 
-    /// M003: the ten identities the two parents replace are gone. A retired
+    /// The ten identities the two parents replace are gone. A retired
     /// **spelling** is the retirement manifest's business; a retired identity
     /// is this catalog's, and it must not be reachable by any name.
     #[test]

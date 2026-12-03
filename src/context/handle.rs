@@ -7,8 +7,8 @@ use std::fmt;
 /// `ctx://evidence/{session_id}/{checkpoint_id}/{evidence_id}`
 ///
 /// Tool handles are wire-compatible with all historical runtimes. Evidence
-/// handles are new in M003 and resolve through the same durable
-/// `FileArtifactStore` via `context_read` with exact same-session matching.
+/// handles resolve through the same durable `FileArtifactStore` via
+/// `context_read` with exact same-session matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextHandle {
     pub session_id: String,
@@ -191,7 +191,7 @@ impl ContextHandle {
         ))
     }
 
-    /// Build a checkpoint-scoped evidence handle string (M003).
+    /// Build a checkpoint-scoped evidence handle string.
     ///
     /// Format: `ctx://evidence/{session_id}/{checkpoint_id}/{evidence_id}`.
     /// `evidence_id` must be a deterministic host-chosen identity (ordinal /

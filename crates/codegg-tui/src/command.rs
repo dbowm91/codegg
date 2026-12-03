@@ -176,7 +176,7 @@ pub enum BuiltinSlashAction {
     Models,
     Worktree,
     Editor,
-    /// M006-A: open one workspace-relative document in the
+    /// Open one workspace-relative document in the
     /// editor primary view.
     OpenDocument,
     Loop,
@@ -198,10 +198,10 @@ pub enum BuiltinSlashAction {
     /// `/tool`: the two frontend diagnostics, or the parent's own verb list.
     Tool,
     Lsp,
-    /// Eggwork M002: read-only view of the configured remote nodes' host
+    /// Read-only view of the configured remote nodes' host
     /// telemetry.
     Nodes,
-    /// M006-E: open a review of a pending agent change. Applies nothing
+    /// Open a review of a pending agent change. Applies nothing
     /// until the user accepts it.
     Review,
     Test,
@@ -215,12 +215,12 @@ pub enum BuiltinSlashAction {
     Plugin,
     /// `/terminal`: open or show the interactive terminal.
     Terminal,
-    /// M004: open the session's waiting-prompt box.
+    /// Open the session's waiting-prompt box.
     Queue,
-    /// C007: address the next prompt to one subagent (`/subagent-send`), or
+    /// Address the next prompt to one subagent (`/subagent-send`), or
     /// clear that address (`/subagent-send off`).
     ///
-    /// A command rather than a key on purpose. C007 §5 binds no new chord:
+    /// A command rather than a key on purpose. binds no new chord:
     /// arming is a mode the user must be able to see, name, and undo from
     /// the palette, and a key would give it none of those.
     SubagentSend,
@@ -1020,16 +1020,15 @@ mod tests {
     fn built_in_command_count_matches_release_docs() {
         // Keep the builtin cache length in sync with its architecture/command.md
         // pin; dialog and template rows are outside this count. The count was 89
-        // until M003 of the command-surface-and-dialog-management-corrective
-        // retired ten identities (`/thinking`, `/agent`, `/task`, `/task-del`,
-        // `/tests`, `/edit-undo`, `/edit-reapply`, `/edit-checkpoints`,
-        // `/tool-backends`, `/tool-contracts`) and added the two parents
-        // `/edit` and `/tool`: 89 - 10 + 2 = 81. M007 of the same corrective
-        // adds `/statusline`: 81 + 1 = 82.
+        // before the command-surface consolidation retired ten identities
+        // (`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`,
+        // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
+        // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
+        // 89 - 10 + 2 = 81. `/statusline` adds one more: 81 + 1 = 82.
         assert_eq!(CommandRegistry::built_in_commands().len(), 82);
     }
 
-    /// M007: `/statusline` is the footer's element picker, and the two halves of
+    /// `/Statusline` is the footer's element picker, and the two halves of
     /// one identity must agree on it.
     ///
     /// The catalog owns the identity; the row is the frontend's copy of it. A
@@ -1283,15 +1282,15 @@ mod tests {
     pub(crate) fn all_builtin_variants() -> Vec<BuiltinSlashAction> {
         use BuiltinSlashAction as B;
         vec![
-            // Eggwork M002: `/nodes`. The variant was added to the enum and
+            // `/Nodes`. The variant was added to the enum and
             // to the registry but omitted here, so the "no surplus" arm of
             // `every_builtin_action_is_referenced_by_a_canonical_command`
             // failed with 159 registry variants against 158 listed ones.
             B::Nodes,
-            // M004: `/queue`. The variant was added to the enum and to the
+            // `/Queue`. The variant was added to the enum and to the
             // registry but omitted here, so this test failed to notice it.
             B::Queue,
-            // C007: `/subagent-send`. Same reason the comment above records.
+            // `/Subagent-send`. Same reason the comment above records.
             B::SubagentSend,
             B::ProjectInit,
             B::Reload,
@@ -1307,7 +1306,7 @@ mod tests {
             B::Connect,
             B::Connections,
             B::Status,
-            // M002: `/advisor`. Same omission the three comments above record:
+            // `/Advisor`. Same omission the three comments above record:
             // the variant reached the enum and the registry, so the "no surplus"
             // arm had 160 registry variants against 159 listed ones.
             B::Advisor,
@@ -1319,7 +1318,7 @@ mod tests {
             B::Cost,
             B::Usage,
             B::Themes,
-            // M007: `/statusline`.
+            // `/Statusline`.
             B::StatusLine,
             B::Tui,
             B::TuiStats,
@@ -1471,12 +1470,12 @@ mod tests {
         );
     }
 
-    /// M006: the duplicate project surfaces are gone, and the one survivor
+    /// The duplicate project surfaces are gone, and the one survivor
     /// still resolves. The picker itself stays reachable from `Shift+F` and
     /// `Ctrl+\\`; only the duplicate command spellings were removed.
     #[test]
     fn duplicate_project_commands_are_gone() {
-        // M003 renamed the survivor to `/projects`: that spelling used to be
+        // The survivor was renamed to `/projects`: that spelling used to be
         // one of the removed duplicates, and `/workspace` is the retirement.
         let registry = CommandRegistry::new();
         for removed in ["/workspace", "/project", "/workspaces"] {
@@ -1528,7 +1527,7 @@ mod tests {
             models.action,
             CommandAction::Builtin(BuiltinSlashAction::Models)
         ));
-        // M003 retired `/checkpoints` and `/history`: the listing is a form of
+        // Retired `/checkpoints` and `/history`: the listing is a form of
         // `/edit`, so neither spelling is an alias of anything.
         assert!(registry.find_by_name_or_alias("/checkpoints").is_none());
         assert!(registry.find_by_name_or_alias("/history").is_none());
@@ -1608,7 +1607,7 @@ mod tests {
                 "{name} must be a template action"
             );
         }
-        // Dynamic adapters preserve M010 scope.
+        // Dynamic adapters preserve scope.
         let template_cmd = CommandRegistry::from_dynamic_command(codegg::command::Command {
             name: "ship".to_string(),
             description: Some("Ship it".to_string()),
@@ -1637,7 +1636,7 @@ mod tests {
     #[test]
     fn previously_unreachable_literals_now_resolve_to_bounded_actions() {
         let registry = CommandRegistry::new();
-        // M003 retired `/checkpoints`, `/history`, `/edit-undo`,
+        // Retired `/checkpoints`, `/history`, `/edit-undo`,
         // `/edit-reapply` and `/tool-contracts`: each named an operation that
         // is now a form of `/edit` or `/tool`, so only the spellings that kept
         // an identity of their own remain here.
@@ -1698,7 +1697,7 @@ mod tests {
         // `/edit checkpoints` rather than redirecting `/checkpoint`.
         let registry = CommandRegistry::new();
         assert!(registry.find_by_name_or_alias("/checkpoint").is_none());
-        // M003 retired the `/checkpoints` and `/history` aliases: the listing
+        // Retired the `/checkpoints` and `/history` aliases: the listing
         // is a form of `/edit`, so neither bare spelling resolves to a command
         // of its own.
         assert!(registry.find_by_name_or_alias("/checkpoints").is_none());
@@ -1715,7 +1714,7 @@ mod tests {
     fn reconciled_commands_stay_observer_blocked() {
         // Fail-closed allowlist: none of the reconciled mutating/list
         // commands may become observer-allowed.
-        // M003 moved each retired spelling under a parent, so the spellings
+        // Each retired spelling now lives under a parent, so the spellings
         // to check are the surviving paths — a family a user can still type.
         for name in [
             "/model",

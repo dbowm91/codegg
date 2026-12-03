@@ -651,7 +651,7 @@ pub fn build_durable_provider(
     }
 }
 
-/// C001 test-support: construct the OpenCode Go durable provider with only the
+/// Test-support: construct the OpenCode Go durable provider with only the
 /// **capture origin** redirected, so a loopback capture server can observe the
 /// exact request the production origin would receive.
 ///
@@ -754,7 +754,7 @@ mod tests {
 
     #[test]
     fn catalog_discovery_never_implies_credential_verification() {
-        // Structural guard for the M010 invariant: a successful catalog probe
+        // Structural guard for the invariant: a successful catalog probe
         // may only produce `Verified` when the strategy is a genuinely
         // authenticated metadata request. `Provider::models()` success is
         // catalog evidence only — several built-ins return local/static model
@@ -988,7 +988,7 @@ mod tests {
         // https://api.together.xyz/v1 (legacy, retained) and
         // https://api.together.ai/v1 (current canonical). CodeGG retains
         // the documented `.xyz` prefix to avoid silently repointing stored
-        // fixed endpoints; no migration is authorized by C002.
+        // fixed endpoints; no migration is authorized.
         assert_eq!(TOGETHER_BASE_URL, "https://api.together.xyz/v1");
         let definition = setup_definition("together").expect("together defined");
         assert_eq!(

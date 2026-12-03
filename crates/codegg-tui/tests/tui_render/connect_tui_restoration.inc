@@ -1,4 +1,4 @@
-//! Provider /connect restoration M003 — app-level TUI harness.
+//! Provider /connect restoration — app-level TUI harness.
 //!
 //! Covers the missing integration boundary from the implementation plan:
 //! clean profile → `/connect` through slash routing → catalog with an
@@ -461,7 +461,7 @@ fn move_selection_to(app: &mut App, target_idx: usize) {
 }
 
 fn render_without_secret(app: &App, secret: &str) {
-    let clone = app
+    let mut clone = app
         .focus_manager
         .with_dialog::<ConnectDialog, _>(
             codegg_tui::components::component::DialogType::Connect,
@@ -477,8 +477,8 @@ fn render_without_secret(app: &App, secret: &str) {
     let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
     terminal
         .draw(|frame| {
-            use ratatui::widgets::Widget;
-            (&clone).render(frame.area(), frame.buffer_mut());
+            let theme = Arc::clone(&clone.theme);
+            clone.render(frame, frame.area(), &theme);
         })
         .expect("draw connect dialog");
     let content: String = terminal

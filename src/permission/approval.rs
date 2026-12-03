@@ -1,4 +1,4 @@
-//! Approval routing and durable mode state (M003).
+//! Approval routing and durable mode state.
 //!
 //! One production [`ApprovalRouter`] resolves deterministic
 //! permission/security escalations according to an explicit
@@ -7,11 +7,11 @@
 //! ceilings are evaluated before routing, and `Yolo` auto-allows only
 //! `Escalate`, never `Deny`.
 //!
-//! Until M006 the `Automatic` mode is a typed placeholder that safely
+//! Until the `Automatic` mode is a typed placeholder that safely
 //! defers to the human (or is feature-gated unavailable) under an explicit
 //! rollout flag — never fail-open.
 //!
-//! M006 lands the dedicated bounded reviewer (`super::reviewer`): the sync
+//! A dedicated bounded reviewer (`super::reviewer`) exists: the sync
 //! [`ApprovalRouter::route_escalation`] still never auto-allows (it defers),
 //! while the async reviewer path in `super::reviewer` may resolve an
 //! `Automatic` escalation to Allow/Deny/DeferUser with strict schema,
@@ -42,7 +42,7 @@ pub mod source {
     /// `timeout_deny` so an audit reader is not told the user ran out of
     /// patience when the wait was actually abandoned.
     pub const CHANNEL_CLOSED_DENY: &str = "channel_closed_deny";
-    /// M006 reviewer verdict sources. The reviewer is an authorization
+    /// Reviewer verdict sources. The reviewer is an authorization
     /// helper: it only resolves `Escalate` in `Automatic` mode and can never
     /// override a deterministic `Deny` or widen the sandbox ceiling.
     pub const REVIEWER_ALLOW: &str = "reviewer_allow";
@@ -182,9 +182,9 @@ pub enum DeterministicVerdict {
 #[derive(Debug, Clone)]
 pub struct ApprovalRouter {
     snapshot: ExecutionPolicySnapshot,
-    /// Explicit rollout flag for the M006 reviewer. `false` (default)
+    /// Explicit rollout flag for the reviewer. `false` (default)
     /// means `Automatic` safely defers to the human; `true` is reserved
-    /// for the reviewer implementation and must never auto-allow in M003.
+    /// for the reviewer implementation and must never auto-allow.
     automatic_rollout: bool,
     /// Upper bound on the human wait. `None` (the default) waits until the
     /// user actually answers.
@@ -207,7 +207,7 @@ impl ApprovalRouter {
         }
     }
 
-    /// Explicit M006 rollout gate. M003 callers must leave this `false`.
+    /// Explicit rollout gate. callers must leave this `false`.
     pub fn with_automatic_rollout(mut self, enabled: bool) -> Self {
         self.automatic_rollout = enabled;
         self
@@ -277,7 +277,7 @@ impl ApprovalRouter {
                 ),
             ),
             ApprovalMode::Automatic => {
-                // M006: the sync route still never auto-allows. The async
+                // The sync route still never auto-allows. The async
                 // reviewer (`super::reviewer::resolve_automatic_escalation`)
                 // is the only path that may return Allow/Deny for
                 // Automatic, with strict schema and fail-closed semantics.
@@ -544,7 +544,7 @@ mod tests {
         assert!(matches!(automatic, ApprovalDecision::DeferUser { .. }));
         assert_eq!(automatic.source(), source::AUTOMATIC_DEFER);
 
-        // Automatic never auto-allows even with rollout enabled in M003.
+        // Automatic never auto-allows even with rollout enabled.
         let rollout = ApprovalRouter::new(snapshot_for(ApprovalMode::Automatic))
             .with_automatic_rollout(true)
             .route_escalation(&req);

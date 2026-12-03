@@ -16,6 +16,24 @@ WHAT THIS GUARD DOES
         configured maximum.
     R4  comment budget — a file's comment mass exceeds its recorded
         ceiling, or the corpus exceeds the recorded global ceiling.
+    R5  artifact reference — a comment span cites a milestone id, a section
+        symbol, or a closure as a planning artifact. An inline comment states
+        the rule the code obeys; it does not say which milestone introduced
+        it, nor which section of a plan asked for it.
+    R7  orphaned contract — an oversized block asserts a contract without
+        naming the document that owns it. (Historically this reported
+        itself as R5; it took that label before R5 was defined, and two
+        rules that print the same label cannot be told apart in a report.)
+
+    R5 does NOT reject an ADR identifier. A comment that cites an ADR to
+    state a binding rule keeps the citation: the tool cannot tell a rule
+    from a history, and a rule the tool cannot make is not encoded here.
+    The ADR sweep is a reviewer's, recorded in the plan's exclusion list.
+
+    R5's exception table is [allowed_artifact] in the manifest, keyed by
+    path and a short subject digest of the span — never by line number,
+    because a line-keyed allowlist goes stale silently. It starts empty and
+    may only shrink.
 
 WHY THE BUDGET IS A RATCHET AND NOT A SNAPSHOT
     The recorded ceiling is the corpus size at the last bank. It may be
@@ -100,6 +118,46 @@ CONTRACT_RE = re.compile(
     r"prohibited|guarantee[sd]?|shall)\b",
     re.IGNORECASE,
 )
+# R5 — an artifact reference. The milestone pattern is case-sensitive on
+# purpose: `c005-denial:` is a guard landmark, not a milestone citation, and
+# R6 protects it. ADR identifiers are deliberately absent.
+MILESTONE_ARTIFACT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[MCPQW]\d{3}(?:-[A-Za-z]\d*)?(?![A-Za-z0-9_])"
+)
+SECTION_ARTIFACT_RE = re.compile("\u00a7")
+# The planning sense of `closure`. The word also names a Rust closure and a
+# resolving `plans/closure/...` path, neither of which is an artifact.
+CLOSURE_ARTIFACT_RE = re.compile(
+    r"\bclosure\b[\s-]*(?:record|evidence|status|review|note)\b"
+    r"|\b(?:record|evidence|status|review)\b[\s-]*\bclosure\b",
+    re.IGNORECASE,
+)
+
+
+def artifact_patterns() -> tuple:
+    """R5's pattern set. A tuple so a self-test can prove it is load-bearing."""
+    return (MILESTONE_ARTIFACT_RE, SECTION_ARTIFACT_RE, CLOSURE_ARTIFACT_RE)
+
+
+def artifact_hit(body: str, patterns: tuple) -> str:
+    """What the span cites, or an empty string."""
+    for pattern in patterns:
+        match = pattern.search(body)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
+def subject_digest(body: str) -> str:
+    """A short, stable digest of a comment span, for the exception table.
+
+    Keyed on the span's words rather than its line number: a line-keyed
+    allowlist survives exactly until the first edit above it.
+    """
+    words = re.findall(r"[A-Za-z0-9]+", body.lower())
+    return "-".join(words[:6])[:60] or "empty"
+
+
 # A milestone-prefixed marker that a guard greps for in a comment.
 LANDMARK_RE = re.compile(r"^(?:[cC]\d{3}|[mM]\d{3,4}|ADR-\d{4})[-a-z0-9]*:\s*\S")
 # An owning document: the place the contract is already written down.
@@ -253,8 +311,9 @@ def path_exists(root: Path, candidate: str) -> bool:
     return (root / candidate).exists()
 
 
-def check_tree(root: Path) -> list[str]:
+def check_tree(root: Path, patterns: tuple | None = None) -> list[str]:
     rts = load_scanner()
+    artifact_patterns_ = artifact_patterns() if patterns is None else patterns
     manifest_path = root / MANIFEST_REL
     if not manifest_path.exists():
         return [f"{MANIFEST_REL} is missing: the budget cannot be checked"]
@@ -266,6 +325,7 @@ def check_tree(root: Path) -> list[str]:
     oversized = manifest.get("oversized", {})
     max_block_lines = int(manifest.get("max_block_lines", 40))
     unlisted_max = int(manifest.get("unlisted_max_comment_lines", 20))
+    allowed_artifact = manifest.get("allowed_artifact", {})
 
     violations: list[str] = []
 
@@ -281,6 +341,24 @@ def check_tree(root: Path) -> list[str]:
             continue
         lines = text.splitlines()
         measured.append(_facts_from_scan(rel, text, scan))
+        # R5 — an artifact reference in a comment span.
+        admitted = set()
+        for entry in allowed_artifact.get(rel, []) or []:
+            admitted.add(str(entry))
+        for start, end, com in spans:
+            body = scan.text[com.start : com.end]
+            hit = artifact_hit(body, artifact_patterns_)
+            if not hit:
+                continue
+            digest = subject_digest(body)
+            if digest in admitted:
+                continue
+            violations.append(
+                f"R5 {rel}:{start + 1}: the comment cites {hit!r}: a comment states "
+                f"the rule, not the milestone that introduced it. State the rule, or "
+                f"record the span in {MANIFEST_REL} [allowed_artifact] for {rel!r} "
+                f"with the subject {digest!r}"
+            )
         for start, end, com in spans:
             body = scan.text[com.start : com.end]
             line_no = start + 1
@@ -473,7 +551,7 @@ def _check_block(
         )
     if CONTRACT_RE.search(body) and not OWNER_RE.search(body):
         violations.append(
-            f"R5 {key}: the comment block restates a contract over {max_block_lines} lines "
+            f"R7 {key}: the comment block restates a contract over {max_block_lines} lines "
             f"without naming the document that owns it"
         )
 
@@ -540,6 +618,16 @@ def bank(root: Path) -> int:
         lines_out.append("[known_stale]")
         for key in sorted(known_stale):
             lines_out.append(f'"{key}" = "{known_stale[key]}"')
+    allowed_artifact = manifest.get("allowed_artifact", {})
+    if allowed_artifact:
+        lines_out += ["", "# Comment spans that cite a milestone, a section or a closure on",
+                      "# purpose, keyed by path and subject digest. This table starts",
+                      "# empty and may only shrink; an entry is a recorded exception,",
+                      "# never a place to park a new citation."]
+        lines_out.append("[allowed_artifact]")
+        for key in sorted(allowed_artifact):
+            values = ", ".join(f'"{v}"' for v in allowed_artifact[key])
+            lines_out.append(f'"{key}" = [{values}]')
     oversized = manifest.get("oversized", {})
     if oversized:
         lines_out += ["", "# Comment blocks longer than `max_block_lines`, with the reason they",
@@ -631,10 +719,12 @@ def _self_test() -> int:
     failures: list[str] = []
     violations = check_tree(ROOT)
     if violations:
+        # Recorded, not fatal here: the injected cases below are independent
+        # of ROOT, and their transcript is the evidence that R5 bites. The
+        # process still exits non-zero through `failures`.
         failures.append(f"the unmodified tree must pass the guard: {violations[0]}")
-        _report(failures)
-        return 1
-    print("  accepted the unmodified tree")
+    else:
+        print("  accepted the unmodified tree")
 
     with tempfile.TemporaryDirectory(prefix="codegg-comment-budget-") as raw:
         scratch = Path(raw)
@@ -671,7 +761,7 @@ def _self_test() -> int:
             (
                 "an orphaned contract block",
                 "\n" + "// the render must never draw a half widget.\n" * 60,
-                lambda v: v.startswith("R5"),
+                lambda v: v.startswith("R7"),
             ),
         ]
         for label, payload, accepts in cases:
@@ -683,6 +773,60 @@ def _self_test() -> int:
             else:
                 print(f"  rejected {label}: {hit}")
             probe.write_text(original, encoding="utf-8")
+
+        # R5: an artifact reference is rejected; an ADR rule is not.
+        probe.write_text(
+            original + "\n// M004 append-only audit foundation: bounded DTOs.\n",
+            encoding="utf-8",
+        )
+        violations = check_tree(scratch)
+        hit = next((v for v in violations if v.startswith("R5")), None)
+        if hit is None:
+            failures.append("the guard did not reject a comment naming a milestone id")
+        else:
+            print(f"  rejected a comment naming a milestone id: {hit}")
+
+        # Anti-vacuity: with R5's pattern set emptied the same comment passes,
+        # so the rejection above is the pattern doing the work.
+        vacuous = check_tree(scratch, patterns=())
+        if any(v.startswith("R5") for v in vacuous):
+            failures.append(
+                "R5 reported an artifact with its pattern set emptied: the "
+                "rejection does not depend on the patterns, so the self-test "
+                "above proves nothing"
+            )
+        else:
+            print("  rejected nothing with R5's pattern set emptied (anti-vacuity)")
+
+        probe.write_text(
+            original + "\n// ADR-0045 makes command syntax advisory; the authority\n"
+            "// comes from the daemon, never from the spelling.\n",
+            encoding="utf-8",
+        )
+        violations = check_tree(scratch)
+        if any(v.startswith("R5") for v in violations):
+            failures.append(
+                "the guard rejected an ADR cited in a rule sentence: "
+                + next(v for v in violations if v.startswith("R5"))
+            )
+        else:
+            print("  accepted an ADR cited in a rule sentence")
+
+        # An .inc file is scanned too. A class-level regex over *.rs misses it.
+        inc = scratch / "src" / "probe.inc"
+        inc.write_text(
+            "// M006-unimpaired navigation: one row per visible panel.\n", encoding="utf-8"
+        )
+        probe.write_text(original, encoding="utf-8")
+        violations = check_tree(scratch)
+        hit = next(
+            (v for v in violations if v.startswith("R5") and "probe.inc" in v), None
+        )
+        if hit is None:
+            failures.append("the guard did not scan an .inc file for artifact references")
+        else:
+            print(f"  rejected an artifact in an .inc file: {hit}")
+        inc.unlink()
 
         # R6: a comment marker a guard greps for must still be there.
         probe.write_text(

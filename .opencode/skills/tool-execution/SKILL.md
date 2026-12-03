@@ -172,42 +172,4 @@ sync. Skills describe contracts; they do not grant execution permission.
 
 ## Source verification
 
-Verified 2026-10-23 against `src/tool/broker.rs`,
-`src/tool/process_capability.rs`, `src/tool/process_admission.rs`,
-`src/tool/bash.rs`, `src/scheduler/submission.rs`,
-`src/scheduler/tool_program_executor.rs`, `src/managed_process.rs`,
-`crates/codegg-core/src/process_admission.rs`,
-`crates/codegg-core/src/writer_permit.rs`,
-`crates/codegg-core/src/run_placement.rs`,
-`docs/execution-ownership.toml`, `docs/writer-disposition.toml`,
-`scripts/check_process_denial.py`, `scripts/check_shared_checkout.py`, and
-`scripts/check_execution_ownership.py`.
-
-Confirmed unchanged: `src/tool/process_capability.rs` as the
-effective-runtime-effect classification table; `docs/writer-disposition.toml`
-as the writer-surface disposition manifest; the existence and role of
-`scripts/check_process_denial.py` (fails when either the capability table or
-the disposition manifest is missing an entry) and
-`scripts/check_shared_checkout.py`; the C006 shared-checkout contract
-described in `architecture/writer_permit.md`; the Windows Job Object boundary
-as **process supervision only, not filesystem enforcement**; and the C010
-test-only ACL lease fixture's explicit non-activation of the production
-daemon-owned journal and the Windows constrained backend.
-
-Removed: a verbatim duplicate of the raw-model-shell compilation paragraph.
-The block beginning "Raw model-shell text is compiled to platform-specific
-execution inputs" appeared twice, byte-identical (verified by diff), once
-before and once after the Windows raw-shell paragraph. One copy was removed;
-no claim changed.
-
-Added 2026-10-27: two pointers for the session-cwd milestone (`5194e543a`).
-`session_working_directory` (`src/tool/session_working_directory.rs`) is a
-workspace-bound mutating tool — a new writer surface needs an explicit
-disposition in `docs/writer-disposition.toml` (see
-`architecture/tool.md`). Bash, test, and Python execution resolve a missing
-`workdir` from the session default, falling back to the workspace root; the
-workspace root stays the authorization and sandbox ceiling. And the build
-admission bound is now dual — required per-workspace `Build` plus opt-in
-per-repository `RepositoryBuild` (`crates/codegg-core/src/jobs/quota.rs`,
-`architecture/build_admission.md`, scheduler skill).
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

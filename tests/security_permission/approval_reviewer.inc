@@ -1,6 +1,6 @@
-//! M006 integration: automatic approval reviewer.
+//! Integration: automatic approval reviewer.
 //!
-//! Covers plan §10 at the narrowest meaningful scope using scripted
+//! Covers plan at the narrowest meaningful scope using scripted
 //! backends (no live external model): verdict schema, read-only palette,
 //! model-resolution fallback, Allow/Deny/Defer flows, investigation bounds,
 //! stale-policy invalidation, cancellation, parallel independence,
@@ -728,7 +728,7 @@ async fn malformed_and_outage_never_allow() {
 
 #[test]
 fn automatic_without_configured_reviewer_defers() {
-    // Migration compatibility: unconfigured Automatic keeps the M003 sync
+    // Migration compatibility: unconfigured Automatic keeps the sync
     // defer behavior (never auto-allow), and Interactive/Yolo are unchanged.
     let registry = codegg::provider::ProviderRegistry::new();
     assert!(ReviewerConfig::default().resolve_model(&registry).is_err());

@@ -1,0 +1,87 @@
+# docs/legibility-baseline.toml
+#
+# The legibility baseline of the repository.
+#
+# THIS FILE IS GENERATED. Written only by
+#
+#     python3 scripts/audit_legibility.py --bank
+#
+# and checked by
+#
+#     python3 scripts/audit_legibility.py --check
+#
+# A ceiling is a ratchet. A measurement may fall freely and may not
+# rise above it; direction = max fails on a rise, direction = min
+# fails when coverage falls below the floor, and direction = target is
+# reported and never gated. Banking after a reduction lowers the
+# ceilings, so a cleanup keeps what it won, and the only way to spend
+# what a reduction frees is to bank again, which is visible in review.
+
+[metric.comment_artifact_lines]
+measured = 197
+ceiling = 197
+direction = "max"
+why = "A comment states the rule the code obeys. A milestone id, a closure or a section symbol records the change that introduced the rule, which git already holds."
+
+[metric.history_narration_lines]
+measured = 1020
+ceiling = 1020
+direction = "max"
+why = "A history in a comment describes a tree that no longer exists. The sentence states the rule; the incident belongs in the architecture document that owns it."
+
+[metric.dead_code_allows]
+measured = 214
+ceiling = 214
+direction = "max"
+why = "An item with no caller is deleted, not silenced. The site count is the size of the suppression surface."
+
+[metric.dead_widget_bodies]
+measured = 1
+ceiling = 1
+direction = "max"
+why = "One behaviour has one implementation. A second render body that no caller reaches is a duplicate the compiler keeps alive."
+
+[metric.unwired_guards]
+measured = 0
+ceiling = 0
+direction = "max"
+why = "A guard that runs only when somebody remembers it protects nothing."
+
+[metric.wired_without_self_test]
+measured = 0
+ceiling = 0
+direction = "max"
+why = "A guard that cannot fail on an injected defect is not evidence."
+
+[metric.agents_md_bytes]
+measured = 25188
+ceiling = 25188
+direction = "max"
+why = "The runtime hands an agent at most 32768 bytes of project instructions; everything past that is lost mid-sentence."
+
+[metric.rust_files_scanned]
+measured = 1581
+ceiling = 1581
+direction = "min"
+why = "A metric that fell because the scan read fewer files is not a reduction. The floor makes a partial scan fail."
+
+[metric.registry_longest_row]
+measured = 1987
+ceiling = 1987
+direction = "max"
+why = "The registry is an index, not an archive. A row a reader cannot take in at a glance has stopped indexing anything, and the narrative it carried belongs in the document that owns the requirement."
+
+[secondary.comment_lines]
+measured = 143074
+direction = "target"
+why = "Context for the artifact share. Comment mass is gated by docs/comment-budget.toml, not here."
+
+[secondary.skill_bytes]
+measured = 312526
+direction = "target"
+why = "Recorded, not gated: what an agent needs is a judgement, not a ceiling."
+
+[secondary.tui_skill_lines]
+measured = 634
+direction = "target"
+why = "Recorded, not gated: a skill's context cost is its bytes, which docs/skill-budget.toml owns. Lines follow the wrap width, and a narrower wrap is worth more lines than a wider one is worth less."

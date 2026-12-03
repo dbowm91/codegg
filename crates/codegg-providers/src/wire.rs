@@ -2250,7 +2250,7 @@ mod tests {
     }
 }
 
-/// Direct stateless OpenAI Responses surface (M011 WP-B).
+/// Direct stateless OpenAI Responses surface.
 ///
 /// These tests pin the *shared-kernel* grammar and stream projection for a
 /// direct provider request. They deliberately exercise `encode_openai_responses`

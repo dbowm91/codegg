@@ -1,4 +1,4 @@
-//! Project Work Orders M003: project Task view dialog.
+//! Project Task view dialog.
 //!
 //! FocusManager-owned modal rendering the bounded project Task
 //! projection: RUNNING / FUTURE-WAITING / NEEDS-ATTENTION / RECENT.
@@ -46,7 +46,7 @@ pub struct TaskViewSnapshot {
     pub loading: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
-    /// C001 trigger status lines per WorkOrder (`work_order_id ->
+    /// Trigger status lines per WorkOrder (`work_order_id ->
     /// human status`, e.g. `trigger active · hook-1 · 2/5 fires` or
     /// `trigger setup incomplete — press t to retry`). Metadata only,
     /// never secrets.
@@ -112,7 +112,7 @@ impl TaskViewSnapshot {
         }
     }
 
-    /// Attach C001 trigger status lines (metadata only, never secrets).
+    /// Attach trigger status lines (metadata only, never secrets).
     pub fn with_trigger_labels(
         mut self,
         labels: std::collections::HashMap<String, String>,
@@ -154,11 +154,11 @@ fn release_hint(row: &crate::app::state::TaskViewRow) -> String {
 pub struct TaskViewDialog {
     project_id: String,
     snapshot: TaskViewSnapshot,
-    /// M010: the view's own live filter.
+    /// The view's own live filter.
     filter: String,
-    /// M010: NOR/INS. Deliberately separate from the composer's mode.
+    /// NOR/INS. Deliberately separate from the composer's mode.
     insert: bool,
-    /// M010: `x` is a destructive action, so the first press arms it and the
+    /// `x` is a destructive action, so the first press arms it and the
     /// second confirms. Any other key disarms.
     cancel_armed: bool,
 }
@@ -258,7 +258,7 @@ impl Component for TaskViewDialog {
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
     fn docks_as_viewer(&self) -> bool {
-        // M010: the view has its own filter and NOR/INS mode now, so the host
+        // The view has its own filter and NOR/INS mode now, so the host
         // must not resolve Shift gestures for it.
         false
     }
@@ -334,7 +334,7 @@ impl Component for TaskViewDialog {
                 }
             }
             KeyCode::Char('u') => Some(TuiMsg::TaskViewResume),
-            // C001 trigger management (metadata only; no secret-read path).
+            // Trigger management (metadata only; no secret-read path).
             KeyCode::Char('t') => Some(TuiMsg::TaskTriggerSetup),
             KeyCode::Char('T') => Some(TuiMsg::TaskTriggerRotate),
             KeyCode::Char('X') => Some(TuiMsg::TaskTriggerRevoke),
@@ -440,7 +440,7 @@ fn render_view(
         truncate(&snapshot.summary_line, width),
         Style::default().fg(theme.muted),
     ))];
-    // M010: the view's own mode and filter, so a typed filter is visible and
+    // The view's own mode and filter, so a typed filter is visible and
     // an empty match is never mistaken for an empty project.
     let mode = if insert { "INS" } else { "NOR" };
     let filter_line = if filter.is_empty() {
@@ -522,7 +522,7 @@ fn render_view(
             }
         }
     }
-    // M010: the selected row's detail is always on screen, not a transient
+    // The selected row's detail is always on screen, not a transient
     // box. This is the same projection's own fields; no new request.
     if let Some(selected) = snapshot.selected_id.as_deref() {
         if let Some(row) = snapshot
@@ -619,7 +619,7 @@ mod tests {
         );
         // Tab is consumed (None) — never leaks to composer toggle.
         assert_eq!(dialog.handle_key(key(KeyCode::Tab)), None);
-        // C001 trigger management keys (metadata only, no secret-read).
+        // Trigger management keys (metadata only, no secret-read).
         assert_eq!(
             dialog.handle_key(key(KeyCode::Char('t'))),
             Some(TuiMsg::TaskTriggerSetup)

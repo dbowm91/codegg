@@ -1,6 +1,6 @@
-//! Bounded attach/resume protocol for interactive process sessions (M002).
+//! Bounded attach/resume protocol for interactive process sessions.
 //!
-//! This module owns the versioned wire contract that exposes the M001
+//! This module owns the versioned wire contract that exposes the
 //! scheduler-owned PTY engine (`crate::interactive_process` in the root
 //! crate) through daemon operations: capability negotiation,
 //! create/list/attach/detach/input/resize/terminate/remove/resume.
@@ -23,7 +23,7 @@
 //!   `attachment_id`, never a process handle. The daemon resolves the
 //!   handle server-side from the caller-owned attachment, so one client
 //!   cannot drive another client's process by copying IDs.
-//! - Output is a shared bounded ring (M001 `SequenceRing`); reads are
+//! - Output is a shared bounded ring; reads are
 //!   on-demand from a sequence cursor. There is no per-attachment queue
 //!   and no background task per attachment. Lag is typed
 //!   ([`InteractiveResync`]) rather than silently shifted.
@@ -49,17 +49,17 @@ pub const INTERACTIVE_PROCESS_PROTOCOL_VERSION: u32 = 1;
 /// Minimum protocol version this build interoperates with.
 pub const INTERACTIVE_PROCESS_PROTOCOL_VERSION_MIN: u32 = 1;
 
-/// Maximum argv entries per create request (mirrors the M001 engine bound).
+/// Maximum argv entries per create request.
 pub const MAX_INTERACTIVE_ARGV_ENTRIES: usize = 64;
 
 /// Maximum bytes per argv entry (mirrors `MAX_ENV_ENTRY_BYTES`, which the
-/// M001 engine reuses for argv entries).
+/// Engine reuses for argv entries).
 pub const MAX_INTERACTIVE_ARGV_ENTRY_BYTES: usize = 32 * 1024;
 
-/// Maximum environment overrides per create request (mirrors M001).
+/// Maximum environment overrides per create request.
 pub const MAX_INTERACTIVE_ENV_OVERRIDES: usize = 64;
 
-/// Maximum bytes per environment name or value (mirrors M001).
+/// Maximum bytes per environment name or value.
 pub const MAX_INTERACTIVE_ENV_ENTRY_BYTES: usize = 32 * 1024;
 
 /// Maximum length of a process-handle or attachment identifier.
@@ -86,10 +86,10 @@ pub const MAX_INTERACTIVE_LIST_ITEMS: usize = 64;
 /// Default output bytes per attach/resume read.
 pub const DEFAULT_INTERACTIVE_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Hard cap per attach/resume read (mirrors M001 `MAX_READ_BYTES`).
+/// Hard cap per attach/resume read.
 pub const MAX_INTERACTIVE_CHUNK_BYTES: usize = 256 * 1024;
 
-/// Hard cap per input write (mirrors M001 `MAX_INPUT_WRITE_BYTES`).
+/// Hard cap per input write.
 pub const MAX_INTERACTIVE_INPUT_BYTES: usize = 32 * 1024;
 
 /// Capability declaration for the attach/resume contract.

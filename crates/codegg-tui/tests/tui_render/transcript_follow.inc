@@ -1,4 +1,4 @@
-//! M003 — the delegated tab follows the delegated run's recorded transcript.
+//! The delegated tab follows the delegated run's recorded transcript.
 //!
 //! The tab used to be a boundary read: whatever the session projection
 //! carried when it opened, and nothing after. These tests pin the **live**

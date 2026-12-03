@@ -98,7 +98,7 @@ impl ResearchService {
         self
     }
 
-    /// Attach an explicit runtime-owned search/MCP context (M005),
+    /// Attach an explicit runtime-owned search/MCP context,
     /// forwarding to the eggsearch evidence adapter. Consuming builder:
     /// `ResearchTool::with_search_runtime` uses this on its uniquely
     /// owned service so production research runs never consult the

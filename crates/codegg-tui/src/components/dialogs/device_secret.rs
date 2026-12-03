@@ -1,4 +1,4 @@
-//! M003: one-time device-token credential display.
+//! One-time device-token credential display.
 //!
 //! Transient secret-safe surface for the `TeamTokenCreate` response. The
 //! plaintext exists only in [`OneTimeDeviceToken`] (TUI-local opaque

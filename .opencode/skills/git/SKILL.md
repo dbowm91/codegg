@@ -43,17 +43,17 @@ and invariants that are easy to violate.
    through `sanitize_argv_for_run_store`; result text through
    `sanitize_truncate_for_result`.
 4. **Destructive ops stay denied by default.** Force-push classifies
-   `DestructiveHistory` (`operation.rs:441`), which the command-intent
+   `DestructiveHistory` (`crates/codegg-git/src/operation.rs`), which the command-intent
    classifier turns into capability `DestructiveFileMutation` with default
-   `Deny` (`src/command_intent/mod.rs:581`); `clean -f` classifies
+   `Deny` (`src/command_intent/mod.rs`); `clean -f` classifies
    `DestructiveWorktree` the same way. Only a *broad* clean is refused
-  outright — `CleanRequest::is_broad()` (`src/git_network_ops.rs:723`) is
+  outright — `CleanRequest::is_broad()` (`src/git_network_ops.rs`) is
   `ignored && paths.is_empty()`, rejected at the tool dispatch layer
-  (`src/tool/git.rs:978`). Dangerous `git config` keys are denied by
-  `CONFIG_DENIED_KEY_PATTERNS` (`src/git_network_ops.rs:458`):
+  (`src/tool/git.rs`). Dangerous `git config` keys are denied by
+  `CONFIG_DENIED_KEY_PATTERNS` (`src/git_network_ops.rs`):
   `credential.*`, `http.*`, `url.*`, `core.gitProxy`, `core.sshCommand`,
   `core.sshVariant`. Merge strategies are allowlisted
-  (`ALLOWED_MERGE_STRATEGIES` at `src/git_mutations_ops.rs:414`).
+  (`ALLOWED_MERGE_STRATEGIES` at `src/git_mutations_ops.rs` (`ALLOWED_MERGE_STRATEGIES`)).
 5. **Recovery re-reads state.** `assert_action_matches` re-reads operation
    state from disk immediately before acting (TOCTOU defense); mismatch is
    `GitMutationError::StateMismatch`. Recovery is never auto-resolved:
@@ -111,41 +111,4 @@ The git members live in the `command_git` family: the correct form is
 
 ## Source verification
 
-Verified 2026-10-23 against `crates/codegg-git/src/{operation,risk,parser,render}.rs`,
-`crates/egggit/src/process.rs`, `src/git_service.rs`,
-`src/git_mutations.rs`, `src/git_mutations_ops.rs`, `src/git_network_ops.rs`,
-`src/git_network_policy.rs`, `src/git_recovery.rs`,
-`src/git_mutation_projector.rs`, `src/git_run_store.rs`,
-`src/git_contained_worktree.rs`, `src/tool/git.rs`, `src/tool/git_read.rs`,
-`src/command_intent/mod.rs`, `docs/execution-ownership.toml`, and
-`scripts/check_git_forbidden_patterns.py`.
-
-Confirmed: `GitOperation` / `GitRiskClass` (`crates/codegg-git/src/operation.rs:10`,
-`risk.rs:8`) with 54 and 11 variants respectively, matching the authoritative
-counts table; `parse_git_argv` / `render_argv` (`parser.rs:11`, `render.rs:9`)
-as the only argv parser/renderer; `GitExecutionService` (`src/git_service.rs:282`);
-`GitMutationExecutor`; the ADR-0048 route's `git worktree add --detach` plus
-`git symbolic-ref HEAD refs/heads/<branch>` (`src/git_contained_worktree.rs:141-145,690-713`,
-`plans/adrs/ADR-0048-contained-git-execution-for-managed-worktree-creation.md`);
-the recovery entry points (`continue_in_progress` `:49`,
-`abort_in_progress_typed` `:111`, `skip_in_progress` `:169`,
-`assert_action_matches` `:228` in `src/git_recovery.rs`); the projector
-functions (`src/git_mutation_projector.rs:27,153,174,189`); `persist_mutation`
-/ `persist_recovery` (`src/git_run_store.rs:40,248`); `ALLOWED_ENV_VARS` and
-`GitEnvPolicy` living canonically in `egggit::process`
-(`crates/egggit/src/process.rs:33,157`); and the `git_read` adapter's 64 KiB
-cap (`src/tool/git_read.rs:49`).
-
-Corrected: the broad-clean rejection was cited at `src/tool/git.rs:794` — that
-line is a `restore_worktree` dispatch arm; the rejection is at
-`src/tool/git.rs:978`. `CleanRequest::is_broad()` is at
-`src/git_network_ops.rs:731` (was `:728`); `CONFIG_DENIED_KEY_PATTERNS` at
-`:467` (was `:463`); `ALLOWED_MERGE_STRATEGIES` at
-`src/git_mutations_ops.rs:421` (was `:419`); the
-`DestructiveFileMutation` capability at `src/command_intent/mod.rs:581`
-(was `:579`). The three integration-test commands named targets that do not
-exist — the members are `git_mutations_integration.inc`,
-`git_network_integration.inc`, and `git_recovery_integration.inc` inside the
-`command_git` family, so `cargo test --test <member>` selected zero tests and
-exited 0; they now use `cargo test --test command_git -- <member>`.
-
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.

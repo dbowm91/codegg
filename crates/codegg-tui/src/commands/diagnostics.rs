@@ -365,7 +365,7 @@ pub(crate) fn request_lsp_workflow(app: &mut App, form: &'static str, argument: 
     );
 }
 
-/// Eggwork M002: ask the daemon for the configured nodes' host telemetry.
+/// Ask the daemon for the configured nodes' host telemetry.
 ///
 /// The read is off the render path and goes through the shared guarded task
 /// registry, so a late completion is droppable rather than stale.
@@ -376,7 +376,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
             .warning("Not connected to a daemon; node telemetry is unavailable");
         return;
     };
-    // M007-D: the scope names the project, workspace and session.
+    // The scope names the project, workspace and session.
     let scope = crate::command_route::scope_for(app);
     let tx = app.tui_cmd_tx.clone();
     spawn_registered_tui_task(
@@ -385,7 +385,7 @@ pub(crate) fn request_node_telemetry(app: &mut App) {
         TuiTaskKind::Command,
         "node_telemetry",
         async move {
-            // M007-D: the daemon owns the effect. The telemetry read runs as the
+            // The daemon owns the effect. The telemetry read runs as the
             // catalog's `nodes` command; the presented response is the daemon's.
             let request = codegg::core::new_request(
                 uuid::Uuid::new_v4().to_string(),
@@ -770,7 +770,7 @@ pub(crate) fn apply_advisor_status(app: &mut App, message: String, is_error: boo
     }
 }
 pub(crate) fn dispatch_nodes(app: &mut App) {
-    // Eggwork M002: a read-only operator read of the remote
+    // A read-only operator read of the remote
     // nodes' host telemetry. It never touches the queue and
     // never creates a job.
     app.ui_state.command_mode = false;
@@ -779,7 +779,7 @@ pub(crate) fn dispatch_nodes(app: &mut App) {
 
 pub(crate) fn dispatch_tool_backends(app: &mut App) {
     // Built synchronously from resolved config: the App holds no live
-    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`). M005:
+    // `ToolRegistry`, so connectivity is unavailable here (`/mcps`).
     // never consult the deprecated search-backend process-global slots.
     let config = codegg::config::schema::Config::load_or_default();
     let search_cfg = config.search.clone().unwrap_or_default();

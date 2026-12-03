@@ -1,4 +1,4 @@
-//! M003: `CoreDaemon` construction ownership.
+//! `CoreDaemon` construction ownership.
 //!
 //! `CoreDaemon` remains the single daemon composition/lifecycle authority.
 //! This module owns dependency construction only: it builds every daemon-owned
@@ -309,14 +309,14 @@ impl CoreDaemon {
             (None, None)
         };
 
-        // M006: the daemon-held scratch census. The walk is a bounded
+        // The daemon-held scratch census. The walk is a bounded
         // filesystem measurement, so it runs on a background timer and never
         // on a request path or an agent hot path.
         let scratch_census = Arc::new(super::daemon_scratch::ScratchCensus::new());
         let scratch_census_handle =
             super::daemon_scratch::spawn_census_refresh(Arc::clone(&scratch_census));
 
-        // M007: the scratch retention sweep. It reclaims the daemon's own
+        // The scratch retention sweep. It reclaims the daemon's own
         // disposable trees, so it needs the durable session set, the run
         // store, and the job store. A daemon without a pool has no durable
         // state to sweep against, so it never starts one.
@@ -381,7 +381,7 @@ impl CoreDaemon {
                 Arc::new(codegg_core::workspace_services::WorkspaceLockTable::new()),
             )
         });
-        // M005 corrective C004: the daemon's mediation for non-broker
+        // The daemon's mediation for non-broker
         // checkout writers. The reservation authority needs the managed
         // worktree service (to resolve a canonical checkout identity) and
         // the run-group service (to learn whether a live group holds that
@@ -389,7 +389,7 @@ impl CoreDaemon {
         // nor a durable group, so it can never share a checkout and has
         // nothing to refuse.
         //
-        // M005 corrective C005 shares this one reservation authority with
+        // Shares this one reservation authority with
         // the process admission service: both must answer from the same
         // durable state, or a checkout could be "unreserved" to the writer
         // gate and "reserved" to the process gate.
@@ -400,7 +400,7 @@ impl CoreDaemon {
             );
         let checkout_mediator =
             super::checkout_mediation::CheckoutMediator::new(Some(checkout_reservations.clone()));
-        // M005 corrective C005: the process admission authority. It reads
+        // The process admission authority. It reads
         // the same reservation state and additionally tracks the live
         // persistent processes, so a reservation can be refused while a
         // process started under an older authority is still running.
@@ -441,7 +441,7 @@ impl CoreDaemon {
             codegg_core::jobs::DaemonGeneration::new_unchecked(generation.clone());
         deps.workspace_services = Some(workspace_services.clone());
 
-        // M006: the session launch service. It shares the daemon's pool
+        // The session launch service. It shares the daemon's pool
         // (for the durable launch record), the daemon's worktree service
         // (for the checkout) and the daemon's workspace registry (for
         // the checkout's own workspace).
@@ -518,12 +518,12 @@ impl CoreDaemon {
                 scheduler_config.clone(),
                 deps.daemon_generation.clone(),
             );
-            // M005 corrective C006: the daemon-side authority a delegated
+            // The daemon-side authority a delegated
             // run inherits.
             //
             // The shared-checkout coordinator resolves (and creates) the
             // group's managed checkout, and refuses the placement while a
-            // persistent process is live in it — the C005 reservation
+            // persistent process is live in it — the reservation
             // preflight. The writer-fence factory resolves the child's fence
             // from the child's own durable run record, which is what makes a
             // shared checkout's writer permit authoritative.
@@ -535,7 +535,7 @@ impl CoreDaemon {
             );
             let writer_fences: Option<Arc<dyn crate::tool::writer_fence::WriterFenceFactory>> =
                 deps.writer_permit_service.as_ref().map(|permit| {
-                    // M005 corrective C009: the local-principal fallback is
+                    // The local-principal fallback is
                     // no longer asserted here. It is derived from the
                     // daemon's durable team state: a daemon whose team store
                     // names a principal other than the local owner has a
@@ -560,7 +560,7 @@ impl CoreDaemon {
                 process_admission: Some(process_admission.clone()),
                 shared_checkout: Some(shared_checkout),
                 writer_fences,
-                // M005 corrective C009: the daemon's own pool, so the
+                // The daemon's own pool, so the
                 // executor can restore the dispatching turn's durable origin
                 // attribution for a delegated child.
                 origin_attribution_pool: deps.pool.clone(),
@@ -630,7 +630,7 @@ impl CoreDaemon {
         // mailbox intent has been committed.
         run_control.set_scheduler_sync(scheduler.clone());
         deps.scheduler_config = scheduler_config.clone();
-        // M001: resolve the daemon-owned remote-target admission policy.
+        // Resolve the daemon-owned remote-target admission policy.
         //
         // An explicitly injected policy is the caller's decision and is
         // never overridden. Otherwise the policy comes from the daemon
@@ -647,7 +647,7 @@ impl CoreDaemon {
             };
             deps.remote_target_policy = Some(Arc::new(policy));
         }
-        // Eggwork M002: resolve the daemon's node table exactly once.
+        // Resolve the daemon's node table exactly once.
         //
         // The same resolution feeds the read-only host-telemetry
         // coordinator and the fixed-target executor, so both agree on
@@ -708,7 +708,7 @@ impl CoreDaemon {
                 deps.daemon_generation.clone(),
             ),
         };
-        // M005 corrective C005: install the process admission authority on
+        // Install the process admission authority on
         // the submission boundary and on the scheduler, so a process-class
         // job is refused at submission *and* re-checked at the final
         // executor.
@@ -724,18 +724,18 @@ impl CoreDaemon {
             deps.job_store.clone(),
             event_log.clone(),
         );
-        // C001 daemon-scoped singletons: one notifier + one watcher for the
+        // Daemon-scoped singletons: one notifier + one watcher for the
         // daemon lifetime, injected into every turn. Per-turn construction
         // remains only for legacy/test paths that never asked for the shared
         // handle. The scheduler's notification pointer is installed here (not
         // per turn) so turns cannot race it.
         let shared_notifier = deps.shared_job_notification_service();
         let shared_watches = deps.shared_ci_watch_service();
-        // C004 daemon-scoped continuation store (fail-closed: owning the
+        // Daemon-scoped continuation store (fail-closed: owning the
         // store never starts turns; no coordinator dispatch is wired).
         let shared_continuation = deps.shared_continuation_service();
         scheduler.set_job_notification_service_sync(shared_notifier.clone());
-        // C004 post-commit completion fanout: one unbounded channel per
+        // Post-commit completion fanout: one unbounded channel per
         // daemon. The notifier sends each newly stored terminal here after
         // its durable commit; the forwarder below publishes the live
         // owner-scoped `BackgroundJobCompleted` hint. Duplicates never
@@ -746,7 +746,7 @@ impl CoreDaemon {
             crate::scheduler::job_notifications::JobTerminalNotice,
         >();
         shared_notifier.set_completion_hook_sync(completion_tx);
-        // C005 (ADR-0031) delegated-wake cell: published post-`Arc` via
+        // Delegated-wake cell: published post-`Arc` via
         // `attach_idle_wake`. The forwarder below upgrades it per notice;
         // unset means notify-only (fail-closed).
         let idle_wake_cell: Arc<std::sync::OnceLock<std::sync::Weak<super::daemon::CoreDaemon>>> =
@@ -767,7 +767,7 @@ impl CoreDaemon {
                 })
             })
         };
-        // C001 idle driver: one earliest-due wake loop per pooled daemon.
+        // Idle driver: one earliest-due wake loop per pooled daemon.
         // Pool-less (in-memory/headless) daemons explicitly have no idle
         // persistence: `ci_watch_driver` stays `None` and idle advancement is
         // unavailable rather than falsely claimed.
@@ -784,7 +784,7 @@ impl CoreDaemon {
             }
             None => (None, None),
         };
-        // M004: the schedule materialization driver — one earliest-due
+        // The schedule materialization driver — one earliest-due
         // wake loop per pooled daemon with the scheduler enabled.
         //
         // The driver *creates* work; the scheduler *runs* it. It is gated
@@ -820,7 +820,7 @@ impl CoreDaemon {
                 deps.run_control.clone(),
                 deps.run_group_service.clone(),
             );
-            // M002: the delegated child's runtime announces its run's
+            // The delegated child's runtime announces its run's
             // committed transcript advancing through the daemon's canonical
             // event log.
             //
@@ -868,7 +868,7 @@ impl CoreDaemon {
                     "tool program executor already supplied by scheduler"
                 );
             }
-            // Fixed-target Eggwork remote execution (M001). The executor is
+            // Fixed-target Eggwork remote execution. The executor is
             // registered only when named nodes are configured; Eggwork jobs
             // without a matching profile fail closed at execution time.
             if let Some(exec_config) = eggwork_nodes.take() {
@@ -906,7 +906,7 @@ impl CoreDaemon {
             None
         };
 
-        // M005 corrective C002: a permit that was live when the daemon went
+        // A permit that was live when the daemon went
         // down is an orphan — the process that held it is gone — so it is
         // quarantined rather than freed. The holder's operation is never
         // replayed: repairing metadata by re-running a mutation would be a
@@ -1024,11 +1024,11 @@ impl CoreDaemon {
             _idle_completion_handle: idle_completion_handle,
             idle_wake_cell,
             dropped_event_bridge_events: std::sync::atomic::AtomicU64::new(0),
-            // M002: share the scheduler's admission controller so
+            // Share the scheduler's admission controller so
             // interactive spawns draw from the same process-slot
-            // accounting as durable work (M001 permit contract).
+            // accounting as durable work.
             interactive_processes: Arc::new(
-                // M005 corrective C005: a PTY is a persistent process, so
+                // A PTY is a persistent process, so
                 // its launch is refused under the restricted shared
                 // profile.
                 crate::interactive_process_attach::InteractiveProcessProtocol::new(
@@ -1037,7 +1037,7 @@ impl CoreDaemon {
                 .with_process_admission(process_admission.clone()),
             ),
             human_shell_runs: Arc::new({
-                // M005 corrective C005: a human-originated shell command is
+                // A human-originated shell command is
                 // a process launch and is refused under the restricted
                 // shared profile.
                 let mut human_shell =

@@ -1,4 +1,4 @@
-//! M010 — the built-in dispatcher's family delegation.
+//! The built-in dispatcher's family delegation.
 //!
 //! `App::dispatch_builtin_command` is a delegation match: every arm calls the
 //! one family function that owns its body. These tests pin the properties the

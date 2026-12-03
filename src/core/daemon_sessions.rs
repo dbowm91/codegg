@@ -1,4 +1,4 @@
-//! M002: `sessions` request family for `CoreDaemon`.
+//! `Sessions` request family for `CoreDaemon`.
 
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -163,7 +163,7 @@ impl CoreDaemon {
                         crate::core::session_selection::SelectionUpdateOutcome::Updated(
                             selection,
                         ) => {
-                            // M004: project the durable selection into the
+                            // Project the durable selection into the
                             // runtime cache (best-effort; the row is
                             // canonical) and remember the principal's
                             // last-used preference. A preference write
@@ -212,7 +212,7 @@ impl CoreDaemon {
                                     );
                                 }
                             }
-                            // M003: the provider selection carries the
+                            // The provider selection carries the
                             // requesting principal's origin.
                             self.record_origin_with_decision(
                                 &authority,
@@ -221,7 +221,7 @@ impl CoreDaemon {
                                 connection_id.as_str(),
                             )
                             .await;
-                            // M005: structural provider-selection event.
+                            // Structural provider-selection event.
                             {
                                 let provenance =
                                     codegg_core::authorization::audit_provenance(&authz_decision);
@@ -354,7 +354,7 @@ impl CoreDaemon {
                     .await
                 {
                     Ok(session) => {
-                        // M004: new sessions carry no explicit selection;
+                        // New sessions carry no explicit selection;
                         // reuse the principal's last valid preference
                         // (exact connection/model, current revisions).
                         // Invalid preferences leave the session unselected.
@@ -383,7 +383,7 @@ impl CoreDaemon {
                                     })
                                 } else {
                                     let created = Self::session_dto(session, Some(&context));
-                                    // M003: capture originating-principal
+                                    // Capture originating-principal
                                     // attribution for the new session.
                                     self.record_origin_with_decision(
                                         &authority,
@@ -392,7 +392,7 @@ impl CoreDaemon {
                                         created.id.as_str(),
                                     )
                                     .await;
-                                    // M005: structural session-create event
+                                    // Structural session-create event
                                     // with the durable session id.
                                     {
                                         let provenance =
@@ -439,7 +439,7 @@ impl CoreDaemon {
                 let store = crate::session::SessionStore::new(pool);
                 match store.get(&session_id).await {
                     Ok(Some(session)) => {
-                        // M004: opening an otherwise unselected session
+                        // Opening an otherwise unselected session
                         // reuses the principal's last valid preference.
                         // Explicit selections win; invalid preferences
                         // leave the session unselected.
@@ -527,7 +527,7 @@ impl CoreDaemon {
                                 }
                             }
                         }
-                        // Presence M001: meaningful session activity.
+                        // Meaningful session activity.
                         // Best-effort only; session correctness never
                         // depends on presence.
                         self.note_presence_activity(
@@ -1014,7 +1014,7 @@ impl CoreDaemon {
                                     })
                                 } else {
                                     let created = Self::session_dto(session, Some(&context));
-                                    // M003: capture originating-principal
+                                    // Capture originating-principal
                                     // attribution for the new session.
                                     self.record_origin_with_decision(
                                         &authority,
@@ -1023,7 +1023,7 @@ impl CoreDaemon {
                                         created.id.as_str(),
                                     )
                                     .await;
-                                    // M005: structural session-create event
+                                    // Structural session-create event
                                     // with the durable session id.
                                     {
                                         let provenance =
@@ -1123,7 +1123,7 @@ impl CoreDaemon {
                     .await
                 {
                     Ok(session) => {
-                        // M004: template sessions also start unselected;
+                        // Template sessions also start unselected;
                         // reuse the principal's last valid preference.
                         let principal_id = authority.principal_id().as_str().to_owned();
                         self.apply_model_preference_best_effort(session.id.as_str(), &principal_id)
@@ -1150,7 +1150,7 @@ impl CoreDaemon {
                                     })
                                 } else {
                                     let created = Self::session_dto(session, Some(&context));
-                                    // M003: capture originating-principal
+                                    // Capture originating-principal
                                     // attribution for the new session.
                                     self.record_origin_with_decision(
                                         &authority,
@@ -1159,7 +1159,7 @@ impl CoreDaemon {
                                         created.id.as_str(),
                                     )
                                     .await;
-                                    // M005: structural session-create event
+                                    // Structural session-create event
                                     // with the durable session id.
                                     {
                                         let provenance =
@@ -1196,7 +1196,7 @@ impl CoreDaemon {
                     }),
                 }
             }
-            // C002 (ADR-0060): the daemon compacts on request and does not
+            // The daemon compacts on request and does not
             // refuse. The only refusal here is factual: the session cannot
             // be resolved, so there is nothing to compact.
             CoreRequest::SessionCompact { session_id } => {
@@ -1213,7 +1213,7 @@ impl CoreDaemon {
                     .compaction_requested
                     .store(true, std::sync::atomic::Ordering::Release);
                 let turn_active = runtime.active_turn.read().await.is_some();
-                // C002 (ADR-0060): the request is the audited event, and the
+                // The request is the audited event, and the
                 // handler is where it is recorded, so the row appears whether
                 // the request arrived directly or through the catalog.
                 self.emit_session_compact_audit(&authority, &authz_decision, &session_id)
@@ -1233,7 +1233,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M004: best-effort application of a principal's last-used
+    /// Best-effort application of a principal's last-used
     /// connection/model preference to an otherwise unselected session.
     ///
     /// Never fails session creation/open: invalid preferences keep the

@@ -1,4 +1,4 @@
-//! M002: `turns` request family for `CoreDaemon`.
+//! `Turns` request family for `CoreDaemon`.
 
 use std::sync::Arc;
 
@@ -24,7 +24,7 @@ fn turn_admission_receipt_response(
     }
 }
 
-/// Provider reasoning control M003: the outcome of admitting one reasoning
+/// The outcome of admitting one reasoning
 /// selection against the model's effective capability.
 pub(crate) struct ReasoningCapabilityAdmission {
     /// The selection the turn carries after the policy.
@@ -34,7 +34,7 @@ pub(crate) struct ReasoningCapabilityAdmission {
     pub notice: Option<String>,
 }
 
-/// Provider reasoning control M003: the wire surface a turn's request will
+/// The wire surface a turn's request will
 /// be encoded on, when the daemon knows it.
 ///
 /// The shared provider profile is the codebase's only wire-routing
@@ -82,7 +82,7 @@ impl PromptCompositionError {
 }
 
 impl CoreDaemon {
-    /// Provider reasoning control M002: the capability advertisement this
+    /// The capability advertisement this
     /// daemon serves and enforces.
     ///
     /// The same value is served by `ReasoningCapabilities` and consulted by
@@ -94,7 +94,7 @@ impl CoreDaemon {
         &self.reasoning_capabilities
     }
 
-    /// Provider reasoning control M002: whether this daemon accepts a
+    /// Whether this daemon accepts a
     /// reasoning label.
     ///
     /// A non-enumerated label — one outside the advertised `known_labels` —
@@ -112,7 +112,7 @@ impl CoreDaemon {
         ))
     }
 
-    /// Provider reasoning control M002: resolve the effective
+    /// Resolve the effective
     /// extended-thinking selection for one turn.
     ///
     /// Precedence: **explicit turn override ▸ persisted principal
@@ -156,7 +156,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Provider reasoning control M003: report a persisted reasoning
+    /// Report a persisted reasoning
     /// selection that could not be read.
     ///
     /// The code is deliberately its own — not `reasoning_capability_notice`
@@ -184,7 +184,7 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Provider reasoning control M003: admit one resolved reasoning
+    /// Admit one resolved reasoning
     /// selection against the model's effective reasoning capability.
     ///
     /// The effective capability is resolved through the single resolution
@@ -252,7 +252,7 @@ impl CoreDaemon {
         }
     }
 
-    /// Provider reasoning control M003: record a capability notice on the
+    /// Record a capability notice on the
     /// turn's event log.
     ///
     /// The daemon's turn event log is the session-scoped channel the
@@ -286,8 +286,8 @@ impl CoreDaemon {
             let bytes = serde_json::to_vec(&request).unwrap_or_default();
             format!("{:x}", sha2::Sha256::digest(bytes))
         });
-        // Session-control operations dispatch to the dedicated M004
-        // handler (same Turns family, separate function to keep this
+        // Session-control operations dispatch to the dedicated
+        // session-control handler (same Turns family, separate function to keep this
         // match small). The capability gate has already run; the
         // handler enforces lease eligibility against current team
         // state.
@@ -344,7 +344,7 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // Provider reasoning control M002: refuse a non-enumerated
+                // Refuse a non-enumerated
                 // label before the turn is admitted, so a daemon that has
                 // not advertised the open vocabulary answers with a typed
                 // error instead of mis-decoding the label.
@@ -358,7 +358,7 @@ impl CoreDaemon {
                         });
                     }
                 }
-                // Provider reasoning control M002: resolve the effective
+                // Resolve the effective
                 // selection here — the single admission point every turn
                 // passes through. An explicit override wins; otherwise the
                 // persisted principal preference applies; otherwise the
@@ -371,7 +371,7 @@ impl CoreDaemon {
                 // capability override and the turn's profile cannot come
                 // from two different snapshots.
                 let config = super::load_config_or_default();
-                // Provider reasoning control M003: judge the **resolved**
+                // Judge the **resolved**
                 // selection against the model's effective reasoning
                 // capability. A selection the model does not accept is
                 // refused here, before any provider request is dispatched.
@@ -426,13 +426,13 @@ impl CoreDaemon {
                                 ),
                             });
                         }
-                        // M010: remember the exact selected revision so the
+                        // Remember the exact selected revision so the
                         // turn's terminal inference outcome can feed
                         // revision-scoped connection credential qualification.
                         selected_connection = Some(connection);
                     }
                 }
-                // M004: the durable selection is also the authority for two
+                // The durable selection is also the authority for two
                 // things the projected DTO cannot express — whether the
                 // pinned model still exists in the connection's bounded
                 // catalog, and which registry provider the connection-scoped
@@ -718,7 +718,7 @@ impl CoreDaemon {
                     turn_id
                 };
 
-                // M004 (ADR-0007): atomic controller acquisition with
+                // Atomic controller acquisition with
                 // accepting the turn. The durable row is written before
                 // any execution starts; a store conflict rolls back the
                 // in-memory turn so a failed submission leaves no lease.
@@ -839,7 +839,7 @@ impl CoreDaemon {
                     )
                     .await;
 
-                // M003: capture originating-principal attribution for the turn.
+                // Capture originating-principal attribution for the turn.
                 self.record_origin_with_decision(
                     &authority,
                     &authz_decision,
@@ -848,7 +848,7 @@ impl CoreDaemon {
                 )
                 .await;
 
-                // Presence M001: meaningful agent activity. Best-effort
+                // Meaningful agent activity. Best-effort
                 // only; turn correctness never depends on presence.
                 self.note_presence_activity(
                     &authority,
@@ -879,7 +879,7 @@ impl CoreDaemon {
                     Some(session_id.clone()),
                     Default::default(),
                 );
-                // M005 corrective C005: the daemon-resolved root of this
+                // The daemon-resolved root of this
                 // turn. The process admission policy is scoped to it, so the
                 // scope never comes from a request payload.
                 let turn_workspace_root = execution.workspace_root.clone();
@@ -896,7 +896,7 @@ impl CoreDaemon {
                 // Delegate to the injected turn runtime which handles tool
                 // registry, agent loop construction, and background spawning.
                 //
-                // M007-G (ADR-0057): the plugin service is the
+                // The plugin service is the
                 // **process's one** registry, not a per-turn construction
                 // that could disagree with the daemon's.
                 let plugin_service = match self.plugin_registry().await {
@@ -919,7 +919,7 @@ impl CoreDaemon {
                     },
                     None => None,
                 };
-                // M007-G (ADR-0057): publish the daemon's plugin catalogue
+                // Publish the daemon's plugin catalogue
                 // so the frontend's read-only forms render what it holds.
                 self.publish_plugin_catalogue(
                     session_id.as_str(),
@@ -935,7 +935,7 @@ impl CoreDaemon {
                     .acquire(&runtime.workspace_id)
                     .await
                     .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
-                // M003: resolve the persisted principal approval/sandbox
+                // Resolve the persisted principal approval/sandbox
                 // preference for this turn. Restart reloads the last
                 // preference; explicit turn overrides (none in this path)
                 // would win, then project ceiling, then persisted, then
@@ -965,7 +965,7 @@ impl CoreDaemon {
                     }
                 };
                 let credential_observer = selected_connection.as_ref().and_then(|connection| {
-                    // M010: bind this turn's terminal inference outcome to the
+                    // Bind this turn's terminal inference outcome to the
                     // exact selected connection revision. A turn that is not
                     // bound to a durable connection produces no verdict.
                     self.pool.as_ref().map(|pool| {
@@ -980,7 +980,7 @@ impl CoreDaemon {
                 });
                 let turn_input = crate::agent::turn_runtime::TurnRunInput {
                     session_id: session_id.clone(),
-                    // C002 (ADR-0060): the turn honours the session's
+                    // The turn honours the session's
                     // pending compaction request.
                     compaction_requested: Some(runtime.compaction_requested.clone()),
                     agents_dto: agents,
@@ -1017,12 +1017,12 @@ impl CoreDaemon {
                     sandbox_profile,
                     network_intent,
                     credential_observer,
-                    // C001 daemon singletons: every turn shares one notifier
+                    // Daemon singletons: every turn shares one notifier
                     // + one watcher; closing a turn leaves watchers live.
                     shared_job_notification_service: self.deps.job_notification_service.clone(),
                     shared_ci_watch_service: self.deps.ci_watch_service.clone(),
                     credential_locator,
-                    // M005 corrective C005: the turn's process admission
+                    // The turn's process admission
                     // policy. The scope is the daemon-resolved workspace
                     // root of this turn — never a model-supplied path — and
                     // the authority is the daemon's shared service, so the
@@ -1115,7 +1115,7 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // M004 desktop session slice: resolve the composed
+                // Desktop session slice: resolve the composed
                 // turn daemon-side, then submit through the identical
                 // `TurnSubmit` path above (single recursion, no new
                 // runtime, scheduler, or authority).
@@ -1126,7 +1126,7 @@ impl CoreDaemon {
                     Ok(composed) => composed,
                     Err(error) => return Ok(error.into_core_response()),
                 };
-                // Provider reasoning control M002: a session-prompt submit
+                // A session-prompt submit
                 // carries no per-turn override of its own, so the
                 // daemon-owned selection applies here rather than being
                 // dropped on the floor. Resolving it at this site (rather
@@ -1155,7 +1155,7 @@ impl CoreDaemon {
                 ))
                 .await;
             }
-            // M007-I (work packages D and E): the ask, as one request. The
+            // The ask, as one request. The
             // daemon stages the evidence and admits the turn together, so
             // there is no state in which the evidence is staged and the
             // turn was not admitted.
@@ -1301,7 +1301,7 @@ impl CoreDaemon {
                     )
                     .await);
             }
-            // M006 (ADR-0036): deliberately NOT a `QueueMutation`. It reaches the
+            // Deliberately NOT a `QueueMutation`. It reaches the
             // running turn, and ADR-0037 excludes steering from the durable owner
             // binding — so gating it here on `ControllerScope::QueueMutation`
             // would refuse the legitimate case of a caller steering its own turn
@@ -1375,7 +1375,7 @@ impl CoreDaemon {
                             }
                         },
                     };
-                // M004: permission responses are in-flight human control.
+                // Permission responses are in-flight human control.
                 // The capability gate for this Global operation is `none`,
                 // so the handler enforces the owning-session mutation
                 // authority plus the controller lease here. Failures use
@@ -1448,7 +1448,7 @@ impl CoreDaemon {
                         }
                     },
                 };
-                // M004: same in-flight control predicate as permissions.
+                // Same in-flight control predicate as permissions.
                 if let Some(denial) = self
                     .check_control_response(&session_id, &turn_id, &authority, &authz_decision)
                     .await
@@ -1580,7 +1580,7 @@ impl CoreDaemon {
                         message: format!("No runtime for session: {}", session_id),
                     });
                 };
-                // M004: controller authorization runs after the
+                // Controller authorization runs after the
                 // capability gate. Only the submitting principal (any
                 // of its devices) may cancel the active turn; an
                 // eligible Maintainer/Owner recovers via explicit
@@ -1623,7 +1623,7 @@ impl CoreDaemon {
                         message: format!("No runtime for session: {}", session_id),
                     });
                 };
-                // M004: same controller predicate as cancel. Observers
+                // Same controller predicate as cancel. Observers
                 // and non-controller Contributors cannot steer another
                 // human's active turn.
                 if let Some(denial) = self
@@ -1639,7 +1639,7 @@ impl CoreDaemon {
                             match steer_tx.try_send(text) {
                                 Ok(()) => Ok(CoreResponse::Ack),
                                 Err(ref error) => {
-                                    // M006: the code comes from the shared
+                                    // The code comes from the shared
                                     // mapping so direct steering and send-now
                                     // cannot drift apart; only the prose here.
                                     let code = steer_channel_code(error);
@@ -1744,7 +1744,7 @@ impl CoreDaemon {
                 reasoning,
                 expected_revision,
             } => {
-                // M004 convergence: `ModelSelect` is a compatibility
+                // Convergence: `ModelSelect` is a compatibility
                 // adapter over the durable `SelectionService`. The
                 // runtime cache is only updated after durable success;
                 // failures leave both durable state and the cache
@@ -1818,7 +1818,7 @@ impl CoreDaemon {
                             let mut selected = runtime.selected_model.write().await;
                             *selected = Some(canonical);
                         }
-                        // M004: the model identity and the thinking level are
+                        // The model identity and the thinking level are
                         // one preference write under the revision the client
                         // sent. The model write used to bump the row and the
                         // reasoning write then compared its own stale cache
@@ -1937,7 +1937,7 @@ impl CoreDaemon {
                     }
                 };
 
-                // M004: the runtime `selected_model` cache is a
+                // The runtime `selected_model` cache is a
                 // projection of the durable selection row. When the
                 // durable row is `Selected`, its canonical
                 // `provider/model` string wins over any stale cache and
@@ -2004,7 +2004,7 @@ impl CoreDaemon {
                     let active_subagents = runtime
                         .active_subagent_count
                         .load(std::sync::atomic::Ordering::Relaxed);
-                    // M004: safe controller projection (principal id plus
+                    // Safe controller projection (principal id plus
                     // coarse revision only; never credentials or device
                     // secrets). Prefers the durable lease; falls back to
                     // the in-memory handle for pool-less daemons.
@@ -2145,7 +2145,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M004 desktop session slice: daemon-side composition for
+    /// Desktop session slice: daemon-side composition for
     /// `SessionPromptSubmit`.
     ///
     /// Resolves model/agents/messages the narrow desktop client must
@@ -2165,7 +2165,7 @@ impl CoreDaemon {
     /// with `turn_already_active` instead of spawning a second turn.
     pub(crate) const SESSION_PROMPT_MAX_TEXT_CHARS: usize = 200_000;
 
-    /// M007-I (work packages D and E): the ask, as one request.
+    /// The ask, as one request.
     ///
     /// The daemon owns both halves. It reads the evidence from its **own**
     /// run bytes, stages every promotion in one transaction, and admits the
@@ -2505,7 +2505,7 @@ enum QueueMutation<'a> {
     Add {
         entry_id: &'a str,
         text: &'a str,
-        /// M007 (ADR-0039): the requested due time, or `None` for an immediate
+        /// The requested due time, or `None` for an immediate
         /// entry. Carried through to the store, which owns the expiry check —
         /// the daemon does not second-guess it with a duplicate rule.
         run_at_ms: Option<i64>,
@@ -2513,7 +2513,7 @@ enum QueueMutation<'a> {
     Edit {
         entry_id: &'a str,
         text: &'a str,
-        /// M007: `None` clears an existing schedule.
+        /// `None` clears an existing schedule.
         run_at_ms: Option<i64>,
     },
     Delete {
@@ -2715,7 +2715,7 @@ impl CoreDaemon {
                     "applied",
                 )
                 .await;
-                // M007 (ADR-0039): tell the advance task the schedule may have
+                // Tell the advance task the schedule may have
                 // moved. It is parked with no timer when nothing is scheduled,
                 // so without this a newly scheduled entry would have nothing to
                 // wake it.
@@ -2775,7 +2775,7 @@ impl CoreDaemon {
         })
     }
 
-    /// M006 (ADR-0036): hand one queued prompt to the turn that is running now.
+    /// Hand one queued prompt to the turn that is running now.
     ///
     /// **Not a `QueueMutation`** — see the dispatch arm for why the durable owner
     /// binding does not gate this. The order below *is* the safety argument, and
@@ -3008,7 +3008,7 @@ impl CoreDaemon {
         }
     }
 
-    /// M006: put one prompt into the session's active turn.
+    /// Put one prompt into the session's active turn.
     ///
     /// Resolves `turn_id` from the daemon's **own** runtime handle rather than
     /// from the caller, then applies the same controller predicate `TurnSteer`
@@ -3217,7 +3217,7 @@ fn promotion_error_response(code: &str, message: &str) -> CoreResponse {
 
 /// The three conditions a steering channel can present, as stable codes.
 ///
-/// Shared by `TurnSteer` and M006's send-now path so the two cannot disagree
+/// Shared by `TurnSteer` and the send-now path so the two cannot disagree
 /// about what a full or closed channel means — both push into the same channel
 /// on the same turn, and a divergence here would show as one user getting an
 /// inexplicable refusal where the other gets a clear one.
@@ -3260,11 +3260,11 @@ fn promotion_record_to_dto(
     }
 }
 
-/// M003: project one live queue entry.
+/// Project one live queue entry.
 ///
 /// **The status is the entry's own, not a constant.** This mapper used to hardcode
 /// `"pending"` on the reasoning that every row in `list_live` was pending by
-/// construction — true until M003 gave `delivering` a producer. Once an entry
+/// construction — true only while nothing set `delivering`. Once an entry
 /// starts delivering it still appears in the projection (so a client can see an
 /// entry it must not edit), and a hardcoded `pending` would tell the client it
 /// may edit it.
@@ -3314,7 +3314,7 @@ mod tests {
     /// call ever leaving the process.
     struct RecordingTurnRuntime {
         called: AtomicBool,
-        /// Provider reasoning control M002: the selection the daemon
+        /// The selection the daemon
         /// resolved for the admitted turn.
         reasoning_override: std::sync::Mutex<Option<crate::protocol::core::ReasoningOverride>>,
     }
@@ -3658,7 +3658,7 @@ mod tests {
         (env, daemon, runtime, pool, session_id)
     }
 
-    /// Provider reasoning control M002: the persisted, principal-scoped
+    /// The persisted, principal-scoped
     /// selection reaches a turn that carries no explicit override.
     #[tokio::test(flavor = "current_thread")]
     async fn the_persisted_selection_reaches_a_direct_turn_submit() {
@@ -3681,7 +3681,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: the same selection reaches a
+    /// The same selection reaches a
     /// **session-prompt submit**, the first of the three paths that used to
     /// drop it on the floor.
     #[tokio::test(flavor = "current_thread")]
@@ -3717,7 +3717,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: an explicit per-turn override wins
+    /// An explicit per-turn override wins
     /// over the persisted principal preference.
     #[tokio::test(flavor = "current_thread")]
     async fn an_explicit_turn_override_beats_the_persisted_selection() {
@@ -3761,7 +3761,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: with no persisted selection the turn
+    /// With no persisted selection the turn
     /// inherits the agent / model-profile default (no override at all).
     #[tokio::test(flavor = "current_thread")]
     async fn no_persisted_selection_means_no_override() {
@@ -3781,7 +3781,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: the selection is principal-scoped, so
+    /// The selection is principal-scoped, so
     /// another principal's preference never leaks into this turn.
     #[tokio::test(flavor = "current_thread")]
     async fn the_selection_is_principal_scoped() {
@@ -3802,7 +3802,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: a daemon that has not advertised the
+    /// A daemon that has not advertised the
     /// open vocabulary refuses a non-enumerated label with a typed error
     /// instead of failing the daemon or mis-decoding the label.
     #[tokio::test(flavor = "current_thread")]
@@ -3843,7 +3843,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: the daemon advertises the open
+    /// The daemon advertises the open
     /// vocabulary, and a known label is accepted by any daemon.
     #[tokio::test(flavor = "current_thread")]
     async fn the_daemon_advertises_the_open_vocabulary() {
@@ -3962,7 +3962,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M003: a selection the model accepts
+    /// A selection the model accepts
     /// proceeds and reaches the request **unchanged**.
     #[tokio::test(flavor = "current_thread")]
     async fn a_supported_reasoning_selection_reaches_the_turn_unchanged() {
@@ -4041,7 +4041,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M003: a turn with **no** reasoning
+    /// A turn with **no** reasoning
     /// selection is never gated by the capability check — the check exists
     /// to refuse a selection the model does not accept, not to gate
     /// ordinary turns.
@@ -4064,7 +4064,7 @@ mod tests {
         assert!(runtime.called.load(Ordering::SeqCst));
     }
 
-    /// Provider reasoning control M003: a dimension the capability says is
+    /// A dimension the capability says is
     /// only partly supported is **dropped**, and the drop is recorded as a
     /// notice that names what was dropped. A silently dropped dimension is
     /// the defect this workstream exists to remove.
@@ -4113,7 +4113,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M003: a persisted reasoning selection that
+    /// A persisted reasoning selection that
     /// **cannot be read** is reported, not silently dropped.
     ///
     /// A store that cannot be read is not authority, so the turn continues
@@ -4172,7 +4172,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M003: the capability check is read-only.
+    /// The capability check is read-only.
     ///
     /// It resolves the profile and judges the selection; it never mutates
     /// the adapter baseline, the configuration, or the in-flight turn.
@@ -4213,7 +4213,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: the same selection reaches a
+    /// The same selection reaches a
     /// **queued-prompt delivery**, the second of the three paths that used
     /// to drop it on the floor.
     ///
@@ -4330,7 +4330,7 @@ mod tests {
         );
     }
 
-    /// Provider reasoning control M002: the queue entry carries **no**
+    /// The queue entry carries **no**
     /// selection, so a selection written after the entry was enqueued still
     /// applies at delivery time.
     ///

@@ -1,6 +1,6 @@
-//! M001: the frame's own per-frame work, counted.
+//! The frame's own per-frame work, counted.
 //!
-//! `tui_render_cost.inc` measures the *content* caches C006 introduced. This
+//! `tui_render_cost.inc` measures the *content* caches. This
 //! member measures the **frame composition** around them: the retained frame
 //! buffer, the sidebar projection and its line model, the subagent tab, the
 //! composer hint, the status summary, the tasks overlay's rows, and the
@@ -393,7 +393,7 @@ fn the_composer_hint_is_built_once_per_frame() {
 
 /// The footer still builds one summary per frame.
 ///
-/// WP6's cache is **deferred** (plan §14: the summary's key cannot be
+/// WP6's cache is **deferred** (plan: the summary's key cannot be
 /// expressed without reading a field that changes every frame or widening
 /// the ownership boundary). This test pins the current, recorded behaviour
 /// so the cost is visible rather than forgotten.
@@ -475,7 +475,7 @@ fn the_tasks_overlay_stays_consistent_across_frames() {
 /// Every fixture state draws the same buffer on a warm frame as on a cold
 /// one.
 ///
-/// The warm frame is the one that reads the caches M001 introduced; a cache
+/// The warm frame is the one that reads the caches; a cache
 /// that changed what is drawn would show up here as a difference between the
 /// two buffers.
 #[test]

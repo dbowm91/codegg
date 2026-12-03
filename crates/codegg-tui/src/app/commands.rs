@@ -130,7 +130,7 @@ pub enum TuiCommand {
     },
     ReloadSessions,
     OpenTreeDialog,
-    /// Completion of a guarded `DocumentOpen` round trip for the M006-A
+    /// Completion of a guarded `DocumentOpen` round trip for the
     /// editor. Carries the request id and the editor generation so a
     /// completion for a closed or switched document is discarded.
     EditorOpened {
@@ -187,7 +187,7 @@ pub enum TuiCommand {
         result: Option<codegg::protocol::lsp::LspReadResultDto>,
         error: Option<String>,
     },
-    /// Completion of one M003 completion read. Carries the request id and
+    /// Completion of one completion read. Carries the request id and
     /// the full completion scope (document identity, revision, cursor), so
     /// a result for a moved cursor or an old revision is discarded rather
     /// than displayed.
@@ -200,7 +200,7 @@ pub enum TuiCommand {
     },
     EditorCompletionFinished {
         request_id: u64,
-        /// Lifetime fencing epoch captured at request time (C003/F2).
+        /// Lifetime fencing epoch captured at request time.
         /// Checked against the live state before anything renders, so a
         /// pre-reset answer can never satisfy a post-reset request even
         /// when scope and request id coincide.
@@ -209,7 +209,7 @@ pub enum TuiCommand {
         result: Option<codegg::protocol::lsp::LspCompletionResultDto>,
         error: Option<String>,
     },
-    /// Completion of a bounded C005 daemon-owned directory listing. Carries
+    /// Completion of a bounded daemon-owned directory listing. Carries
     /// the request id, the tree generation, and the root the request was
     /// issued for, so a completion for a superseded request or a workspace
     /// the user has left is discarded rather than rendered. The listing
@@ -221,7 +221,7 @@ pub enum TuiCommand {
         root: std::path::PathBuf,
         listing: crate::file_tree::TreeListing,
     },
-    /// Failure of a C005 daemon-owned directory listing. Carries the same
+    /// Failure of a daemon-owned directory listing. Carries the same
     /// fence as [`TuiCommand::FileTreeListed`] plus an explicit message.
     /// Failures are fail-visible in the pane; there is no local walk that
     /// could mask them.
@@ -231,7 +231,7 @@ pub enum TuiCommand {
         root: std::path::PathBuf,
         message: String,
     },
-    /// Completion of an M006-E change-review accept. Carries the request id
+    /// Completion of an change-review accept. Carries the request id
     /// and review generation so a completion for a rejected or superseded
     /// review is discarded. `error` carries the daemon's own refusal text
     /// verbatim, including the unsaved-changes instruction.
@@ -297,7 +297,7 @@ pub enum TuiCommand {
     HabitDismiss {
         id: String,
     },
-    /// M007-I (work packages B and C): the daemon's answer to one promotion
+    /// The daemon's answer to one promotion
     /// request. The frontend holds no promotion state of its own.
     SkillPromotionFinished {
         action: codegg::protocol::skill::SkillPromotionActionDto,
@@ -308,7 +308,7 @@ pub enum TuiCommand {
         toast_message: String,
         is_error: bool,
     },
-    /// C002 (ADR-0060): the daemon's answer to a compaction request. The
+    /// The daemon's answer to a compaction request. The
     /// frontend reports it and never claims a compaction it did not cause.
     CompactSessionFinished {
         /// The session this frontend asked about.
@@ -404,13 +404,13 @@ pub enum TuiCommand {
         request_id: u64,
         sessions: Vec<codegg::protocol::dto::Session>,
         message_counts: std::collections::HashMap<String, usize>,
-        /// M006: the managed checkouts the sessions may run in, keyed by
+        /// The managed checkouts the sessions may run in, keyed by
         /// the checkout's path.
         checkouts:
             std::collections::HashMap<String, crate::components::dialogs::session::CheckoutInfo>,
         error: Option<String>,
     },
-    /// M006: launch a session into an isolated checkout.
+    /// Launch a session into an isolated checkout.
     SessionLaunch {
         project_id: String,
         intent: codegg::protocol::core::SessionLaunchIntentDto,
@@ -494,9 +494,9 @@ pub enum TuiCommand {
     ModelSelectPersist {
         session_id: String,
         model: String,
-        /// M004: the thinking level chosen in the same gesture.
+        /// The thinking level chosen in the same gesture.
         reasoning: Option<codegg::protocol::core::ReasoningOverride>,
-        /// M004: the preference revision the client last saw.
+        /// The preference revision the client last saw.
         expected_revision: Option<u64>,
     },
     /// Completion for [`TuiCommand::ModelSelectPersist`]. `error` is
@@ -727,7 +727,7 @@ pub enum TuiCommand {
         entries: Vec<codegg::protocol::core::UserPromptQueueEntryDto>,
         error: Option<String>,
     },
-    /// M004: the daemon's answer to `UserPromptQueueDelete`.
+    /// The daemon's answer to `UserPromptQueueDelete`.
     ///
     /// On success `entries` is the projection the **delete itself produced**
     /// (`queue_projection` re-reads after a successful write), so the box
@@ -746,7 +746,7 @@ pub enum TuiCommand {
         code: Option<String>,
         error: Option<String>,
     },
-    /// M005: an add finished. Carries the minted `entry_id` so the cursor can
+    /// An add finished. Carries the minted `entry_id` so the cursor can
     /// follow the row it created, and the `text` so a bounds refusal can put
     /// the user's own words back in the composer.
     UserPromptQueueAddFinished {
@@ -758,7 +758,7 @@ pub enum TuiCommand {
         entry_id: String,
         text: String,
     },
-    /// M005: an edit finished. `entry_id` is the pre-existing identity — an
+    /// An edit finished. `entry_id` is the pre-existing identity — an
     /// edit never mints one.
     UserPromptQueueEditFinished {
         request_id: u64,
@@ -769,7 +769,7 @@ pub enum TuiCommand {
         entry_id: String,
         text: String,
     },
-    /// M005: a reorder finished. `order_mismatch` here means the projection
+    /// A reorder finished. `order_mismatch` here means the projection
     /// moved underneath the client, which the applier re-reads once rather
     /// than retrying.
     UserPromptQueueReorderFinished {
@@ -779,7 +779,7 @@ pub enum TuiCommand {
         code: Option<String>,
         error: Option<String>,
     },
-    /// M006: a send-now finished. Carries the daemon's **outcome** rather than a
+    /// A send-now finished. Carries the daemon's **outcome** rather than a
     /// wire `code` — a refusal arrives inside a successful response, because the
     /// attempt itself always resolves and only its result varies.
     UserPromptQueueSendNowFinished {
@@ -789,7 +789,7 @@ pub enum TuiCommand {
         outcome: Option<codegg::protocol::core::UserPromptQueueSendNowResult>,
         error: Option<String>,
     },
-    /// C007: an addressed reply reached — or failed to reach — the turn that
+    /// An addressed reply reached — or failed to reach — the turn that
     /// owns the addressed subagent.
     ///
     /// Carries the daemon's **code** rather than its prose. `TurnSteer` answers
@@ -846,7 +846,7 @@ pub enum TuiCommand {
         stream: String,
         range: Option<String>,
     },
-    /// Render one interactive terminal view (M003). Synchronous: projects
+    /// Render one interactive terminal view. Synchronous: projects
     /// the controller state for `handle` into the terminal dialog.
     TerminalShow {
         handle: String,
@@ -930,7 +930,7 @@ pub enum TuiCommand {
     },
     /// Completion: the daemon's preview read for `/review-change` finished.
     ///
-    /// M007-H (D4): the candidate comes from the daemon's preview store,
+    /// The candidate comes from the daemon's preview store,
     /// so the TUI reads the daemon's answer and never a local copy.
     ChangeReviewOpened {
         response: Option<CoreResponse>,
@@ -938,7 +938,7 @@ pub enum TuiCommand {
     },
     /// Completion: the daemon's `/revert` finished.
     ///
-    /// M007-H (work package C): the response is the daemon's own answer —
+    /// The response is the daemon's own answer —
     /// its typed refusal included. The TUI renders it and never restores a
     /// file itself.
     RevertFinished {
@@ -947,7 +947,7 @@ pub enum TuiCommand {
     },
     /// Completion: the daemon's diff read finished.
     ///
-    /// M007-I (work package A): the response is the daemon's own answer —
+    /// The response is the daemon's own answer —
     /// its typed refusal included. The TUI renders it and never reads the
     /// working tree itself.
     DiffFinished {
@@ -1198,13 +1198,13 @@ pub enum TuiCommand {
     PreviousProjectTab,
     /// Close the active project tab.
     CloseProjectTab,
-    /// Presence M002: explicit refresh of one project's collaborator
+    /// Explicit refresh of one project's collaborator
     /// presence. The handler performs capability negotiation + snapshot
     /// fetch through `CoreClient`.
     RefreshPresence {
         project_id: String,
     },
-    /// Presence M002: completion of a snapshot fetch. Stale completions
+    /// Completion of a snapshot fetch. Stale completions
     /// (wrong request id or reconnect epoch) are dropped at apply time.
     /// `unauthorized` covers `project_not_found` denials (indistinguishable
     /// from absent); `unsupported` covers older daemons without the
@@ -1218,7 +1218,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Presence M002: liveness hint (`CoreEvent::PresenceUpdated`).
+    /// Liveness hint (`CoreEvent::PresenceUpdated`).
     /// Carries no collaborator detail; flags the project for a bounded
     /// re-fetch when it is not already loading.
     PresenceHint {
@@ -1256,7 +1256,7 @@ pub enum TuiCommand {
     /// Milestone 4: operator requested resetting manifest
     /// persistence.
     ManifestPersistenceReset,
-    // M012 checked undo/reapply
+    // Checked undo/reapply
     EditUndoLatest {
         session_id: String,
         workspace_id: String,
@@ -1294,14 +1294,14 @@ pub enum TuiCommand {
         checkpoints: Vec<codegg::protocol::dto::EditCheckpointSummaryDto>,
         error: Option<String>,
     },
-    /// Presence M003: start an authorized read-only observation of one
+    /// Start an authorized read-only observation of one
     /// session. The handler performs capability negotiation + session
     /// subscribe through `CoreClient` on a registered task.
     StartObserve {
         project_id: String,
         session_id: String,
     },
-    /// Presence M003: subscribe completion. Stale completions (wrong
+    /// Subscribe completion. Stale completions (wrong
     /// request id or reconnect epoch) are dropped at apply time.
     /// `unauthorized` covers `project_not_found` denials
     /// (indistinguishable from absent); `unsupported` covers older
@@ -1325,7 +1325,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Presence M003: resume/replay continuation for the active
+    /// Resume/replay continuation for the active
     /// observation (reconnect/lag/resync path).
     ObserveResumed {
         request_id: u64,
@@ -1336,11 +1336,11 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
-    /// Presence M003: explicit stop of the active observation. Carries
+    /// Explicit stop of the active observation. Carries
     /// the observer-owned subscription id (when present) so the handler
     /// can issue the authoritative unsubscribe best-effort.
     StopObserving,
-    /// Presence M003: unsubscribe completion (best-effort; stale
+    /// Unsubscribe completion (best-effort; stale
     /// completions are ignored).
     ObserveUnsubscribed {
         subscription_id: Option<codegg::protocol::projection::replay::ProjectionSubscriptionId>,
@@ -1360,7 +1360,7 @@ pub enum TuiCommand {
         error: Option<String>,
         unsupported: bool,
     },
-    /// M003: one bounded page of a delegated run's recorded transcript.
+    /// One bounded page of a delegated run's recorded transcript.
     ///
     /// The completion of one authorized `AgentRunTranscriptRead`. It carries
     /// the fence the read was issued under — the per-tab request id, the
@@ -1378,7 +1378,7 @@ pub enum TuiCommand {
         error: Option<String>,
         error_code: Option<String>,
     },
-    /// C001: the next bounded catch-up pass for one delegated tab.
+    /// The next bounded catch-up pass for one delegated tab.
     ///
     /// A pass reads at most four pages. When the store still holds rows
     /// beyond the page that was last read, the tab yields and schedules
@@ -1389,12 +1389,12 @@ pub enum TuiCommand {
     SubagentTranscriptPass {
         tab_id: String,
     },
-    /// Project Collaboration M002: explicit refresh of one project's
+    /// Explicit refresh of one project's
     /// chat window (channel ensure + history through `CoreClient`).
     RefreshChat {
         project_id: String,
     },
-    /// Project Collaboration M002: history-page completion for the
+    /// History-page completion for the
     /// active channel window.
     ChatHistoryLoaded {
         request_id: u64,
@@ -1422,8 +1422,8 @@ pub enum TuiCommand {
         error: Option<String>,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: incremental-sync completion from the
-    /// cached M001 cursor (or a bounded resync page).
+    /// Incremental-sync completion from the
+    /// cached cursor (or a bounded resync page).
     ChatSyncLoaded {
         request_id: u64,
         project_id: String,
@@ -1437,7 +1437,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: send completion. `draft` echoes the
+    /// Send completion. `draft` echoes the
     /// attempted body so failures retain it; `duplicate` marks idempotent
     /// retry convergence. No task-per-message spinner: stale protection
     /// is the reconnect epoch plus merge-by-id.
@@ -1453,7 +1453,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: edit completion (new revision).
+    /// Edit completion (new revision).
     ChatEditFinished {
         request_id: u64,
         project_id: String,
@@ -1465,7 +1465,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: redact completion (identity +
+    /// Redact completion (identity +
     /// revision; the body is `[REDACTED]` daemon-side).
     ChatRedactFinished {
         request_id: u64,
@@ -1478,7 +1478,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: read-marker completion
+    /// Read-marker completion
     /// (forward-only; failures keep the local unread badge).
     ChatReadMarkerSet {
         project_id: String,
@@ -1486,7 +1486,7 @@ pub enum TuiCommand {
         last_read_seq: u64,
         error: Option<String>,
     },
-    /// Project Collaboration M002: composing-snapshot completion
+    /// Composing-snapshot completion
     /// (content-free leases).
     ChatComposingLoaded {
         request_id: u64,
@@ -1498,14 +1498,14 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M002: liveness hint (`ChatMessageCommitted`
+    /// Liveness hint (`ChatMessageCommitted`
     /// / `ChatComposingUpdated`). Carries no message detail; flags the
     /// project for a bounded re-fetch when it is not already loading.
     ChatHint {
         project_id: String,
         channel_id: String,
     },
-    /// Project Collaboration M003: bounded action-list completion for
+    /// Bounded action-list completion for
     /// the active channel (optionally filtered to one message).
     ChatActionListLoaded {
         request_id: u64,
@@ -1517,7 +1517,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// Project Collaboration M003: action liveness hint
+    /// Action liveness hint
     /// (`ChatActionUpdated`). Flags the project for a bounded action
     /// re-fetch; receivers re-fetch through the authorized list path.
     ChatActionHint {
@@ -1554,7 +1554,7 @@ pub enum TuiCommand {
     },
     /// A `/lsp` control form (`stop`, `cache-status`, `cache-clear`).
     ///
-    /// The catalog id is always `lsp` after the M003 fold; only the form
+    /// The catalog id is always `lsp` after the fold; only the form
     /// varies, and it is the same spelling the catalog declares.
     LspControlRequested {
         form: &'static str,
@@ -1567,10 +1567,10 @@ pub enum TuiCommand {
         form: &'static str,
         argument: String,
     },
-    /// Eggwork M002: request the host telemetry of the configured remote
+    /// Request the host telemetry of the configured remote
     /// nodes. Awaiting the daemon is off the render path.
     NodeTelemetryRequested,
-    /// Eggwork M002: completion of a [`TuiCommand::NodeTelemetryRequested`]
+    /// Completion of a [`TuiCommand::NodeTelemetryRequested`]
     /// round trip.
     ///
     /// `nodes` carries the daemon's snapshots verbatim, including the nodes
@@ -1579,14 +1579,14 @@ pub enum TuiCommand {
         nodes: Vec<codegg::protocol::dto::NodeTelemetryDto>,
         error: Option<String>,
     },
-    /// M007: request a daemon-resolved policy snapshot
+    /// Request a daemon-resolved policy snapshot
     /// (`ApprovalPreferenceGet` + `ExecutionPolicyGet`). The completion
     /// carries daemon DTOs only; the TUI never invents effective state.
     PolicySnapshotRequested {
         request_id: u64,
         reason: crate::commands::policy::PolicySnapshotReason,
     },
-    /// M007: completion of a policy snapshot round-trip. Stale
+    /// Completion of a policy snapshot round-trip. Stale
     /// completions (mismatched request id) are dropped at apply time.
     PolicySnapshotLoaded {
         request_id: u64,
@@ -1595,7 +1595,7 @@ pub enum TuiCommand {
         snapshot: Option<codegg::protocol::core::ExecutionPolicySnapshotDto>,
         error: Option<String>,
     },
-    /// M007: completion of a `RuntimePolicySet` round-trip (followed by
+    /// Completion of a `RuntimePolicySet` round-trip (followed by
     /// a snapshot refresh in the same task). Failed updates leave the
     /// previous effective policy cached and report the error.
     PolicyUpdateFinished {
@@ -1604,7 +1604,7 @@ pub enum TuiCommand {
         snapshot: Option<codegg::protocol::core::ExecutionPolicySnapshotDto>,
         error: Option<String>,
     },
-    /// Provider reasoning control M004: completion of a
+    /// Completion of a
     /// `ReasoningPreferenceSet` round-trip.
     ReasoningPreferenceUpdated {
         request_id: u64,
@@ -1612,7 +1612,7 @@ pub enum TuiCommand {
         previous: codegg::protocol::core::ReasoningMode,
         error: Option<String>,
     },
-    /// Provider reasoning control M004: completion of a
+    /// Completion of a
     /// `ReasoningPreferenceGet` read. The selection is daemon state, so a
     /// frontend that reconnects receives it from the daemon rather than
     /// from local state.
@@ -1621,7 +1621,7 @@ pub enum TuiCommand {
         preference: Option<codegg::protocol::core::RuntimePreferenceDto>,
         error: Option<String>,
     },
-    /// Project Work Orders M003: scheduling-sheet prefetch completion
+    /// Scheduling-sheet prefetch completion
     /// (lanes, summary, capabilities, Task-model preference). Stale
     /// completions (newer prefetch, tab switch, rebind, reconnect) are
     /// dropped at apply time; the prompt text is never moved by this
@@ -1633,7 +1633,7 @@ pub enum TuiCommand {
         data: Option<crate::commands::work_orders::SheetPrefetchData>,
         error: Option<String>,
     },
-    /// Project Work Orders M003: `WorkOrderCreate` completion. A late
+    /// `WorkOrderCreate` completion. A late
     /// success may have committed daemon state even if the frontend
     /// route is stale: the WorkOrder is never deleted to "undo", and
     /// the projection refreshes when next foregrounded.
@@ -1647,7 +1647,7 @@ pub enum TuiCommand {
         schedule_summary: String,
         error: Option<String>,
     },
-    /// Project Work Orders M003: Task view list refresh completion.
+    /// Task view list refresh completion.
     /// `generation` invalidates completions from superseded refreshes,
     /// reorders, and mutations.
     TaskViewRefreshed {
@@ -1662,7 +1662,7 @@ pub enum TuiCommand {
         truncated: bool,
         error: Option<String>,
     },
-    /// Project Work Orders M003: lazy single-row occurrence detail.
+    /// Lazy single-row occurrence detail.
     /// Never issued N+1 per row — only for the selected row.
     TaskOccurrenceLoaded {
         request_id: u64,
@@ -1672,7 +1672,7 @@ pub enum TuiCommand {
         occurrence: Option<codegg::protocol::work_order::WorkOrderOccurrenceDto>,
         error: Option<String>,
     },
-    /// Project Work Orders M003: CAS lane reorder completion. Conflicts
+    /// CAS lane reorder completion. Conflicts
     /// refresh the lane and display "queue changed; retry" instead of
     /// applying local speculative order.
     LaneReordered {
@@ -1683,7 +1683,7 @@ pub enum TuiCommand {
         revision: u64,
         error: Option<String>,
     },
-    /// Project Work Orders M003: cancel/resume mutation completion for
+    /// Cancel/resume mutation completion for
     /// waiting tasks only. Running sessions use session/job control.
     TaskMutationFinished {
         request_id: u64,
@@ -1693,7 +1693,7 @@ pub enum TuiCommand {
         work_order_id: String,
         error: Option<String>,
     },
-    /// Project Work Orders M003: materialized-session focus lookup
+    /// Materialized-session focus lookup
     /// completion. The session opens through canonical project-tab /
     /// session-loading machinery with stale-completion guards.
     TaskSessionFocus {
@@ -1705,7 +1705,7 @@ pub enum TuiCommand {
         sessions: Vec<codegg::protocol::dto::Session>,
         error: Option<String>,
     },
-    /// Project Work Orders M003: Task-model preference prefetch
+    /// Task-model preference prefetch
     /// completion (principal-scoped convenience default).
     TaskModelPrefetched {
         request_id: u64,
@@ -1715,14 +1715,14 @@ pub enum TuiCommand {
         revision: u64,
         error: Option<String>,
     },
-    /// Project Work Orders M003: best-effort Task-model persist after a
+    /// Best-effort Task-model persist after a
     /// successful create. Failures warn only; the WorkOrder already
     /// snapshotted its model.
     TaskModelPrefSaved {
         request_id: u64,
         error: Option<String>,
     },
-    /// Project Work Orders M004: global dashboard page completion. One
+    /// Global dashboard page completion. One
     /// bounded aggregate replaces the whole cache when `generation`
     /// and `reconnect_epoch` are current; stale completions drop.
     /// Revoked projects vanish via whole-page replacement.
@@ -1735,7 +1735,7 @@ pub enum TuiCommand {
         next_cursor: Option<String>,
         error: Option<String>,
     },
-    /// Project Work Orders M004: lazy inline expansion for the
+    /// Lazy inline expansion for the
     /// selected project (one bounded `WorkOrderList`, never N+1).
     WorkspaceDashboardExpanded {
         request_id: u64,
@@ -1745,7 +1745,7 @@ pub enum TuiCommand {
         tasks: Vec<codegg::protocol::work_order::WorkOrderDto>,
         error: Option<String>,
     },
-    /// M007-M011: a project's workspaces, from the same bounded
+    /// A project's workspaces, from the same bounded
     /// `ProjectGet` the detail uses.
     WorkspaceProjectLoaded {
         request_id: u64,
@@ -1759,27 +1759,27 @@ pub enum TuiCommand {
         rows: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
         error: Option<String>,
     },
-    /// M006: one cleanup answer. `error` is the daemon's own refusal text, so
+    /// One cleanup answer. `error` is the daemon's own refusal text, so
     /// the box can say which condition applied instead of inventing a reason.
     WorktreeCleanupFinished {
         request_id: u64,
         label: String,
         error: Option<String>,
     },
-    /// M011: one workspace's managed worktrees.
+    /// One workspace's managed worktrees.
     WorkspaceWorktreesLoaded {
         request_id: u64,
         workspace_id: String,
         worktrees: Vec<codegg::protocol::dto::ManagedWorktreeDto>,
         error: Option<String>,
     },
-    /// M011: the repository's local branches for the launch base.
+    /// The repository's local branches for the launch base.
     WorkspaceBranchesLoaded {
         request_id: u64,
         branches: Vec<String>,
         error: Option<String>,
     },
-    /// M011/M009: the launch answered. `session_id` is the concrete session the
+    /// The launch answered. `session_id` is the concrete session the
     /// daemon created (or converged on); the view opens it. `outcome` keeps the
     /// refusal/transport distinction, so a retry reuses its idempotency key
     /// unless the daemon definitively refused.
@@ -1793,7 +1793,7 @@ pub enum TuiCommand {
         outcome: WorkspaceLaunchOutcome,
         error: Option<String>,
     },
-    /// C001: `WorkOrderTriggerCreate` completion. `secret` carries the
+    /// `WorkOrderTriggerCreate` completion. `secret` carries the
     /// one-time bearer only on a fresh creation; converged retries and
     /// all other paths set it to `None`. Stale routes drop foreground
     /// display without logging the secret; metadata drives recovery.
@@ -1807,7 +1807,7 @@ pub enum TuiCommand {
         duplicate: bool,
         error: Option<String>,
     },
-    /// C001: trigger metadata listing for one WorkOrder (never secrets).
+    /// Trigger metadata listing for one WorkOrder (never secrets).
     /// Used for ambiguous-timeout reconciliation and Task-view status.
     WorkOrderTriggersListed {
         request_id: u64,
@@ -1819,7 +1819,7 @@ pub enum TuiCommand {
         truncated: bool,
         error: Option<String>,
     },
-    /// C001: `WorkOrderTriggerRevoke` completion (monotonic). Rotation
+    /// `WorkOrderTriggerRevoke` completion (monotonic). Rotation
     /// chains revoke then create; the revoke half never displays a secret.
     WorkOrderTriggerRevoked {
         request_id: u64,
@@ -1830,7 +1830,7 @@ pub enum TuiCommand {
         trigger: Option<codegg::protocol::work_order::TaskTriggerMetadataDto>,
         error: Option<String>,
     },
-    /// Team Collaboration Corrective M003: project membership + chat
+    /// Project membership + chat
     /// policy view completion for the `/team` administration surface.
     /// Stale completions (newer request, tab switch, reconnect) are
     /// dropped at apply time; the dialog renders only for the captured
@@ -1848,7 +1848,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// M003: principal listing completion (LocalOwner-only). Carries
+    /// Principal listing completion (LocalOwner-only). Carries
     /// metadata only, never secrets.
     TeamPrincipalsLoaded {
         request_id: u64,
@@ -1858,7 +1858,7 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
-    /// M003: token metadata listing completion for one principal
+    /// Token metadata listing completion for one principal
     /// (LocalOwner-only, never secrets).
     TeamTokensLoaded {
         request_id: u64,
@@ -1869,7 +1869,7 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
-    /// M003: team mutation completion (membership add/update/revoke,
+    /// Team mutation completion (membership add/update/revoke,
     /// principal create/status, token revoke, chat policy set). Success
     /// refreshes the `/team` view; `message` is the structural summary
     /// (ids/revisions, never secrets).
@@ -1881,7 +1881,7 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
-    /// M003: `TeamTokenCreate` completion. `plaintext` carries the
+    /// `TeamTokenCreate` completion. `plaintext` carries the
     /// one-time `cggt_...` credential only on a fresh creation; all
     /// other paths set it to `None`. Stale routes drop foreground
     /// display without logging the credential; metadata drives rotation.
@@ -1895,7 +1895,7 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
-    /// M004: `SessionControlGet` completion for the `/control` lease
+    /// `SessionControlGet` completion for the `/control` lease
     /// view. Stale completions are dropped at apply time; the dialog
     /// renders only for the captured session. Carries ids/revisions/
     /// reasons only, never secrets.
@@ -1910,7 +1910,7 @@ pub enum TuiCommand {
         unsupported: bool,
         reconnect_epoch: u64,
     },
-    /// M004: control mutation completion (request/transfer/release/
+    /// Control mutation completion (request/transfer/release/
     /// takeover). Success refreshes the `/control` view; `message` is
     /// the structural summary (ids/revisions, never secrets).
     ControlMutationFinished {
@@ -1941,7 +1941,7 @@ pub(crate) fn send_tui(tx: &mpsc::Sender<TuiCommand>, cmd: TuiCommand) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionMutationOp {
     Delete,
-    /// M006: a session was launched into an isolated checkout.
+    /// A session was launched into an isolated checkout.
     Launch,
     Archive,
     Unarchive,

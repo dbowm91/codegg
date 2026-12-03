@@ -1,4 +1,4 @@
-//! Collaborator presence commands (Presence M002).
+//! Collaborator presence commands.
 //!
 //! The TUI owns no presence truth. Every refresh performs an explicit
 //! `PresenceCapabilities` negotiation followed by a bounded presence read
@@ -6,7 +6,7 @@
 //! loop as `TuiCommand::PresenceSnapshotLoaded` completions guarded by
 //! per-project request id + reconnect epoch.
 //!
-//! M007-017: a refresh a **user** asked for travels through the catalog's
+//! A refresh a **user** asked for travels through the catalog's
 //! `presence` form, so the daemon records it as a canonical `Run`. The
 //! daemon's liveness hint does not. See [`PresenceRefresh`].
 

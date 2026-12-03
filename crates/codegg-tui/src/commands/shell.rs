@@ -701,7 +701,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
             .warning("Observer sessions cannot submit shell output to a model");
         return;
     }
-    // M007-I (work package E): the evidence is the **daemon's** own run
+    // The evidence is the **daemon's** own run
     // bytes. The frontend names the run and the question; it never reads
     // the run's bytes and never assembles the evidence. The daemon reads
     // its own bytes and redacts the assembled evidence.
@@ -771,7 +771,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
 
 /// Submit the ask, as one request.
 ///
-/// M007-I (work packages D and E): the frontend sends the run id and the
+/// The frontend sends the run id and the
 /// question. The daemon reads its own run bytes, redacts the assembled
 /// evidence, stages it and admits the turn **together**. There is no second
 /// request, and therefore no `pending` row that survives a failed one.

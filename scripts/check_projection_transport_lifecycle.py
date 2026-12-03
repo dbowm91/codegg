@@ -17,6 +17,10 @@ fresh-unrelated-client convergence, repeated Unix race/churn baselines,
 complete rollback/non-interference harness).
 """
 
+import contextlib
+import io
+import shutil
+import tempfile
 from pathlib import Path
 import re
 import sys
@@ -68,7 +72,209 @@ def _strip_test_modules(source: str) -> str:
     return rust_test_scan.production_mask(source, is_gate=_is_test_gate)
 
 
+# --- Self-test --------------------------------------------------------------
+
+# Every path this guard reads is derived from ROOT, and a missing file reads as
+# an empty string, so pointing ROOT at a fixture that holds exactly the files
+# below is the whole injection surface.
+_SELF_TEST_PATHS = {
+    "ROOT": "",
+}
+
+_SELF_TEST_SOURCES = (
+    "src/core/transport/daemon_socket.rs",
+    "src/server/ws.rs",
+    "src/core/transport/projection.rs",
+    "src/server/state.rs",
+    "tests/server_feature/projection_transport_real.inc",
+    "crates/codegg-tui/src/daemon_socket_integration_tests.rs",
+    "plans/closure/session-projections/008-status.md",
+    "plans/closure/session-projections/009-status.md",
+    "plans/closure/session-projections/010-status.md",
+    "plans/closure/session-projections/011-status.md",
+)
+
+_CLEAN_RESULT = "OK: projection transport lifecycle ownership"
+
+
+def _run_at(root: Path) -> tuple[int, str]:
+    """Run the guard's own main() against root, with its output captured."""
+    saved = {name: globals()[name] for name in _SELF_TEST_PATHS}
+    saved_argv = sys.argv
+    buffer = io.StringIO()
+    try:
+        for name, rel in _SELF_TEST_PATHS.items():
+            globals()[name] = root if rel == "" else root / rel
+        sys.argv = [saved_argv[0]]
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            try:
+                code = main()
+            except SystemExit as exit_request:
+                code = exit_request.code if isinstance(exit_request.code, int) else 1
+    finally:
+        globals().update(saved)
+        sys.argv = saved_argv
+    return code, buffer.getvalue()
+
+
+def _synthetic_tree(real_root: Path, base: Path) -> Path:
+    """A copy of every file this guard reads, inside a temporary directory."""
+    tree = base / "tree"
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            raise AssertionError(f"self-test source is missing or empty: {rel}")
+        target = tree / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    return tree
+
+
+def _self_test() -> int:
+    real_root = ROOT
+    failures: list[str] = []
+
+    def case(name: str, mutate, expect_code: int, needle: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = _synthetic_tree(real_root, Path(tmp))
+            mutate(tree)
+            code, output = _run_at(tree)
+        if code != expect_code or needle not in output:
+            failures.append(
+                f"{name}: expected exit {expect_code} and {needle!r}; "
+                f"got exit {code} and {output.strip()!r}"
+            )
+
+    def edit(tree: Path, rel: str, mutate_text) -> None:
+        path = tree / rel
+        original = path.read_text(encoding="utf-8")
+        patched = mutate_text(original)
+        if patched == original:
+            raise AssertionError(f"self-test mutation did not change {rel}")
+        path.write_text(patched, encoding="utf-8")
+
+    def insert_in_body(text: str, marker: str, inserted: str) -> str:
+        start = text.find(marker)
+        if start == -1:
+            raise AssertionError(f"self-test could not locate {marker!r}")
+        brace = text.find("{", start)
+        if brace == -1:
+            raise AssertionError(f"self-test could not find the body of {marker!r}")
+        return text[: brace + 1] + inserted + text[brace + 1 :]
+
+    def unchanged(tree: Path) -> None:
+        return None
+
+    def task_owner_removed(tree: Path) -> None:
+        edit(
+            tree,
+            "src/server/ws.rs",
+            lambda text: text.replace("struct ConnectionTaskSet", "struct TaskBag"),
+        )
+
+    def unbounded_channel(tree: Path) -> None:
+        edit(
+            tree,
+            "src/server/ws.rs",
+            lambda text: text
+            + "\nfn injected() { let (_tx, _rx) = mpsc::unbounded_channel(); }\n",
+        )
+
+    def activation_made_public(tree: Path) -> None:
+        edit(
+            tree,
+            "src/core/transport/projection.rs",
+            lambda text: text.replace("fn mark_live(&mut self)", "fn mark_live_public(&mut self)"),
+        )
+
+    def unix_fixture_removed(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-tui/src/daemon_socket_integration_tests.rs",
+            lambda text: text.replace(
+                "fn socket_f5_repeated_unix_race_convergence_baselines",
+                "fn socket_f5_removed",
+            ),
+        )
+
+    def closure_record_reopened(tree: Path) -> None:
+        edit(
+            tree,
+            "plans/closure/session-projections/010-status.md",
+            lambda text: text.replace("Status: closed", "Status: open"),
+        )
+
+    def weaker_timeout_assertion(tree: Path) -> None:
+        # The M011 rule exists because any_timeout() passes when an unrelated
+        # operation timed out; the operation-correlated record is the evidence.
+        edit(
+            tree,
+            "tests/server_feature/projection_transport_real.inc",
+            lambda text: insert_in_body(
+                text,
+                "fn real_core_full_queue_operation_correlated_timeout",
+                "\n    let _weaker = any_timeout();",
+            ),
+        )
+
+    case("clean tree", unchanged, 0, _CLEAN_RESULT)
+    case(
+        "connection task owner removed",
+        task_owner_removed,
+        1,
+        "WebSocket connection tasks lack a shared owner",
+    )
+    case(
+        "unbounded outbound channel",
+        unbounded_channel,
+        1,
+        "unbounded outbound channel is forbidden",
+    )
+    case(
+        "activation transition made public",
+        activation_made_public,
+        1,
+        "private activation transition is missing",
+    )
+    case(
+        "Unix convergence fixture removed",
+        unix_fixture_removed,
+        1,
+        "Unix F5 repeated convergence fixture is missing",
+    )
+    case(
+        "closure record reopened",
+        closure_record_reopened,
+        1,
+        "M010 closure record is not strictly closed",
+    )
+    case(
+        "operation-correlated evidence weakened",
+        weaker_timeout_assertion,
+        1,
+        "uses any_timeout() instead of operation-correlated evidence",
+    )
+
+    # Anti-vacuity: this guard is a few hundred "needle in text" reads over a
+    # fixed file list. A relocated evidence file reads as an empty string and
+    # every one of its needles is then reported missing, so the list itself is
+    # the contract and is asserted whole.
+    for rel in _SELF_TEST_SOURCES:
+        source = real_root / rel
+        if not source.is_file() or source.stat().st_size == 0:
+            failures.append(f"anti-vacuity: a file this guard reads is missing or empty: {rel}")
+
+    if failures:
+        for failure in failures:
+            print(f"projection-transport-lifecycle self-test failed: {failure}")
+        return 1
+    print("projection-transport-lifecycle self-test ok (7 cases)")
+    return 0
+
+
 def main() -> int:
+    if "--self-test" in sys.argv:
+        return _self_test()
     failures: list[str] = []
     unix = _read(ROOT / "src/core/transport/daemon_socket.rs")
     ws = _read(ROOT / "src/server/ws.rs")
@@ -379,7 +585,11 @@ def main() -> int:
             failures.append(f"projection_transport_real.rs: {message}")
 
     # ── M010 check 3: Unix-side M010 fixtures exist ──────────────────────
-    unix_tests = _read(ROOT / "src/core/transport/daemon_socket_integration_tests.rs")
+    # The Unix socket integration tests moved with the TUI crate split.
+    # Reading the old path returned "" and reported every fixture as missing.
+    unix_tests = _read(
+        ROOT / "crates/codegg-tui/src/daemon_socket_integration_tests.rs"
+    )
     required_unix_m010 = (
         (
             "socket_peer_close_during_writer_delivery_removes_subscription_and_eofs",

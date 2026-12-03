@@ -24,7 +24,7 @@ impl App {
         crate::app::state::resolve_active_execution_context(&self.project_tabs)
     }
 
-    /// M005: chat/composer target project. While the Workspace primary
+    /// Chat/composer target project. While the Workspace primary
     /// view is active, the selected project owns routing; otherwise the
     /// active tab. `None` when the view has no selection or no tab is
     /// active. Never falls back to cwd or hidden state.
@@ -125,7 +125,7 @@ impl App {
         if self.session_state.session.is_some() {
             return;
         }
-        // M005: the launch tab is a draft, not a row. Creating the session
+        // The launch tab is a draft, not a row. Creating the session
         // here is what filled the catalog with empty "Untitled" rows; the
         // first prompt creates it through the lazy path, and the draft state
         // answers /models, /sessions and the tree until then.
@@ -174,11 +174,11 @@ impl App {
         let switched = self.project_tabs.set_active(tab_id);
         if switched {
             self.cancel_lsp_diagnostics_stream();
-            // M004: a tab switch moves the project context out from under
+            // A tab switch moves the project context out from under
             // the popup's scope binding, so the popup closes even though
             // the attachment itself survives.
             self.editor_state.completion.clear();
-            // C001: dropping the transient trigger bearer on scope loss.
+            // Dropping the transient trigger bearer on scope loss.
             // Metadata stays cached; the secret is never carried across
             // projects/tabs.
             crate::commands::work_orders::clear_trigger_secret_on_scope_loss(self);
@@ -188,7 +188,7 @@ impl App {
             self.projection_client
                 .set_active_tab(Some(tab_id.as_str().to_string()));
             self.refresh_project_command_registry();
-            // Presence M002: bounded refresh for the newly active
+            // Bounded refresh for the newly active
             // project; routing stays keyed by project_id.
             if let Some(pid) = self.active_project_id().map(str::to_string) {
                 if self.presence.needs_refresh(&pid) {
@@ -199,7 +199,7 @@ impl App {
                     );
                 }
             }
-            // Project Collaboration M002: bounded chat refresh for the
+            // Bounded chat refresh for the
             // newly active project; drafts/messages stay per-project so
             // rapid switching never cross-routes.
             if let Some(pid) = self.active_project_id().map(str::to_string) {
@@ -216,14 +216,14 @@ impl App {
     /// reconnect completed. Drops all subscription state and bumps
     /// the reconnect epoch.
     ///
-    /// Interactive terminal attachments are transport-bound (M002
-    /// `handle_disconnect`): the daemon released them server-side, so
+    /// Interactive terminal attachments are transport-bound
+    /// (`handle_disconnect`): the daemon released them server-side, so
     /// every live view moves to reconnecting with scrollback retained.
     /// Re-attach (`/terminal attach`) resumes from the last cursor when
     /// the process still lives.
     pub fn on_projection_reconnect(&mut self) {
         self.invalidate_pending_session_submit(true);
-        // C001: reconnect drops the transient bearer without logging it;
+        // Reconnect drops the transient bearer without logging it;
         // later metadata shows configuration and offers rotation.
         crate::commands::work_orders::clear_trigger_secret_on_scope_loss(self);
         self.projection_client.on_reconnect();
@@ -237,7 +237,7 @@ impl App {
         self.ui_state.subagents.tabs.clear_transcript_caches();
         self.prompt_state.subagent_addressee = None;
         self.interactive_terminals.note_transport_disconnect();
-        // Presence M002: lag/resync replaces stale presentation from the
+        // Lag/resync replaces stale presentation from the
         // authoritative snapshot. Bump the presence epoch (drops
         // pre-reconnect completions) and re-fetch the active project.
         self.presence.on_reconnect();
@@ -249,7 +249,7 @@ impl App {
                 crate::commands::presence::PresenceRefresh::User,
             );
         }
-        // Presence M003: observer reconnect replays from the authoritative
+        // Observer reconnect replays from the authoritative
         // cursor. Bump the observer epoch (drops pre-reconnect
         // completions) and resume the active observation when present.
         // Revoked grants deny as `project_not_found` and clean transient
@@ -259,10 +259,10 @@ impl App {
         if self.observer.target().is_some() {
             crate::commands::observe::resume_observe(self);
         }
-        // Project Collaboration M002: reconnect resumes the M001 cursor
+        // Reconnect resumes the cursor
         // (`next_cursor`) or resyncs the bounded window. Bump the chat
         // epoch (drops pre-reconnect completions) and re-fetch the
-        // chat target (M005: Workspace selection while the view is
+        // chat target (Workspace selection while the view is
         // active, otherwise the active project); an observer-target
         // disconnect leaves chat usable because chat refresh is
         // independent of observation.
@@ -270,17 +270,17 @@ impl App {
         if let Some(project_id) = self.chat_target_project_id() {
             crate::commands::chat::start_chat_history(self, project_id);
         }
-        // Project Work Orders M004: reconnect rebuilds the open
+        // Reconnect rebuilds the open
         // dashboard from the daemon projection (fresh generation, one
         // bounded request); stale cached counts never survive an
         // epoch change and revocation clears via whole-page replace.
         crate::commands::workspace_dashboard::resync_dashboard_after_reconnect(self);
-        // TUI editor C001: a reconnect may have replaced the daemon replica.
+        // A reconnect may have replaced the daemon replica.
         // Stale semantic spans must never paint against the resynced text;
         // diagnostics are marked stale rather than cleared so the last
         // complete set remains visible until the next refresh.
         self.editor_state.lsp.clear_semantic();
-        // M004: a reconnect invalidates the popup and its pending request
+        // A reconnect invalidates the popup and its pending request
         // outright — suggestions carry no resync semantics worth keeping.
         self.editor_state.completion.clear();
         if !self.editor_state.lsp.diagnostics.is_empty() {
@@ -289,7 +289,7 @@ impl App {
         crate::commands::primary_projection::bind_active_session(self);
     }
 
-    /// Presence M002: route a daemon `PresenceUpdated { project_id }`
+    /// Route a daemon `PresenceUpdated { project_id }`
     /// liveness hint into the bounded presence reducer. No collaborator
     /// detail is carried; the active project re-fetches through the
     /// authorized snapshot path. Inactive projects flag resync and

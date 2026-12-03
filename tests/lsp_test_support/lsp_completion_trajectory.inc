@@ -1,4 +1,4 @@
-//! M003 trajectory: the authorized LSP completion read contract
+//! Trajectory: the authorized LSP completion read contract
 //! (ADR-0021, Option B).
 //!
 //! Properties proven here, each of which a plausible-looking implementation

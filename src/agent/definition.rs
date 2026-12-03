@@ -1,6 +1,6 @@
 //! Agent definition, resolution, and execution-profile types.
 //!
-//! Physical decomposition of [`super`](crate::agent) module root (M003):
+//! Physical decomposition of [`super`](crate::agent)Physical decomposition of [`super`](crate::agent) module root:
 //! the [`Agent`] nominal type, permission/safety-envelope composition, model
 //! alias and execution-profile resolution, and config-layer agent merging.
 //! File-based loading lives in [`super::file_agents`]; the registry in
@@ -1656,7 +1656,7 @@ mod tests {
         }
     }
 
-    /// §10: the plan-mode contract follows the declared role, so a project agent
+    /// the plan-mode contract follows the declared role, so a project agent
     /// that declares `planner` plans, and a name that merely reads like the
     /// builtin does not.
     #[test]

@@ -1,4 +1,4 @@
-//! M013 scheduler-owned descendant cancellation and reattachment tests.
+//! Scheduler-owned descendant cancellation and reattachment tests.
 //!
 //! Covers closure criteria related to F05 / E1-E5:
 //! - E1: Cancellation ownership — scheduler enumerates and cancels descendants independently of executor future.

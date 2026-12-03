@@ -1,4 +1,4 @@
-//! M006 — the durable, recoverable session-launch saga.
+//! The durable, recoverable session-launch saga.
 //!
 //! Launching a session into an isolated checkout spans two resources that
 //! cannot share one transaction: the **checkout** is a Git worktree on
