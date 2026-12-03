@@ -233,6 +233,11 @@ An error is never only a toast. The same message is also in the transcript, in t
 failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
 is a fault you cannot report.
 
+A refusal names what it needs. A command that requires a daemon, an active session, a session bound
+to a workspace, or a non-empty prompt says which of those is missing instead of returning without a
+word, and the goal starters report a refusal to you rather than only to the log. Where the missing
+thing is the daemon, the message points at `/doctor`.
+
 `/toast` shows what this session has notified you about: the level, how long ago it fired, and the
 message, newest last. `/logs` shows the same records after the daemon log tail. The history is kept
 in the running TUI — 50 records, most recent kept — so it starts empty when the TUI starts and is
@@ -1133,3 +1138,10 @@ Checked 2026-12-03 against `crates/codegg-tui/src/components/dialogs/agents.rs`
 and `crates/codegg-tui/src/layout.rs` / `crates/codegg-tui/src/app/render.rs`
 (`FramePlan::toast`): the column, empty-info-box, and transient-message guidance
 matches the rendered behavior.
+
+Re-verified 2026-12-03 for the refusal paragraph: the messages were read from
+`e58a45c6d` and their current sites confirmed in
+`crates/codegg-tui/src/commands/{tasks,team,goals,chat,memory}.rs` and
+`crates/codegg-tui/src/app/mod.rs`. The paragraph names only preconditions those
+sites actually refuse on, and points at `/doctor` because that is the wording the
+daemon-unavailable message carries.
