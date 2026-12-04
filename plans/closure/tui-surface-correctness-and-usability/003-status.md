@@ -34,7 +34,9 @@ The research item did not move to the daemon. `crates/codegg-protocol/src` has n
 
 ## Owner decisions
 
-No separate product-owner decision or waiver is recorded in the plan or the three reviewed commit messages. The research stop follows plan §14; it is not a decision to waive criterion 7. No new user-facing command, key, or toast type was introduced.
+Asked on 2026-12-04 whether to amend the plan so research could move behind the daemon — the one criterion this record leaves unmet, and a change §13 rules out — the owner answered **"Leave M003 as is"**. The milestone therefore stays conditionally closed on the §14 stop, the research read stays frontend-local, and no protocol variant is added. That is a decision not to amend the plan, not a waiver of criterion 7: the criterion stays recorded as unmet rather than reclassified.
+
+No other product-owner decision or waiver is recorded in the plan or the reviewed commit messages. No new user-facing command, key, or toast type was introduced.
 
 ## Changes and symbols
 
