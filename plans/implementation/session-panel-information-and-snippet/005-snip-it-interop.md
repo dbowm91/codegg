@@ -22,15 +22,15 @@ Primary class: capability, compatibility. Cross-repository.
 
 Make the snippet record one definition compiled into both products, and move a corpus between `snp` and this daemon without losing a field: import reads a snip-it library file into the daemon store, export writes the store back in a form snip-it reads, and every refused record is named with the field that refused it.
 
-## 2. Consumption mechanism — a decision this plan does not take
+## 2. Consumption mechanism — the revision pin, reaffirmed 2026-12-04
 
 ADR-0081 Decision 13, accepted 2026-12-04, fixes the mechanism: `snip-format` is a **git dependency pinned to a revision**, and codegg never waits on a crates.io release. The pin resolves today:
 
     snip-format = { git = "https://github.com/eggstack/snip-it.git", rev = "0e44178188be61984a288298ecc092bbc94bbdde" }
 
-Publication adds a second, newly possible mechanism: a **version** dependency (`snip-format = "0.1.0"`). That is a different contract rather than an implementation detail — a version dependency moves the bump onto registry resolution instead of a reviewed revision, and changes what "the same code" means when the two repositories disagree. Switching would supersede Decision 13: an owner decision, not one this plan may take in its body. The plan therefore specifies the pin, and keeps the dependency line isolated in `crates/codegg-core/Cargo.toml` so a switch is one line plus a superseding record.
+Publication adds a second, newly possible mechanism: a **version** dependency (`snip-format = "0.1.0"`). That is a different contract rather than an implementation detail — a version dependency moves the bump onto registry resolution instead of a reviewed revision, and changes what "the same code" means when the two repositories disagree. Switching would supersede Decision 13, and that is an owner decision. The plan therefore specifies the pin, and keeps the dependency line isolated in `crates/codegg-core/Cargo.toml` so a switch is one line plus a superseding record.
 
-State, 2026-12-04: `snip-format 0.1.0` is published to crates.io, and both mechanisms resolve from a clean consumer — the revision pin at `0e44178` and the version dependency `snip-format = "0.1"`, each pulling `serde` only. The pin remains the specified mechanism until Decision 13 is superseded; nothing in this milestone depends on which of the two is chosen.
+State, 2026-12-04: `snip-format 0.1.0` is published to crates.io, and both mechanisms resolve from a clean consumer — the revision pin at `0e44178` and the version dependency `snip-format = "0.1"`, each pulling `serde` only. The owner was offered the choice once the crate was published and kept the pin on 2026-12-04, so Decision 13 stands unsuperseded: the version dependency stays available and unadopted, and this milestone implements the pin.
 
 ## 3. Current implementation evidence
 

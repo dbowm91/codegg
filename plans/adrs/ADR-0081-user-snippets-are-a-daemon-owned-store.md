@@ -204,7 +204,7 @@ A snip-it or pet library file is readable through the shared type plus codegg's 
 
 ## Supersession
 
-Revision 3 supersedes revisions 1 and 2 of this ADR; neither was accepted. If a later decision makes snippets project-scoped, that decision supersedes Decision 11 and the rest of this ADR stands. Decision 14 is the escape hatch: if `snip-format` is not built, the codec fallback supersedes Decision 13 alone.
+Revision 3 supersedes revisions 1 and 2 of this ADR; neither was accepted. If a later decision makes snippets project-scoped, that decision supersedes Decision 11 and the rest of this ADR stands. Decision 14 is the escape hatch: if `snip-format` is not built, the codec fallback supersedes Decision 13 alone. Decision 13 was reaffirmed by the owner on 2026-12-04, after `snip-format 0.1.0` was published: a crates.io version dependency was offered and declined, so the revision pin stands and nothing in this ADR is superseded by that publication.
 
 ## Source verification
 
