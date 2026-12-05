@@ -234,6 +234,14 @@ fn load_visible_panel(app: &mut App) {
     if !app.panel_host.is_visible_at(app.panel_host.placement()) {
         return;
     }
+    // Only the empty case is a load; focusing a live PTY must not park it.
+    let already_has_a_view = app
+        .panel_host
+        .terminal_handle()
+        .is_some_and(|handle| app.interactive_terminals.view(handle).is_some());
+    if already_has_a_view {
+        return;
+    }
     crate::commands::interactive_terminal::ready_terminal_panel(app);
 }
 
