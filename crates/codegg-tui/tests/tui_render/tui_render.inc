@@ -809,17 +809,17 @@ fn render_toasts_contain_text() {
     );
 }
 
-/// A toast is a planned strip, not an overlay; check its box from the rendered message row.
-fn assert_toast_shape(buffer: &Buffer, strip: ratatui::layout::Rect, message: &str) {
-    let message_y = (strip.y..strip.y.saturating_add(strip.height))
+/// A toast is a planned overlay; check its box from the rendered message row.
+fn assert_toast_shape(buffer: &Buffer, overlay: ratatui::layout::Rect, message: &str) {
+    let message_y = (overlay.y..overlay.y.saturating_add(overlay.height))
         .find(|&y| text_row(buffer, y).contains(message))
-        .expect("toast message is inside its planned strip");
+        .expect("toast message is inside its planned overlay");
     let top_y = message_y
         .checked_sub(1)
         .expect("toast has a top border row");
     let bottom_y = message_y.saturating_add(1);
-    let strip_right = strip.x.saturating_add(strip.width);
-    let left_x = (strip.x..strip_right)
+    let strip_right = overlay.x.saturating_add(overlay.width);
+    let left_x = (overlay.x..strip_right)
         .find(|&x| buffer[(x, top_y)].symbol() == "┌")
         .expect("toast top border has a left corner");
     let right_x = (left_x..strip_right)
@@ -857,12 +857,12 @@ fn a_toast_is_only_its_message_and_a_border() {
         !text.contains('█') && !text.contains('░'),
         "a toast must not draw a progress bar"
     );
-    let strip = app.frame_plan.toast.expect("toast claims a planned strip");
-    assert_toast_shape(&buf, strip, "Build completed successfully");
+    let overlay = app.frame_plan.toast.expect("toast claims a planned overlay");
+    assert_toast_shape(&buf, overlay, "Build completed successfully");
 }
 
 #[test]
-fn stacked_toasts_leave_the_live_column_less_occupied() {
+fn stacked_toasts_share_one_overlay_above_the_composer() {
     let mut app = test_app();
     app.messages_state.toasts.info("first notification");
     app.messages_state.toasts.warning("second notification");
@@ -870,17 +870,24 @@ fn stacked_toasts_leave_the_live_column_less_occupied() {
     let text = text_in_buffer(&buf);
     assert!(text.contains("first notification"), "first toast visible");
     assert!(text.contains("second notification"), "second toast visible");
-    let strip = app.frame_plan.toast.expect("toasts claim a planned strip");
+    let overlay = app
+        .frame_plan
+        .toast
+        .expect("the stack has a planned overlay");
     assert!(
-        strip.height < 10,
-        "short stacked toasts use fewer rows than the former full overlay"
+        overlay.height < 10,
+        "short stacked toasts use fewer rows than a full-screen overlay"
     );
-    assert_toast_shape(&buf, strip, "first notification");
-    assert_toast_shape(&buf, strip, "second notification");
+    assert!(
+        overlay.y + overlay.height <= app.frame_plan.prompt.y,
+        "the stack floats over the transcript, never over the composer: overlay={overlay:?}"
+    );
+    assert_toast_shape(&buf, overlay, "first notification");
+    assert_toast_shape(&buf, overlay, "second notification");
 }
 
 #[test]
-fn toast_stays_in_its_own_dark_composer_band_at_wide_terminal_sizes() {
+fn toast_floats_at_the_frame_top_right_at_wide_terminal_sizes() {
     for width in [150u16, 240] {
         let mut app = test_app();
         app.ui_state.theme = std::sync::Arc::new(Theme::dark());
@@ -891,23 +898,21 @@ fn toast_stays_in_its_own_dark_composer_band_at_wide_terminal_sizes() {
 
         let buffer = assert_render_ok(&mut app, width, 45);
         let plan = app.frame_plan;
-        let composer = plan.composer;
+        let viewport = plan.viewport;
         let toast = plan.toast.expect("the warning has a planned toast region");
         let prompt = plan.prompt;
 
-        assert!(
-            toast.x >= composer.x
-                && toast.y >= composer.y
-                && toast.x + toast.width <= composer.x + composer.width
-                && toast.y + toast.height <= composer.y + composer.height,
-            "{width}x45: toast must stay inside the composer allocation: toast={toast:?}, composer={composer:?}"
+        assert_eq!(
+            toast.y, viewport.y,
+            "{width}x45: the banner starts at the transcript's first row: toast={toast:?}, viewport={viewport:?}"
         );
-        let overlaps_prompt = toast.x < prompt.x + prompt.width
-            && prompt.x < toast.x + toast.width
-            && toast.y < prompt.y + prompt.height
-            && prompt.y < toast.y + toast.height;
+        assert_eq!(
+            toast.x + toast.width,
+            width,
+            "{width}x45: the banner is flush to the frame's right edge, over any panel column: toast={toast:?}"
+        );
         assert!(
-            !overlaps_prompt,
+            toast.y + toast.height <= prompt.y,
             "{width}x45: toast must not cover the input prompt: toast={toast:?}, prompt={prompt:?}"
         );
         assert!(

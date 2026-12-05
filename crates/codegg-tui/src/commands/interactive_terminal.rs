@@ -3389,8 +3389,7 @@ mod tests {
         );
     }
 
-    /// Box surface: create, attach, type, let the cadence pull, then read the
-    /// rendered buffer.
+    /// Box surface: create, attach, type, pull, then read the buffer.
     ///
     /// This is the acceptance test for the write-only defect. `cat` runs with
     /// `stty raw -echo`, so the line discipline echoes nothing: the marker can only
@@ -3444,6 +3443,35 @@ mod tests {
         assert!(
             rendered.contains(marker),
             "the box must show live PTY output; rendered surface:\n{rendered}"
+        );
+    }
+
+    /// Opening the panel is the load: no keypress, and the shell is adopted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn selecting_the_terminal_panel_starts_the_shell_it_exists_for() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let mut app = pull_app(dir.path()).await;
+        app.ui_state.sidebar_visible = true;
+        assert!(
+            app.panel_host.terminal_handle().is_none(),
+            "the fixture must start with no terminal attached"
+        );
+
+        select_terminal_panel(&mut app);
+
+        assert!(
+            app.terminal_panel_spawn,
+            "selection must start the shell the panel exists for, not wait for a key"
+        );
+        let handle = await_terminal_create(&mut app).await;
+        assert_eq!(
+            app.panel_host.terminal_handle(),
+            Some(handle.as_str()),
+            "the panel must adopt the shell it started"
+        );
+        assert!(
+            app.interactive_terminals.view(&handle).is_some(),
+            "the adopted handle must have a view the panel can render"
         );
     }
 

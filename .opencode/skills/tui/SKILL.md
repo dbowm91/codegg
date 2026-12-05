@@ -461,7 +461,7 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **One approval on screen; the rest queue, and the queued row is the way back.**
   `show_permission_dialog` appends; assigning straight into `permission_dialog` destroyed the
   previous request with its `perm_id` and stranded the daemon's waiter.
-- **A toast is a banner above the prompt, not a transcript overlay.** See
+- **A toast is a floating overlay at the frame's top right, not a composer strip.** See
   `FramePlan::toast` in `architecture/tui.md`; `/logs` keeps the durable record.
 - **Human shell cells render via `MsgPart::ShellCell`,** with `/shell-*` in `commands/shell.rs` (see
   the `human-shell` skill).

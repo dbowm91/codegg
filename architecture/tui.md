@@ -2159,10 +2159,12 @@ added.**
 Live notifications are identified by message and emitting callsite. A repeated
 message from the same callsite replaces its live toast and restarts its display
 duration; each occurrence remains in the bounded notification history.
-`TuiLayout::plan_frame` allocates the toast strip inside the composer band,
-above and disjoint from the input prompt, and `App::render` paints the manager
-only into `FramePlan::toast`. The strip cannot extend into the prompt or
-transcript.
+`TuiLayout::plan_frame` publishes the banner as a floating overlay in
+`FramePlan::toast` — flush to the frame's right edge, starting at the
+transcript's first row — and `App::render` paints the manager only there. It
+takes no row from the composer and cannot move the transcript floor: the
+overlay is bounded by the transcript it covers, painted after the panels so it
+floats over a docked column, and before the dialog so a modal still wins.
 
 What may become a toast is recorded, not remembered. `docs/toast-disposition.toml` carries one
 entry per `path` + `symbol` + constructor with its disposition — `alert`, `result`, `echo`,
@@ -3953,11 +3955,13 @@ is a function of width — its height is its wrapped row count — and the calle
 measures it at the pane's width, which `FrameOuter` publishes; the width is
 the plan's own output and cannot be read back out of the plan it feeds.
 
-Transient banners claim rows through `FrameClaims::toast_rows`; `FramePlan::toast`
-publishes the banner rect, which is painted above the prompt rather than over the
-transcript. It covers no transcript row and does not move the transcript floor:
-`composer_budget` and `strip_budget` clamp every strip against
-`MIN_TRANSCRIPT_HEIGHT`.
+Transient banners claim height through `FrameClaims::toast_rows`; `FramePlan::toast`
+publishes the floating rect — the frame's right edge, the transcript's first row
+— and the banner is the one claim that is not a strip, so it is paid for by the
+transcript it covers rather than by `composer_budget`. Every strip is still
+clamped against `MIN_TRANSCRIPT_HEIGHT`, and the overlay's height is clamped to
+the transcript's. `FrameOuter::toast_width` names the width (bounded by
+`MAX_TOAST_WIDTH`) that both the row count and the painted rect use.
 
 ## Key Types & APIs
 
@@ -5460,9 +5464,11 @@ Three ordering rules, all load-bearing:
   way to reach the switcher from inside a panel at all. `/panels` is the
   second route — the chord alone would strand the manager in Normal mode,
   since `Shift+S` is the letter `S` in Insert and has to stay typeable.
-- **A toast is an allocated banner above the prompt, never a transcript overlay.**
-  `FrameClaims::toast_rows` claims its rows and `FramePlan::toast` publishes the
-  rect; the renderer paints it there. `/logs` retains the durable record.
+- **A toast is a floating overlay at the frame's top right, never a composer
+  strip.** `FrameClaims::toast_rows` bounds its height and `FramePlan::toast`
+  publishes the rect — flush right, starting at the transcript's first row — so
+  it covers panel columns and transcript rows instead of taking a row from
+  either. `/logs` retains the durable record.
 - **Opening the manager does not take focus; committing does.** If opening
   stole the keyboard, a user who pressed it from the composer and then
   cancelled would find their next keystroke going to a panel they never

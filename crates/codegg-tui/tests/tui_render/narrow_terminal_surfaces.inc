@@ -100,16 +100,38 @@ fn queue_without_an_active_session_produces_visible_feedback() {
 }
 
 #[test]
-fn transient_toast_does_not_splice_the_home_placeholder() {
+fn transient_toast_floats_over_the_transcript_and_never_into_the_composer() {
     let mut app = App::new_for_testing("/tmp".into());
     app.messages_state
         .toasts
         .warning("A transient banner that must not cover the home prompt or its hint");
-    let rows = render_app(&mut app, 80, 24);
+    let rows = render_app(&mut app, 150, 45);
     let text = rows.join("\n");
     assert!(
         text.contains("Type a prompt to begin"),
-        "the transient surface must leave underlying text intact: {rows:#?}"
+        "a floating banner is transient, so the home greeting stays on screen: {rows:#?}"
+    );
+    let toast = app
+        .frame_plan
+        .toast
+        .expect("the banner has a planned overlay");
+    assert!(
+        toast.y + toast.height <= app.frame_plan.prompt.y,
+        "the banner floats above the composer, never into it: toast={toast:?}"
+    );
+
+    let narrow = render_app(&mut app, 80, 24).join("\n");
+    assert!(
+        !narrow.is_empty(),
+        "a narrow frame still renders with a banner on it"
+    );
+    let toast = app
+        .frame_plan
+        .toast
+        .expect("the banner keeps its overlay at the narrow width");
+    assert!(
+        toast.y + toast.height <= app.frame_plan.prompt.y,
+        "the narrow frame owes the composer its rows too: toast={toast:?}"
     );
 }
 

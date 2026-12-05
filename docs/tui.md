@@ -285,7 +285,7 @@ elsewhere, a job that failed, a message that arrived. It is not a receipt for a 
 not a second copy of a panel you are already looking at — when you can see the change, the change is
 the feedback.
 
-A transient message occupies its own row above the prompt and never covers transcript text.
+A transient message floats at the top right of the frame, over any open panel column, and never covers the input box. It takes no row from the transcript or the composer, and it fades on its own.
 
 An error is never only a toast. The same message is also in the transcript, in the panel that
 failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read

@@ -222,6 +222,21 @@ fn persist_panel_hotkeys(app: &mut App) {
     }
 }
 
+/// Run the load a panel needs before it can be read.
+///
+/// Focusing is the last thing every route into a panel does, and the Terminal
+/// panel is the one that has to *start* something: without this, revealing an
+/// edge the manager had put away showed "no terminal attached" and waited.
+fn load_visible_panel(app: &mut App) {
+    if app.panel_host.active() != SidePanelId::Terminal {
+        return;
+    }
+    if !app.panel_host.is_visible_at(app.panel_host.placement()) {
+        return;
+    }
+    crate::commands::interactive_terminal::ready_terminal_panel(app);
+}
+
 /// Switch to `id`, binding the chat panel if needed.
 ///
 /// Returns whether the requested panel is loaded. An empty hosted panel is
@@ -289,15 +304,7 @@ pub(crate) fn select_panel(app: &mut App, id: SidePanelId) -> SelectOutcome {
             }
         }
     }
-    if id == SidePanelId::Terminal && app.panel_host.is_visible_at(app.panel_host.placement()) {
-        // Selecting the terminal is a load, and a loaded terminal is for
-        // typing. This is the only seam every route into the panel passes
-        // through — the manager, a saved hotkey, the dock gesture, and the
-        // reveal — so the readiness rule lives here rather than in each one.
-        // A selection into a collapsed edge loads nothing the user can see,
-        // so it does not start a process either.
-        crate::commands::interactive_terminal::ready_terminal_panel(app);
-    }
+    load_visible_panel(app);
     sync_workspace_focus(app);
     SelectOutcome::Selected
 }
@@ -694,6 +701,7 @@ pub(crate) fn focus_panel(app: &mut App) -> bool {
         app.composer_mode_before_panel_focus
             .get_or_insert(app.ui_state.input_mode);
         app.park_composer_at_normal();
+        load_visible_panel(app);
     }
     sync_workspace_focus(app);
     focused
@@ -723,6 +731,7 @@ pub(crate) fn focus_panel_at(app: &mut App, placement: PanelPlacement) {
         app.composer_mode_before_panel_focus
             .get_or_insert(app.ui_state.input_mode);
         app.park_composer_at_normal();
+        load_visible_panel(app);
     }
     sync_workspace_focus(app);
 }

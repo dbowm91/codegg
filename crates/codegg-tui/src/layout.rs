@@ -112,6 +112,9 @@ const MIN_MAIN_PANEL_HEIGHT: u16 = 12;
 /// agree would be a floor that agrees with itself until one of them changes.
 const MIN_TRANSCRIPT_HEIGHT: u16 = 10;
 
+/// Widest a transient banner paints: an overlay's ceiling, not a claim.
+pub const MAX_TOAST_WIDTH: u16 = 60;
+
 /// Layout configuration for the TUI.
 pub struct LayoutConfig {
     /// Default width of a side column in columns.
@@ -238,7 +241,7 @@ pub struct FrameClaims {
     pub tasks_rows: u16,
     /// Rows the turn-tail deliverable card asks for.
     pub present_rows: u16,
-    /// Rows the transient banner asks for.
+    /// Rows the transient banner asks for, bounded by the transcript it covers.
     pub toast_rows: u16,
     /// Rows the composer asks for, at the pane's width and already capped.
     pub prompt_rows: u16,
@@ -273,6 +276,11 @@ impl FrameOuter {
     /// and stays reachable by scrolling.
     pub fn max_prompt_rows(&self) -> u16 {
         (self.frame.height * 40 / 100).max(3)
+    }
+
+    /// Columns a banner paints into: the pane's width, capped at the ceiling.
+    pub fn toast_width(&self) -> u16 {
+        self.pane.width.min(MAX_TOAST_WIDTH)
     }
 }
 
@@ -317,7 +325,7 @@ pub struct FramePlan {
     pub tasks: Option<Rect>,
     /// The turn-tail deliverable card.
     pub present: Option<Rect>,
-    /// The transient banner.
+    /// The banner's floating rect: flush right, at the transcript's first row.
     pub toast: Option<Rect>,
     /// The transcript's scrollbar gutter, recorded by its painter.
     pub scrollbar: Option<Rect>,
@@ -568,19 +576,10 @@ impl TuiLayout {
                 .saturating_sub(tab_rows)
                 .saturating_sub(tasks_rows),
         );
-        let toast_rows = claims.toast_rows.min(
-            strip_budget
-                .saturating_sub(hint_rows)
-                .saturating_sub(todo_rows)
-                .saturating_sub(tab_rows)
-                .saturating_sub(tasks_rows)
-                .saturating_sub(present_rows),
-        );
         let prompt_height = prompt_rows
             .saturating_add(todo_rows)
             .saturating_add(tasks_rows)
             .saturating_add(present_rows)
-            .saturating_add(toast_rows)
             .saturating_add(hint_rows);
         let chunks = self.session_layout(outer.pane, Some(prompt_height));
 
@@ -588,8 +587,20 @@ impl TuiLayout {
         let (todo, available) = carve_top(available, todo_rows);
         let (tasks, available) = carve_top(available, tasks_rows);
         let (present, available) = carve_top(available, present_rows);
-        let (toast, prompt) = carve_top(available, toast_rows);
         let (tab_bar, viewport) = carve_top(chunks[1], tab_rows);
+        let prompt = available;
+        let toast_width = outer.toast_width();
+        let toast_height = claims.toast_rows.min(viewport.height);
+        let toast = (toast_width > 0 && toast_height > 0).then(|| Rect {
+            x: outer
+                .frame
+                .x
+                .saturating_add(outer.frame.width)
+                .saturating_sub(toast_width),
+            y: viewport.y,
+            width: toast_width,
+            height: toast_height,
+        });
 
         FramePlan {
             panels: outer.panels,
@@ -864,7 +875,6 @@ mod tests {
             ("todo", plan.todo),
             ("tasks", plan.tasks),
             ("present", plan.present),
-            ("toast", plan.toast),
         ] {
             if let Some(rect) = rect {
                 ordered.push((name, rect));
@@ -941,7 +951,11 @@ mod tests {
         assert_eq!(plan.todo.expect("a todo row").height, 1);
         assert_eq!(plan.tasks.expect("task rows").height, 2);
         assert_eq!(plan.present.expect("card rows").height, 3);
-        assert_eq!(plan.toast.expect("toast rows").height, 2);
+        assert_eq!(
+            plan.toast.expect("a banner rect").y,
+            plan.viewport.y,
+            "the banner floats at the transcript's top, outside the strip chain"
+        );
     }
 
     /// Reordering the two one-row claims is the bug this catches: swapping the
@@ -979,8 +993,15 @@ mod tests {
             },
         );
         assert!(
-            short.tasks.is_none() && short.present.is_none() && short.toast.is_none(),
-            "an overlay with no budget must drop out, not render short"
+            short.tasks.is_none() && short.present.is_none(),
+            "a strip with no budget must drop out, not render short"
+        );
+        let short_banner = short
+            .toast
+            .expect("the banner is bounded by the transcript, never dropped");
+        assert!(
+            short_banner.height > 0 && short_banner.height <= short.viewport.height,
+            "a banner claim larger than the transcript is clamped to it, got {short_banner:?}"
         );
         assert!(
             short.viewport.height >= MIN_TRANSCRIPT_HEIGHT,
@@ -1166,31 +1187,61 @@ mod tests {
                     "{width}x{height}: the composer is the chunk above the footer"
                 );
                 if let Some(toast) = plan.toast {
-                    assert!(
-                        !rects_overlap(toast, plan.viewport),
-                        "toast overlaps viewport"
+                    assert_eq!(
+                        toast.y, plan.viewport.y,
+                        "{width}x{height}: the banner starts at the transcript's top"
                     );
-                    assert!(!rects_overlap(toast, plan.prompt), "toast overlaps prompt");
+                    assert!(
+                        toast.x + toast.width <= width,
+                        "{width}x{height}: the banner never leaves the frame: {toast:?}"
+                    );
+                    assert!(
+                        toast.y + toast.height <= plan.viewport.y + plan.viewport.height,
+                        "{width}x{height}: the banner is bounded by the transcript it covers"
+                    );
+                    assert!(
+                        !rects_overlap(toast, plan.prompt),
+                        "{width}x{height}: the banner floats over the transcript, never the box"
+                    );
                 }
             }
         }
     }
 
-    /// A large banner claim is bounded by the transcript floor and kept clear
-    /// of both the transcript and the prompt.
     #[test]
-    fn toast_claim_preserves_the_transcript_floor_and_owns_a_disjoint_region() {
+    fn a_banner_claim_moves_neither_the_composer_nor_the_transcript_floor() {
+        let area = Rect::new(0, 0, 80, 24);
+        let without = plan_at(area, bare_claims());
         let plan = plan_at(
-            Rect::new(0, 0, 80, 24),
+            area,
             FrameClaims {
                 toast_rows: u16::MAX,
                 ..bare_claims()
             },
         );
-        let toast = plan.toast.expect("the banner uses available rows");
+        let toast = plan.toast.expect("the banner uses the rows it covers");
+        assert_eq!(
+            plan.prompt, without.prompt,
+            "a banner must not take a row from the box it floats away from"
+        );
+        assert_eq!(
+            plan.viewport, without.viewport,
+            "a banner must not move the transcript it covers"
+        );
         assert!(plan.viewport.height >= MIN_TRANSCRIPT_HEIGHT);
-        assert!(!rects_overlap(toast, plan.viewport));
-        assert!(!rects_overlap(toast, plan.prompt));
+        assert_eq!(
+            toast.height, plan.viewport.height,
+            "an unbounded claim is clamped to the transcript under it"
+        );
+        assert_eq!(
+            toast.y, plan.viewport.y,
+            "the overlay starts at the transcript's first row"
+        );
+        assert_eq!(
+            toast.x + toast.width,
+            area.width,
+            "the overlay is flush to the frame's right edge"
+        );
     }
 
     #[test]

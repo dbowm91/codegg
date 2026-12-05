@@ -215,7 +215,7 @@ impl App {
         let present_rows = present_files
             .as_deref()
             .map_or(0, crate::app::present_card::card_height);
-        let toast_rows = self.messages_state.toasts.rows_for(outer.pane.width);
+        let toast_rows = self.messages_state.toasts.rows_for(outer.toast_width());
         // A document open on the editor route replaces the composer's rows.
         let editor_view =
             self.editor_state.is_open() && matches!(self.ui_state.routes.current(), Route::Editor);
@@ -386,6 +386,12 @@ impl App {
             }
         }
 
+        if let Some(toast_area) = plan.toast {
+            self.messages_state
+                .toasts
+                .render(frame, toast_area, &self.ui_state.theme);
+        }
+
         // Logs are a careful-reading surface: confine them to the main pane so
         // notification history never paints over an occupied panel column. Other
         // dialogs retain their frame-wide placement.
@@ -462,12 +468,6 @@ impl App {
                     .record_component_render_panic("timeline");
                 self.ui_state.timeline_visible = false;
             }
-        }
-
-        if let Some(toast_area) = plan.toast {
-            self.messages_state
-                .toasts
-                .render(frame, toast_area, &self.ui_state.theme);
         }
 
         self.finish_render(frame);
