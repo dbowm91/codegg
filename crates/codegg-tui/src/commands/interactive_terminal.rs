@@ -1735,9 +1735,8 @@ pub(crate) fn ready_terminal_panel(app: &mut App) {
         spawn_default_terminal_for_panel(app);
         return;
     }
-    // A selection is a load, never a typing session. A PTY left focused by an
-    // earlier `i` is parked back at NOR here, so walking away and back cannot
-    // leave the keyboard inside the process; `i` is the one way in.
+    // A selection is a load, never a typing session: a PTY left focused by an
+    // earlier `i` is parked back at NOR, so `i` stays the one way in.
     if app.interactive_terminals.is_focused(&handle) {
         app.interactive_terminals.escape(&handle);
     }
@@ -3472,6 +3471,35 @@ mod tests {
         assert!(
             app.interactive_terminals.view(&handle).is_some(),
             "the adopted handle must have a view the panel can render"
+        );
+    }
+
+    /// Docking *shows* the edge, so it must start the shell, not sit empty.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn docking_the_terminal_panel_starts_the_shell_it_exists_for() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let mut app = pull_app(dir.path()).await;
+        app.ui_state.sidebar_visible = true;
+        assert!(
+            app.panel_host.terminal_handle().is_none(),
+            "the fixture must start with no terminal attached"
+        );
+
+        crate::commands::panels::move_manager_panel(
+            &mut app,
+            crate::panels::SidePanelId::Terminal,
+            crate::panels::PanelPlacement::Left,
+        );
+
+        assert!(
+            app.terminal_panel_spawn,
+            "docking the panel must start the shell, not leave an empty edge"
+        );
+        let handle = await_terminal_create(&mut app).await;
+        assert_eq!(
+            app.panel_host.terminal_handle(),
+            Some(handle.as_str()),
+            "the docked panel must adopt the shell it started"
         );
     }
 

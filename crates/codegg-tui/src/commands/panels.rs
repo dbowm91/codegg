@@ -119,11 +119,11 @@ pub(crate) fn sync_manager_placement(app: &mut App) {
 
 /// Put the manager's highlighted panel on `placement`.
 ///
-/// The manager's Normal-mode directional. Moving and loading stay separate acts
-/// because they answer separate questions: this one says *where the panel
-/// lives* and leaves it unloaded, `Enter` says *fill this edge*. Folding them
-/// together would mean a gesture that silently starts a daemon load — the same
-/// reason walking the panel list never materializes an empty panel.
+/// The manager's Normal-mode directional. Moving and loading stay separate for
+/// every panel that `Enter` materializes, because arranging three panels and
+/// arriving at one are separate acts. A move does *show* the edge, so the one
+/// load it can trigger is the terminal's own start: see
+/// [`load_visible_panel`].
 ///
 /// The box stays open, like `p`: arranging three panels and arriving at one is
 /// one continuous act, and closing would throw away the list mid-arrangement.
@@ -136,6 +136,7 @@ pub(crate) fn move_manager_panel(app: &mut App, panel: SidePanelId, placement: P
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, placement);
     sync_manager_placement(app);
+    load_visible_panel(app);
 }
 
 /// Step the manager's layout strip, then tell the box what happened.
@@ -224,14 +225,15 @@ fn persist_panel_hotkeys(app: &mut App) {
 
 /// Run the load a panel needs before it can be read.
 ///
-/// Focusing is the last thing every route into a panel does, and the Terminal
-/// panel is the one that has to *start* something: without this, revealing an
-/// edge the manager had put away showed "no terminal attached" and waited.
+/// A dock swaps slots, so the terminal can be revealed on an edge the keyboard
+/// is not pointing at: visibility, not focus, is the rule. A terminal on screen
+/// with no shell is a dead box reading "no terminal attached to this workspace".
 fn load_visible_panel(app: &mut App) {
-    if app.panel_host.active() != SidePanelId::Terminal {
-        return;
-    }
-    if !app.panel_host.is_visible_at(app.panel_host.placement()) {
+    let showing = PanelPlacement::ALL.iter().copied().any(|placement| {
+        app.panel_host.panel_at(placement) == SidePanelId::Terminal
+            && app.panel_host.is_visible_at(placement)
+    });
+    if !showing {
         return;
     }
     // Only the empty case is a load; focusing a live PTY must not park it.
@@ -1025,6 +1027,7 @@ pub(crate) fn set_panel_placement(app: &mut App, placement: PanelPlacement) {
     app.panel_host.dock(app.panel_host.active(), placement);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, placement);
+    load_visible_panel(app);
 }
 
 /// Step to the next placement. The manager's single layout key.
@@ -1039,6 +1042,7 @@ pub(crate) fn cycle_panel_placement(app: &mut App) {
     app.panel_host.dock(panel, next);
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     persist_panel_placement(app, next);
+    load_visible_panel(app);
 }
 
 /// Write the panel placement back to the **global** config.
