@@ -1098,6 +1098,8 @@ impl App {
                 working_since: None,
                 running_tool: None,
                 active_turn_id: None,
+                turn_vitals_start: None,
+                completed_turn_vitals: None,
                 stopped_turn: false,
                 last_error: None,
                 token_in: 0,
@@ -1686,6 +1688,8 @@ impl App {
                 working_since: None,
                 running_tool: None,
                 active_turn_id: None,
+                turn_vitals_start: None,
+                completed_turn_vitals: None,
                 stopped_turn: false,
                 last_error: None,
                 token_in: 0,
@@ -2283,7 +2287,23 @@ impl App {
                 }
                 true
             }
-            E::TurnStarted { turn_id, .. } => {
+            E::TurnStarted {
+                session_id,
+                turn_id,
+            } => {
+                if self
+                    .session_state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == session_id)
+                {
+                    self.session_state.turn_vitals_start =
+                        Some(crate::app::state::session::TurnVitalsStart {
+                            session_id: session_id.clone(),
+                            turn_id: turn_id.clone(),
+                            started_at: Instant::now(),
+                        });
+                }
                 self.messages_state.messages.finalize_streaming();
                 // The daemon mints this id and `TurnCancel` rejects a
                 // mismatch, so it is the only thing that can stop the turn it
@@ -2395,6 +2415,8 @@ impl App {
                 true
             }
             E::TurnCompleted {
+                session_id,
+                turn_id,
                 stop_reason,
                 input_tokens,
                 output_tokens,
@@ -2418,6 +2440,36 @@ impl App {
                     SessionStatus::Idle
                 };
                 self.status_bar.set_thinking(false, None);
+                if self
+                    .session_state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == session_id)
+                {
+                    let matching_start =
+                        self.session_state
+                            .turn_vitals_start
+                            .as_ref()
+                            .is_some_and(|start| {
+                                start.session_id == session_id && start.turn_id == turn_id
+                            });
+                    let elapsed = matching_start
+                        .then(|| self.session_state.turn_vitals_start.take())
+                        .flatten()
+                        .map(|start| start.started_at.elapsed());
+                    self.session_state.completed_turn_vitals =
+                        Some(crate::app::state::session::CompletedTurnVitals {
+                            session_id: session_id.clone(),
+                            turn_id: turn_id.clone(),
+                            completed_at: std::time::SystemTime::now(),
+                            elapsed,
+                            input_tokens: input_tokens.and_then(|value| u64::try_from(value).ok()),
+                            output_tokens: output_tokens
+                                .and_then(|value| u64::try_from(value).ok()),
+                            cached_tokens: cached_tokens
+                                .and_then(|value| u64::try_from(value).ok()),
+                        });
+                }
                 // Usage arrives on the completion event because
                 // `AppEvent::AgentFinished` is intentionally not mapped
                 // across the daemon boundary (see

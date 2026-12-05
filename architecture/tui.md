@@ -5666,13 +5666,13 @@ structured rows; filtering is inert there and scrolling still works.
 | Readout | Source and rule |
 |---|---|
 | Status | `App::build_status_summary().status`, using the existing status vocabulary. |
-| Last turn | The newest completed `TurnProjection.updated_at`; absent without a positive timestamp. |
+| Last turn | The newest completed `TurnProjection.updated_at`; if the projection has not recorded the matching completion, use the selected session's `CoreEvent::TurnCompleted` receipt time. Never use another session's event. |
 | Session | `Session.id`, shortened to its first eight characters. |
 | Model / provider | `agent_state.current_model`, split at `/`; empty components are absent. |
 | Thinking | The selected reasoning mode's existing detail label. |
 | Context | Session context tokens plus live output tokens; the limit comes from the active turn, falling back to the session limit. No meter or percentage without a resolved positive limit. |
-| Cache | The active or most recent projection turn's input and cached-token fields. Show only with both values and positive input; READ is cached tokens, NEW is saturating `input - cached`, and HIT is cached/input rounded to the nearest integer and bounded to 100. No cache-write count is available. |
-| Speed | Output tokens divided by the completed turn's positive `updated_at - started_at` span and rounded to the nearest integer tokens/second. It is whole-turn wall-clock throughput, labelled `SPEED (turn)`, not provider decode speed. The sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
+| Cache | Prefer the active or most recent projection turn's input and cached-token fields; when its completed-turn projection is missing, use the selected session's `CoreEvent::TurnCompleted` usage. Show only with both values and positive input; READ is cached tokens, NEW is saturating `input - cached`, and HIT is cached/input rounded to the nearest integer and bounded to 100. No cache-write count is available. |
+| Speed | Prefer projection throughput: output tokens divided by the completed turn's positive `updated_at - started_at` span and rounded to nearest integer tokens/second. If the completed projection is missing, use CoreEvent output tokens only when the same `(session_id, turn_id)` has a `TurnStarted` monotonic start; `working_since` is watchdog-only and never a speed source. This is whole-turn wall-clock throughput, not provider decode speed. The projection sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
 
 `recent_turns` is a bounded window, not a total-turn count; do not present its length as a session total. `context_percentage` is the single arithmetic site shared with the footer, whose rendered row remains unchanged. The default vitals block is bounded by `SESSION_VITALS_ROW_BUDGET` (20 rows), required, and placed before selectable sections. `SessionPanelSelection` preserves configured order, requires `vitals`, and drops unknown IDs; selection controls the order of the remaining blocks.
 
@@ -9104,6 +9104,8 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Verified Session panel turn-vitals fallback on 2026-12-05 against `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
 
 Re-verified the daemon-backed editor diagnostics lifecycle on 2026-10-27
 against `crates/codegg-tui/src/commands/editor.rs`, `crates/codegg-tui/src/editor_lsp.rs`,

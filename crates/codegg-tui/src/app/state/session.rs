@@ -91,6 +91,24 @@ impl RunningTool {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct TurnVitalsStart {
+    pub session_id: String,
+    pub turn_id: String,
+    pub started_at: std::time::Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletedTurnVitals {
+    pub session_id: String,
+    pub turn_id: String,
+    pub completed_at: std::time::SystemTime,
+    pub elapsed: Option<std::time::Duration>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+}
+
 pub struct SessionState {
     pub session: Option<Session>,
     pub session_status: SessionStatus,
@@ -125,6 +143,9 @@ pub struct SessionState {
     /// survives a frontend reconnect that joins a turn already running in the
     /// daemon. Cleared by every terminal turn event.
     pub active_turn_id: Option<String>,
+    /// Start and last-completion facts used when the projection has not caught up.
+    pub turn_vitals_start: Option<TurnVitalsStart>,
+    pub completed_turn_vitals: Option<CompletedTurnVitals>,
     /// The user stopped the current turn, and has not resumed or replaced it.
     ///
     /// A cancelled turn arrives as an ordinary `TurnCompleted` with an

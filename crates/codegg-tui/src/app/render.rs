@@ -3427,6 +3427,30 @@ impl App {
                 .as_ref()
                 .or_else(|| snapshot.recent_turns.front())
         });
+        let projected_last_completed = snapshot.and_then(|snapshot| {
+            snapshot
+                .recent_turns
+                .iter()
+                .find(|turn| turn.status == TurnStatus::Completed)
+        });
+        let fallback_turn = self
+            .session_state
+            .completed_turn_vitals
+            .as_ref()
+            .filter(|turn| turn.session_id == session.id);
+        let fallback_timestamp_ms = fallback_turn
+            .and_then(|turn| turn.completed_at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok());
+        let fallback_is_latest =
+            fallback_turn.is_some_and(|fallback| match projected_last_completed {
+                None => true,
+                Some(projected) if projected.turn_id == fallback.turn_id => false,
+                Some(projected) => {
+                    fallback_timestamp_ms.is_some_and(|timestamp| timestamp >= projected.updated_at)
+                }
+            });
+        let use_fallback_metrics = fallback_is_latest
+            && !current_turn.is_some_and(|turn| turn.status == TurnStatus::Active);
         let status = match self.build_status_summary().status {
             crate::components::status_segments::StatusKind::Idle => "idle".to_string(),
             crate::components::status_segments::StatusKind::Working => "working".to_string(),
@@ -3462,16 +3486,18 @@ impl App {
         };
         let session_id = (!session.id.is_empty()).then(|| session.id.chars().take(8).collect());
         let session_name = (!session.title.is_empty()).then(|| session.title.clone());
-        let output_tokens = current_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok());
-        let last_turn_age = snapshot
-            .and_then(|snapshot| {
-                snapshot
-                    .recent_turns
-                    .iter()
-                    .find(|turn| turn.status == TurnStatus::Completed)
-            })
-            .filter(|turn| turn.updated_at > 0)
-            .map(|turn| age(turn.updated_at));
+        let output_tokens = if use_fallback_metrics {
+            fallback_turn.and_then(|turn| turn.output_tokens)
+        } else {
+            current_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok())
+        };
+        let last_turn_age = if fallback_is_latest {
+            fallback_timestamp_ms.map(age)
+        } else {
+            projected_last_completed
+                .filter(|turn| turn.updated_at > 0)
+                .map(|turn| age(turn.updated_at))
+        };
         let context_limit = current_turn
             .and_then(|turn| turn.context_limit)
             .map(|limit| limit as u64)
@@ -3488,28 +3514,58 @@ impl App {
                 percentage,
             })
         });
-        let cache = current_turn.and_then(|turn| {
-            let input = u64::try_from(turn.input_tokens?).ok()?;
-            let read_tokens = u64::try_from(turn.cached_tokens?).ok()?;
-            (input > 0).then(|| CacheVitals {
-                read_tokens,
-                new_tokens: input.saturating_sub(read_tokens),
-                hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
-                    / u128::from(input))
-                .min(100)) as u8,
+        let cache = if use_fallback_metrics {
+            fallback_turn.and_then(|turn| {
+                let input = turn.input_tokens?;
+                let read_tokens = turn.cached_tokens?;
+                (input > 0).then(|| CacheVitals {
+                    read_tokens,
+                    new_tokens: input.saturating_sub(read_tokens),
+                    hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
+                        / u128::from(input))
+                    .min(100)) as u8,
+                })
             })
-        });
-        let mut samples = snapshot
-            .map(|snapshot| {
-                snapshot
-                    .recent_turns
-                    .iter()
-                    .filter(|turn| turn.status == TurnStatus::Completed)
-                    .take(24)
-                    .filter_map(turn_rate)
-                    .collect::<Vec<_>>()
+        } else {
+            current_turn.and_then(|turn| {
+                let input = u64::try_from(turn.input_tokens?).ok()?;
+                let read_tokens = u64::try_from(turn.cached_tokens?).ok()?;
+                (input > 0).then(|| CacheVitals {
+                    read_tokens,
+                    new_tokens: input.saturating_sub(read_tokens),
+                    hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
+                        / u128::from(input))
+                    .min(100)) as u8,
+                })
             })
-            .unwrap_or_default();
+        };
+        let mut samples = if fallback_is_latest {
+            fallback_turn
+                .and_then(|turn| {
+                    let output = turn.output_tokens?;
+                    let elapsed_ns = turn.elapsed?.as_nanos();
+                    (elapsed_ns > 0).then(|| {
+                        u64::try_from(
+                            (u128::from(output) * 1_000_000_000 + elapsed_ns / 2) / elapsed_ns,
+                        )
+                        .ok()
+                    })?
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+        } else {
+            snapshot
+                .map(|snapshot| {
+                    snapshot
+                        .recent_turns
+                        .iter()
+                        .filter(|turn| turn.status == TurnStatus::Completed)
+                        .take(24)
+                        .filter_map(turn_rate)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         samples.reverse();
         let speed = samples
             .last()
@@ -4659,6 +4715,140 @@ mod session_panel_vitals_tests {
             })
         );
         assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn core_completion_populates_session_vitals_without_projection_data() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-core-vitals".to_string(),
+            ..Default::default()
+        });
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-core-vitals".to_string(),
+            turn_id: "turn-core-vitals".to_string(),
+        });
+        app.session_state
+            .turn_vitals_start
+            .as_mut()
+            .expect("matching start captured")
+            .started_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "another-session".to_string(),
+            turn_id: "another-turn".to_string(),
+        });
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-core-vitals".to_string(),
+            turn_id: "turn-core-vitals".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("0s"));
+        assert_eq!(vitals.output_tokens, Some(18));
+        assert_eq!(
+            vitals.cache,
+            Some(CacheVitals {
+                hit_percentage: 25,
+                read_tokens: 16,
+                new_tokens: 48,
+            })
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+    }
+
+    #[test]
+    fn core_completion_without_matching_start_does_not_infer_speed_from_watchdog() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-without-start".to_string(),
+            ..Default::default()
+        });
+        app.session_state.working_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-without-start".to_string(),
+            turn_id: "turn-without-start".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("0s"));
+        assert_eq!(vitals.output_tokens, Some(18));
+        assert!(vitals.cache.is_some());
+        assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn core_completion_vitals_do_not_leak_across_sessions() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-one".to_string(),
+            ..Default::default()
+        });
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-one".to_string(),
+            turn_id: "turn-one".to_string(),
+        });
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-one".to_string(),
+            turn_id: "turn-one".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-two".to_string(),
+            ..Default::default()
+        });
+        let vitals = app.build_session_vitals();
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.output_tokens.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-one".to_string(),
+            turn_id: "late-turn".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: None,
+        });
+        let vitals = app.build_session_vitals();
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.output_tokens.is_none());
         assert!(vitals.cache.is_none());
         assert!(vitals.speed.is_none());
     }

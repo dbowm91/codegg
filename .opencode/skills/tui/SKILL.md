@@ -574,6 +574,12 @@ which re-drives `SessionSelectionRefresh { focus_connection_id }`. Never let the
 without refetching: `pending_update` pairs the rendered models with the highlighted connection and
 would bind the wrong model.
 
+### Session panel vitals
+
+See `architecture/tui.md` §"Session panel vitals and ordered sections (P001)".
+
+- `App::apply_core_event` scopes fallback facts to the selected session; speed needs matching `TurnStarted`/`TurnCompleted` session and turn IDs. Never use `SessionState::working_since`; missing usage and cache-write stay unavailable.
+
 ### Session checkout surface
 
 Read `architecture/tui.md` §"The session checkout surface (M006, agent-workstream-blackboard)".
@@ -628,15 +634,9 @@ instead of claiming an empty session. Keep the live-event pre-install queue boun
 only after installation. Never route projection events through `AppMode` or the raw session event
 subscription.
 
-Use `cargo test --test tui_render` for the rendering integration tests, and `cargo test --test
-tui_render -- <member>` for one behaviour member.
-
-Integration tests are **families** — one cargo executable per subject area under `tests/<family>/`.
-`cargo test --test <member>` names no target, selects zero tests, and still exits 0; the behaviour
-members live in the `tui_render` family (`crates/codegg-tui/tests/tui_render/tui.inc`), so use
-`cargo test --test tui_render -- <member>`. Rendering tests assert on buffer contents, so keep
-widget output deterministic — no wall-clock times without injection seams.
+Integration tests are families: run `cargo test -p codegg-tui --test tui_render -- <member>` (a
+member is a filter, not a target). Rendering tests assert on buffers; inject wall-clock time.
 
 ## Source verification
 
-Checked 2026-12-05: `crates/codegg-tui/src/commands/sessions.rs::apply_session_messages_loaded` and `crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`; prior guide check 2026-12-03.
+Checked 2026-12-05: `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
