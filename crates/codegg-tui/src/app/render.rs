@@ -3461,6 +3461,8 @@ impl App {
             }),
         };
         let session_id = (!session.id.is_empty()).then(|| session.id.chars().take(8).collect());
+        let session_name = (!session.title.is_empty()).then(|| session.title.clone());
+        let output_tokens = current_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok());
         let last_turn_age = snapshot
             .and_then(|snapshot| {
                 snapshot
@@ -3521,11 +3523,13 @@ impl App {
             status: Some(status),
             last_turn_age,
             session_id,
+            session_name,
             model,
             provider,
             thinking: Some(self.ui_state.reasoning_mode.detail()),
             context,
             cache,
+            output_tokens,
             speed,
         }
     }
@@ -4671,6 +4675,7 @@ mod session_panel_vitals_tests {
         let mut app = App::new_for_testing("/tmp".to_string());
         app.session_state.session = Some(codegg::session::Session {
             id: "session-123456".to_string(),
+            title: "Panel title".to_string(),
             ..Default::default()
         });
         let now_seconds = std::time::SystemTime::now()
@@ -4776,6 +4781,8 @@ mod session_panel_vitals_tests {
 
         let vitals = app.build_session_vitals();
         assert_eq!(vitals.last_turn_age.as_deref(), Some("2h"));
+        assert_eq!(vitals.session_name.as_deref(), Some("Panel title"));
+        assert_eq!(vitals.output_tokens, Some(18));
         assert_eq!(
             vitals.cache,
             Some(CacheVitals {
@@ -4801,13 +4808,19 @@ mod session_panel_vitals_tests {
         assert!(rendered
             .iter()
             .any(|line| line.contains("LAST TURN") && line.contains("2h")));
+        assert!(rendered[0].contains("Panel title"));
         assert!(rendered
             .iter()
-            .any(|line| line.contains("HIT / READ / NEW") && line.contains("25% / 16 / 48")));
-        assert!(rendered.iter().any(|line| line.contains("SPEED (TURN)")));
+            .any(|line| line.contains("CACHE") && line.contains("25% hit")));
         assert!(rendered
             .iter()
-            .any(|line| line.contains("TOKENS / SEC") && line.contains("9 tok/s")));
+            .any(|line| line.contains("read 16 · write – · new 48")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("SPEED (TURN)") && line.contains("9 tok/s")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("avg 9 · peak 9 · out 18")));
     }
 }
 
