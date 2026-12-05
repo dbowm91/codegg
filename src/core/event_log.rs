@@ -213,9 +213,7 @@ impl EventLog {
         }
 
         // Projection replay sink: invoked exactly once per published envelope.
-        // Terminal events wait for their durable session-stream sequence so
-        // the terminal reaper can checkpoint that exact projection envelope.
-        // `ProjectionStreamEvent` is internal and never recurses.
+        // Terminal events wait for their session-stream seq so the reaper can checkpoint it.
         if let Some(ref sink) = self.projection_sink {
             let terminal = matches!(
                 &envelope.payload,

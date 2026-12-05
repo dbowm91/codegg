@@ -216,8 +216,7 @@ impl ProjectionReplayStore {
         row.map(|r| Self::row_to_descriptor(&r)).transpose()
     }
 
-    /// Look up the active session stream for a given session id.
-    /// Returns `None` when no active stream exists.
+    /// Look up the active session stream for a session id; `None` when none exists.
     pub async fn lookup_active_session_stream(
         &self,
         session_id: &str,
@@ -234,8 +233,7 @@ impl ProjectionReplayStore {
         row.map(|r| Self::row_to_descriptor(&r)).transpose()
     }
 
-    /// Look up the active session stream for a given `(session_id, project_id)`.
-    /// Returns `None` when no active stream exists.
+    /// Look up the active session stream for `(session_id, project_id)`; `None` when none.
     pub async fn lookup_session_stream(
         &self,
         session_id: &str,
