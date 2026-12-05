@@ -1,6 +1,6 @@
 # Session Panel Milestone P004 — Closure Status
 
-Status: conditionally closed — both live defects are fixed and observed at both widths: a bare pointer click on a snippet row inserts its body and starts no turn, and the delete confirmation paints, confirms and cancels. Four gates are test-evidenced only, and the ambiguous notice's second id is not legible in either captured frame.
+Status: blocked — E009's old-daemon gate is a correctness finding: after `/snippet`, the box remained `reading snippets…` and the panel remained `Loading snippets…` against the protocol-v2 daemon instead of painting `snippets unavailable`. Gates A, C, D and E are met; D is met at 150×45 and 240×45, and E paints the count and both identifiers at both widths. Gate B remains the blocker to strict P004 closure.
 
 Source implementation plan: plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md
 Accepted store contract: plans/adrs/ADR-0081-user-snippets-are-a-daemon-owned-store.md
@@ -38,6 +38,33 @@ The four test-only gates and their tests: the unknown and unavailable states (`s
 ### Correction 15a (2026-12-05): what "conditionally closed" still does not claim
 
 The ambiguous-title notice carried the count and both ids in the message and the test `insert_title_ambiguity_reports_count_and_ids_without_inserting` asserts both, but neither captured frame renders the second UUID legibly: the receipt records `partial_second_id_not_visibly_rendered`. Nothing was inserted in either case, which is the invariant the criterion protects. The legibility of the notice at 150 and 240 columns is the remaining condition, and it is a rendering concern rather than a resolution defect.
+
+### Correction 16 (2026-12-05) — E009 live gate results
+
+Old header text, quoted:
+
+> Status: conditionally closed — both live defects are fixed and observed at both widths: a bare pointer click on a snippet row inserts its body and starts no turn, and the delete confirmation paints, confirms and cancels. Four gates are test-evidenced only, and the ambiguous notice's second id is not legible in either captured frame.
+
+New header text:
+
+> Status: blocked — E009's old-daemon gate is a correctness finding: after `/snippet`, the box remained `reading snippets…` and the panel remained `Loading snippets…` against the protocol-v2 daemon instead of painting `snippets unavailable`. Gates A, C, D and E are met; D is met at 150×45 and 240×45, and E paints the count and both identifiers at both widths. Gate B remains the blocker to strict P004 closure.
+
+Correction to the earlier E condition. Old text, quoted:
+
+> The ambiguous-title notice carried the count and both ids in the message and the test `insert_title_ambiguity_reports_count_and_ids_without_inserting` asserts both, but neither captured frame renders the second UUID legibly: the receipt records `partial_second_id_not_visibly_rendered`. Nothing was inserted in either case, which is the invariant the criterion protects. The legibility of the notice at 150 and 240 columns is the remaining condition, and it is a rendering concern rather than a resolution defect.
+
+New result: E009’s single live pass captured both widths. At both 150×45 and 240×45, the text layer and frame painted `2 snippets are titled E009 ambiguous title:` followed by `abdb5c78-f166-4cb9-aa2e-27979ff872bb,` and `acb44162-6df2-4226-a4f5-35b3fd237848`; the composer remained `Ask anything…`. The second id is visibly rendered at both widths. Gate D also passed at both widths: `title → body → title`, `a snippet needs a body`, and `the body may be at most 16384 bytes` (with 16,385 ASCII bytes retained in the editor).
+
+| Gate | Result | Evidence |
+|---|---|---|
+| A | met | `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/unanswered-retry-150x45.png`; `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-A/verified-empty-150x45.png` |
+| B | not met | `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-B/old-daemon-150x45.png` — the box remained `reading snippets…`, the panel `Loading snippets…`; the 10 s expect for `snippets unavailable` timed out although the daemon reported `Protocol: v2`. This is a finding, not a receipt gap. |
+| C | met | `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/A-stale-title-pending.png`; `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-C/B-surviving-record.png` |
+| D | met | `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-D/receipt.json`; `body-150x45.png`, `title-return-150x45.png`, `empty-body-refusal-150x45.png`, `over-bound-refusal-150x45.png`, and the corresponding four `*-240x45.png` frames in that receipt directory |
+| E | met | `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/receipt.json`; `plans/closure/session-panel-information-and-snippet/receipts/p004-live-e009-E/ambiguous-150x45.txt`, `ambiguous-150x45.png`, `ambiguous-240x45.txt`, and `ambiguous-240x45.png`; both widths met |
+
+D exercised `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog::handle_editor_key` and `SnippetDialog::commit_editor`; E exercised `crates/codegg-tui/src/commands/snippet.rs::resolve_title` and `apply_resolution`. Gate B remains the open corrective finding in `crates/codegg-tui/src/commands/snippet.rs::start_list` and `apply_snippets_loaded`. No production change was made.
+
 
 ## 1. Executive finding
 
