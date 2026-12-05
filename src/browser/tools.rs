@@ -1640,6 +1640,71 @@ mod tests {
 
     #[cfg(feature = "browser-real-chrome-tests")]
     #[tokio::test(flavor = "current_thread")]
+    async fn live_browser_launch_to_first_page_measurement() {
+        use codegg_config::schema::{BrowserConfig, BrowserEgressConfig};
+        use std::time::Instant;
+
+        let (address, stop, server) = start_local_browser_fixture();
+        let session_id = "med-p005-launch-measurement";
+        let config = BrowserConfig {
+            egress: Some(BrowserEgressConfig::LocalOnly),
+            allow_hosts: Some(vec!["localhost".to_owned()]),
+            idle_timeout_secs: Some(60),
+            ..BrowserConfig::default()
+        };
+        let browser = BrowserTool::new(Some(config.clone()));
+        let mut context =
+            ToolExecutionContext::with_backend(crate::tool::backend::ToolBackendKind::Native);
+        context.session_id = Some(session_id.to_owned());
+
+        let run_result = async {
+            let browser_session = session::get_session(session_id, Some(&config))
+                .await
+                .map_err(|error| format!("create browser session: {error}"))?;
+            let started = Instant::now();
+            {
+                let mut browser_session = browser_session.lock().await;
+                browser_session.page(&context).await.map_err(|error| {
+                    format!("launch managed browser and create first page: {error}")
+                })?;
+            }
+            let elapsed_ms = started.elapsed().as_millis();
+            let state = session::inspect_test_session(session_id)
+                .await
+                .ok_or_else(|| "live browser session state is absent".to_owned())?;
+            let process_id = state
+                .process_id
+                .ok_or_else(|| "managed browser process ID is absent".to_owned())?;
+            let pids = process_tree_pids(process_id);
+            let opened = browser
+                .execute_structured(
+                    json!({
+                        "action":"open",
+                        "url":format!("http://localhost:{}/", address.port())
+                    }),
+                    Some(context.clone()),
+                )
+                .await
+                .map_err(|error| format!("navigate to loopback fixture: {error}"))?;
+            if !opened.output.contains("E005 local fixture") {
+                return Err(format!(
+                    "loopback page content was not observed: {}",
+                    opened.output
+                ));
+            }
+            eprintln!("MED-P005 launch: elapsed_ms={elapsed_ms}; pids={pids:?}");
+            Ok::<(), String>(())
+        }
+        .await;
+
+        session::close_session(session_id).await;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        server.join().expect("local fixture server exits");
+        run_result.expect("managed browser launches and opens the loopback page");
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    #[tokio::test(flavor = "current_thread")]
     async fn live_local_only_and_browser_lifecycle_acceptance() {
         use codegg_config::schema::{BrowserConfig, BrowserEgressConfig};
         use std::time::{Duration, Instant};

@@ -78,6 +78,30 @@ The receipt records the revised egress sentence in `docs/browser.md`: each brows
 
 `plans/registry.md`'s agent-media summary and detail rows now read `conditionally closed` for P005 and P006, with the single credential-bound condition named and the local evidence pointed at this receipt and E006's.
 
+### Correction 1 (2026-12-05) — criterion 10's transcript clause is met; the model condition remains credential-bound
+
+Previous status text:
+````text
+Status: conditionally closed — criteria 1–9 have local evidence at the scope the E005 receipt records, and criterion 10 is the one owner-blocked, credential-bound condition: no provider credential was available, so no screenshot-to-model description and no model-driven iteration was performed. This condition is named, not claimed. Two further items from P005's own §15 are likewise unrecorded and named: the measured browser launch time, and the older-build `[browser]` configuration answer with its dependency-warning measurement.
+````
+
+Corrected status text:
+````text
+Status: conditionally closed — criteria 1–9 and criterion 10's transcript-artifact clause have local evidence. The criterion 10 model-description and model-driven-iteration clause is the single owner-blocked, credential-bound condition; no provider credential was used and no model interpretation is claimed. P005's launch, idle-close, dependency-warning and older-build measurements are recorded in `plans/closure/agent-media-and-browser/receipts/P005-measurements-2026-12-05.md`.
+````
+
+Previous criterion 10 text:
+````text
+**Criterion 10 — the isolated-lane transcript, with the model description named as credential-bound.** Not demonstrated, and no command or exit code is recorded for it: the receipt states that no provider credential was available and that screenshot-to-model description and provider inference were not attempted. The isolated-lane transcript, the model description and the model-driven iteration are the single owner-blocked condition. It is named, not claimed.
+````
+
+Corrected criterion 10 text:
+````text
+**Criterion 10 — transcript artifact met; model description credential-bound.** The transcript artifact is `plans/closure/agent-media-and-browser/receipts/E010-two-run-transcript-2026-12-05.md`. It names two separate credential-free runs, not one isolated agent lane: the live approval harness recorded the pending `browser_act` events with `args=None`, the grant result and the denial/no-op result; the screenshot run recorded attachment `browser-screenshot.png`, its durable handle, byte size and digest. Met for the transcript-artifact clause. The model description and model-driven iteration remain credential-bound and are not claimed.
+````
+
+Reason: The two commands and observed outputs are transcribed in the named receipt. `tests/agent_loop/agent_loop_harness.inc::browser_act_approval_records_grant_deny_and_pending_args` is the approval run; `src/browser/tools.rs::live_browser_tool_navigates_and_stores_a_screenshot_artifact` is the screenshot run. These were two separate runs, not a provider-backed lane. No credential was available or used. Earlier historical sections are not rewritten.
+
 ## Source verification
 
 Verified 2026-12-05 against the E005 implementation plan §§13 and 15; the E005 local-acceptance receipt; `permission_result_for_level` and `PermissionRequest.args` in `src/permission/mod.rs`; `ApprovalRequest` in `src/permission/approval.rs`; `BrowserTool::run`, `BrowserActTool::parameters` and `EgressPolicy::check`; the focused commands and outcomes recorded in the receipt; and the P005 status paragraphs quoted by its Correction 14.
