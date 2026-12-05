@@ -9,6 +9,8 @@ use super::super::component::{Component, DialogType};
 use super::super::section::Section;
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
+use crate::components::list_filter::{KeyOutcome, ListFilter};
+use crate::input::InputMode;
 use crate::theme::Theme;
 use codegg_protocol::provider::{EggpoolTlsPolicy, ProviderCredentialKind, ProviderSetupEntryDto};
 
@@ -213,6 +215,7 @@ pub struct ConnectDialog {
     pub cursor_pos: usize,
     pub error_message: Option<String>,
     pub list_state: ListState,
+    filter: ListFilter,
 }
 
 impl Clone for ConnectDialog {
@@ -240,6 +243,7 @@ impl Clone for ConnectDialog {
             cursor_pos: self.cursor_pos,
             error_message: self.error_message.clone(),
             list_state: self.list_state,
+            filter: self.filter.clone(),
         }
     }
 }
@@ -284,6 +288,7 @@ impl ConnectDialog {
             cursor_pos: 0,
             error_message: None,
             list_state,
+            filter: ListFilter::new(),
         }
     }
 
@@ -299,6 +304,7 @@ impl ConnectDialog {
     /// Catalog order is preserved; selection resets to the first row.
     pub fn set_setup_entries(&mut self, dtos: &[ProviderSetupEntryDto]) {
         self.providers = dtos.iter().map(ProviderInfo::from_setup_dto).collect();
+        self.filter = ListFilter::new();
         self.loading = false;
         self.load_error = None;
         self.selected = 0;
@@ -349,28 +355,68 @@ impl ConnectDialog {
     }
 
     pub fn cursor_up(&mut self) {
-        if self.selected > 0 {
-            self.selected -= 1;
-            self.list_state.select(Some(self.selected));
-            self.clamp_scroll();
+        let visible = self.visible_provider_indices();
+        let Some(position) = visible.iter().position(|index| *index == self.selected) else {
+            return;
+        };
+        if position > 0 {
+            let next_position = position - 1;
+            self.selected = visible[next_position];
+            self.list_state.select(Some(next_position));
+            self.clamp_scroll(next_position);
         }
     }
 
     pub fn cursor_down(&mut self) {
-        if self.selected < self.providers.len().saturating_sub(1) {
-            self.selected += 1;
-            self.list_state.select(Some(self.selected));
-            self.clamp_scroll();
+        let visible = self.visible_provider_indices();
+        let Some(position) = visible.iter().position(|index| *index == self.selected) else {
+            return;
+        };
+        if position + 1 < visible.len() {
+            let next_position = position + 1;
+            self.selected = visible[next_position];
+            self.list_state.select(Some(next_position));
+            self.clamp_scroll(next_position);
         }
     }
 
-    fn clamp_scroll(&mut self) {
-        let max_visible = 10usize;
-        if self.selected >= self.scroll + max_visible {
-            self.scroll = self.selected.saturating_sub(max_visible.saturating_sub(1));
+    fn visible_provider_indices(&self) -> Vec<usize> {
+        self.providers
+            .iter()
+            .enumerate()
+            .filter(|(_, provider)| {
+                self.filter.matches(&[
+                    provider.name.as_str(),
+                    provider.id.as_str(),
+                    provider.description.as_str(),
+                ])
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn sync_provider_selection(&mut self) {
+        let visible = self.visible_provider_indices();
+        if let Some(position) = visible.iter().position(|index| *index == self.selected) {
+            self.list_state.select(Some(position));
+            self.clamp_scroll(position);
+        } else if let Some(first) = visible.first().copied() {
+            self.selected = first;
+            self.list_state.select(Some(0));
+            self.scroll = 0;
+        } else {
+            self.list_state.select(None);
+            self.scroll = 0;
         }
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
+    }
+
+    fn clamp_scroll(&mut self, selected_visible: usize) {
+        let max_visible = 10usize;
+        if selected_visible >= self.scroll.saturating_add(max_visible) {
+            self.scroll = selected_visible.saturating_sub(max_visible.saturating_sub(1));
+        }
+        if selected_visible < self.scroll {
+            self.scroll = selected_visible;
         }
     }
 
@@ -650,28 +696,28 @@ impl ConnectDialog {
         self.error_message = None;
     }
 
-    /// Mouse hit-test row for one provider entry. Each entry renders three
-    /// content rows (name, description, credential status); content row 0 is
-    /// the first entry's name line. Returns the provider index honoring the
-    /// current scroll offset.
+    /// Mouse hit-test row for one visible provider. The filter occupies the
+    /// first body row, followed by each provider's name, optional description
+    /// and credential status.
     pub fn hit_test_provider_row(&self, rel_y: usize) -> Option<usize> {
-        if self.step != ConnectStep::SelectProvider || self.loading {
+        if self.step != ConnectStep::SelectProvider || self.loading || self.load_error.is_some() {
             return None;
         }
-        if self.load_error.is_some() || self.providers.is_empty() {
-            return None;
+        // rel_y is dialog-relative, including the top border and filter row.
+        let mut content_row = rel_y.checked_sub(2)?;
+        for index in self
+            .visible_provider_indices()
+            .into_iter()
+            .skip(self.scroll)
+        {
+            let provider = self.providers.get(index)?;
+            let row_count = 2 + usize::from(!provider.description.is_empty());
+            if content_row < row_count {
+                return Some(index);
+            }
+            content_row -= row_count;
         }
-        // rel_y is dialog-relative including the top border.
-        if rel_y < 1 {
-            return None;
-        }
-        let content_row = rel_y - 1;
-        let idx = self.scroll + content_row / 3;
-        if idx < self.providers.len() {
-            Some(idx)
-        } else {
-            None
-        }
+        None
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -766,6 +812,50 @@ impl ConnectDialog {
         self.error_message = None;
     }
 
+    /// Provider filter keys and selection; Enter confirms only in Normal.
+    fn handle_provider_list_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        use crossterm::event::KeyCode;
+
+        if self.loading && key.code != KeyCode::Esc {
+            return None;
+        }
+        if self.filter.mode() == InputMode::Normal && key.code == KeyCode::Enter {
+            if self.load_error.is_some() {
+                return None;
+            }
+            if self.filter.filtering() && self.visible_provider_indices().is_empty() {
+                self.set_error("No providers match the filter".to_string());
+            } else {
+                self.advance_from_provider_selection();
+            }
+            return None;
+        }
+
+        let previous_query = self.filter.query().to_string();
+        let outcome = self.filter.handle_key(key);
+        if self.filter.query() != previous_query {
+            self.error_message = None;
+        }
+        self.sync_provider_selection();
+        match outcome {
+            KeyOutcome::Handled => None,
+            KeyOutcome::Step(direction) => {
+                self.navigate(direction > 0);
+                None
+            }
+            KeyOutcome::Page(direction) => {
+                for _ in 0..10 {
+                    self.navigate(direction > 0);
+                }
+                None
+            }
+            KeyOutcome::Exit => {
+                self.clear_secret();
+                Some(TuiMsg::CloseDialog)
+            }
+        }
+    }
+
     /// Move the active selection one row on the list/choice steps. Steps
     /// with no selection — every text-input step, and `Review` — leave
     /// state untouched.
@@ -794,8 +884,12 @@ impl ConnectDialog {
     /// only wait for the daemon keep the exit alone.
     fn step_hint(&self) -> HintLine {
         match self.step {
+            ConnectStep::SelectProvider if self.filter.mode() == InputMode::Insert => {
+                HintLine::from_items(&[("Esc", "normal"), ("Backspace", "delete")])
+            }
             ConnectStep::SelectProvider => HintLine::from_items(&[
                 ("Esc", "close"),
+                ("i", "filter"),
                 ("j/k/↑/↓", "select"),
                 ("Enter", "choose"),
             ]),
@@ -810,7 +904,9 @@ impl ConnectDialog {
 
 impl Component for ConnectDialog {
     fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
-        if self.is_text_input_step() {
+        if self.is_text_input_step()
+            || (self.step == ConnectStep::SelectProvider && self.filter.mode() == InputMode::Insert)
+        {
             crate::components::component::DialogEscDisposition::PreserveInsert
         } else {
             crate::components::component::DialogEscDisposition::CloseInNormal
@@ -818,6 +914,9 @@ impl Component for ConnectDialog {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        if self.step == ConnectStep::SelectProvider {
+            return self.handle_provider_list_key(key);
+        }
         if self.loading && !matches!(key.code, crossterm::event::KeyCode::Esc) {
             return None;
         }
@@ -979,10 +1078,14 @@ impl Component for ConnectDialog {
     }
 
     fn set_selected(&mut self, idx: usize) {
-        if idx < self.providers.len() {
+        let visible = self.visible_provider_indices();
+        if let Some(position) = visible
+            .iter()
+            .position(|provider_index| *provider_index == idx)
+        {
             self.selected = idx;
-            self.list_state.select(Some(idx));
-            self.clamp_scroll();
+            self.list_state.select(Some(position));
+            self.clamp_scroll(position);
         }
     }
 
@@ -1027,8 +1130,32 @@ impl Component for ConnectDialog {
                     return;
                 }
 
+                let filter_area = Rect::new(
+                    inner_area.x,
+                    inner_area.y,
+                    inner_area.width,
+                    inner_area.height.min(1),
+                );
+                let list_area = Rect::new(
+                    inner_area.x,
+                    inner_area.y.saturating_add(1),
+                    inner_area.width,
+                    inner_area.height.saturating_sub(1),
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(self.filter.filter_row(theme, "providers"))),
+                    filter_area,
+                );
+
+                let visible = self.visible_provider_indices();
+                self.list_state.select(
+                    visible
+                        .iter()
+                        .position(|provider_index| *provider_index == self.selected),
+                );
                 let mut list_items: Vec<ListItem> = Vec::new();
-                for (i, provider) in self.providers.iter().enumerate() {
+                for i in visible.iter().copied() {
+                    let provider = &self.providers[i];
                     let is_selected = i == self.selected;
                     let style = if is_selected {
                         Style::default()
@@ -1081,6 +1208,18 @@ impl Component for ConnectDialog {
                     list_items.push(ListItem::new(lines));
                 }
 
+                if visible.is_empty() {
+                    let empty_message = if self.filter.filtering() {
+                        "No providers match this filter"
+                    } else {
+                        "No providers available"
+                    };
+                    list_items.push(ListItem::new(Line::from(Span::styled(
+                        empty_message,
+                        Style::default().fg(theme.muted),
+                    ))));
+                }
+
                 // A refused `Enter` has no other visible effect, so its reason is
                 // a row of the list rather than a line the frame never draws.
                 if let Some(error) = self.error_message.as_ref() {
@@ -1091,7 +1230,7 @@ impl Component for ConnectDialog {
                 }
 
                 let list = List::new(list_items);
-                frame.render_stateful_widget(list, inner_area, &mut self.list_state);
+                frame.render_stateful_widget(list, list_area, &mut self.list_state);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -1621,6 +1760,108 @@ mod connect_restoration_tests {
     }
 
     #[test]
+    fn provider_filter_types_in_insert_and_selects_only_in_normal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        fn press(dialog: &mut ConnectDialog, code: KeyCode) {
+            dialog.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+
+        fn rendered_text(dialog: &mut ConnectDialog) -> String {
+            let theme = Arc::clone(&dialog.theme);
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).expect("test terminal");
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
+                .expect("draw connect dialog");
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol().to_string())
+                .collect()
+        }
+
+        let dtos = vec![
+            dto("openai", "fixed", &["api_key"], false),
+            dto("mistral", "fixed", &["api_key"], false),
+            dto("anthropic", "fixed", &["api_key"], false),
+        ];
+        let mut dialog = dialog_with(&dtos);
+        assert_eq!(dialog.filter.mode(), InputMode::Normal);
+        let normal_text = rendered_text(&mut dialog);
+        assert!(
+            normal_text.contains("i to filter providers"),
+            "{normal_text}"
+        );
+        assert!(normal_text.contains("NOR"), "{normal_text}");
+
+        press(&mut dialog, KeyCode::Char('i'));
+        for ch in "mis".chars() {
+            press(&mut dialog, KeyCode::Char(ch));
+        }
+        assert_eq!(dialog.filter.mode(), InputMode::Insert);
+        assert_eq!(dialog.filter.query(), "mis");
+        assert_eq!(dialog.visible_provider_indices(), vec![1]);
+        assert_eq!(dialog.selected, 1);
+        let insert_text = rendered_text(&mut dialog);
+        assert!(insert_text.contains("search mis_"), "{insert_text}");
+        assert!(insert_text.contains("INS"), "{insert_text}");
+        assert!(insert_text.contains("mistral display"), "{insert_text}");
+        assert!(!insert_text.contains("openai display"), "{insert_text}");
+
+        press(&mut dialog, KeyCode::Enter);
+        assert_eq!(
+            dialog.step,
+            ConnectStep::SelectProvider,
+            "Enter in INS is not confirmation"
+        );
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        );
+        press(&mut dialog, KeyCode::Esc);
+        assert_eq!(dialog.filter.mode(), InputMode::Normal);
+        assert_eq!(dialog.filter.query(), "mis", "Esc keeps the filter");
+        assert_eq!(dialog.selected, 1);
+        let normal_text = rendered_text(&mut dialog);
+        assert!(normal_text.contains("NOR"), "{normal_text}");
+
+        press(&mut dialog, KeyCode::Enter);
+        assert_eq!(dialog.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            dialog.selected_entry().map(|entry| entry.id.as_str()),
+            Some("mistral")
+        );
+    }
+
+    #[test]
+    fn empty_provider_filter_cannot_confirm_the_hidden_selection() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let dtos = vec![dto("openai", "fixed", &["api_key"], false)];
+        let mut dialog = dialog_with(&dtos);
+        for key in [
+            KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+        ] {
+            dialog.handle_key(key);
+        }
+        assert!(dialog.visible_provider_indices().is_empty());
+        dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(dialog.step, ConnectStep::SelectProvider);
+        assert_eq!(
+            dialog.error_message.as_deref(),
+            Some("No providers match the filter")
+        );
+    }
+
+    #[test]
     fn provider_rows_hit_test_with_scroll() {
         let dtos = vec![
             dto("openai", "fixed", &["api_key"], false),
@@ -1628,14 +1869,14 @@ mod connect_restoration_tests {
             dto("eggpool", "proxy_preset", &["api_key", "bearer"], true),
         ];
         let dialog = dialog_with(&dtos);
-        // Three content rows per entry: rows 1-3 map to entry 0.
-        assert_eq!(dialog.hit_test_provider_row(1), Some(0));
-        assert_eq!(dialog.hit_test_provider_row(3), Some(0));
-        assert_eq!(dialog.hit_test_provider_row(4), Some(1));
-        assert_eq!(dialog.hit_test_provider_row(7), Some(2));
-        assert_eq!(dialog.hit_test_provider_row(0), None);
+        // The first body row is now the filter; provider rows begin at row 2.
+        assert_eq!(dialog.hit_test_provider_row(2), Some(0));
+        assert_eq!(dialog.hit_test_provider_row(4), Some(0));
+        assert_eq!(dialog.hit_test_provider_row(5), Some(1));
+        assert_eq!(dialog.hit_test_provider_row(8), Some(2));
+        assert_eq!(dialog.hit_test_provider_row(1), None);
         assert_eq!(dialog.hit_test_provider_row(100), None);
-        assert_eq!(Component::hit_test(&dialog, 4), Some(1));
+        assert_eq!(Component::hit_test(&dialog, 5), Some(1));
     }
 
     #[test]
