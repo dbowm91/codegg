@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
 use crate::protocol::core::{CoreEvent, EventEnvelope, PROTOCOL_VERSION};
 
@@ -13,7 +13,12 @@ pub trait ProjectionSink: Send + Sync {
     fn publish(
         &self,
         envelope: EventEnvelope<CoreEvent>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + 'static>>;
+}
+
+struct PendingProjectionEnvelope {
+    envelope: EventEnvelope<CoreEvent>,
+    completion: Option<oneshot::Sender<Option<u64>>>,
 }
 
 /// Apply the event-log session and include-global filter to one event.
@@ -91,7 +96,8 @@ pub struct EventLog {
     tx: broadcast::Sender<EventEnvelope<CoreEvent>>,
     capacity: usize,
     pool: Option<sqlx::SqlitePool>,
-    projection_sink: Option<mpsc::Sender<EventEnvelope<CoreEvent>>>,
+    projection_sink: Option<mpsc::Sender<PendingProjectionEnvelope>>,
+    terminal_projection_seqs: Mutex<VecDeque<(u64, u64)>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,6 +117,7 @@ impl EventLog {
             capacity,
             pool: None,
             projection_sink: None,
+            terminal_projection_seqs: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -123,6 +130,7 @@ impl EventLog {
             capacity,
             pool: Some(pool),
             projection_sink: None,
+            terminal_projection_seqs: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -130,10 +138,13 @@ impl EventLog {
     /// published through this log, exactly once per envelope.
     pub fn install_projection_sink(&mut self, sink: Arc<dyn ProjectionSink>) {
         const PROJECTION_QUEUE_CAPACITY: usize = 1024;
-        let (tx, mut rx) = mpsc::channel(PROJECTION_QUEUE_CAPACITY);
+        let (tx, mut rx) = mpsc::channel::<PendingProjectionEnvelope>(PROJECTION_QUEUE_CAPACITY);
         tokio::spawn(async move {
-            while let Some(envelope) = rx.recv().await {
-                sink.publish(envelope).await;
+            while let Some(pending) = rx.recv().await {
+                let session_seq = sink.publish(pending.envelope).await;
+                if let Some(completion) = pending.completion {
+                    let _ = completion.send(session_seq);
+                }
             }
         });
         self.projection_sink = Some(tx);
@@ -202,12 +213,36 @@ impl EventLog {
         }
 
         // Projection replay sink: invoked exactly once per published envelope.
-        // The sink observes the canonical envelope and routes accepted events
-        // into `projection_event` storage. `ProjectionStreamEvent` itself is
-        // classified `Internal` by the safe-publication gate and never recurses.
+        // Terminal events wait for their durable session-stream sequence so
+        // the terminal reaper can checkpoint that exact projection envelope.
+        // `ProjectionStreamEvent` is internal and never recurses.
         if let Some(ref sink) = self.projection_sink {
-            match sink.try_send(envelope.clone()) {
-                Ok(()) => {}
+            let terminal = matches!(
+                &envelope.payload,
+                CoreEvent::TurnCompleted { .. } | CoreEvent::TurnFailed { .. }
+            );
+            let (completion, completed) = if terminal {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let pending = PendingProjectionEnvelope {
+                envelope: envelope.clone(),
+                completion,
+            };
+            match sink.try_send(pending) {
+                Ok(()) => {
+                    if let Some(completed) = completed {
+                        if let Ok(Some(session_seq)) = completed.await {
+                            let mut receipts = self.terminal_projection_seqs.lock().await;
+                            receipts.push_back((seq, session_seq));
+                            while receipts.len() > self.capacity {
+                                receipts.pop_front();
+                            }
+                        }
+                    }
+                }
                 Err(mpsc::error::TrySendError::Full(_)) => {
                     tracing::warn!(
                         event_seq = seq,
@@ -225,6 +260,17 @@ impl EventLog {
         }
 
         seq
+    }
+
+    /// Read the durable session-stream sequence assigned to one terminal
+    /// core event. The receipt is retained only within the event-log bound.
+    pub(crate) async fn terminal_projection_seq(&self, core_seq: u64) -> Option<u64> {
+        self.terminal_projection_seqs
+            .lock()
+            .await
+            .iter()
+            .rev()
+            .find_map(|(seq, projection_seq)| (*seq == core_seq).then_some(*projection_seq))
     }
 
     /// Subscribe to live events.

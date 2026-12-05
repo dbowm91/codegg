@@ -183,7 +183,7 @@ impl super::event_log::ProjectionSink for SeamProjectionSink {
     fn publish(
         &self,
         envelope: crate::protocol::core::EventEnvelope<CoreEvent>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<u64>> + Send + 'static>> {
         let seam = self.inner.clone();
         Box::pin(async move {
             let ctx = codegg_core::projection_replay::seam::ProjectionPublicationContext::default();
@@ -198,7 +198,11 @@ impl super::event_log::ProjectionSink for SeamProjectionSink {
             let mut attempt = 0;
             loop {
                 match seam.publish(&envelope, ctx.clone()).await {
-                    Ok(_) => return,
+                    Ok(codegg_core::projection_replay::service::PublishOutcome::Published {
+                        session_stream_seq,
+                        ..
+                    }) if session_stream_seq > 0 => return Some(session_stream_seq),
+                    Ok(_) => return None,
                     Err(error) => {
                         attempt += 1;
                         if attempt >= PROJECTION_PUBLISH_ATTEMPTS || !is_transient_busy(&error) {
@@ -207,7 +211,7 @@ impl super::event_log::ProjectionSink for SeamProjectionSink {
                                 attempt,
                                 "projection publication failed"
                             );
-                            return;
+                            return None;
                         }
                         tokio::time::sleep(PROJECTION_PUBLISH_BACKOFF).await;
                     }

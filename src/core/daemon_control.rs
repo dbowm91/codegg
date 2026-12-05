@@ -645,6 +645,7 @@ impl CoreDaemon {
     pub fn spawn_turn_reaper(&self, session_id: String, turn_id: String) {
         let daemon_sessions = self.sessions.clone();
         let pool = self.pool.clone();
+        let event_log = self.event_log.clone();
         // The reaper is the post-terminal hook queue delivery hangs off,
         // and it clones only `sessions` and `pool`. Re-entering the daemon needs
         // the same `Weak` upgrade the idle-continuation fanout uses, so the
@@ -706,6 +707,31 @@ impl CoreDaemon {
                     drop(active);
                     let mut status = runtime.status.write().await;
                     *status = crate::core::session_runtime::RuntimeSessionStatus::Idle;
+                }
+                if let Some(projection_seq) =
+                    event_log.terminal_projection_seq(envelope.event_seq).await
+                {
+                    if let Some(daemon) = wake_cell.get().and_then(|weak| weak.upgrade()) {
+                        let checkpoint_session = session_id.clone();
+                        let checkpoint_turn = turn_id.clone();
+                        tokio::spawn(async move {
+                            if let Err(error) = daemon
+                                .checkpoint_terminal_projection(
+                                    &checkpoint_session,
+                                    &checkpoint_turn,
+                                    projection_seq,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    session_id = %checkpoint_session,
+                                    turn_id = %checkpoint_turn,
+                                    "terminal projection checkpoint failed"
+                                );
+                            }
+                        });
+                    }
                 }
                 // The session is free and the durable
                 // controller row is gone, so deliver at most one queued prompt.

@@ -216,6 +216,24 @@ impl ProjectionReplayStore {
         row.map(|r| Self::row_to_descriptor(&r)).transpose()
     }
 
+    /// Look up the active session stream for a given session id.
+    /// Returns `None` when no active stream exists.
+    pub async fn lookup_active_session_stream(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ProjectionStreamDescriptor>, StorageError> {
+        let row = sqlx::query(
+            r#"SELECT id, kind, project_id, workspace_id, session_id, projection_version, retention_floor_seq, high_water_seq, latest_checkpoint_seq
+            FROM projection_stream WHERE kind = 'session' AND session_id = ? AND lifecycle = 'active' LIMIT 1"#,
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        row.map(|r| Self::row_to_descriptor(&r)).transpose()
+    }
+
     /// Look up the active session stream for a given `(session_id, project_id)`.
     /// Returns `None` when no active stream exists.
     pub async fn lookup_session_stream(
@@ -482,7 +500,7 @@ impl ProjectionReplayStore {
         .await
         .map_err(|e| StorageError::Database(e.to_string()))?;
 
-        sqlx::query("UPDATE projection_stream SET latest_checkpoint_seq = ? WHERE id = ?")
+        sqlx::query("UPDATE projection_stream SET latest_checkpoint_seq = MAX(COALESCE(latest_checkpoint_seq, 0), ?) WHERE id = ?")
             .bind(checkpoint_seq as i64)
             .bind(stream_id)
             .execute(&self.pool)
