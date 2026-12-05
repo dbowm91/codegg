@@ -17,6 +17,7 @@ fn full_vitals() -> SessionVitals {
         status: Some("ready".to_string()),
         last_turn_age: Some("5s".to_string()),
         session_id: Some("session-1".to_string()),
+        session_name: Some("Session name".to_string()),
         model: Some("model-x".to_string()),
         provider: Some("provider-y".to_string()),
         thinking: Some("high".to_string()),
@@ -30,6 +31,7 @@ fn full_vitals() -> SessionVitals {
             new_tokens: 200,
             hit_percentage: 80,
         }),
+        output_tokens: Some(200),
         speed: Some(SpeedVitals {
             tokens_per_second: 40,
             samples: vec![30, 40],
@@ -105,9 +107,8 @@ fn vitals_render_at_100_60_and_40_columns() {
     for width in [100, 60, 40] {
         let text = render_sidebar(&sidebar, width, 45).join("\n");
         for fact in [
-            "VITALS",
-            "ready",
-            "session-1",
+            "Session name",
+            "session-",
             "model-x",
             "provider-y",
             "high",
@@ -116,7 +117,9 @@ fn vitals_render_at_100_60_and_40_columns() {
             "CACHE",
             "80%",
             "SPEED (TURN)",
-            "TOKENS / SEC",
+            "40 tok/s",
+            "out 200",
+            "write –",
         ] {
             assert!(
                 text.contains(fact),
@@ -140,23 +143,30 @@ fn selected_sections_paint_only_in_configured_order_after_pinned_vitals() {
         priority: String::new(),
     }]);
     sidebar.set_goal(Some("goal-marker".to_string()));
+    assert!(!SessionPanelSelection::default().contains_id("git"));
+    assert!(!SessionPanelSelection::default().contains_id("config"));
     sidebar.set_sections(SessionPanelSelection::from_ids(&[
         "todos".to_string(),
+        "git".to_string(),
+        "config".to_string(),
         "goal".to_string(),
     ]));
 
     let text = render_sidebar(&sidebar, 100, 45).join("\n");
     let todo = text.find("Todos (1)").expect("Todos section");
+    let git = text.find(" Git " ).expect("selected Git section");
+    let config = text.find(" Config " ).expect("selected Config section");
     let goal = text.find("Goal").expect("Goal section");
     assert!(
-        todo < goal,
+        todo < git && git < config && config < goal,
         "selection order must determine paint order: {text}"
     );
-    assert!(text.find("VITALS").expect("pinned vitals") < todo);
+    assert!(text.find("SPEED (TURN)").expect("pinned graphical vitals") < todo);
+    assert!(text.contains("– tok/s"));
     assert!(text.contains("todo-marker"));
     assert!(text.contains("goal-marker"));
-    assert!(!text.contains(" Git "));
-    assert!(!text.contains(" Config "));
+    assert!(text.contains(" Git "));
+    assert!(text.contains(" Config "));
     assert!(!text.contains("no session"));
 }
 
@@ -166,7 +176,11 @@ fn the_session_panel_renders_in_a_twenty_row_viewport() {
     sidebar.set_session_vitals(full_vitals());
     let rows = render_sidebar(&sidebar, 60, 20);
     assert_eq!(rows.len(), 20);
-    assert!(rows.join("\n").contains("VITALS"));
+    let text = rows.join("\n");
+    assert!(text.contains("CONTEXT"));
+    assert!(text.contains("75%"));
+    assert!(text.contains("SPEED (TURN)"));
+    assert!(text.contains("40 tok/s"));
 }
 
 #[test]

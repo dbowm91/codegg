@@ -3631,8 +3631,12 @@ mod tests {
         });
         sidebar.set_goal(Some("goal-marker".to_string()));
         sidebar.set_todos(vec![todo("todo-marker")]);
+        assert!(!SessionPanelSelection::default().contains_id("git"));
+        assert!(!SessionPanelSelection::default().contains_id("config"));
         sidebar.set_sections(SessionPanelSelection::from_ids(&[
             "todos".to_string(),
+            "git".to_string(),
+            "config".to_string(),
             "goal".to_string(),
         ]));
 
@@ -3643,11 +3647,22 @@ mod tests {
             .iter()
             .position(|line| line.to_string().contains("Todos (1)"))
             .expect("selected Todos section renders");
+        let git_header = lines
+            .iter()
+            .position(|line| line.to_string().contains(" Git "))
+            .expect("explicitly selected Git section renders");
+        let config_header = lines
+            .iter()
+            .position(|line| line.to_string().contains(" Config "))
+            .expect("explicitly selected Config section renders");
         let goal_header = lines
             .iter()
             .position(|line| line.to_string().contains("Goal"))
             .expect("selected Goal section renders");
-        assert!(todo_header < goal_header, "configured order is preserved");
+        assert!(
+            todo_header < git_header && git_header < config_header && config_header < goal_header,
+            "configured order is preserved"
+        );
         assert_eq!(
             targets[todo_header],
             HoveredElement::Section(SidebarSection::Todos)
@@ -3661,11 +3676,12 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("VITALS"));
+        assert!(text.contains("SPEED (TURN)"));
+        assert!(text.contains("– tok/s"));
         assert!(text.contains("todo-marker"));
         assert!(text.contains("goal-marker"));
-        assert!(!text.contains(" Git "));
-        assert!(!text.contains(" Config "));
+        assert!(text.contains(" Git "));
+        assert!(text.contains(" Config "));
         assert!(!text.contains("no session"));
     }
 
@@ -3824,6 +3840,7 @@ mod tests {
     #[test]
     fn git_rendering_distinguishes_unchecked_loading_failure_and_cached_branch() {
         let mut sidebar = SidebarWidget::default();
+        sidebar.set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
         let unchecked = sidebar_text(&sidebar, 100);
         assert!(unchecked.contains("git: not checked"), "{unchecked}");
         assert!(!unchecked.contains("not a git repo"), "{unchecked}");

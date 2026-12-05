@@ -23,6 +23,7 @@ use codegg_tui::app::state::session::GitSidebarInfo;
 use codegg_tui::app::App;
 use codegg_tui::components::component::Component;
 use codegg_tui::components::dialogs::connection_selection::ConnectionSelectionDialog;
+use codegg_tui::components::session_sections::SessionPanelSelection;
 use codegg_tui::components::messages::MsgPart;
 use codegg_tui::panels::SidePanelId;
 use codegg_tui::selection::{extract, TextSelection};
@@ -954,6 +955,7 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
     // One phase per sentence; the last phase drives the real probe.
     let theme = Arc::new(test_app().ui_state.theme.as_ref().clone());
     let mut sidebar = codegg_tui::components::sidebar::SidebarWidget::new(theme);
+    sidebar.set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
 
     let render = |s: &codegg_tui::components::sidebar::SidebarWidget| -> String {
         let backend = TestBackend::new(40, 40);

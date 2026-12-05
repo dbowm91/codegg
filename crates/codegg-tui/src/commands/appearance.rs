@@ -288,7 +288,7 @@ mod tests {
         use ratatui::Terminal;
 
         let config: codegg::config::schema::Config = serde_json::from_str(
-            r#"{"session_panel":{"sections":["todos","goal","unknown-this-build"]}}"#,
+            r#"{"session_panel":{"sections":["todos","git","config","goal","unknown-this-build"]}}"#,
         )
         .expect("config with ordered panel sections parses");
         let mut app = App::with_config("/tmp".to_string(), Some(&config));
@@ -322,16 +322,24 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let vitals = text.find("VITALS").expect("required vitals block");
+        let defaults = crate::components::session_sections::SessionPanelSelection::default();
+        assert!(!defaults.contains_id("git"));
+        assert!(!defaults.contains_id("config"));
+        let vitals = text
+            .find("SPEED (TURN)")
+            .expect("required graphical vitals");
         let todos = text.find("Todos (1)").expect("configured todos block");
+        let git = text.find(" Git ").expect("explicitly selected Git block");
+        let config = text
+            .find(" Config ")
+            .expect("explicitly selected Config block");
         let goal = text.find("Goal").expect("configured goal block");
         assert!(
-            vitals < todos && todos < goal,
+            vitals < todos && todos < git && git < config && config < goal,
             "configured paint order: {text}"
         );
         assert!(text.contains("config-todo-marker"));
         assert!(text.contains("config-goal-marker"));
-        assert!(!text.contains(" Git "));
         assert!(!text.contains("unknown-this-build"));
     }
 

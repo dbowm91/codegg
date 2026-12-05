@@ -46,13 +46,13 @@ pub const SPECS: &[SectionSpec] = &[
         id: SectionId("git"),
         label: "Git",
         required: false,
-        default_on: true,
+        default_on: false,
     },
     SectionSpec {
         id: SectionId("config"),
         label: "Config",
         required: false,
-        default_on: true,
+        default_on: false,
     },
     SectionSpec {
         id: SectionId("goal"),
@@ -249,6 +249,19 @@ mod tests {
         assert!(spec.default_on);
         assert!(!spec.required);
         assert!(SessionPanelSelection::default().contains(SectionId::SKILLS));
+    }
+
+    #[test]
+    fn git_and_config_are_off_by_default_but_remain_selectable() {
+        for id in ["git", "config"] {
+            let spec = SPECS
+                .iter()
+                .find(|spec| spec.id.as_str() == id)
+                .expect("registered section remains available");
+            assert!(!spec.default_on);
+            assert!(!SessionPanelSelection::default().contains_id(id));
+            assert!(SessionPanelSelection::from_ids(&[id.to_string()]).contains_id(id));
+        }
     }
 
     #[test]
