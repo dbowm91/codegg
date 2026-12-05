@@ -1,6 +1,6 @@
 # Sessionless Workspace Authority Milestone C003 — The terminal without a chat session
 
-Status: proposed — blocked on decision D2
+Status: implemented — closed; closure record `plans/closure/sessionless-workspace-authority-corrective/003-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

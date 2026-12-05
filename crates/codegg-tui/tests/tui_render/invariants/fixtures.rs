@@ -619,13 +619,14 @@ fn seeded_mcp(_theme: &Arc<Theme>) -> Box<dyn Component> {
                 name: format!("server-{n:02}"),
                 status: "connected".to_string(),
                 status_error: None,
-                server_type: "stdio".to_string(),
+                origin: "configured".to_string(),
+                tool_count: Some(1),
                 tools: vec![McpToolInfo {
                     name: "search".to_string(),
                     description: "search the workspace".to_string(),
                 }],
                 resources: Vec::new(),
-                has_oauth: false,
+                has_oauth: Some(false),
             })
             .collect(),
     );

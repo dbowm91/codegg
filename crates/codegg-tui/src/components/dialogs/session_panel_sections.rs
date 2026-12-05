@@ -434,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn uppercase_j_and_k_reorder_only_inside_the_selected_section_block() {
+    fn uppercase_j_and_k_reorder_within_the_selected_sections() {
         let mut dialog = dialog(&["vitals", "git", "todos"]);
         let moved = dialog.handle_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT));
         assert_eq!(dialog.selection().stored(), "git,vitals,todos");

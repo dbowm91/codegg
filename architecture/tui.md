@@ -137,7 +137,7 @@ cannot break an older TUI. `TurnFailed` is the load-bearing arm: the TUI sets
 event a failed turn looks like an eternal "working" with no error anywhere.
 There is no polling fallback — `SessionMessagesLoad` is user-triggered.
 
-On session activation, `App::apply_session_activated` queues `TuiCommand::LoadSessionMessages`. The registered `start_load_session_messages` task sends `CoreRequest::SessionMessagesLoad`; `apply_session_messages_loaded` accepts the completion only for the current request and still-active session. Returned daemon rows populate the transcript: a nonempty result replaces the local view, while a core or DTO-conversion error is surfaced rather than treated as an empty success. A successful empty result does not fabricate rows or erase unsynced local rows.
+On session activation, `App::apply_session_activated` queues `TuiCommand::LoadSessionMessages`. The registered `start_load_session_messages` task sends `CoreRequest::SessionMessagesLoad`; `apply_session_messages_loaded` accepts the completion only for the current request and still-active session. Returned daemon rows populate the transcript: a nonempty result replaces the local view, while a core or DTO-conversion error is surfaced rather than treated as an empty success. A successful empty result does not fabricate rows or erase unsynced local rows. `client_driven_load_for_an_inactive_session_is_ignored` and `client_driven_load_records_the_caller_session_id_in_its_request` in `crates/codegg-tui/src/commands/sessions.rs` exercise the active-session and request envelope path; `session_messages_stale_result_ignored` in `crates/codegg-tui/src/lib.rs` covers stale request rejection at the apply seam.
 
 `remote_event_rx` (`handle_remote_event`, `RemoteTuiMessage`) is the separate
 **server/WS** path and is `None` in local socket mode.
@@ -384,7 +384,8 @@ only. `cancelled_count` increments on `cancel_kind`/`cancel`.
 every iteration including idle.
 
 **Shutdown**: `App::prepare_shutdown()` cancels all registered tasks and
-kills shell handles.
+kills shell handles. It issues no core request, so graceful frontend exit does
+not cancel a daemon-owned turn; `prepare_shutdown_does_not_issue_core_requests_for_a_running_turn` in `crates/codegg-tui/src/lib.rs` protects that boundary.
 
 Human-shell promotion UI state is only a projection of the authoritative
 session owner. The TUI waits for the stage acknowledgement before presenting
@@ -1509,9 +1510,13 @@ Two properties the push depends on:
 
 ### The `/snippet` box
 
-`/snippet` (`components/dialogs/snippet.rs`, `SnippetDialog`) is a FocusManager-owned box over a corpus the daemon owns. It holds `SnippetListState::{Reading, Ready, Unavailable}`; `Reading` and `Unavailable` never paint a count, and `Ready(vec![])` is the only state that renders `No snippets`. One `SnippetIntent` enum (`commands/snippet.rs`) carries every gesture, and one function (`insert_body`) is the only path from a stored body to the composer: it calls `PromptWidget::paste` and nothing else, so an insertion cannot submit, expand a placeholder, or start a run.
+`/snippet` (`components/dialogs/snippet.rs`, `SnippetDialog`) is a FocusManager-owned box over a corpus the daemon owns. It holds `SnippetListState::{Reading, Ready, Unavailable}`; `Reading` and `Unavailable` never paint a count, and `Ready(vec![])` is the only state that renders `No snippets`. The `d` action mounts a visible delete confirmation: `y` emits the compare-and-set delete, while `Esc` clears the armed state and leaves the record. `Tab` and `BackTab` switch the editor between title and body. A daemon-reported over-bound body remains intact in the open editor and the refusal includes its byte limit.
 
-The Session panel's `snippets` section (`SectionId::SNIPPETS`, registered in `components/session_sections.rs`) paints one row per listed title with the count in its header. A row's `Enter` returns `SidebarActivation::InsertSnippet(title)`, which the panel turns into the same `SnippetIntent::InsertTitle` the command form uses — the panel owns no composer, so it names the insertion and the app performs it. A failed read replaces the rows with `snippets unavailable`; the section never renders `Snippets (0)` for an answer nobody has.
+One `SnippetIntent` enum (`commands/snippet.rs`) carries every gesture, and one function (`insert_body`) is the only path from a stored body to the composer: it calls `PromptWidget::paste` and nothing else, so an insertion cannot submit, expand a placeholder, or start a run. `InsertTitle` and `EditTitle` use exact title resolution; duplicate titles are refused with the count and all ids.
+
+The Session panel's `snippets` section (`SectionId::SNIPPETS`, registered in `components/session_sections.rs`) paints one row per listed title with the count in its header. Keyboard and pointer activation resolve to `SidebarActivation::InsertSnippet(title)` and `SnippetIntent::InsertTitle`, using the same list and title-resolution route as `/snippet <title>`. Its `SidebarSnippetState::{Unknown, Loading, Loaded, Unavailable}` distinguishes an unrequested/in-flight list, a verified empty list, and a failed read; only `Loaded` may paint `No snippets`, while failure paints `snippets unavailable`.
+
+The slash completion source reuses the cached sidebar snippet list: `/snippet ` and `/snippet edit ` show title labels, prefix-filtered and bounded to `MAX_SNIPPET_COMPLETION_ROWS` (64). Accepting a row dispatches the corresponding insert/edit purpose; a typed exact title remains a fallback if it is absent from the displayed rows.
 
 ### The `/queue` box (M004)
 
@@ -5660,8 +5665,8 @@ structured rows; filtering is inert there and scrolling still works.
 | Model / provider | `agent_state.current_model`, split at `/`; empty components are absent. |
 | Thinking | The selected reasoning mode's existing detail label. |
 | Context | Session context tokens plus live output tokens; the limit comes from the active turn, falling back to the session limit. No meter or percentage without a resolved positive limit. |
-| Cache | The active or most recent projection turn's input and cached-token fields. Show only with both values and positive input; new tokens are saturating `input - cached`, and hit percentage is bounded to 100. No cache-write count is available. |
-| Speed | Output tokens divided by the completed turn's positive `updated_at - started_at` span. It is whole-turn wall-clock throughput, labelled `SPEED (turn)`, not provider decode speed. The sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
+| Cache | The active or most recent projection turn's input and cached-token fields. Show only with both values and positive input; READ is cached tokens, NEW is saturating `input - cached`, and HIT is cached/input rounded to the nearest integer and bounded to 100. No cache-write count is available. |
+| Speed | Output tokens divided by the completed turn's positive `updated_at - started_at` span and rounded to the nearest integer tokens/second. It is whole-turn wall-clock throughput, labelled `SPEED (turn)`, not provider decode speed. The sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
 
 `recent_turns` is a bounded window, not a total-turn count; do not present its length as a session total. `context_percentage` is the single arithmetic site shared with the footer, whose rendered row remains unchanged. The default vitals block is bounded by `SESSION_VITALS_ROW_BUDGET` (20 rows), required, and placed before selectable sections. `SessionPanelSelection` preserves configured order, requires `vitals`, and drops unknown IDs; selection controls the order of the remaining blocks.
 
@@ -5762,16 +5767,14 @@ with; the preference itself stays owned by `commands/appearance.rs`.
 | Gesture | Effect |
 |---|---|
 | `Space` | Toggles the highlighted section in the live selection. The required `vitals` section refuses with a visible notice and the live selection is unchanged. |
-| `J` / `K` | Moves the highlighted **selected** section one position inside the selected group. A section that is not selected refuses with a visible notice. |
+| `J` / `K` | Moves the highlighted **selected** section one position within the flat ordered list of selected sections. A section that is not selected refuses with a visible notice. |
 | `h` / `l` | Pages the list. Read only in Normal mode; in the filter's Insert mode they are text. |
 | `Ctrl+U` / `Ctrl+D` | Page outcomes of the shared `ListFilter`, so every list box that consumes the filter pages. |
 | `Enter` | The only writer: it routes the live ids to `commit_session_panel_sections` and closes the box. |
 | `Esc` | Leaves the filter's Insert mode first; in Normal mode it restores the ids and the order captured on open. |
 
-A row's **block** is its **selected group**. The selected sections form one
-ordered, reorderable group, and a move never crosses that group's boundary.
-Unselected sections follow in registry order and cannot be reordered — the
-editor refuses rather than moving a row out of the group.
+The selected sections form one flat ordered list; `J`/`K` reorders within that
+list. Unselected sections cannot be reordered and remain in registry order.
 
 The **live preview** is the one deliberate divergence from `/statusline`.
 `/statusline` previews a composed footer row; a panel's section set has no
@@ -5803,7 +5806,11 @@ full table size. The header counts painted rows, and a remainder line states how
 many rows were omitted. An authoritative empty table says "No MCP servers"; a
 missing service, refusal, unexpected response or transport failure says "MCP
 servers unavailable". Neither state is represented as a zero count. The section
-is read-only and adds no activation behavior.
+is read-only and adds no activation behavior. `/mcps` consumes the same
+daemon-backed list cached by `SidebarWidget::mcp_server_list`: an unavailable
+snapshot is distinct from an authoritative empty list. The daemon summary does
+not include tool/resource names or OAuth capability, so the dialog marks those
+details unavailable rather than reporting an empty inventory.
 
 ### Skills catalogue section (P002)
 
@@ -9879,6 +9886,25 @@ Checked 2026-12-04 for the section editor wording against
 `crates/codegg-tui/src/panels/session.rs::SessionPanel::composer_hints`.
 `App::dock_target` has no arm for the editor, so it is a modal box.
 
-Re-verified 2026-12-04 for the snippet milestone: checked `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog` and `SnippetListState`, `crates/codegg-tui/src/commands/snippet.rs::SnippetIntent` and `insert_body`, `crates/codegg-tui/src/components/session_sections.rs::SectionId` and `SPECS`, `crates/codegg-tui/src/components/sidebar.rs::set_sections` and `set_snippets_unavailable`, and `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here.
+Re-verified 2026-12-04 for the snippet milestone: checked `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog` and `SnippetListState`, `crates/codegg-tui/src/commands/snippet.rs::SnippetIntent` and `insert_body`, `crates/codegg-tui/src/components/session_sections.rs::SectionId` and `SPECS`, `crates/codegg-tui/src/components/sidebar.rs::set_sections` and `set_snippets_unavailable`, and `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here. Checked 2026-12-05 against `SidebarWidget::toggle_focused`, `activate_focused`, `focus_at` and `SidebarSnippetState`; `App::dispatch_sidebar_activation`, `on_click` — whose `ClickTarget::Sidebar` arm focuses through `focus_at`, so a click resolves the row it landed on and needs no preceding move —, `argument_source_rows`, `handle_slash_enter` and `accept_completion`; `SessionPanel::handle_key`; `SnippetDialog::handle_key`, `deletion_lines` and `paint_state`; and `apply_snippets_loaded`, `resolve_title`, `apply_resolution`, `insert_body` and `apply_write_finished`. Regression tests cover shared keyboard/pointer insertion, the list states, completion bounds and conflict re-listing.
 
 Re-verified 2026-12-05 for the sessionless git-probe trigger: read `crates/codegg-tui/src/app/mod.rs::ensure_tui_cmd_channel`, `App::arm_startup_work`, `App::reissue_pending_startup_work` and the `pending_startup_work` field, `crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop`, `crates/codegg-tui/src/commands/git_sidebar.rs::start_refresh_git_sidebar`, `crates/codegg-tui/src/app/project_session.rs::active_workspace_root`, and the shared-channel readers `crates/codegg-tui/src/commands/snippet.rs::apply_sidebar_list` and `crates/codegg-tui/src/commands/project_init.rs::recv_matching`.
+
+Checked 2026-12-05 for Session panel vitals arithmetic, MCP list sharing and
+section ordering against `App::build_session_vitals` and
+`completed_turn_metrics_convert_projection_milliseconds_to_seconds` — since
+renamed `turn_completed_projection_envelope_populates_session_vitals`, which
+drives the reducer and then the same renderer — in
+`crates/codegg-tui/src/app/render.rs`, `SessionVitals::paint` in
+`crates/codegg-tui/src/components/session_vitals.rs`,
+`SidebarWidget::mcp_server_list` and `McpDialog::set_server_list`, and
+`SessionPanelSectionsDialog::move_highlighted` plus
+`uppercase_j_and_k_reorder_within_the_selected_sections`. The cache, speed,
+availability and flat selected-list descriptions follow those implementations.
+
+Checked 2026-12-05 for transcript-load guards and graceful shutdown against
+`crates/codegg-tui/src/commands/sessions.rs::start_load_session_messages`,
+`apply_session_messages_loaded`, `client_driven_load_for_an_inactive_session_is_ignored`,
+`client_driven_load_records_the_caller_session_id_in_its_request`,
+`crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`, and
+`crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`.

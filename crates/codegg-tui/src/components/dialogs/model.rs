@@ -205,9 +205,14 @@ impl ModelDialog {
         reasoning_options(self.capabilities.get(bare_model_id(model_id)))
     }
 
-    pub fn has_ladder(&self) -> bool {
+    pub fn has_effort_choice(&self) -> bool {
         self.selected()
-            .map(|model| !self.ladder(&model).options.is_empty())
+            .map(|model| {
+                self.ladder(&model)
+                    .options
+                    .iter()
+                    .any(|option| matches!(option, ReasoningMode::Effort(_)))
+            })
             .unwrap_or(false)
     }
 
@@ -360,7 +365,7 @@ impl ModelDialog {
             InputMode::Normal => {
                 hint.push_required("Esc", "close");
                 hint.push("i", "filter").push("↑/↓", "navigate");
-                if self.has_ladder() {
+                if self.has_effort_choice() {
                     hint.push("h/l", "level");
                 }
                 hint.push("Ctrl+↑/↓", "page")
@@ -372,7 +377,7 @@ impl ModelDialog {
                     .push("type", "to filter")
                     .push("Backspace", "edit filter")
                     .push("↑/↓", "navigate");
-                if self.has_ladder() {
+                if self.has_effort_choice() {
                     hint.push("←/→", "level");
                 }
             }
@@ -2072,6 +2077,55 @@ mod mode_and_level_tests {
         dialog.update_cache();
         dialog.initialize_selection();
         dialog
+    }
+
+    #[test]
+    fn the_level_hint_requires_an_offered_effort_choice() {
+        let mut absent = dialog();
+        assert!(
+            !absent.has_effort_choice(),
+            "no capability record offers no effort choice"
+        );
+        assert!(
+            !absent.hint_line().items().any(|item| item.key() == "h/l"),
+            "the normal-mode hint must not advertise effort navigation"
+        );
+        absent.mode = InputMode::Insert;
+        assert!(
+            !absent.hint_line().items().any(|item| item.key() == "←/→"),
+            "the insert-mode hint must not advertise effort navigation"
+        );
+
+        let mut declared = dialog();
+        declared.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high"]),
+        )]));
+        assert!(declared.has_effort_choice());
+        assert!(
+            declared.hint_line().items().any(|item| item.key() == "h/l"),
+            "the normal-mode hint follows the declared effort choice"
+        );
+        declared.mode = InputMode::Insert;
+        assert!(
+            declared.hint_line().items().any(|item| item.key() == "←/→"),
+            "the insert-mode hint follows the declared effort choice"
+        );
+
+        let mut supported_without_labels = dialog();
+        supported_without_labels
+            .set_capabilities(HashMap::from([("claude".to_string(), capability(&[]))]));
+        assert!(
+            !supported_without_labels.has_effort_choice(),
+            "a supported axis without accepted labels offers no effort choice"
+        );
+        assert!(
+            !supported_without_labels
+                .hint_line()
+                .items()
+                .any(|item| item.key() == "h/l"),
+            "the normal-mode hint must follow the empty effort offer"
+        );
     }
 
     /// The rendered buffer and the theme it was drawn with.

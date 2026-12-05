@@ -32,6 +32,15 @@ fn section_editor_key(key: KeyEvent) -> Option<PanelKey> {
         .then_some(PanelKey::Intent(TuiMsg::OpenSessionPanelSections))
 }
 
+fn toggle_focused_row(ctx: &mut PanelCtx<'_>) -> PanelKey {
+    match ctx.session.toggle_focused() {
+        SidebarActivation::InsertSnippet(title) => PanelKey::Intent(TuiMsg::Snippet(
+            crate::commands::snippet::SnippetIntent::InsertTitle { title },
+        )),
+        _ => PanelKey::Consumed,
+    }
+}
+
 impl SidePanel for SessionPanel {
     fn id(&self) -> SidePanelId {
         SidePanelId::Session
@@ -89,9 +98,9 @@ impl SidePanel for SessionPanel {
             Some(InputAction::ToggleSection) | Some(InputAction::FocusSidebar)
                 if key.code == KeyCode::Char(' ') =>
             {
-                ctx.session.toggle_focused();
+                return toggle_focused_row(ctx);
             }
-            Some(InputAction::ToggleSection) => ctx.session.toggle_focused(),
+            Some(InputAction::ToggleSection) => return toggle_focused_row(ctx),
             Some(InputAction::Send) => {
                 return match ctx.session.activate_focused() {
                     SidebarActivation::ToggleSection | SidebarActivation::ToggleAgentNode(_) => {

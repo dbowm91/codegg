@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Milestone B004 — One toast per event
 
-Status: proposed
+Status: implemented — closed; closure record `plans/closure/tui-absence-and-box-behaviour-corrective/004-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

@@ -109,13 +109,17 @@ async fn live_audit_returns_one_report_and_two_managed_chrome_attachments() {
     println!("MED-P006_AUDIT_REPORT_END");
     assert!(audit.output.contains("desktop 1280x800: pass"));
     assert!(audit.output.contains("mobile 375x812: fail"));
-    assert!(audit.output.contains("offender - <div> right=383.0"));
+    assert!(audit.output.contains("offender overflow <div> right=383.0"));
     assert_eq!(audit.attachments.len(), 2);
+    assert!(!audit.output.contains("screenshot withheld:"));
     for attachment in &audit.attachments {
         assert_eq!(attachment.media_type, "image/png");
+        let name = attachment.name.as_deref().expect("audit attachment name");
+        assert!(audit
+            .output
+            .contains(&format!("screenshot attachment: {name}")));
         println!(
-            "MED-P006_ATTACHMENT={} bytes={}",
-            attachment.name.as_deref().expect("audit attachment name"),
+            "MED-P006_ATTACHMENT={name} bytes={}",
             attachment.bytes.len()
         );
     }

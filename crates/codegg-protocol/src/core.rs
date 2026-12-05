@@ -4721,14 +4721,14 @@ pub const MAX_EDITOR_INLINE_INSTRUCTION_BYTES: usize = 4_096;
 
 pub const MAX_EDITOR_INLINE_CONTEXT_BYTES: u32 = 16_384;
 
-/// The known reasoning-effort labels, in the fallback escalation order.
+/// The known reasoning-effort labels, in their historical escalation order.
 ///
-/// This is a **convenience set**, not a model's option set. It is the
-/// order the frontend's `/reasoning` cycle falls back to when no
-/// per-model capability record is available, and the only labels this
-/// crate recognises by name. A label outside this set is legitimate: it
-/// is preserved verbatim end to end and is never translated into one
-/// of these.
+/// This is a **recognized-vocabulary convenience set**, not a model's
+/// option set and not a source for the model picker's effort offers. It is
+/// the order [`ReasoningMode::cycle`] advances in and the only labels this
+/// crate recognizes by name; it authorizes no surface to offer one without a
+/// capability record. A label outside this set is legitimate: it is
+/// preserved verbatim end to end and is never translated into one of these.
 pub const KNOWN_REASONING_EFFORT_LABELS: [&str; 4] = ["minimal", "low", "medium", "high"];
 
 /// Whether `label` is one of the known convenience labels.

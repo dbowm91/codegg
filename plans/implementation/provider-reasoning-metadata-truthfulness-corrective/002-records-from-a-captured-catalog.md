@@ -1,6 +1,6 @@
 # Provider Reasoning Metadata Truthfulness Milestone R002 — Records from a captured catalog
 
-Status: proposed — startable
+Status: implemented — closed; closure record `plans/closure/provider-reasoning-metadata-truthfulness-corrective/002-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

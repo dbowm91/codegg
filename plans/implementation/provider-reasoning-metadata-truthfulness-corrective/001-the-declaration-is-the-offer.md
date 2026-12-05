@@ -1,6 +1,6 @@
 # Provider Reasoning Metadata Truthfulness Milestone R001 — The declaration is the offer
 
-Status: ready for handoff
+Status: implemented — closed; closure record `plans/closure/provider-reasoning-metadata-truthfulness-corrective/001-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

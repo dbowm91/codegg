@@ -1,6 +1,6 @@
 # Sessionless Workspace Authority Milestone C004 — Live panel data
 
-Status: proposed
+Status: implemented — closed; closure record `plans/closure/sessionless-workspace-authority-corrective/004-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

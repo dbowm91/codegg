@@ -23,6 +23,12 @@ New text:
 
 Reason: The orchestrator-owned `quick` gate was the only unevidenced criterion; the orchestrator’s `quick` gate discharges it and the rest were already evidenced below.
 
+### Evidence note 2026-12-05 — the load path now has checked-in regressions
+
+Six client-driven cases now drive `crates/codegg-tui/src/commands/sessions.rs::start_load_session_messages` and the emitted `CoreRequest::SessionMessagesLoad`, so this record's claim is a test and not only a receipt: `client_driven_load_applies_a_successful_transcript`, `client_driven_load_error_preserves_rows_and_shows_a_toast`, `client_error_with_unknown_part_detail_uses_unsupported_transcript_toast`, `client_driven_load_without_a_client_preserves_rows_and_reports_unavailable`, `client_driven_load_for_an_inactive_session_is_ignored` and `client_driven_load_records_the_caller_session_id_in_its_request`.
+
+The sixth case is reached as a client decode error, not as a conversion failure: `dto_to_message` is a serde round-trip between structurally identical part types, so a typed `CoreResponse::SessionMessages` cannot carry an unknown part, while a client that cannot read a future saved part reports `unknown variant`, which `transcript_load_error_message` classifies into the unsupported-transcript toast the case asserts. A failed load therefore never blanks the transcript on either reachable path, and the prior rows survive in both tests.
+
 ## 1. Executive finding
 
 The isolated submit/close/reopen behavior is now positively evidenced: session ff013260-7725-499a-98f8-bf9c6ca44de0 has two durable messages for completed turn turn-840ea0b5-d0b7-40c2-bd36-75259e45de5c, and a stable later reopen shows both the user prompt and assistant response in the main transcript. The initial 11:53 receipt was mislabeled success: its text expectation matched the sidebar title before the reopened load response arrived, and its frame captured the empty/loading state. That receipt is reclassified; the verified follow-up is in success-receipt.json with frame-after-reopen-confirmed.svg and frame-after-reopen-confirmed.txt.

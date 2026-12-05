@@ -18,7 +18,8 @@ use crate::tool::{StructuredToolResult, Tool, ToolCategory};
 
 use super::policy::EgressRefusal;
 use super::review::{
-    classify_overflow, review_report, DocumentMetrics, ElementRect, FailedRequest, ViewportReport,
+    classify_overflow, review_report, CheckOutcome, DocumentMetrics, ElementRect, FailedRequest,
+    ViewportReport,
 };
 use super::session;
 
@@ -403,6 +404,59 @@ impl ReviewSettings {
     }
 }
 
+fn record_viewport_report(
+    name: &str,
+    width: u32,
+    height: u32,
+    overflow: CheckOutcome,
+    offenders: Vec<ElementRect>,
+    diagnostics: PageDiagnostics,
+    bytes: Vec<u8>,
+    reports: &mut Vec<ViewportReport>,
+    attachments: &mut Vec<ToolAttachment>,
+) -> Option<String> {
+    if attachments.len() >= MAX_REVIEW_ATTACHMENTS {
+        let reason =
+            format!("the screenshot attachment cap of {MAX_REVIEW_ATTACHMENTS} was reached");
+        reports.push(ViewportReport {
+            name: name.to_owned(),
+            width,
+            height,
+            overflow,
+            offenders,
+            console_errors: diagnostics.console_errors,
+            console_samples: diagnostics.console_samples,
+            failed_requests: diagnostics.failed_requests,
+            screenshot_attachment: None,
+            screenshot_withheld: Some(reason.clone()),
+        });
+        return Some(format!(
+            "viewport {name}: screenshot withheld because {reason}"
+        ));
+    }
+
+    let attachment_name = format!("browser-{name}-{width}x{height}.png");
+    attachments.push(ToolAttachment {
+        kind: MediaKind::Image,
+        media_type: "image/png".to_owned(),
+        bytes,
+        name: Some(attachment_name.clone()),
+    });
+    reports.push(ViewportReport {
+        name: name.to_owned(),
+        width,
+        height,
+        overflow,
+        offenders,
+        console_errors: diagnostics.console_errors,
+        console_samples: diagnostics.console_samples,
+        failed_requests: diagnostics.failed_requests,
+        screenshot_attachment: Some(attachment_name),
+        screenshot_withheld: None,
+    });
+    None
+}
+
 impl BrowserTool {
     async fn review(
         &self,
@@ -477,7 +531,7 @@ impl BrowserTool {
 
         let mut reports = Vec::new();
         let mut attachments = Vec::new();
-        let mut trimmed_notice = None;
+        let mut trimmed_notices = Vec::new();
         for name in &settings.viewports {
             let (width, height) = viewport_preset(name).ok_or_else(|| {
                 ToolError::Execution(format!("unknown browser review viewport preset {name}"))
@@ -503,37 +557,25 @@ impl BrowserTool {
                     "browser screenshot exceeds the {MAX_SCREENSHOT_BYTES} byte attachment limit"
                 )));
             }
-            let handle = format!("browser-{name}-{width}x{height}.png");
-            if attachments.len() >= MAX_REVIEW_ATTACHMENTS {
-                trimmed_notice = Some(format!(
-                    "the review produced more than {MAX_REVIEW_ATTACHMENTS} screenshots; the extra images were dropped and their viewports are reported without a screenshot handle"
-                ));
-            } else {
-                attachments.push(ToolAttachment {
-                    kind: MediaKind::Image,
-                    media_type: "image/png".to_owned(),
-                    bytes,
-                    name: Some(handle.clone()),
-                });
-                reports.push(ViewportReport {
-                    name: name.clone(),
-                    width,
-                    height,
-                    overflow: outcome,
-                    offenders,
-                    console_errors: diagnostics.console_errors,
-                    console_samples: diagnostics.console_samples,
-                    failed_requests: diagnostics.failed_requests,
-                    screenshot: Some(handle),
-                    screenshot_withheld: None,
-                });
+            if let Some(notice) = record_viewport_report(
+                name,
+                width,
+                height,
+                outcome,
+                offenders,
+                diagnostics,
+                bytes,
+                &mut reports,
+                &mut attachments,
+            ) {
+                trimmed_notices.push(notice);
             }
         }
 
         let (mut text, _) = review_report(&reports);
-        if let Some(notice) = trimmed_notice {
+        if !trimmed_notices.is_empty() {
             text.push('\n');
-            text.push_str(&notice);
+            text.push_str(&trimmed_notices.join("\n"));
         }
         let mut result = StructuredToolResult::legacy("browser", text);
         result.attachments = attachments;
@@ -622,7 +664,12 @@ impl Tool for BrowserTool {
         input: Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        self.run(input, ctx).await
+        let session_id = ctx
+            .as_ref()
+            .and_then(|context| context.session_id.as_deref())
+            .map(str::to_owned);
+        let result = self.run(input, ctx).await;
+        redact_control_port_result(session_id.as_deref(), result).await
     }
 }
 
@@ -807,7 +854,12 @@ impl Tool for BrowserActTool {
         input: Value,
         ctx: Option<ToolExecutionContext>,
     ) -> Result<StructuredToolResult, ToolError> {
-        self.run(input, ctx).await
+        let session_id = ctx
+            .as_ref()
+            .and_then(|context| context.session_id.as_deref())
+            .map(str::to_owned);
+        let result = self.run(input, ctx).await;
+        redact_control_port_result(session_id.as_deref(), result).await
     }
 }
 
@@ -964,6 +1016,88 @@ fn egress_error(error: EgressRefusal) -> ToolError {
     ToolError::Execution(error.to_string())
 }
 
+fn redact_control_port_text(text: String, port: u16) -> String {
+    text.replace(&port.to_string(), "[private control port]")
+}
+
+fn redact_control_port_error(error: ToolError, port: u16) -> ToolError {
+    use ToolError::*;
+
+    match error {
+        NotFound(text) => NotFound(redact_control_port_text(text, port)),
+        Execution(text) => Execution(redact_control_port_text(text, port)),
+        Timeout(text) => Timeout(redact_control_port_text(text, port)),
+        Permission(text) => Permission(redact_control_port_text(text, port)),
+        Format(text) => Format(redact_control_port_text(text, port)),
+        Disabled(text) => Disabled(redact_control_port_text(text, port)),
+        MissingWorkspaceRoot { context } => MissingWorkspaceRoot {
+            context: redact_control_port_text(context, port),
+        },
+        ProcessDenied {
+            kind,
+            reason,
+            recovery,
+        } => ProcessDenied {
+            kind,
+            // The reason is an enum, not endpoint-derived text.
+            reason,
+            recovery: redact_control_port_text(recovery, port),
+        },
+        BackendUnavailable(text) => BackendUnavailable(redact_control_port_text(text, port)),
+        Io(text) => Io(redact_control_port_text(text, port)),
+        Network(text) => Network(redact_control_port_text(text, port)),
+    }
+}
+
+fn redact_control_port_value(value: &mut Value, port: u16) {
+    match value {
+        Value::String(text) => {
+            *text = redact_control_port_text(std::mem::take(text), port);
+        }
+        Value::Array(values) => {
+            for value in values {
+                redact_control_port_value(value, port);
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values_mut() {
+                redact_control_port_value(value, port);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn redact_control_port_result(
+    session_id: Option<&str>,
+    result: Result<StructuredToolResult, ToolError>,
+) -> Result<StructuredToolResult, ToolError> {
+    let Some(session_id) = session_id else {
+        return result;
+    };
+    let Some(port) = session::control_port(session_id).await else {
+        return result;
+    };
+
+    match result {
+        Ok(mut result) => {
+            result.output = redact_control_port_text(result.output, port);
+            if let Some(value) = result.value.as_mut() {
+                redact_control_port_value(value, port);
+            }
+            for attachment in &mut result.attachments {
+                attachment.media_type =
+                    redact_control_port_text(std::mem::take(&mut attachment.media_type), port);
+                if let Some(name) = attachment.name.take() {
+                    attachment.name = Some(redact_control_port_text(name, port));
+                }
+            }
+            Ok(result)
+        }
+        Err(error) => Err(redact_control_port_error(error, port)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1007,6 +1141,33 @@ mod tests {
         assert_eq!(browser["properties"]["tolerance"]["maximum"], 50);
         assert_eq!(browser["additionalProperties"], false);
         assert_eq!(act["additionalProperties"], false);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn absent_managed_binary_names_install_without_calling_installer() {
+        let empty_root = tempfile::tempdir().expect("empty managed root");
+        let _managed_root =
+            crate::browser::provision::ManagedRootOverride::new(empty_root.path().to_path_buf());
+        let install_calls = crate::browser::provision::install_call_count();
+        let session_id = "med-p005-absent-browser";
+        let mut context =
+            ToolExecutionContext::with_backend(crate::tool::backend::ToolBackendKind::Native);
+        context.session_id = Some(session_id.to_owned());
+        let error = BrowserTool::new(None)
+            .execute_structured(
+                json!({"action":"open","url":"https://example.com"}),
+                Some(context),
+            )
+            .await
+            .expect_err("missing pin refuses without implicit install");
+        session::close_session(session_id).await;
+        let message = error.to_string();
+        assert!(message.contains("codegg browser install"), "{message}");
+        assert_eq!(
+            crate::browser::provision::install_call_count(),
+            install_calls
+        );
+        eprintln!("MED-P005 absent binary: {message}; install_calls=0");
     }
 
     #[test]
@@ -1064,6 +1225,81 @@ mod tests {
         assert!(error.contains("5 viewports"));
     }
 
+    #[test]
+    fn attachment_cap_keeps_one_withheld_report_for_each_viewport() {
+        let names = ["desktop", "tablet", "mobile", "portrait", "extra"];
+        let mut reports = Vec::new();
+        let mut attachments = Vec::new();
+        let mut notices = Vec::new();
+
+        for (index, name) in names.iter().enumerate() {
+            let notice = record_viewport_report(
+                name,
+                400 + index as u32,
+                800,
+                CheckOutcome::Pass,
+                Vec::new(),
+                PageDiagnostics {
+                    console_errors: 0,
+                    console_samples: Vec::new(),
+                    failed_requests: Vec::new(),
+                },
+                vec![index as u8],
+                &mut reports,
+                &mut attachments,
+            );
+            if let Some(notice) = notice {
+                notices.push(notice);
+            }
+        }
+
+        assert_eq!(reports.len(), 5);
+        assert_eq!(attachments.len(), MAX_REVIEW_ATTACHMENTS);
+        assert_eq!(
+            reports[4].screenshot_withheld.as_deref(),
+            Some("the screenshot attachment cap of 4 was reached")
+        );
+        assert!(reports[4].screenshot_attachment.is_none());
+        assert_eq!(
+            notices,
+            vec!["viewport extra: screenshot withheld because the screenshot attachment cap of 4 was reached"]
+        );
+
+        let (text, verdict) = review_report(&reports);
+        assert!(verdict.passed);
+        assert!(text.contains("- extra 404x800: pass"));
+        assert!(
+            text.contains("screenshot withheld: the screenshot attachment cap of 4 was reached")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_audit_viewports_refuse_before_creating_a_session() {
+        let browser = BrowserTool::new(None);
+        let invalid = [
+            (
+                "browser-review-unknown-preset",
+                json!({"viewports":["watch"]}),
+                "watch",
+            ),
+            (
+                "browser-review-over-viewports",
+                json!({"viewports":["desktop","tablet","mobile","desktop","tablet"]}),
+                "5 viewports",
+            ),
+        ];
+
+        for (session_id, input, expected) in invalid {
+            let error = browser
+                .review("audit", &input, session_id)
+                .await
+                .expect_err("invalid viewport input is refused before browser access")
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(session::inspect_test_session(session_id).await.is_none());
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn layout_and_audit_refuse_without_creating_a_page() {
         let browser = BrowserTool::new(None);
@@ -1093,11 +1329,64 @@ mod tests {
     }
 
     #[cfg(feature = "browser-real-chrome-tests")]
+    fn workspace_fingerprint(root: &Path) -> String {
+        use sha2::{Digest, Sha256};
+
+        fn collect(root: &Path, directory: &Path, paths: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).expect("read workspace directory") {
+                let path = entry.expect("read workspace entry").path();
+                let relative = path.strip_prefix(root).expect("workspace-relative path");
+                if relative.components().next().is_some_and(|component| {
+                    component.as_os_str() == ".git" || component.as_os_str() == "target"
+                }) {
+                    continue;
+                }
+                let metadata = std::fs::symlink_metadata(&path).expect("inspect workspace entry");
+                paths.push(path.clone());
+                if metadata.is_dir() {
+                    collect(root, &path, paths);
+                }
+            }
+        }
+
+        let mut paths = Vec::new();
+        collect(root, root, &mut paths);
+        paths.sort();
+        let mut digest = Sha256::new();
+        for path in paths {
+            let relative = path.strip_prefix(root).expect("workspace-relative path");
+            digest.update(relative.to_string_lossy().as_bytes());
+            digest.update([0]);
+            let metadata = std::fs::symlink_metadata(&path).expect("inspect workspace entry");
+            if metadata.file_type().is_symlink() {
+                digest.update(b"symlink");
+                digest.update(
+                    std::fs::read_link(&path)
+                        .expect("read workspace symlink")
+                        .to_string_lossy()
+                        .as_bytes(),
+                );
+            } else if metadata.is_dir() {
+                digest.update(b"directory");
+            } else {
+                digest.update(b"file");
+                digest.update(std::fs::read(&path).expect("read workspace file"));
+            }
+            digest.update([0]);
+        }
+        format!("{:x}", digest.finalize())
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
     #[tokio::test(flavor = "current_thread")]
     async fn live_browser_tool_navigates_and_stores_a_screenshot_artifact() {
-        use crate::context::ContextArtifactStore;
+        use crate::context::{ContextArtifactStore, FileArtifactStore};
         use crate::provider::{MediaCapabilities, MediaSupport};
 
+        let workspace_root = std::env::current_dir().expect("workspace root");
+        let before_hash = workspace_fingerprint(&workspace_root);
+        let artifact_root = tempfile::tempdir().expect("external artifact root");
+        assert!(!artifact_root.path().starts_with(&workspace_root));
         let session_id = "med-p005-live-browser-receipt";
         let browser = BrowserTool::new(None);
         let mut context =
@@ -1114,26 +1403,91 @@ mod tests {
         }
         let opened = opened.expect("production browser tool opens a public page");
         assert!(opened.output.contains("Example Domain"));
+        let private = session::inspect_test_session(session_id)
+            .await
+            .expect("live session private state");
+        let control_port = private
+            .control_port
+            .expect("private endpoint positive control");
+        assert_ne!(control_port, 0);
+        let profile_path = private
+            .profile_path
+            .expect("private profile positive control");
+        let active_port = std::fs::read_to_string(profile_path.join("DevToolsActivePort"))
+            .expect("private DevTools endpoint file");
+        assert!(active_port.starts_with(&format!("{control_port}\n")));
+        let port_text = control_port.to_string();
+        assert!(!opened.output.contains(&port_text));
+
+        let audit = browser
+            .execute_structured(
+                json!({"action":"audit","viewports":["desktop"]}),
+                Some(context.clone()),
+            )
+            .await
+            .expect("review report from live page");
+        assert!(!audit.output.contains(&port_text));
+        let scheme_error = browser
+            .execute_structured(
+                json!({"action":"open","url":"file:///etc/hosts"}),
+                Some(context.clone()),
+            )
+            .await
+            .expect_err("file scheme refused after browser startup");
+        assert!(scheme_error.to_string().contains("file"));
+        assert!(!scheme_error.to_string().contains(&port_text));
+
+        let injected = format!("private ws://127.0.0.1:{control_port}/devtools/browser/test");
+        let mut synthetic = StructuredToolResult::legacy("browser", injected.clone());
+        synthetic.value = Some(json!({"endpoint":injected}));
+        synthetic.attachments.push(ToolAttachment {
+            kind: MediaKind::Image,
+            media_type: format!("image/png; endpoint={port_text}"),
+            bytes: Vec::new(),
+            name: Some(format!("private-{port_text}.png")),
+        });
+        let sanitized = redact_control_port_result(Some(session_id), Ok(synthetic))
+            .await
+            .expect("successful result redaction");
+        assert!(!sanitized.output.contains(&port_text));
+        assert!(!sanitized
+            .value
+            .expect("structured value")
+            .to_string()
+            .contains(&port_text));
+        assert!(!sanitized.attachments[0].media_type.contains(&port_text));
+        assert!(!sanitized.attachments[0]
+            .name
+            .as_deref()
+            .expect("attachment name")
+            .contains(&port_text));
+        for (path, error) in [
+            ("launch failure", ToolError::Execution(injected.clone())),
+            ("navigation failure", ToolError::Network(injected.clone())),
+            ("approval refusal", ToolError::Permission(injected.clone())),
+        ] {
+            let sanitized = redact_control_port_result(Some(session_id), Err(error))
+                .await
+                .expect_err("error path remains an error");
+            assert!(
+                !sanitized.to_string().contains(&port_text),
+                "{path} exposed the private control port"
+            );
+        }
 
         let screenshot = browser
             .execute_structured(json!({"action":"screenshot"}), Some(context.clone()))
             .await;
-        session::close_session(session_id).await;
         let screenshot = screenshot.expect("production browser tool captures the page");
+        assert!(!screenshot.output.contains(&port_text));
         assert_eq!(screenshot.attachments.len(), 1);
         let image = &screenshot.attachments[0];
         assert_eq!(image.media_type, "image/png");
         let screenshot_bytes = image.bytes.len();
+        let expected_bytes = image.bytes.clone();
         assert!(screenshot_bytes > 0);
-        if let Some(path) = std::env::var_os("CODEGG_MED_P005_SCREENSHOT") {
-            let path = std::path::PathBuf::from(path);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("create screenshot inspection directory");
-            }
-            std::fs::write(path, &image.bytes).expect("write screenshot inspection copy");
-        }
 
-        let store = crate::context::InMemoryArtifactStore::new();
+        let store = FileArtifactStore::new(artifact_root.path());
         let capabilities = MediaCapabilities {
             image: MediaSupport::Supported,
             audio: MediaSupport::Unknown,
@@ -1169,7 +1523,309 @@ mod tests {
             .await
             .expect("read screenshot artifact")
             .expect("screenshot artifact bytes");
-        assert_eq!(stored.len(), screenshot_bytes);
-        eprintln!("MED-P005 live receipt: url=https://example.com; artifact={handle}; bytes={screenshot_bytes}");
+        assert_eq!(stored, expected_bytes);
+        drop(store);
+        let restarted_store = FileArtifactStore::new(artifact_root.path());
+        let restored = restarted_store
+            .get_media_bytes(&handle)
+            .await
+            .expect("resolve after artifact-store restart")
+            .expect("durable screenshot bytes");
+        assert_eq!(restored, expected_bytes);
+        session::close_session(session_id).await;
+        let after_hash = workspace_fingerprint(&workspace_root);
+        use sha2::{Digest, Sha256};
+        let content_hash = format!("{:x}", Sha256::digest(&restored));
+        eprintln!("MED-P005 live evidence: url=https://example.com; artifact={handle}; bytes={screenshot_bytes}; content_sha256={content_hash}; workspace_before={before_hash}; workspace_after={after_hash}; workspace_equal={}; private_endpoint=confirmed; redaction=passed", before_hash == after_hash);
+        eprintln!("MED-P005 open result: {}", opened.output);
+        eprintln!("MED-P005 review result: {}", audit.output);
+        eprintln!("MED-P005 file refusal: {scheme_error}");
+        assert_eq!(
+            before_hash, after_hash,
+            "screenshot must not change workspace bytes"
+        );
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    fn start_local_browser_fixture() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local fixture");
+        listener.set_nonblocking(true).expect("nonblocking fixture");
+        let address = listener.local_addr().expect("local fixture address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            const BODY: &str = "<!doctype html><title>E005 local fixture</title><body>E005 local fixture body</body>";
+            while !server_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0_u8; 1024];
+                        let _ = stream.read(&mut request);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n{BODY}",
+                            BODY.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (address, stop, server)
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    fn process_parent_map() -> std::collections::HashMap<u32, u32> {
+        let output = std::process::Command::new("ps")
+            .args(["-axo", "pid=,ppid="])
+            .output()
+            .expect("read process table");
+        assert!(output.status.success(), "ps must return the process table");
+        String::from_utf8(output.stdout)
+            .expect("ps output is UTF-8")
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    fn process_tree_pids(root: u32) -> Vec<u32> {
+        let parents = process_parent_map();
+        let mut pending = vec![root];
+        let mut tree = Vec::new();
+        while let Some(parent) = pending.pop() {
+            if tree.contains(&parent) {
+                continue;
+            }
+            tree.push(parent);
+            pending.extend(
+                parents
+                    .iter()
+                    .filter_map(|(pid, ppid)| (*ppid == parent).then_some(*pid)),
+            );
+        }
+        tree.sort_unstable();
+        tree
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    fn assert_process_tree_gone(tree: &[u32]) {
+        let live = process_parent_map();
+        let remaining = tree
+            .iter()
+            .copied()
+            .filter(|pid| live.contains_key(pid))
+            .collect::<Vec<_>>();
+        assert!(
+            remaining.is_empty(),
+            "browser PIDs still live: {remaining:?}"
+        );
+    }
+
+    #[cfg(feature = "browser-real-chrome-tests")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_local_only_and_browser_lifecycle_acceptance() {
+        use codegg_config::schema::{BrowserConfig, BrowserEgressConfig};
+        use std::time::{Duration, Instant};
+
+        let (address, stop, server) = start_local_browser_fixture();
+        let session_id = "med-p005-local-lifecycle-one";
+        let second_session_id = "med-p005-local-lifecycle-two";
+        let local_config = BrowserConfig {
+            egress: Some(BrowserEgressConfig::LocalOnly),
+            allow_hosts: Some(vec!["localhost".to_owned()]),
+            idle_timeout_secs: Some(60),
+            ..BrowserConfig::default()
+        };
+        let local_browser = BrowserTool::new(Some(local_config.clone()));
+        let context_for = |id: &str| {
+            let mut context =
+                ToolExecutionContext::with_backend(crate::tool::backend::ToolBackendKind::Native);
+            context.session_id = Some(id.to_owned());
+            context
+        };
+        let first_context = context_for(session_id);
+        let first_url = format!("http://localhost:{}/", address.port());
+        let first = local_browser
+            .execute_structured(
+                json!({"action":"open","url":first_url}),
+                Some(first_context.clone()),
+            )
+            .await
+            .expect("allowlisted localhost opens");
+        assert!(first.output.contains("E005 local fixture"));
+        let loopback = local_browser
+            .execute_structured(
+                json!({"action":"open","url":format!("http://127.0.0.1:{}/", address.port())}),
+                Some(first_context.clone()),
+            )
+            .await
+            .expect("127.0.0.1 opens in local-only mode");
+        assert!(loopback.output.contains("E005 local fixture"));
+        let refused = local_browser
+            .execute_structured(
+                json!({"action":"open","url":format!("http://blocked.invalid:{}/", address.port())}),
+                Some(first_context.clone()),
+            )
+            .await
+            .expect_err("non-allowlisted host is refused before DNS");
+        assert!(refused.to_string().contains("blocked.invalid"));
+
+        let public_browser = BrowserTool::new(Some(BrowserConfig {
+            egress: Some(BrowserEgressConfig::Public),
+            ..BrowserConfig::default()
+        }));
+        for (mode, browser, context) in [
+            (
+                "public",
+                &public_browser,
+                context_for("med-p005-file-public"),
+            ),
+            (
+                "local_only",
+                &local_browser,
+                context_for("med-p005-file-local"),
+            ),
+        ] {
+            let error = browser
+                .execute_structured(
+                    json!({"action":"open","url":"file:///etc/hosts"}),
+                    Some(context),
+                )
+                .await
+                .expect_err("file URL is refused");
+            assert!(error.to_string().contains("file"), "{mode}: {error}");
+            eprintln!("MED-P005 file refusal {mode}: {error}");
+        }
+        for scheme in ["about:blank", "data:text/plain,blocked"] {
+            let error = local_browser
+                .execute_structured(
+                    json!({"action":"open","url":scheme}),
+                    Some(first_context.clone()),
+                )
+                .await
+                .expect_err("second non-HTTP scheme is refused");
+            assert!(error
+                .to_string()
+                .contains(scheme.split(':').next().unwrap()));
+        }
+        eprintln!("MED-P005 local-only open localhost: {}", first.output);
+        eprintln!("MED-P005 local-only open loopback: {}", loopback.output);
+        eprintln!("MED-P005 local-only host refusal: {refused}");
+
+        let first_state = session::inspect_test_session(session_id)
+            .await
+            .expect("first browser private state");
+        let first_pid = first_state.process_id.expect("first browser PID");
+        let first_profile = first_state.profile_path.expect("first profile path");
+        let first_tree = process_tree_pids(first_pid);
+        assert!(first_tree.contains(&first_pid));
+
+        let second_context = context_for(second_session_id);
+        let second = local_browser
+            .execute_structured(
+                json!({"action":"open","url":format!("http://127.0.0.1:{}/", address.port())}),
+                Some(second_context.clone()),
+            )
+            .await
+            .expect("second live browser session");
+        assert!(second.output.contains("E005 local fixture"));
+        let second_state = session::inspect_test_session(second_session_id)
+            .await
+            .expect("second browser private state");
+        let second_pid = second_state.process_id.expect("second browser PID");
+        let second_profile = second_state.profile_path.expect("second profile path");
+        let second_tree = process_tree_pids(second_pid);
+        assert_ne!(first_pid, second_pid);
+        assert_ne!(first_profile, second_profile);
+        assert!(first_tree.iter().all(|pid| !second_tree.contains(pid)));
+        assert!(first_profile.exists());
+        assert!(second_profile.exists());
+        eprintln!(
+            "MED-P005 process trees before close: first={first_tree:?}; second={second_tree:?}"
+        );
+
+        local_browser
+            .execute_structured(json!({"action":"close"}), Some(first_context.clone()))
+            .await
+            .expect("explicitly close first session");
+        assert!(session::inspect_test_session(session_id).await.is_none());
+        assert_process_tree_gone(&first_tree);
+        assert!(!first_profile.exists());
+        let remaining = session::inspect_test_session(second_session_id)
+            .await
+            .expect("second session survives first close");
+        assert_eq!(remaining.process_id, Some(second_pid));
+        assert_eq!(
+            remaining.profile_path.as_deref(),
+            Some(second_profile.as_path())
+        );
+        assert!(process_parent_map().contains_key(&second_pid));
+        local_browser
+            .execute_structured(json!({"action":"close"}), Some(second_context))
+            .await
+            .expect("explicitly close second session");
+        assert!(session::inspect_test_session(second_session_id)
+            .await
+            .is_none());
+        assert_process_tree_gone(&second_tree);
+        assert!(!second_profile.exists());
+        eprintln!(
+            "MED-P005 explicit close: first={first_tree:?}->gone; second={second_tree:?}->gone"
+        );
+
+        let idle_session = "med-p005-local-idle";
+        let idle_browser = BrowserTool::new(Some(BrowserConfig {
+            egress: Some(BrowserEgressConfig::LocalOnly),
+            allow_hosts: Some(vec!["localhost".to_owned()]),
+            idle_timeout_secs: Some(1),
+            ..BrowserConfig::default()
+        }));
+        let idle_context = context_for(idle_session);
+        idle_browser
+            .execute_structured(
+                json!({"action":"open","url":format!("http://localhost:{}/", address.port())}),
+                Some(idle_context),
+            )
+            .await
+            .expect("idle-reaper browser opens locally");
+        let idle_state = session::inspect_test_session(idle_session)
+            .await
+            .expect("idle browser private state");
+        let idle_pid = idle_state.process_id.expect("idle browser PID");
+        let idle_tree = process_tree_pids(idle_pid);
+        let idle_started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if session::inspect_test_session(idle_session).await.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("idle reaper removes its session before the timeout");
+        let elapsed_ms = idle_started.elapsed().as_millis();
+        assert_process_tree_gone(&idle_tree);
+        eprintln!("MED-P005 idle close: elapsed_ms={elapsed_ms}; pids={idle_tree:?}->gone");
+
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        server.join().expect("local fixture server exits");
     }
 }

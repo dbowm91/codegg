@@ -1,6 +1,6 @@
 # Session Panel Milestone P001 — Panel vitals and truthful metrics
 
-Status: ready for handoff
+Status: conditionally closed; closure record `plans/closure/session-panel-information-and-snippet/001-status.md` names the unmet condition.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P001

@@ -395,6 +395,11 @@ path = "crates/codegg-providers/src/opencode_go.rs"
 owner = "test_only"
 reason = "OpenCode Go request-cap unit test re-executes its own test binary to isolate the provider budget environment; no production process-spawn path"
 
+[[site]]
+path = "src/browser/tools.rs"
+owner = "test_only"
+reason = "`process_parent_map` runs the platform `ps` only under `browser-real-chrome-tests` to prove a managed browser's process tree; the shipped build does not compile it and no production path spawns"
+
 # ---------------------------------------------------------------------
 # Embedding host (ADR-0061)
 # ---------------------------------------------------------------------

@@ -193,3 +193,21 @@ Rechecked 2026-12-04 by the P003 evidence pass: `Dialog::SessionPanelSections` a
 ## Source verification
 
 2026-12-04 — rechecked `StatusLineDialog::step`, `StatusLineDialog::page`, and `StatusLineDialog::handle_key` in `crates/codegg-tui/src/components/dialogs/status_line.rs`; the rendered regression `control_u_and_control_d_page_the_rendered_status_line_list`; the sibling `SessionPanelSectionsDialog::page` / `handle_key`; and `ListFilter::handle_key` in `components/list_filter.rs` (unchanged). Rechecked `session_panel_sections_restore_the_stored_order_after_restart` in `crates/codegg-tui/src/commands/appearance.rs`: it directly calls `UserPreferences::set` before constructing the fresh `App`, so it still does not exercise dialog Enter through the asynchronous writer and restart. Rechecked `SectionSpec` and `SPECS` in `crates/codegg-tui/src/components/session_sections.rs`: `SectionSpec` has `id`, `label`, `required`, and `default_on`, with no block metadata. The exact follow-up test, formatting, and comment-budget commands and results are recorded in §4.
+
+### Renamed regression (2026-12-05)
+
+`session_panel_sections_restore_the_stored_order_after_restart` is now `session_panel_sections_commit_through_editor_restore_after_restart_and_escape_does_not_write` in `crates/codegg-tui/src/commands/appearance.rs`. The replacement drives the dialog's `Enter` through the asynchronous writer and restores from a fresh app, which is the path §11 above named as unproven, and it also asserts that `Esc` writes nothing. The direct SQLite seeding the earlier test relied on is gone, so criterion 5 stands on stronger evidence than the body claimed.
+
+`uppercase_j_and_k_reorder_only_inside_the_selected_section_block` is now `uppercase_j_and_k_reorder_within_the_selected_sections`, renamed under the flat selected-list model D1 chose on 2026-12-05.
+
+### Correction 2026-12-05 — criterion 3 describes a flat list, not a block
+
+Row 3 of §2 above still reads:
+
+> | 3. `J`/`K` move a row within its block and never across one. | `enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order`; `reordering_an_unselected_row_refuses_with_a_rendered_reason`; unit `uppercase_j_and_k_reorder_only_inside_the_selected_section_block`. | PARTIAL — tested under the single-selected-block assumption (§6); the registry has no block metadata. |
+
+That reading is superseded by D1, answered on 2026-12-05 as the flat selected-list model. The restated criterion:
+
+| 3. `J`/`K` move the highlighted row within the one selected list and never drop a required row. | `enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order`; `reordering_an_unselected_row_refuses_with_a_rendered_reason`; unit `uppercase_j_and_k_reorder_within_the_selected_sections`. | MET — the flat list is the contract, so adjacency is the rule rather than a weaker stand-in for a boundary. `required_vitals_cannot_be_removed` covers the required-row half. |
+
+`SectionSpec` and `SPECS` expose no block metadata because there is no block. The §6 paragraph that called the flat model an open assumption, and the §11 finding built on it, are historical: they described the code before the decision, and the decision chose the code's model over the plan's earlier wording.

@@ -976,6 +976,14 @@ impl BashTool {
             .unwrap_or("foreground");
         let is_background = matches!(execution_mode.to_lowercase().as_str(), "background" | "bg");
         if is_background {
+            // F2: reject a redundant shell background operator before
+            // context admission and regardless of the selected job route.
+            if has_redundant_background_operator(command) {
+                return Err(ToolError::Execution(
+                    "redundant `&` — background execution_mode already backgrounds the whole command; drop it"
+                        .to_string(),
+                ));
+            }
             let mut bg = Self::background_ctx(audit_ctx)?;
             bg.disposition = input
                 .get("on_complete")
@@ -1005,16 +1013,6 @@ impl BashTool {
                 )
                 .await?
             } else {
-                // F2: a trailing `&` inside a background job is redundant —
-                // the scheduler already backgrounds the whole command. A
-                // surviving `&` child keeps the output pipe open and fails
-                // the job opaquely; fail closed with a typed hint instead.
-                if has_redundant_background_operator(command) {
-                    return Err(ToolError::Execution(
-                        "redundant `&` — background execution_mode already backgrounds the whole command; drop it"
-                            .to_string(),
-                    ));
-                }
                 // Adopt the canonical scheduler-backed Shell translation for
                 // raw-shell background (same executor/approval/sandbox as the
                 // foreground Shell route); never a detached PID or unsupervised
@@ -1478,6 +1476,23 @@ mod tests {
             .clone()
             .with_configured_sandbox_profile(codegg_core::approval::SandboxProfile::FullHost);
         tool.execute_inner(input, Some(&context)).await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn background_server_command_refuses_a_redundant_trailing_ampersand() {
+        let (_directory, tool) = rooted_bash_in_temp_git_repo();
+        let error = execute_with_accepted_full_host(
+            &tool,
+            serde_json::json!({
+                "command": "python3 -m http.server 5173 &",
+                "execution_mode": "background"
+            }),
+        )
+        .await
+        .expect_err("a background job must refuse its own trailing ampersand");
+
+        assert!(error.to_string().contains("redundant `&`"), "{error}");
+        assert!(error.to_string().contains("drop it"));
     }
 
     #[test]

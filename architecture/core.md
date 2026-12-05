@@ -775,6 +775,13 @@ Phase 1 establishes the production invariant that exactly one user-scoped
 Codegg daemon owns execution at a time. All implementation lives in
 `src/core/instance.rs`.
 
+A client disconnect is connection cleanup, not run cancellation.
+`CoreDaemon::note_client_disconnected` removes that client's presence and
+asynchronously detaches its document attachments; it does not transition a
+durable job or stop the scheduler. `a_client_disconnect_leaves_a_running_job_running`
+in `src/core/daemon.rs` checks the detach observation, running job state, and
+installed scheduler.
+
 **`DaemonPaths`** resolves all per-user daemon artifacts:
 
 | Path | Purpose |
@@ -1399,3 +1406,9 @@ records what had drifted since.
   `user_prompt_queue_due_time_after_expiry` refusal code
   (`crates/codegg-core/src/session/user_prompt_queue.rs:271`); and the
   `user_prompt_queue_owner` table (`session/schema.rs:3449`).
+
+Verified 2026-12-05 for the client-disconnect boundary against
+`src/core/daemon.rs::CoreDaemon::note_client_disconnected` and
+`src/core/daemon.rs::tests::a_client_disconnect_leaves_a_running_job_running`:
+presence is removed and document attachments detach asynchronously, while a
+running durable job and the daemon scheduler remain intact.

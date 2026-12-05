@@ -29,6 +29,16 @@ New text:
 
 Reason: The landing commit exists and its message carries the §15 evidence: every changed expectation line in the milestone’s nine files is quoted old and new. The condition was never a defect; it was work for an owner permitted to commit.
 
+### Status correction 2026-12-05 — the landing commit satisfies §15
+
+Old text:
+> Status: **conditionally closed** — every receipt §15 names now exists, captured from a binary built out of this worktree, and the two previously red render assertions pass on current source. Two conditions stay open and both belong to another owner: §15's "rewritten tests with old and new expectations quoted in the commit message" cannot be produced by a task forbidden to commit, and `scripts/verify.sh quick` (§13 criterion 7) is the orchestrator's gate and was not run here.
+
+New text:
+> Status: **closed** — every receipt §15 names exists, captured from a binary built out of this worktree; the two previously red render assertions pass on current source; and §15’s “rewritten tests with old and new expectations quoted in the commit message” is discharged by the landing commit 7f116a0, whose message quotes every changed expectation line in the milestone’s nine files, old and new, under the heading “B002 section 15: the rewritten test expectations, old and new”. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+Reason: The landing commit 7f116a0 supplies the §15 message evidence, and `scripts/verify.sh::run_quick` discharges criterion 7; see `plans/closure/tui-absence-and-box-behaviour-corrective/002-status.md` §4.
+
 ## 1. Result
 
 The current implementation routes Normal-mode Escape through the component disposition; filter/input states declare when Escape is consumed rather than closed. Task View and Panel Manager preserve the query on Insert→Normal and close on the next Normal Escape. Permission Escape explicitly denies once except while cancelling persistent-grant confirmation; Question Escape submits a decline instead of silently closing.

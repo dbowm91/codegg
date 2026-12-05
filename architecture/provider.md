@@ -1228,8 +1228,12 @@ M010's revision-scoped `ProviderConnectionCredentialReporter` → secret-absence
 across the database, the protocol DTO, the request, and the credential file.
 
 The shared profile pins the production origin, so observing the request needs a
-loopback capture server. That redirection is a **test-only seam**, and it is
-deliberately narrow:
+loopback capture server. The durable seam already has a root-package caller in
+`tests/agent_loop/opencode_go_connection_trajectory.inc`;
+`captured_catalog_discovery_resolves_only_declared_effort_choices` uses that
+factory path to observe model discovery against the captured catalog. The seam
+redirects the origin only: the shared profile still owns the discovery path.
+That redirection is a **test-only seam**, and it is deliberately narrow:
 
 | Property | How it is enforced |
 |---|---|
@@ -2307,3 +2311,9 @@ and the v69 `credential_status` migration; the
 `ProviderConnectionCredentialReporter` and `connect_success_message`
 locations; and the capture seam's
 `#[cfg(any(test, feature = "capture-test-support"))]` gate.
+
+Re-checked 2026-12-05 against `ProviderConnectionFactory::with_test_capture_base`
+in `crates/codegg-providers/src/connection.rs` and
+`captured_catalog_discovery_resolves_only_declared_effort_choices` in
+`tests/agent_loop/opencode_go_connection_trajectory.inc` for the root caller,
+loopback discovery, and origin-only redirection.

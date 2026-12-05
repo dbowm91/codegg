@@ -1659,6 +1659,65 @@ mod async_cmd_tests {
         assert!(app.shell_handles.is_empty());
     }
 
+    #[derive(Default)]
+    struct RecordingShutdownClient(
+        std::sync::Mutex<
+            Vec<codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>>,
+        >,
+    );
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for RecordingShutdownClient {
+        async fn request(
+            &self,
+            request: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            self.0.lock().unwrap().push(request);
+            Ok(codegg::protocol::core::CoreResponse::Ack)
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_shutdown_does_not_issue_core_requests_for_a_running_turn() {
+        let mut app = make_test_app();
+        let session = test_session();
+        let session_id = session.id.clone();
+        app.session_state.session = Some(session);
+        app.session_state.session_status = SessionStatus::Working;
+        app.session_state.active_turn_id = Some("turn-running".into());
+        let client = std::sync::Arc::new(RecordingShutdownClient::default());
+        app.set_core_client(client.clone());
+
+        app.prepare_shutdown();
+        tokio::task::yield_now().await;
+
+        let requests = client.0.lock().unwrap();
+        assert!(
+            requests.is_empty(),
+            "shutdown sent core requests: {requests:?}"
+        );
+        assert_eq!(
+            app.session_state.active_turn_id.as_deref(),
+            Some("turn-running")
+        );
+        assert_eq!(
+            app.session_state
+                .session
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some(session_id.as_str())
+        );
+    }
+
     // -- Stale-completion guards for the remaining five handlers --
     // Each of these tests starts two requests, applies the stale
     // completion first (with old id), then the current completion.

@@ -322,6 +322,276 @@ class Proof:
         except sqlite3.Error:
             return None
 
+    def _read_projection_snapshot(self) -> dict[str, Any]:
+        if not self.db_path.is_file():
+            raise RuntimeError(f"projection database is missing: {self.db_path}")
+        if not self.turn or not self.turn.get("session_id"):
+            raise RuntimeError("completed durable turn receipt has no session_id")
+
+        session_id = str(self.turn["session_id"])
+        turn_id = str(self.turn.get("turn_id") or "")
+        if not turn_id:
+            raise RuntimeError("completed durable turn receipt has no turn_id")
+        connection = sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True, timeout=2)
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            streams = connection.execute(
+                "SELECT id, projection_version, high_water_seq, latest_checkpoint_seq "
+                "FROM projection_stream WHERE kind = 'session' AND session_id = ? "
+                "AND lifecycle = 'active'",
+                (session_id,),
+            ).fetchall()
+            if len(streams) != 1:
+                raise RuntimeError(
+                    f"expected one active session projection stream for {session_id}, found {len(streams)}"
+                )
+            stream = dict(streams[0])
+            stream_id = str(stream["id"])
+            max_event_seq = connection.execute(
+                "SELECT MAX(event_seq) FROM projection_event WHERE stream_id = ?",
+                (stream_id,),
+            ).fetchone()[0]
+            if max_event_seq is None:
+                raise RuntimeError(f"active projection stream {stream_id} has no events")
+            max_event_seq = int(max_event_seq)
+            high_water_seq = int(stream["high_water_seq"])
+            if high_water_seq != max_event_seq:
+                raise RuntimeError(
+                    f"projection high_water_seq {high_water_seq} does not match maximum event_seq {max_event_seq}"
+                )
+            max_event_row = connection.execute(
+                "SELECT event_seq, timestamp_ms, projection_version, event_kind, session_id, turn_id, payload_json "
+                "FROM projection_event WHERE stream_id = ? AND event_seq = ?",
+                (stream_id, max_event_seq),
+            ).fetchone()
+            if max_event_row is None:
+                raise RuntimeError(f"maximum projection event {max_event_seq} disappeared")
+            max_event = dict(max_event_row)
+            if max_event.get("session_id") not in (None, session_id):
+                raise RuntimeError("maximum projection event belongs to a different session")
+
+            checkpoint_row = connection.execute(
+                "SELECT checkpoint_seq, projection_version, snapshot_json, snapshot_bytes, created_at "
+                "FROM projection_checkpoint WHERE stream_id = ? "
+                "ORDER BY checkpoint_seq DESC LIMIT 1",
+                (stream_id,),
+            ).fetchone()
+            if checkpoint_row is None:
+                try:
+                    envelope = json.loads(max_event["payload_json"])
+                except (TypeError, json.JSONDecodeError) as error:
+                    raise RuntimeError(f"maximum projection event has invalid JSON: {error}") from error
+                if not isinstance(envelope, dict):
+                    raise RuntimeError("maximum projection event envelope is not a JSON object")
+                if envelope.get("session_id") != session_id:
+                    raise RuntimeError("maximum projection event envelope belongs to a different session")
+                if envelope.get("event_seq") != max_event_seq:
+                    raise RuntimeError("maximum projection event envelope has a different event_seq")
+                if envelope.get("protocol_version") != int(max_event["projection_version"]):
+                    raise RuntimeError("maximum projection event protocol version differs from its row")
+                if envelope.get("timestamp_ms") != int(max_event["timestamp_ms"]):
+                    raise RuntimeError("maximum projection event timestamp differs from its row")
+                payload = envelope.get("payload")
+                payload = payload if isinstance(payload, dict) else {}
+                completed_turn = None
+                if payload.get("kind") == "turn_completed" and payload.get("turn_id") == turn_id:
+                    completed_turn = {
+                        key: payload.get(key) for key in (
+                            "turn_id", "completed_at", "input_tokens", "output_tokens",
+                            "cached_tokens", "reasoning_tokens", "context_limit", "stop_reason",
+                        )
+                    }
+                return {
+                    "valid": False,
+                    "evidence_kind": "read_only_durable_session_projection_event_without_checkpoint",
+                    "error": f"active projection stream {stream_id} has no checkpoint",
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "stream": {
+                        "stream_id": stream_id,
+                        "lifecycle": "active",
+                        "projection_version": int(stream["projection_version"]),
+                        "high_water_seq": high_water_seq,
+                        "maximum_event_seq": max_event_seq,
+                        "high_water_matches_maximum_event_seq": True,
+                        "latest_checkpoint_seq": stream["latest_checkpoint_seq"],
+                    },
+                    "maximum_event": {
+                        "event_seq": int(max_event["event_seq"]),
+                        "timestamp_ms": int(max_event["timestamp_ms"]),
+                        "projection_version": int(max_event["projection_version"]),
+                        "event_kind": max_event["event_kind"],
+                        "session_id": max_event["session_id"],
+                        "turn_id": max_event["turn_id"],
+                    },
+                    "checkpoint": None,
+                    "checkpoint_snapshot": None,
+                    "checkpoint_snapshot_fields": {
+                        "protocol_version": None,
+                        "event_seq": None,
+                        "generated_at_ms": None,
+                    },
+                    "available_projection_event": {
+                        "protocol_version": envelope["protocol_version"],
+                        "event_seq": envelope["event_seq"],
+                        "timestamp_ms": envelope["timestamp_ms"],
+                        "session_id": envelope["session_id"],
+                        "turn_id": envelope.get("turn_id"),
+                        "payload_kind": payload.get("kind"),
+                        "completed_turn": completed_turn,
+                    },
+                }
+            checkpoint = dict(checkpoint_row)
+            if stream["latest_checkpoint_seq"] != checkpoint["checkpoint_seq"]:
+                raise RuntimeError(
+                    "projection stream latest_checkpoint_seq does not match its newest checkpoint"
+                )
+            try:
+                snapshot = json.loads(checkpoint["snapshot_json"])
+            except (TypeError, json.JSONDecodeError) as error:
+                raise RuntimeError(f"checkpoint snapshot is invalid JSON: {error}") from error
+            if not isinstance(snapshot, dict):
+                raise RuntimeError("checkpoint snapshot is not a JSON object")
+            snapshot_keys = (
+                "protocol_version", "event_seq", "generated_at_ms", "primary_session_id",
+                "project_id", "workspace_id",
+            )
+            missing_snapshot_keys = [key for key in snapshot_keys if key not in snapshot]
+            if missing_snapshot_keys:
+                raise RuntimeError(
+                    f"checkpoint snapshot is missing fields: {', '.join(missing_snapshot_keys)}"
+                )
+            if snapshot["primary_session_id"] != session_id:
+                raise RuntimeError("checkpoint snapshot belongs to a different primary session")
+            if int(checkpoint["projection_version"]) != int(snapshot["protocol_version"]):
+                raise RuntimeError("checkpoint and snapshot projection versions differ")
+
+            turn_candidates = [snapshot.get("active_turn"), *snapshot.get("recent_turns", [])]
+            projected_turn = next(
+                (candidate for candidate in turn_candidates
+                 if isinstance(candidate, dict) and candidate.get("turn_id") == turn_id),
+                None,
+            )
+            turn_fields = {
+                key: projected_turn.get(key) if projected_turn else None
+                for key in (
+                    "turn_id", "status", "started_at", "updated_at", "input_tokens",
+                    "output_tokens", "cached_tokens", "reasoning_tokens", "context_limit",
+                    "stop_reason",
+                )
+            }
+            turn_fields["turn_id"] = turn_id
+            needed_fields = (
+                "status", "started_at", "updated_at", "input_tokens", "output_tokens", "cached_tokens",
+            )
+            needs_fallback = any(turn_fields.get(key) is None for key in needed_fields)
+            fallback_events: dict[str, Any] = {}
+            if needs_fallback:
+                event_rows = connection.execute(
+                    "SELECT event_seq, timestamp_ms, projection_version, event_kind, payload_json "
+                    "FROM projection_event WHERE stream_id = ? AND turn_id = ? ORDER BY event_seq DESC",
+                    (stream_id, turn_id),
+                ).fetchall()
+                for row in event_rows:
+                    try:
+                        envelope = json.loads(row["payload_json"])
+                    except (TypeError, json.JSONDecodeError) as error:
+                        raise RuntimeError(
+                            f"matching projection event {row['event_seq']} is invalid JSON: {error}"
+                        ) from error
+                    if envelope.get("session_id") != session_id:
+                        continue
+                    payload = envelope.get("payload")
+                    if not isinstance(payload, dict):
+                        continue
+                    kind = payload.get("kind")
+                    if kind == "turn_completed" and "completed" not in fallback_events:
+                        fallback_events["completed"] = {
+                            "event_seq": int(row["event_seq"]),
+                            "event_kind": row["event_kind"],
+                            "timestamp_ms": int(row["timestamp_ms"]),
+                            "projection_version": int(row["projection_version"]),
+                            "payload": payload,
+                        }
+                    elif kind == "turn_started" and "started" not in fallback_events:
+                        fallback_events["started"] = {
+                            "event_seq": int(row["event_seq"]),
+                            "event_kind": row["event_kind"],
+                            "timestamp_ms": int(row["timestamp_ms"]),
+                            "projection_version": int(row["projection_version"]),
+                            "payload": payload,
+                        }
+                    if "completed" in fallback_events and "started" in fallback_events:
+                        break
+                completed_payload = (fallback_events.get("completed") or {}).get("payload", {})
+                started_payload = (fallback_events.get("started") or {}).get("payload", {})
+                started_turn = started_payload.get("turn", {})
+                fallback_values = {
+                    "status": "completed" if completed_payload else None,
+                    "started_at": started_turn.get("started_at"),
+                    "updated_at": completed_payload.get("completed_at"),
+                    "input_tokens": completed_payload.get("input_tokens"),
+                    "output_tokens": completed_payload.get("output_tokens"),
+                    "cached_tokens": completed_payload.get("cached_tokens"),
+                    "reasoning_tokens": completed_payload.get("reasoning_tokens"),
+                    "context_limit": completed_payload.get("context_limit"),
+                    "stop_reason": completed_payload.get("stop_reason"),
+                }
+                for key, value in fallback_values.items():
+                    if turn_fields.get(key) is None and value is not None:
+                        turn_fields[key] = value
+            turn_fields["source"] = (
+                "checkpoint_snapshot_plus_matching_event_payload"
+                if fallback_events and needs_fallback else "checkpoint_snapshot"
+            )
+            turn_fields["fallback_event_payloads"] = {
+                key: {field: value[field] for field in (
+                    "event_seq", "event_kind", "timestamp_ms", "projection_version"
+                )}
+                for key, value in fallback_events.items()
+            }
+            if turn_fields.get("status") != "completed":
+                raise RuntimeError(f"projection turn {turn_id} is not completed")
+            absent_turn_fields = [key for key in needed_fields if turn_fields.get(key) is None]
+            if absent_turn_fields:
+                raise RuntimeError(
+                    f"completed projection turn is missing fields: {', '.join(absent_turn_fields)}"
+                )
+            return {
+                "valid": True,
+                "evidence_kind": "read_only_durable_session_projection_stream_snapshot",
+                "session_id": session_id,
+                "turn_id": turn_id,
+                "stream": {
+                    "stream_id": stream_id,
+                    "lifecycle": "active",
+                    "projection_version": int(stream["projection_version"]),
+                    "high_water_seq": high_water_seq,
+                    "maximum_event_seq": max_event_seq,
+                    "high_water_matches_maximum_event_seq": True,
+                },
+                "maximum_event": {
+                    "event_seq": int(max_event["event_seq"]),
+                    "timestamp_ms": int(max_event["timestamp_ms"]),
+                    "projection_version": int(max_event["projection_version"]),
+                    "event_kind": max_event["event_kind"],
+                    "session_id": max_event["session_id"],
+                    "turn_id": max_event["turn_id"],
+                },
+                "checkpoint": {
+                    "checkpoint_seq": int(checkpoint["checkpoint_seq"]),
+                    "projection_version": int(checkpoint["projection_version"]),
+                    "snapshot_bytes": int(checkpoint["snapshot_bytes"]),
+                    "created_at": int(checkpoint["created_at"]),
+                },
+                "checkpoint_snapshot": {key: snapshot[key] for key in snapshot_keys},
+                "completed_turn": turn_fields,
+            }
+        finally:
+            connection.close()
+
     def _wait_turn(self, target: str, timeout: int = 35) -> dict[str, Any] | None:
         deadline = time.monotonic() + timeout
         row = None
@@ -473,6 +743,16 @@ class Proof:
             self.failures.append("tui-test positional resize to 240x45 failed")
         frame_240 = self._capture_frame("with-session-240x45", 240)
         self.frames = {"150x45": frame_150, "240x45": frame_240}
+        try:
+            projection_snapshot = self._read_projection_snapshot()
+            if not projection_snapshot.get("valid"):
+                self.failures.append(
+                    "projection snapshot evidence could not be read: "
+                    + str(projection_snapshot.get("error", "snapshot is invalid"))
+                )
+        except Exception as error:
+            projection_snapshot = {"valid": False, "error": f"{type(error).__name__}: {error}"}
+            self.failures.append(f"projection snapshot evidence could not be read: {projection_snapshot['error']}")
         idle_visible = bool(frame_150.get("observed_facts", {}).get("status"))
         speed_visible = bool(frame_150.get("observed_facts", {}).get("whole_turn_speed"))
         cache_visible = bool(frame_150.get("observed_facts", {}).get("cache_hit_rate_read_and_new"))
@@ -487,10 +767,16 @@ class Proof:
         required = all(all(frame.get("observed_rows", {}).get(row)
                            for row in required_rows)
                        for frame in (frame_150, frame_240))
+        optional_vitals = ("last_turn_age", "cache_hit_rate_read_and_new", "whole_turn_speed")
+        optional_vitals_present = all(
+            all(frame.get("observed_facts", {}).get(fact)
+                for fact in optional_vitals)
+            for frame in (frame_150, frame_240)
+        )
         receipt_ok = bool(initial_ready and self.streaming_visible and self.working_visible
                           and self.provider_done and self.completed and done_visible and self.turn
-                          and required and all(frame.get("png_sha256")
-                                               for frame in (frame_150, frame_240)))
+                          and projection_snapshot.get("valid") and required and optional_vitals_present
+                          and all(frame.get("png_sha256") for frame in (frame_150, frame_240)))
         return {
             "criterion_1_met": receipt_ok,
             "initial_composer_observed": initial_ready,
@@ -499,6 +785,7 @@ class Proof:
             "provider_sse_completed": self.provider_done,
             "completed_answer_observed": done_visible,
             "durable_turn_receipt": self.turn,
+            "projection_snapshot": projection_snapshot,
             "completed_turn_status_observed": self.completed,
             "idle_status_observed": idle_visible,
             "speed_row_observed": speed_visible,

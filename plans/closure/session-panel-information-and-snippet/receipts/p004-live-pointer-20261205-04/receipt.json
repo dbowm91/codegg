@@ -1,0 +1,111 @@
+{
+  "schema": "e004-pointer-receipt-v1",
+  "status": "passed",
+  "started_at": "2026-12-05T08:26:43Z",
+  "finished_at": "2026-12-05T08:33:37Z",
+  "session": "p004-live-pointer-20261205-04",
+  "binary": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+  "isolation": {
+    "root": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ",
+    "home": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/home",
+    "xdg_config_home": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/xdg-config",
+    "xdg_data_home": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/xdg-data",
+    "xdg_cache_home": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/xdg-cache",
+    "codegg_daemon_home": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/daemon-home",
+    "scratch_cwd": "/tmp/codegg-p004-live-pointer-20261205-hQjOfQ/scratch"
+  },
+  "widths": [
+    {
+      "width": 150,
+      "height": 45,
+      "snippet_title": "E004-pointer",
+      "snippet_body": "pointer insert body",
+      "matched_row_text": "E004-pointer",
+      "row_span_0_based": {
+        "start_column": 123,
+        "end_column_exclusive": 135,
+        "row": 27
+      },
+      "click_coordinates_0_based": {
+        "x": 129,
+        "y": 27
+      },
+      "composer_observed_text": "pointer insert body",
+      "idle_status_observed": true,
+      "frame_paths": [
+        "frame-150x45-post-click.png"
+      ]
+    },
+    {
+      "width": 240,
+      "height": 45,
+      "snippet_title": "E004-pointer-wide",
+      "snippet_body": "wide pointer body",
+      "matched_row_text": "E004-pointer-wide",
+      "row_span_0_based": {
+        "start_column": 213,
+        "end_column_exclusive": 230,
+        "row": 27
+      },
+      "click_coordinates_0_based": {
+        "x": 221,
+        "y": 27
+      },
+      "composer_observed_text": "wide pointer body",
+      "idle_status_observed": true,
+      "frame_paths": [
+        "frame-240x45-post-click.png"
+      ]
+    }
+  ],
+  "runner": {
+    "run_exit_code": 0,
+    "session_close_exit_code": 0,
+    "tui_test_daemon_stop_exit_code": 3,
+    "tui_test_daemon_stop_observed_text": "no daemon running for session 'p004-live-pointer-20261205-04'",
+    "tui_test_daemon_status_exit_code": 3,
+    "codegg_daemon_stop_exit_code": 0,
+    "codegg_daemon_status_exit_code": 0,
+    "codegg_daemon_status_observed_text": "Daemon is not running or unreachable: local transport connection failed: No such file or directory"
+  },
+  "gates": [
+    {
+      "gate": "pointer_activation_150x45",
+      "observed": true,
+      "passed": true,
+      "observed_text": "Matched Session-panel row 'E004-pointer' at x=123..134, y=27; one direct click at (129,27) produced composer text 'pointer insert body'. Terminal status remained 'idle'.",
+      "frame_paths": [
+        "frame-150x45-post-click.png"
+      ]
+    },
+    {
+      "gate": "pointer_activation_240x45",
+      "observed": true,
+      "passed": true,
+      "observed_text": "Matched Session-panel row 'E004-pointer-wide' at x=213..229, y=27; one direct click at (221,27) produced composer text 'wide pointer body'. Terminal status remained 'idle'.",
+      "frame_paths": [
+        "frame-240x45-post-click.png"
+      ]
+    },
+    {
+      "gate": "no_preceding_mouse_move_was_sent",
+      "observed": true,
+      "passed": true,
+      "observed_text": "No tui-test mouse move command was sent before either direct click; the click commands were 'mouse click 129 27' and 'mouse click 221 27'.",
+      "frame_paths": [
+        "frame-150x45-post-click.png",
+        "frame-240x45-post-click.png"
+      ]
+    },
+    {
+      "gate": "app_stayed_idle",
+      "observed": true,
+      "passed": true,
+      "observed_text": "After both clicks, the terminal status line displayed 'idle'; state showed last_command=null, last_exit=null, exited=null. Neither click submitted a turn.",
+      "frame_paths": [
+        "frame-150x45-post-click.png",
+        "frame-240x45-post-click.png"
+      ]
+    }
+  ]
+}

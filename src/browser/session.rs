@@ -37,6 +37,7 @@ pub(crate) struct BrowserSession {
     browser: Option<Browser>,
     handler: Option<tokio::task::JoinHandle<()>>,
     child: Option<ManagedProcessChild>,
+    control_port: Option<u16>,
     page: Option<Page>,
     profile: Option<tempfile::TempDir>,
 }
@@ -49,6 +50,7 @@ impl BrowserSession {
             browser: None,
             handler: None,
             child: None,
+            control_port: None,
             page: None,
             profile: None,
         }
@@ -144,9 +146,12 @@ impl BrowserSession {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        let control_port = devtools_port(&endpoint).ok_or_else(|| {
+            "managed browser created an invalid private DevTools endpoint".to_owned()
+        })?;
         let (browser, mut handler) = Browser::connect(endpoint)
             .await
-            .map_err(|error| format!("connect to private browser DevTools endpoint: {error}"))?;
+            .map_err(|_| "connect to private browser DevTools endpoint failed".to_owned())?;
         let handler_task = tokio::spawn(async move {
             while let Some(message) = handler.next().await {
                 if message.is_err() {
@@ -155,6 +160,7 @@ impl BrowserSession {
             }
         });
         self.child = Some(child);
+        self.control_port = Some(control_port);
         self.profile = Some(profile);
         self.browser = Some(browser);
         self.handler = Some(handler_task);
@@ -167,6 +173,7 @@ impl BrowserSession {
             let _ = browser.close().await;
         }
         self.browser.take();
+        self.control_port = None;
         if let Some(handler) = self.handler.take() {
             handler.abort();
         }
@@ -250,6 +257,34 @@ pub(crate) async fn close_session(session_id: &str) {
     }
 }
 
+pub(crate) async fn control_port(session_id: &str) -> Option<u16> {
+    let session = { SESSIONS.lock().await.get(session_id).cloned() }?;
+    let port = session.lock().await.control_port;
+    port
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct TestSessionState {
+    pub profile_path: Option<std::path::PathBuf>,
+    pub process_id: Option<u32>,
+    pub control_port: Option<u16>,
+}
+
+#[cfg(test)]
+pub(crate) async fn inspect_test_session(session_id: &str) -> Option<TestSessionState> {
+    let session = { SESSIONS.lock().await.get(session_id).cloned() }?;
+    let state = session.lock().await;
+    Some(TestSessionState {
+        profile_path: state
+            .profile
+            .as_ref()
+            .map(|profile| profile.path().to_path_buf()),
+        process_id: state.child.as_ref().and_then(ManagedProcessChild::id),
+        control_port: state.control_port,
+    })
+}
+
 fn spawn_idle_reaper(session_id: String, session: Arc<Mutex<BrowserSession>>, timeout: Duration) {
     let interval = (timeout / 4).max(Duration::from_secs(1));
     tokio::spawn(async move {
@@ -295,6 +330,15 @@ fn parse_devtools_active_port(contents: &str) -> Option<String> {
         return None;
     }
     Some(format!("ws://127.0.0.1:{port}{path}"))
+}
+
+fn devtools_port(endpoint: &str) -> Option<u16> {
+    endpoint
+        .strip_prefix("ws://127.0.0.1:")?
+        .split_once('/')?
+        .0
+        .parse()
+        .ok()
 }
 
 /// Resolve the typed egress settings currently supported by browser tools.

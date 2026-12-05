@@ -442,14 +442,40 @@ impl crate::agent::r#loop::AgentLoop {
     }
 }
 
+fn annotate_browser_report_withheld_attachments(text: &str, notice: &str) -> String {
+    let mut report = text.to_owned();
+    for line in notice.lines() {
+        let Some((name, suffix)) = line
+            .strip_prefix("image '")
+            .and_then(|rest| rest.split_once('\''))
+        else {
+            continue;
+        };
+        let reason = suffix.strip_prefix(" withheld: ").or_else(|| {
+            suffix
+                .strip_prefix(" withheld at ")
+                .and_then(|rest| rest.split_once(": ").map(|(_, reason)| reason))
+        });
+        let Some(reason) = reason else {
+            continue;
+        };
+        let attachment = format!("  screenshot attachment: {name}");
+        if report.lines().any(|line| line == attachment.as_str()) {
+            report = report.replace(&attachment, &format!("{attachment}; withheld: {reason}"));
+        }
+    }
+    report
+}
+
 pub(crate) fn append_withheld_notice(text: &str, notice: Option<&str>) -> String {
     let Some(notice) = notice else {
         return text.to_owned();
     };
-    if text.is_empty() {
+    let report = annotate_browser_report_withheld_attachments(text, notice);
+    if report.is_empty() {
         format!("Media withheld:\n{notice}")
     } else {
-        format!("{text}\n\nMedia withheld:\n{notice}")
+        format!("{report}\n\nMedia withheld:\n{notice}")
     }
 }
 
@@ -471,6 +497,26 @@ mod tests {
             append_withheld_notice(text, Some(notice)),
             format!("{text}\n\nMedia withheld:\n{notice}")
         );
+    }
+
+    #[test]
+    fn withheld_browser_image_reason_is_added_to_its_report_row() {
+        let text = concat!(
+            "Browser review: passed (0 failed, 0 unmeasured)\n",
+            "- desktop 1280x800: pass\n",
+            "  screenshot attachment: browser-desktop-1280x800.png\n",
+            "- mobile 375x812: pass\n",
+            "  screenshot attachment: browser-mobile-375x812.png"
+        );
+        let notice = "image 'browser-desktop-1280x800.png' withheld at ctx://tool/attachment: capability is Unknown";
+
+        let rendered = append_withheld_notice(text, Some(notice));
+
+        assert!(rendered.contains(
+            "screenshot attachment: browser-desktop-1280x800.png; withheld: capability is Unknown"
+        ));
+        assert!(rendered.contains("screenshot attachment: browser-mobile-375x812.png\n"));
+        assert!(rendered.contains("Media withheld:\nimage 'browser-desktop-1280x800.png'"));
     }
 
     fn document(size: usize) -> ToolAttachment {

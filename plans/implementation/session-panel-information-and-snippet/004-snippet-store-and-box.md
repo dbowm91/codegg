@@ -1,6 +1,6 @@
 # Session Panel Milestone P004 — Snippets: one store, one box, one insertion path
 
-Status: proposed — ADR-0081 accepted 2026-12-04; one hard dependency open (P001)
+Status: conditionally closed — closure record `plans/closure/session-panel-information-and-snippet/004-status.md` names the four test-evidenced-only gates and the ambiguous notice's legibility. — the pointer activation defect and the unobserved gates are named in closure record `plans/closure/session-panel-information-and-snippet/004-status.md`.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P004

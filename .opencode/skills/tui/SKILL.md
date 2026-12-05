@@ -439,8 +439,10 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   stop a turn.
 - **The stall watchdog measures silence and long tools are silent.** `bash` reports only on
   completion, so a multi-minute build emits nothing.
-- **An empty authoritative load must not delete local rows.** `apply_session_messages_loaded` clears
-  only when the load carries rows or there is nothing local to lose;
+- **Transcript loads preserve rows on empty success and reject stale request/session results.** See
+  `crates/codegg-tui/src/commands/sessions.rs::apply_session_messages_loaded`.
+- **Shutdown leaves daemon turns alone:** `crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`
+  sends no core request.
 - **Never put arithmetic in `bool::then_some`.** It evaluates eagerly, so `cond.then_some(a - b)`
   underflows and `Duration`'s `Sub` panics. Use `then(|| ..)` and `saturating_sub`;
 - **The launch directory starts its own session.** `App::ensure_launch_session` runs once from the
@@ -637,4 +639,4 @@ widget output deterministic — no wall-clock times without injection seams.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848, and re-checked 2026-12-04 for the Escape contract against `crates/codegg-tui/src/components/component.rs::DialogEscDisposition` and `crates/codegg-tui/src/app/mod.rs::App::handle_dialog_key`; re-verify every symbol this skill names before relying on a line number.
+Checked 2026-12-05: `crates/codegg-tui/src/commands/sessions.rs::apply_session_messages_loaded` and `crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`; prior guide check 2026-12-03.

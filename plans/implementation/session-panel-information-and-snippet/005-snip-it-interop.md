@@ -1,6 +1,6 @@
 # Session Panel Milestone P005 — snip-it interop: one shared type, import and export
 
-Status: proposed — ADR-0081 accepted 2026-12-04; the upstream crate is pushed and published; one hard dependency open (P004)
+Status: implemented — closed; closure record `plans/closure/session-panel-information-and-snippet/005-status.md`.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P005

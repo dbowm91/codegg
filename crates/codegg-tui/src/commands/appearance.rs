@@ -250,6 +250,7 @@ pub(crate) fn dispatch_tts(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::component::Component;
 
     #[test]
     fn session_panel_restore_prefers_db_and_preserves_config_on_missing_or_error() {
@@ -334,52 +335,115 @@ mod tests {
         assert!(!text.contains("unknown-this-build"));
     }
 
+    async fn reap_test_tasks(app: &mut App) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                app.task_registry.reap_finished();
+                if app.task_registry.active_count() == 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the tracked preference write finishes");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn session_panel_sections_restore_the_stored_order_after_restart() {
+    async fn session_panel_sections_commit_through_editor_restore_after_restart_and_escape_does_not_write(
+    ) {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use sqlx::sqlite::SqlitePoolOptions;
-        use std::time::Duration;
 
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .acquire_timeout(Duration::from_secs(5))
             .connect("sqlite::memory:")
             .await
             .expect("in-memory preferences database");
         codegg::session::schema::migrate(&pool)
             .await
             .expect("production storage migrations");
-
-        let stored_ids = vec!["todos".to_string(), "git".to_string(), "vitals".to_string()];
-        let expected = SessionPanelSelection::from_ids(&stored_ids);
         let preferences = codegg::storage::UserPreferences::new(pool);
-        preferences
-            .set(
-                codegg::storage::KEY_SESSION_PANEL_SECTIONS,
-                &expected.stored(),
-            )
+        let opening = SessionPanelSelection::from_ids(&[
+            "vitals".to_string(),
+            "git".to_string(),
+            "todos".to_string(),
+        ]);
+        let expected = SessionPanelSelection::from_ids(&[
+            "git".to_string(),
+            "vitals".to_string(),
+            "todos".to_string(),
+        ]);
+        let expected_value = expected.stored();
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.set_preferences(preferences.clone());
+        app.sidebar.set_sections(opening.clone());
+        let mut editor = SessionPanelSectionsDialog::new(Arc::clone(&app.ui_state.theme), opening);
+        let preview = editor
+            .handle_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT))
+            .expect("J previews the reordered selection");
+        app.process_msg(preview);
+        assert_eq!(app.sidebar.sections(), &expected);
+        let commit = editor
+            .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .expect("Enter commits the editor selection");
+        assert!(matches!(
+            commit,
+            crate::app::TuiMsg::SessionPanelSectionsCommit { .. }
+        ));
+        app.process_msg(commit);
+        reap_test_tasks(&mut app).await;
+
+        let stored = preferences
+            .get(codegg::storage::KEY_SESSION_PANEL_SECTIONS)
             .await
-            .expect("persist the opening selection");
+            .expect("read the value written by Enter");
+        assert_eq!(stored.as_deref(), Some(expected_value.as_str()));
 
-        let config: codegg::config::schema::Config =
-            serde_json::from_str(r#"{"session_panel":{"sections":["git","vitals"]}}"#)
-                .expect("alternate config seed parses");
-        let mut restarted = App::with_config("/tmp".to_string(), Some(&config));
-        restarted.set_preferences(preferences);
-        seed_session_panel_sections(&mut restarted, config.session_panel.as_ref());
-        assert_eq!(restarted.sidebar.sections().stored(), "git,vitals");
+        let mut fresh = App::new_for_testing("/tmp".to_string());
+        fresh.set_preferences(preferences.clone());
+        let config_seed =
+            SessionPanelSelection::from_ids(&["vitals".to_string(), "git".to_string()]);
+        fresh.sidebar.set_sections(config_seed);
+        restore_session_panel_sections(&mut fresh);
+        assert_eq!(fresh.sidebar.sections(), &expected);
+        assert_eq!(fresh.sidebar.sections().stored(), expected_value);
 
-        restore_session_panel_sections(&mut restarted);
-
+        let mut canceled = SessionPanelSectionsDialog::new(
+            Arc::clone(&fresh.ui_state.theme),
+            fresh.sidebar.sections().clone(),
+        );
+        let preview = canceled
+            .handle_key(KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT))
+            .expect("J previews the uncommitted order");
+        fresh.process_msg(preview);
+        assert_eq!(fresh.sidebar.sections().stored(), "vitals,git,todos");
         assert_eq!(
-            restarted.sidebar.sections(),
-            &expected,
-            "restart must restore the persisted selection, not the config seed"
+            canceled.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE)),
+            None,
+            "i enters the editor filter mode",
         );
         assert_eq!(
-            restarted.sidebar.sections().stored(),
-            "todos,git,vitals",
-            "the stored set must return in the same order"
+            canceled.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            None,
+            "the first Esc leaves the editor filter mode",
         );
+        let revert = canceled
+            .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .expect("the second Esc cancels the editor");
+        assert!(matches!(
+            revert,
+            crate::app::TuiMsg::SessionPanelSectionsRevert { .. }
+        ));
+        fresh.process_msg(revert);
+        assert_eq!(fresh.sidebar.sections(), &expected);
+        assert_eq!(fresh.task_registry.active_count(), 0);
+        let stored_after_escape = preferences
+            .get(codegg::storage::KEY_SESSION_PANEL_SECTIONS)
+            .await
+            .expect("read the value after Esc");
+        assert_eq!(stored_after_escape, stored);
     }
 
     #[test]

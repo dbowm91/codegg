@@ -1,6 +1,6 @@
 # Agent media and browser surface
 
-Status: proposed
+Status: active — six milestones: P001–P004 closed, and P005 and P006 conditionally closed on the one credential-bound screenshot-to-model description while every local browser and review gate is evidenced.
 
 Long-term references:
 
@@ -205,14 +205,14 @@ All three were answered by the owner (David Bowman) on 2026-12-04: **the default
 
 ## 11. Milestone status
 
-| Milestone | State | Depends on |
-|---|---|---|
-| P001 model media capability | ready | — |
-| P002 tool media attachments | proposed | P001 |
-| P003 provider media encoding | proposed | P001, P002 |
-| P004 MCP media passthrough | proposed | P002 |
-| P005 browser surface and egress | proposed | P002 |
-| P006 frontend review loop | proposed | P005 |
+| Milestone | Status | Implementation plan | Closure record | Condition |
+|---|---|---|---|---|
+| P001 model media capability | closed | `plans/implementation/agent-media-and-browser/001-model-media-capability.md` | `plans/closure/agent-media-and-browser/001-status.md` | none |
+| P002 tool media attachments | closed | `plans/implementation/agent-media-and-browser/002-tool-media-attachments.md` | `plans/closure/agent-media-and-browser/002-status.md` | none |
+| P003 provider media encoding | closed | `plans/implementation/agent-media-and-browser/003-provider-media-encoding.md` | `plans/closure/agent-media-and-browser/003-status.md` | none |
+| P004 MCP media passthrough | closed | `plans/implementation/agent-media-and-browser/004-mcp-media-passthrough.md` | `plans/closure/agent-media-and-browser/004-status.md` | none |
+| P005 browser surface and egress | conditionally closed | `plans/implementation/agent-media-and-browser/005-browser-surface-and-egress.md` | `plans/closure/agent-media-and-browser/005-status.md` | no provider credential, so no screenshot-to-model description; the launch-time and older-build `[browser]` measurements are unrecorded |
+| P006 frontend review loop | conditionally closed | `plans/implementation/agent-media-and-browser/006-frontend-review-loop.md` | `plans/closure/agent-media-and-browser/006-status.md` | the same credential: no screenshot-to-model description and no model-driven iteration |
 
 ## 12. Source verification
 

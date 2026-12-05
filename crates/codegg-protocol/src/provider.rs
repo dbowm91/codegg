@@ -1258,4 +1258,83 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_offered_effort_label_is_declared_for_all_axis_combinations() {
+        fn all_ordered_lists(
+            current: &mut Vec<String>,
+            alphabet: &[&str],
+            max_len: usize,
+            lists: &mut Vec<Vec<String>>,
+        ) {
+            lists.push(current.clone());
+            if current.len() == max_len {
+                return;
+            }
+            for label in alphabet {
+                current.push((*label).to_string());
+                all_ordered_lists(current, alphabet, max_len, lists);
+                current.pop();
+            }
+        }
+
+        fn assert_axis_is_enumerated(axis: ReasoningCapabilityAxis) {
+            match axis {
+                ReasoningCapabilityAxis::Unknown => {}
+                ReasoningCapabilityAxis::Supported => {}
+                ReasoningCapabilityAxis::Unsupported => {}
+                ReasoningCapabilityAxis::Mixed => {}
+                ReasoningCapabilityAxis::Conflicting => {}
+            }
+        }
+
+        let axes = [
+            ReasoningCapabilityAxis::Unknown,
+            ReasoningCapabilityAxis::Supported,
+            ReasoningCapabilityAxis::Unsupported,
+            ReasoningCapabilityAxis::Mixed,
+            ReasoningCapabilityAxis::Conflicting,
+        ];
+        for axis in axes {
+            assert_axis_is_enumerated(axis);
+        }
+        let alphabet = ["minimal", "low", "xhigh", "none", "vendor-tier"];
+        let mut label_lists = Vec::new();
+        all_ordered_lists(&mut Vec::new(), &alphabet, 3, &mut label_lists);
+
+        for effort in axes {
+            for disable in axes {
+                for budget in axes {
+                    for accepted_effort_labels in &label_lists {
+                        let capability = ReasoningCapabilityDto {
+                            effort,
+                            accepted_effort_labels: accepted_effort_labels.clone(),
+                            disable,
+                            budget,
+                            min_budget_tokens: None,
+                            max_budget_tokens: None,
+                            always_reasons: None,
+                        };
+                        let offered = reasoning_options(Some(&capability));
+                        for option in &offered.options {
+                            match option {
+                                ReasoningMode::Effort(label) => assert!(
+                                    accepted_effort_labels.iter().any(|accepted| accepted == label),
+                                    "offered {:?} outside declared labels {:?} for axes {:?}/{:?}/{:?}",
+                                    label,
+                                    accepted_effort_labels,
+                                    effort,
+                                    disable,
+                                    budget,
+                                ),
+                                ReasoningMode::Budget(_) => {}
+                                ReasoningMode::Off => {}
+                                ReasoningMode::Inherit => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

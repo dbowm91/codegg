@@ -1,6 +1,6 @@
 # Session panel information architecture and snippets (corrective addendum)
 
-Status: proposed
+Status: active — five milestones: P002 and P005 closed; P001, P003 and P004 conditionally closed on the conditions their records name. P004's two live defects — the pointer activation and the unproven delete confirmation — are fixed and reproduced at both widths; what remains is that four of its gates are test-evidenced only.
 
 Long-term references:
 
@@ -9,7 +9,7 @@ Long-term references:
 
 Related ADRs:
 
-- ADR-0081 (proposed, revision 3) — the snippet store, its identity, and the one shared format type. P004 is blocked until it is accepted; P005 additionally needs an upstream member in `eggstack/snip-it`.
+- ADR-0081 (accepted 2026-12-04, revision 3) — the snippet store, its identity, and the one shared format type. P004 no longer waits on it; P005's upstream member in `eggstack/snip-it` is published as `snip-format 0.1.0` and consumed here as a revision pin.
 - ADR-0053 (accepted) — the projection this panel reads is daemon-published; the panel adds no second read model.
 - ADR-0049 (accepted) — the reasoning vocabulary the vitals block reports.
 - ADR-0042 (accepted) — Normal-mode key ownership. The `e` editor is opened from a focused panel, which must keep consuming every key.
@@ -244,13 +244,13 @@ Closed when: a focused Session panel shows the vitals block with every number tr
 
 ## 12. Milestone status
 
-| Milestone | Status | Implementation plan | Closure record | Blockers |
+| Milestone | Status | Implementation plan | Closure record | Condition |
 |---|---|---|---|---|
-| P001 vitals and registry | ready | `plans/implementation/session-panel-information-and-snippet/001-panel-vitals-and-truthful-metrics.md` | — | none |
-| P002 MCP and Skills sections | proposed | `plans/implementation/session-panel-information-and-snippet/002-mcp-and-skills-sections.md` | — | P001 |
-| P003 the section editor | proposed | `plans/implementation/session-panel-information-and-snippet/003-section-editor-on-e.md` | — | P001; P002 (interface) |
-| P004 snippets | proposed | `plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md` | — | P001 |
-| P005 snip-it interop | proposed | `plans/implementation/session-panel-information-and-snippet/005-snip-it-interop.md` | — | P004 |
+| P001 vitals and registry | conditionally closed | `plans/implementation/session-panel-information-and-snippet/001-panel-vitals-and-truthful-metrics.md` | `plans/closure/session-panel-information-and-snippet/001-status.md` | criterion 1's live half: the captured frames still lack the optional rows, and the record's 2026-12-05 evidence note names the late-attach snapshot as the cause |
+| P002 MCP and Skills sections | closed | `plans/implementation/session-panel-information-and-snippet/002-mcp-and-skills-sections.md` | `plans/closure/session-panel-information-and-snippet/002-status.md` | none |
+| P003 the section editor | conditionally closed | `plans/implementation/session-panel-information-and-snippet/003-section-editor-on-e.md` | `plans/closure/session-panel-information-and-snippet/003-status.md` | the selected-block assumption: the restart path seeds SQLite directly and the registry exposes no block metadata |
+| P004 snippets | conditionally closed | `plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md` | `plans/closure/session-panel-information-and-snippet/004-status.md` | the pointer activation and the delete confirmation are fixed and observed at both widths; the unknown state, older-daemon refusal, compare-and-set conflict and Tab round trip are test-evidenced only, and the ambiguous notice's second id is not legible in either frame |
+| P005 snip-it interop | closed | `plans/implementation/session-panel-information-and-snippet/005-snip-it-interop.md` | `plans/closure/session-panel-information-and-snippet/005-status.md` | none |
 
 ## Source verification
 

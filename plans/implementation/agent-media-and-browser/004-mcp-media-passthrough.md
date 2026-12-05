@@ -1,6 +1,6 @@
 # Agent media milestone P004 — MCP media passthrough
 
-Status: proposed
+Status: implemented — closed; closure record `plans/closure/agent-media-and-browser/004-status.md`.
 Repository baseline: `809d841f2`
 
 Source roadmap: `plans/subsystems/agent-media-and-browser-roadmap.md` §7 P004

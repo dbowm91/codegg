@@ -863,6 +863,103 @@ mod tests {
             }),
             Some(EditorField::Title)
         );
+        focus.handle_key(KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(
+            focus.with_dialog::<SnippetDialog, _>(DialogType::Snippets, |dialog| {
+                dialog.editor.as_ref().unwrap().field
+            }),
+            Some(EditorField::Body)
+        );
+        focus.handle_key(KeyEvent::from(KeyCode::BackTab));
+        assert_eq!(
+            focus.with_dialog::<SnippetDialog, _>(DialogType::Snippets, |dialog| {
+                dialog.editor.as_ref().unwrap().field
+            }),
+            Some(EditorField::Title)
+        );
+    }
+
+    #[test]
+    fn snippet_box_distinguishes_reading_empty_rows_and_unavailable() {
+        let mut dialog = dialog();
+        let reading = painted_text(dialog.paint_state(80));
+        assert!(reading.contains("reading snippets"), "{reading}");
+        assert!(!reading.contains("no snippets yet"), "{reading}");
+
+        dialog.set_records(Vec::new());
+        let empty = painted_text(dialog.paint_state(80));
+        assert!(empty.contains("no snippets yet"), "{empty}");
+        assert!(!empty.contains("reading snippets"), "{empty}");
+
+        dialog.set_records(vec![SnippetRecord {
+            id: "snippet-id".to_string(),
+            title: "Build".to_string(),
+            body: "cargo build".to_string(),
+            revision: 1,
+        }]);
+        let loaded = painted_text(dialog.paint_state(80));
+        assert!(loaded.contains("Build"), "{loaded}");
+        assert!(!loaded.contains("no snippets yet"), "{loaded}");
+
+        dialog.set_unavailable("older daemon".to_string());
+        let unavailable = painted_text(dialog.paint_state(80));
+        assert!(
+            unavailable.contains("snippets unavailable"),
+            "{unavailable}"
+        );
+        assert!(unavailable.contains("older daemon"), "{unavailable}");
+        assert!(!unavailable.contains("no snippets yet"), "{unavailable}");
+    }
+
+    #[test]
+    fn delete_confirmation_paints_and_y_dispatches_delete_while_escape_keeps_record() {
+        let record = SnippetRecord {
+            id: "snippet-id".to_string(),
+            title: "Build".to_string(),
+            body: "cargo build".to_string(),
+            revision: 7,
+        };
+        let mut confirmed = dialog();
+        confirmed.set_records(vec![record.clone()]);
+        assert!(confirmed
+            .handle_key(KeyEvent::from(KeyCode::Char('d')))
+            .is_none());
+        let confirmation = painted_text(confirmed.deletion_lines());
+        assert!(confirmation.contains("delete Build? y confirms · esc cancels"));
+        assert_eq!(
+            confirmed.handle_key(KeyEvent::from(KeyCode::Char('y'))),
+            Some(TuiMsg::Snippet(SnippetIntent::Delete {
+                id: "snippet-id".to_string(),
+                expected_revision: 7,
+            }))
+        );
+
+        let mut cancelled = dialog();
+        cancelled.set_records(vec![record]);
+        assert!(cancelled
+            .handle_key(KeyEvent::from(KeyCode::Char('d')))
+            .is_none());
+        assert!(cancelled.handle_key(KeyEvent::from(KeyCode::Esc)).is_none());
+        assert!(cancelled.delete_armed().is_none());
+        assert_eq!(
+            cancelled.selected_record().map(|record| record.id.as_str()),
+            Some("snippet-id")
+        );
+        assert!(cancelled.deletion_lines().is_empty());
+    }
+
+    #[test]
+    fn empty_body_is_refused_by_name_without_emitting_a_write() {
+        let mut dialog = dialog();
+        dialog.begin_add();
+        let editor = dialog.editor.as_mut().unwrap();
+        editor.title = "Build".to_string();
+        editor.field = EditorField::Body;
+        assert!(dialog.handle_key(KeyEvent::from(KeyCode::Enter)).is_none());
+        assert_eq!(
+            dialog.editor().and_then(|editor| editor.problem.as_deref()),
+            Some("a snippet needs a body")
+        );
     }
 
     #[test]

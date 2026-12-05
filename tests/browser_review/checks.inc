@@ -25,7 +25,7 @@ fn report(name: &str, width: u32, overflow: CheckOutcome) -> ViewportReport {
         console_errors: 0,
         console_samples: Vec::new(),
         failed_requests: Vec::new(),
-        screenshot: None,
+        screenshot_attachment: None,
         screenshot_withheld: None,
     }
 }
@@ -107,7 +107,7 @@ fn unmeasured_wire_tag_is_not_read_as_pass() {
         "console_errors": 0,
         "console_samples": [],
         "failed_requests": [],
-        "screenshot": null,
+        "screenshot_attachment": null,
         "screenshot_withheld": null
     });
     let decoded: ViewportReport =
@@ -119,6 +119,9 @@ fn unmeasured_wire_tag_is_not_read_as_pass() {
             reason: "browser unavailable".to_owned(),
         }
     );
+    let encoded = serde_json::to_value(&decoded).expect("renamed report field serializes");
+    assert!(encoded.get("screenshot_attachment").is_some());
+    assert!(encoded.get("screenshot").is_none());
     let (_, verdict) = review_report(&[decoded]);
     assert!(!verdict.passed);
     assert_eq!(verdict.unmeasured, 1);
@@ -189,12 +192,12 @@ fn navigation_failure_is_unmeasured_with_no_attachment() {
                     .to_owned(),
         },
     );
-    assert!(failed.screenshot.is_none());
+    assert!(failed.screenshot_attachment.is_none());
 
     let (text, verdict) = review_report(std::slice::from_ref(&failed));
     assert!(!verdict.passed);
     assert!(text.contains("navigation failed"));
-    assert!(text.contains("screenshot: none"));
+    assert!(text.contains("screenshot attachment: none"));
 }
 
 #[test]
@@ -214,10 +217,109 @@ fn fixture_carries_the_declared_defect_and_no_network_dependency() {
         .expect("the review fixture page");
     assert!(fixture.contains("#overflow { width: 375px;"));
     assert!(fixture.contains("margin-left: 8px"));
+    assert!(fixture.contains("data-codegg-ref=\"overflow\""));
     assert!(fixture.contains("console.error('browser-review fixture console error')"));
     assert!(fixture.contains("fetch('./missing-asset.json')"));
     assert!(!fixture.contains("http://"));
     assert!(!fixture.contains("https://"));
+}
+
+#[test]
+fn review_report_uses_fixture_reference_instead_of_only_the_tag() {
+    let fixture = std::fs::read_to_string("tests/fixtures/browser-review/index.html")
+        .expect("the review fixture page");
+    assert!(fixture.contains("data-codegg-ref=\"overflow\""));
+
+    let mut mobile = report(
+        "mobile",
+        375,
+        CheckOutcome::Fail {
+            reason: "1 element(s) cross the 375px viewport by up to 8.0px".to_owned(),
+        },
+    );
+    mobile.offenders.push(ElementRect {
+        reference: Some("overflow".to_owned()),
+        tag: "div".to_owned(),
+        right: 383.0,
+        bottom: 120.0,
+        width: 375.0,
+        height: 100.0,
+    });
+
+    let (text, verdict) = review_report(&[mobile]);
+
+    assert!(!verdict.passed);
+    assert!(text.contains("offender overflow <div> right=383.0"));
+    assert!(!text.contains("offender - <div>"));
+}
+
+#[test]
+fn browser_review_documented_keys_match_the_config_schema() {
+    use codegg::config::schema::BrowserReviewConfig;
+
+    let docs = std::fs::read_to_string("docs/browser.md").expect("browser user guide");
+    let fence = char::from(96_u8).to_string().repeat(3);
+    let example = docs
+        .split(&format!("{fence}json\n"))
+        .nth(1)
+        .and_then(|block| block.split(&format!("\n{fence}")).next())
+        .expect("JSON configuration example in the guide");
+    let example: serde_json::Value = serde_json::from_str(example).expect("guide JSON example");
+    let review = example["browser"]["review"]
+        .as_object()
+        .expect("browser.review example object");
+    let BrowserReviewConfig {
+        viewports: _,
+        overflow_tolerance_px: _,
+        max_viewports: _,
+        max_offenders: _,
+        console_sample_limit: _,
+    } = BrowserReviewConfig::default();
+    let schema_keys = [
+        "viewports",
+        "overflow_tolerance_px",
+        "max_viewports",
+        "max_offenders",
+        "console_sample_limit",
+    ];
+
+    for key in review.keys() {
+        assert!(
+            schema_keys.contains(&key.as_str()),
+            "unknown BrowserReviewConfig key: {key}"
+        );
+    }
+    assert_eq!(review.len(), schema_keys.len());
+}
+
+#[test]
+fn browser_review_server_recipe_matches_bash_and_job_schemas() {
+    use codegg::tool::Tool;
+
+    let docs = std::fs::read_to_string("docs/browser.md").expect("browser user guide");
+    assert!(docs.contains("execution_mode: "));
+    assert!(docs.contains("the `job` action `status`"));
+    assert!(docs.contains("`output`"));
+    assert!(docs.contains("`cancel`"));
+    assert!(docs.contains("redundant background operator"));
+
+    let bash = codegg::tool::bash::BashTool::new().parameters();
+    assert!(bash["properties"]["execution_mode"]["enum"]
+        .as_array()
+        .expect("bash execution modes")
+        .iter()
+        .any(|mode| mode == "background"));
+    let job = codegg::tool::job::JobTool::new().parameters();
+    let actions = job["properties"]["action"]["enum"]
+        .as_array()
+        .expect("job actions");
+    for action in ["status", "output", "cancel"] {
+        assert!(
+            actions.iter().any(|value| value == action),
+            "missing job action {action}"
+        );
+    }
+    assert!(!actions.iter().any(|action| action == "get"));
 }
 
 #[test]

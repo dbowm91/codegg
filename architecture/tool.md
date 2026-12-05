@@ -629,11 +629,12 @@ Each session's profile is a `session-`-prefixed `tempfile::TempDir` inside
 `browser-profiles` under the local data directory (`dirs::data_local_dir()`,
 falling back to `dirs::data_dir()`), outside any checkout.
 
-`EgressPolicy::check` in `src/browser/policy.rs` validates the initial
-HTTP(S) URL, refuses metadata-address literals, and applies the public or
-local-only host policy. It is not a network firewall: the module doc records
-that DNS answers and subresources are not filtered, and the check runs on the
-initial URL only, so a redirect target is never re-checked by `EgressPolicy`.
+`EgressPolicy::check` in `src/browser/policy.rs` validates the requested
+top-level URL, refuses metadata-address literals, and applies the public or
+local-only host policy; every `open` action calls it, an agent-supplied URL
+included. It is not a network firewall: DNS answers, redirect destinations and
+subresource requests are not filtered, so a redirect target is never re-checked
+by `EgressPolicy`.
 
 `PINNED_SHELL` in `src/browser/provision.rs` pins Chrome for Testing
 `158.0.8127.107` for `mac-arm64` at SHA-256
@@ -648,10 +649,12 @@ The browser review path separates measurement from deterministic classification.
 `classify_overflow` and `review_report` in `src/browser/review.rs` operate on
 recorded values without session access or I/O. `BrowserTool::review` in
 `src/browser/tools.rs` reads an already-open page and, for `audit`, returns
-screenshot attachments with the report. `ViewportReport.screenshot` contains
-the attachment name, not a durable artifact handle. The browser action leaves
-its per-viewport withholding field unset; shared-media withholding notices are
-handled separately.
+screenshot attachments with the report. `ViewportReport.screenshot_attachment`
+holds the attachment name, not a durable artifact handle, and
+`ViewportReport.screenshot_withheld` holds the reason a viewport carries no
+attachment: a viewport whose screenshot would exceed the per-result
+attachment cap still produces its report, with no attachment and that reason,
+so an absent attachment is never silent.
 
 ## ToolRegistry
 
@@ -1182,6 +1185,12 @@ Verified 2026-12-04 for the browser review actions against `classify_overflow`
 and `review_report` in `src/browser/review.rs`, `BrowserTool::run` and
 `BrowserTool::review` in `src/browser/tools.rs`, `ViewportReport::screenshot` in
 `src/browser/review.rs`, and `prepare_tool_attachments` in `src/agent/media.rs`.
+
+Verified 2026-12-05 for the egress and review-report wording against
+`EgressPolicy::check` in `src/browser/policy.rs`, the `open` arm of
+`BrowserTool::run` and `BrowserTool::review` in `src/browser/tools.rs`, and
+`ViewportReport::screenshot_attachment` and `::screenshot_withheld` in
+`src/browser/review.rs`.
 
 Verified 2026-12-04 for the browser tool, session, egress and pin contract against
 `ToolRegistry::with_options` in `src/tool/mod.rs`, `BrowserTool::run`,

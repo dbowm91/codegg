@@ -7,7 +7,7 @@ CodeGG registers two browser tools: `browser` for page inspection and `browser_a
 - `browser` is classified `ReadOnly`. Its actions are `open`, `snapshot`, `screenshot`, `console`, `network`, `wait`, `viewport`, `layout`, `audit`, and `close`. `layout` and `audit` inspect only an already-open page; they refuse rather than starting a browser or creating `about:blank`.
 - `browser_act` is classified `Mutating` and requires the normal approval path. It supports `click`, `type`, `press`, `select`, `upload`, and bounded page JavaScript with `evaluate`. Upload paths must resolve to regular files inside the current workspace.
 
-A screenshot is returned as an `image/png` tool attachment and is limited to 8 MiB. An `audit` returns one screenshot attachment per selected viewport, up to four. The agent's shared media path stores attachments as artifacts and includes image content only when artifact storage is enabled and the selected model supports images; otherwise it reports that the image was withheld.
+A screenshot is returned as an `image/png` tool attachment and is limited to 8 MiB. An `audit` returns one screenshot attachment per selected viewport, up to four; each report's `screenshot_attachment` value is the attachment name, not an artifact handle. The agent's shared media path stores attachments as artifacts and includes image content only when artifact storage is enabled and the selected model supports images. If that path withholds an audit image, the matching report row names the reason as well as the shared media notice.
 
 ## The review loop
 
@@ -17,8 +17,9 @@ screenshots arrive together.
 
 1. **Start the project's server in the background.** Call `bash` with
    `execution_mode: "background"`; do not append `&`, which is refused as a
-   redundant background operator. Read its output with `job get` and stop it with
-   `job cancel`. The server is an ordinary session-owned job.
+   redundant background operator. Read its state with the `job` action `status`;
+   use `output` for its bounded terminal summary, and stop it with `cancel`. The
+   server is an ordinary session-owned job.
 2. **Audit.** Call `browser` with `{"action": "audit"}` for the configured
    viewports, or pass `"viewports": ["desktop", "mobile"]` to choose them.
    One call returns one report and one screenshot attachment per selected viewport.
@@ -74,7 +75,7 @@ Example configuration:
 
 ## Installation status
 
-Use `codegg browser status` to inspect configured, system, and managed candidates. A candidate is not a verified binary. On macOS arm64, the managed Chrome for Testing shell is pinned to version `158.0.8127.107`. `codegg browser install` explicitly downloads the pinned archive, verifies its SHA-256 before extraction, and retains the archive for resolution-time verification. Other platforms currently have no pinned shell and installation refuses. Browser actions do not download implicitly. The browser egress policy checks only the initial URL; DNS answers, redirects, and subresource requests are not filtered.
+Use `codegg browser status` to inspect configured, system, and managed candidates. A candidate is not a verified binary. On macOS arm64, the managed Chrome for Testing shell is pinned to version `158.0.8127.107`. `codegg browser install` explicitly downloads the pinned archive, verifies its SHA-256 before extraction, and retains the archive for resolution-time verification. Other platforms currently have no pinned shell and installation refuses. Browser actions do not download implicitly. Each browser-tool `open` action checks the requested top-level URL; DNS answers, redirect destinations, and subresource requests are not filtered.
 
 ## Source verification
 
@@ -86,3 +87,16 @@ Verified 2026-12-04 for the offender reference format against `ElementRect::refe
 and the `review_report` offender row in `src/browser/review.rs`, and against the
 `data-codegg-ref` read in `src/browser/tools.rs`. The byte-identity claim was
 removed because no browser-backed before/after measurement was collected.
+
+Verified 2026-12-05 for the egress wording against `EgressPolicy::check` in
+`src/browser/policy.rs` and the `open` action in `BrowserTool::run` in
+`src/browser/tools.rs`: the requested top-level URL is checked, while DNS answers,
+redirect destinations, and subresource requests are not filtered.
+
+Verified 2026-12-05 for the review report and server recipe against
+`ViewportReport`/`review_report` in `src/browser/review.rs`,
+`record_viewport_report`/`BrowserTool::review` in `src/browser/tools.rs`,
+`append_withheld_notice` in `src/agent/media.rs`, `BrowserReviewConfig` in
+`crates/codegg-config/src/schema.rs`, and the `bash`/`job` parameter schemas in
+`src/tool/bash.rs` and `src/tool/job.rs`; the matching schema and report tests are
+`tests/browser_review/checks.inc` and `src/browser/tools.rs` unit tests.

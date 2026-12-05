@@ -195,6 +195,177 @@ async fn background_shell_returns_handle_promptly_then_notifies_on_cancel() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn browser_review_server_recipe_runs_as_background_job() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let (submission, scheduler, notifications, workspace_root) = harness().await;
+    scheduler
+        .register_default_executors_sync(None)
+        .expect("register the production managed-argv executor");
+    let scheduler_task = scheduler.spawn_run();
+
+    let reserved = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve loopback port");
+    let address = reserved.local_addr().expect("loopback address");
+    drop(reserved);
+
+    let session_id = "sess-browser-review-server";
+    let tool = bash_tool_with(submission.clone(), notifications.clone(), workspace_root);
+    let submitted = tool
+        .execute_structured(
+            serde_json::json!({
+                "command": format!(
+                    "python3 -m http.server {} --bind 127.0.0.1",
+                    address.port()
+                ),
+                "execution_mode": "background"
+            }),
+            Some(ctx_for(session_id, "inv-browser-review-server")),
+        )
+        .await
+        .expect("submit the loopback dev server as a background job");
+    let handle: serde_json::Value =
+        serde_json::from_str(&submitted.output).expect("background job handle JSON");
+    let job_id = handle
+        .get("job_id")
+        .and_then(serde_json::Value::as_str)
+        .expect("background handle job_id")
+        .to_owned();
+    assert_eq!(
+        handle.get("kind").and_then(|value| value.as_str()),
+        Some("shell")
+    );
+
+    let job_tool = codegg::tool::job::JobTool::new()
+        .with_submission(submission)
+        .with_notifications(notifications);
+    let probe_server = || {
+        let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(200))
+        else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+        if stream
+            .write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            .is_err()
+        {
+            return false;
+        }
+        let mut response = [0_u8; 1024];
+        let Ok(count) = stream.read(&mut response) else {
+            return false;
+        };
+        String::from_utf8_lossy(&response[..count]).contains("200 OK")
+    };
+
+    let observed = async {
+        let ready = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if probe_server() {
+                    break true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| "loopback server did not become ready".to_owned())?;
+        if !ready {
+            return Err("loopback server probe failed".to_owned());
+        }
+
+        let status = job_tool
+            .execute_structured(
+                serde_json::json!({"action": "status", "job_id": job_id}),
+                Some(ctx_for(session_id, "inv-browser-review-status")),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let state = status
+            .value
+            .as_ref()
+            .and_then(|value| value.get("status"))
+            .and_then(serde_json::Value::as_str);
+        if !status.success || state != Some("running") {
+            return Err(format!(
+                "expected running status, got {state:?}: {}",
+                status.output
+            ));
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+
+    let cancelled = job_tool
+        .execute_structured(
+            serde_json::json!({"action": "cancel", "job_id": job_id}),
+            Some(ctx_for(session_id, "inv-browser-review-cancel")),
+        )
+        .await;
+    let waited = job_tool
+        .execute_structured(
+            serde_json::json!({"action": "wait", "job_id": job_id, "timeout_ms": 10_000}),
+            Some(ctx_for(session_id, "inv-browser-review-wait")),
+        )
+        .await;
+    let output = job_tool
+        .execute_structured(
+            serde_json::json!({"action": "output", "job_id": job_id}),
+            Some(ctx_for(session_id, "inv-browser-review-output")),
+        )
+        .await;
+    let listener_closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !probe_server() {
+                break true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .is_ok();
+
+    scheduler
+        .shutdown(codegg::scheduler::SchedulerShutdownMode::ImmediateInterrupt)
+        .await;
+    scheduler_task.await.expect("scheduler loop exits cleanly");
+
+    observed.expect("server was reachable and its job status was inspected");
+    let cancelled = cancelled.expect("cancel request reaches the submitted job");
+    assert!(cancelled.success);
+    assert_eq!(
+        cancelled
+            .value
+            .as_ref()
+            .and_then(|value| value.get("cancelled"))
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let waited = waited.expect("wait observes the cancellation");
+    assert_eq!(
+        waited
+            .value
+            .as_ref()
+            .and_then(|value| value.get("status"))
+            .and_then(serde_json::Value::as_str),
+        Some("cancelled")
+    );
+    let output = output.expect("output returns the bounded terminal summary");
+    assert_eq!(
+        output
+            .value
+            .as_ref()
+            .and_then(|value| value.get("status"))
+            .and_then(serde_json::Value::as_str),
+        Some("cancelled")
+    );
+    assert!(
+        listener_closed,
+        "the server must stop accepting connections after cancellation"
+    );
+    eprintln!("E006 dev-server lane: job={job_id}; reachable=true; status=running; cancel=cancelled; output=cancelled; listener_closed=true");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn background_shell_handle_subscribe_and_single_notice() {
     // Full vertical slice at the scheduler+notification layer with a real
     // bash-shaped Shell payload (compound pipe preserves shell semantics

@@ -1,6 +1,6 @@
 # Provider Reasoning Metadata Truthfulness Milestone R003 — The guard that cannot silently revert
 
-Status: proposed — needs R001 landed
+Status: implemented — closed; closure record `plans/closure/provider-reasoning-metadata-truthfulness-corrective/003-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

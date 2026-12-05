@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Milestone B005 — Help pager keys
 
-Status: proposed
+Status: implemented — closed; closure record `plans/closure/tui-absence-and-box-behaviour-corrective/005-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

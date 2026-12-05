@@ -1,6 +1,6 @@
 # Session Panel Milestone P002 — MCP and Skills sections state what is true
 
-Status: proposed — one hard dependency open (P001)
+Status: implemented — closed; closure record `plans/closure/session-panel-information-and-snippet/002-status.md`.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P002

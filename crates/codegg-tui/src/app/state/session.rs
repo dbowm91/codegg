@@ -139,7 +139,6 @@ pub struct SessionState {
     /// overloaded" was a message that vanished in seconds and a log line the
     /// user does not know exists. This is the one durable line the main buffer
     /// shows, because it is the surface with no status row of its own.
-    ///
     /// Cleared when the agent resumes rather than on a timer: a user who is
     /// still reading the reason should not have it disappear underneath them,
     /// and a user who has started a new turn has already moved past it.
@@ -156,7 +155,6 @@ pub struct SessionState {
     pub project_dir: String,
     pub last_edited_file: Option<String>,
     pub changed_files: Vec<ChangedFile>,
-    pub mcp_servers: Vec<(String, String)>,
     pub context_tokens: usize,
     pub context_limit: usize,
     pub compaction_count: usize,

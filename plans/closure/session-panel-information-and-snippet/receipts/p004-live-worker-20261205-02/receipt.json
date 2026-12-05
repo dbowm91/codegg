@@ -1,0 +1,295 @@
+{
+  "schema": "e004-live-receipt-v1",
+  "status": "blocked",
+  "started_at": "2026-12-05",
+  "finished_at": "2026-12-05",
+  "session": "p004-live-worker-20261205-02",
+  "binary": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+  "isolation": {
+    "home": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-worker-20261205-02/home",
+    "config": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-worker-20261205-02/home/config",
+    "data": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-worker-20261205-02/home/data",
+    "cache": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-worker-20261205-02/home/cache",
+    "daemon_home": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-worker-20261205-02/home/daemon"
+  },
+  "widths": [
+    "150x45",
+    "240x45"
+  ],
+  "live_lane_status": "blocked_before_app_launch",
+  "runner": {
+    "version": "tui-test 0.1.1",
+    "agent_context_exit_code": 0,
+    "attempts": [
+      {
+        "width": "150x45",
+        "backend": "xtermjs",
+        "exit_code": 4,
+        "error": "failed to start daemon: daemon did not become ready: socket never started accepting connections"
+      },
+      {
+        "width": "150x45",
+        "backend": "rio",
+        "exit_code": 4,
+        "error": "failed to start daemon: daemon did not become ready: socket never started accepting connections"
+      },
+      {
+        "width": "240x45",
+        "backend": "xtermjs",
+        "exit_code": 4,
+        "error": "failed to start daemon: daemon did not become ready: socket never started accepting connections"
+      }
+    ],
+    "daemon_status": {
+      "command": "tui-test --session p004-live-worker-20261205-02 daemon status --json",
+      "exit_code": 3,
+      "output": "no daemon running"
+    },
+    "session_listing": {
+      "exit_code": 0,
+      "output": "empty"
+    },
+    "runner_logs_created": []
+  },
+  "width_results": {
+    "150x45": {
+      "status": "not_observed",
+      "attempts": [
+        "xtermjs: exit 4 before app launch",
+        "rio: exit 4 before app launch"
+      ],
+      "observed_text": null,
+      "frame_paths": []
+    },
+    "240x45": {
+      "status": "not_observed",
+      "attempts": [
+        "xtermjs: exit 4 before app launch"
+      ],
+      "observed_text": null,
+      "frame_paths": []
+    }
+  },
+  "activation_reproduction": {
+    "old_test_assertion": "let activation = keyboard.sidebar.toggle_focused();\nassert!(matches!(\n    &activation,\n    crate::components::sidebar::SidebarActivation::InsertSnippet(title)\n        if title == \"Weekly report\"\n));\nkeyboard.dispatch_sidebar_activation(activation);",
+    "replacement_route": "Focus the hosted Session panel, move to the snippet with App::on_key, press Enter, then drive pointer activation through a rendered sidebar row and App::on_click.",
+    "automated_result": "The shared completion helper observes InsertTitle, the literal body \"deploy <name=prod>\\n\", one SnippetList request, no pending send, and no duplicate completion.",
+    "live_result": "not observed; runner failed before launching CodeGG"
+  },
+  "delete_reproduction": {
+    "prior_live_observation": "The existing P004 closure record reports that no delete confirmation was painted.",
+    "automated_test": "crates/codegg-tui/src/components/dialogs/snippet.rs::delete_confirmation_paints_and_y_dispatches_delete_while_escape_keeps_record",
+    "live_result": "not observed; runner failed before launching CodeGG",
+    "frame_paths": []
+  },
+  "gates": [
+    {
+      "criterion": 1,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/app/slash_completion_tests.rs::keyboard_and_pointer_sidebar_activation_share_title_resolution_and_literal_insertion",
+        "The fake CoreClient accepts only CoreRequest::SnippetList; the test observes InsertTitle and composer text."
+      ],
+      "test_asserted_text": "deploy <name=prod>\\n",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 2,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/components/dialogs/snippet.rs::delete_confirmation_paints_and_y_dispatches_delete_while_escape_keeps_record",
+        "The test paints the delete confirmation, checks y dispatch and verifies Esc clears armed state while retaining the record."
+      ],
+      "test_asserted_text": "? y confirms · esc cancels",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 3,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/commands/snippet.rs::insert_title_ambiguity_reports_count_and_ids_without_inserting"
+      ],
+      "test_asserted_text": "2 snippets are titled daily: id-a, id-b",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 4,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/components/sidebar.rs::snippets_distinguish_unknown_loading_unavailable_and_verified_empty",
+        "crates/codegg-tui/src/components/dialogs/snippet.rs::snippet_box_distinguishes_reading_empty_rows_and_unavailable"
+      ],
+      "test_asserted_text": "Unknown, Loading, verified empty (No snippets), and Unavailable are separately asserted; initial Unknown is not treated as verified empty.",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 5,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/commands/snippet.rs::failed_and_older_daemon_lists_render_unavailable_in_the_box_and_sidebar"
+      ],
+      "test_asserted_text": "tui error: offline; unknown request tag",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 6,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/commands/snippet.rs::a_write_conflict_relists_and_preserves_the_surviving_record"
+      ],
+      "test_asserted_text": "snippet changed elsewhere; reloaded; fresh body",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 7,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/app/slash_completion_tests.rs::snippet_title_rows_are_prefix_filtered_bounded_and_use_titles",
+        "crates/codegg-tui/src/app/slash_completion_tests.rs::selecting_snippet_title_completion_dispatches_the_insert_and_edit_purposes",
+        "crates/codegg-tui/src/commands/snippet.rs::single_word_snippet_title_dispatches_and_inserts_body",
+        "crates/codegg-tui/src/commands/snippet.rs::multi_word_snippet_title_dispatches_and_inserts_body"
+      ],
+      "test_asserted_text": "Weekly report; both insertion and edit purpose; title rows bounded to 64",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 8,
+      "status": "source_test_covered_live_not_observed",
+      "evidence": [
+        "crates/codegg-tui/src/components/dialogs/snippet.rs::focus_manager_delivers_tab_to_snippet_editor",
+        "crates/codegg-tui/src/commands/snippet.rs::a_body_reaches_the_composer_verbatim_with_its_placeholder",
+        "crates/codegg-tui/src/commands/snippet.rs::empty_body_is_refused_by_name_without_emitting_a_write",
+        "crates/codegg-tui/src/commands/snippet.rs::an_over_bound_body_refusal_keeps_content_and_names_the_limit"
+      ],
+      "test_asserted_text": "Tab/BackTab title-body round trip; empty body refusal; 16384-byte limit; literal placeholder body",
+      "observed_live_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 9,
+      "status": "not_met",
+      "evidence": [
+        "The isolated production binary was built, but runner daemon startup failed at both widths before CodeGG launched."
+      ],
+      "live_widths": {
+        "150x45": "not observed; xtermjs and rio attempts exited 4",
+        "240x45": "not observed; xtermjs attempt exited 4"
+      },
+      "observed_text": null,
+      "frame_paths": []
+    },
+    {
+      "criterion": 10,
+      "status": "met_status_remains_blocked",
+      "evidence": [
+        "P004 was not marked closed. The existing closure record and registry continue to say blocked on the post-fix live acceptance lane; the live lane remains a named condition."
+      ],
+      "observed_text": "blocked pending live acceptance evidence",
+      "frame_paths": []
+    }
+  ],
+  "validation_commands": [
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib keyboard_and_pointer_sidebar_activation_share_title_resolution_and_literal_insertion",
+      "exit_code": 0,
+      "result": "1 passed"
+    },
+    {
+      "command": "rustfmt --edition 2021 crates/codegg-tui/src/app/slash_completion_tests.rs crates/codegg-tui/src/commands/snippet.rs",
+      "exit_code": 0
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib snippet",
+      "exit_code": 0,
+      "result": "30 passed"
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib sidebar",
+      "exit_code": 0,
+      "result": "48 passed"
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --test tui_render -- session_panel",
+      "exit_code": 0,
+      "result": "22 passed"
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg-core --lib snippets",
+      "exit_code": 0,
+      "result": "31 passed"
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo test -p codegg --test core_daemon -- snippet_import_export",
+      "exit_code": 0,
+      "result": "1 passed"
+    },
+    {
+      "command": "python3 scripts/check_test_assertion_quality.py",
+      "exit_code": 0
+    },
+    {
+      "command": "python3 scripts/check_test_duplication.py",
+      "exit_code": 0
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo build -p codegg --bin codegg",
+      "exit_code": 101,
+      "result": "Wrong package target; Cargo identified codegg-cli as the binary owner."
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 cargo build -p codegg-cli --bin codegg",
+      "exit_code": 0,
+      "result": "Built target/debug/codegg"
+    },
+    {
+      "command": "tui-test --session p004-live-worker-20261205-02 run --backend xtermjs --cols 150 --rows 45 … codegg",
+      "exit_code": 4,
+      "result": "Runner daemon never started accepting connections; app not launched."
+    },
+    {
+      "command": "tui-test --session p004-live-worker-20261205-02 --verbose run --backend rio --cols 150 --rows 45 … codegg",
+      "exit_code": 4,
+      "result": "Runner daemon never started accepting connections; app not launched."
+    },
+    {
+      "command": "tui-test --session p004-live-worker-20261205-02 run --backend xtermjs --cols 240 --rows 45 … codegg",
+      "exit_code": 4,
+      "result": "Runner daemon never started accepting connections; app not launched."
+    },
+    {
+      "command": "HOME=<isolated-home> tui-test --session p004-live-worker-20261205-02 daemon status --json",
+      "exit_code": 3,
+      "result": "No daemon running."
+    },
+    {
+      "command": "HOME=<isolated-home> tui-test --session p004-live-worker-20261205-02 session list --json",
+      "exit_code": 0,
+      "result": "Empty session listing."
+    }
+  ],
+  "unobserved_live_gates": [
+    "add",
+    "edit",
+    "insert from snippet box",
+    "keyboard panel activation",
+    "pointer panel activation",
+    "delete confirmation and delete/cancel",
+    "ambiguous title",
+    "Unknown",
+    "Loading",
+    "verified empty",
+    "Unavailable/failed-list",
+    "older-daemon unknown-tag refusal",
+    "CAS conflict/re-list",
+    "completion rows and exact-title fallback",
+    "Tab/BackTab and body bounds"
+  ],
+  "disposition": "No live text or frame was captured. Do not infer live acceptance from the automated tests or from the separate p004-live-fresh-20261205-01 artifacts."
+}

@@ -1,0 +1,1 @@
+Isolated CODEGG_DAEMON_HOME for E004 live retry.

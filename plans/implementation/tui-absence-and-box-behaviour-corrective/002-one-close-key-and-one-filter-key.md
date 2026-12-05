@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Milestone B002 — One close key and one filter key
 
-Status: proposed
+Status: implemented — closed; closure record `plans/closure/tui-absence-and-box-behaviour-corrective/002-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

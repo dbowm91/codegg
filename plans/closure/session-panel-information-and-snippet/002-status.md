@@ -27,6 +27,16 @@ New text:
 
 Reason: The orchestrator-owned `scripts/verify.sh quick` gate was the only outstanding condition and the orchestrator’s `quick` gate discharges it.
 
+### Status correction 2026-12-05 — the quick gate is discharged
+
+Old text:
+> P002 is **conditionally closed, not closed**. The status word is the orchestrator's: this record's §10 states that the registry is orchestrator-owned, and the orchestrator set P002's word to `conditionally closed` on 2026-12-04 because every acceptance item is now evidenced and the only remaining condition is the repository-wide gate. The MCP summary read and daemon-backed Skills catalogue are implemented. The restart-then-attach acceptance item is now covered by daemon_restart_followed_by_attach_rereads_and_rejects_stale_completion: it changes the fake daemon snapshot, invokes the forced refresh used by App::on_reconnect, verifies the second request and replacement rows, then replays the pre-restart completion and confirms it is rejected. This is a focused unit test simulating daemon replacement, not a live daemon process restart. An earlier broad sidebar filter run reported an unrelated snippet assertion failure; the follow-up full TUI library suite passed, and that broader filter was not rerun. See §4 and §10.
+
+New text:
+> Status: closed — the MCP summary read, the daemon-backed Skills catalogue and the restart-then-attach acceptance item are in place, and the orchestrator-owned `scripts/verify.sh quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+Reason: `plans/closure/session-panel-information-and-snippet/002-status.md` §4 records `daemon_restart_followed_by_attach_rereads_and_rejects_stale_completion` and `scripts/verify.sh::run_quick`.
+
 ## 1. Executive finding
 
 P002 is **conditionally closed, not closed**. The status word is the orchestrator's: this record's §10 states that the registry is orchestrator-owned, and the orchestrator set P002's word to `conditionally closed` on 2026-12-04 because every acceptance item is now evidenced and the only remaining condition is the repository-wide gate. The MCP summary read and daemon-backed Skills catalogue are implemented. The restart-then-attach acceptance item is now covered by daemon_restart_followed_by_attach_rereads_and_rejects_stale_completion: it changes the fake daemon snapshot, invokes the forced refresh used by App::on_reconnect, verifies the second request and replacement rows, then replays the pre-restart completion and confirms it is rejected. This is a focused unit test simulating daemon replacement, not a live daemon process restart. An earlier broad sidebar filter run reported an unrelated snippet assertion failure; the follow-up full TUI library suite passed, and that broader filter was not rerun. See §4 and §10.

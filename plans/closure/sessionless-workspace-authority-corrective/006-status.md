@@ -27,6 +27,24 @@ New text:
 
 Reason: Both items this record did not itself satisfy are now discharged: the orchestrator’s `quick` gate covers the repository-wide `scripts/verify.sh quick` tier and the workspace test sweep, and this pass updates the `plans/registry.md` row it names.
 
+### Status correction 2026-12-05 — the repository gate and reconciliation are discharged
+
+Old text:
+> No unresolved C006 behavior finding. Two closure conditions remain open, and neither is a behaviour finding: the repository-wide gate (`scripts/verify.sh quick`, `cargo test`) was not run because the task explicitly excluded it, and `plans/registry.md` still names C006 as blocked (§12). Only the end-to-end receipt, AST validation, isolated CLI build, and config validation are claimed here.
+>
+> C006's proof gate is satisfied; this record records the capability as **conditionally closed**, the condition being the repository-wide gate and the registry reconciliation that it does not own (§12). No sibling milestone or downstream dependency status is changed by this record.
+
+New text:
+> Status: closed — every acceptance criterion below is evidenced by the end-to-end receipt, and both items this record did not itself satisfy are now discharged. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree, and the same run’s workspace sweep under the nextest `ci` profile passed 18,727 of 18,727 tests. The `plans/registry.md` row this record names as stale is updated in the same pass (§12).
+
+Reason: `plans/closure/sessionless-workspace-authority-corrective/006-status.md` §4 records `scripts/verify.sh::run_quick` and the workspace sweep; `src/agent/loop.rs::capture_assistant_message` supports the durable transcript evidence.
+
+### Evidence note 2026-12-05 — the survival claim now has checked-in regressions
+
+Two tests make this record's claim a regression rather than only a receipt. `crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn` asserts that a running turn makes `App::prepare_shutdown` emit no core request, and `src/core/daemon.rs::a_client_disconnect_leaves_a_running_job_running` asserts that `CoreDaemon::note_client_disconnected` leaves a running durable job running. Each was demonstrated able to fail by temporarily injecting the forbidden transition, then reverted.
+
+`scripts/codegg_run_survives_tui.py --check` now verifies the recorded receipt's identities — it exits 0 on `receipts/c006-20261204T151715Z-8869/receipt.json` and non-zero on a copy with one altered `turn_id` — and `scripts/verify.sh` gained an opt-in `run-survival` mode that runs the driver. That mode is deliberately outside `quick`, `full`, `scoped` and CI, because it needs a live daemon.
+
 ## 1. Executive finding
 
 C006's proof gate is met on its end-to-end receipt: the final isolated receipt proves that an accepted turn survives graceful TUI exit and that reopening the same session reattaches to the same turn. The `TurnAdmissionReceipt` is `accepted` before close, `completed` while closed, and `completed` after reopen, with the same session, submission, and turn identities. The closed-phase database snapshot contains a durable assistant-message row with all three markers, and the after-reopen frame shows those markers in the same session.

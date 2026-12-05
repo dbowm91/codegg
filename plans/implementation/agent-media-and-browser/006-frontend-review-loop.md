@@ -1,6 +1,6 @@
 # Agent media milestone P006 — Frontend review loop
 
-Status: proposed
+Status: conditionally closed; closure record `plans/closure/agent-media-and-browser/006-status.md` names the credential-bound condition.
 Repository baseline: `809d841f2`
 
 Source roadmap: `plans/subsystems/agent-media-and-browser-roadmap.md` §7 P006

@@ -1,6 +1,6 @@
 # Sessionless Workspace Authority Corrective Addendum
 
-Status: proposed
+Status: closed — all six milestones (C001–C006) are closed.
 
 Long-term references:
 
@@ -270,12 +270,12 @@ Closed when: a fresh directory launch shows no `run_store_unavailable` anywhere;
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| C001 scope authority | ready | `plans/implementation/sessionless-workspace-authority-corrective/001-the-command-scope-names-the-bound-workspace.md` | — | none (ADR-0080 accepted 2026-12-04) |
-| C002 sessionless surfaces and Git truth | proposed | `plans/implementation/sessionless-workspace-authority-corrective/002-sessionless-surfaces-and-truthful-git.md` | — | C001 |
-| C003 sessionless terminal | proposed | `plans/implementation/sessionless-workspace-authority-corrective/003-the-terminal-without-a-chat-session.md` | — | C001; D2 answered 2026-12-04 — workspace-owned PTY, so C003 implements rather than refuses |
-| C004 live panel data | proposed | `plans/implementation/sessionless-workspace-authority-corrective/004-live-panel-data.md` | — | C001 (interface); D3 answered 2026-12-04 — counts in both the review dialog and the session rows |
-| C005 resume transcript | proposed | `plans/implementation/sessionless-workspace-authority-corrective/005-a-resumed-session-shows-its-transcript.md` | — | C002 (soft) |
-| C006 background-run proof | ready | `plans/implementation/sessionless-workspace-authority-corrective/006-proof-that-a-run-survives-the-tui.md` | — | none |
+| C001 scope authority | closed | `plans/implementation/sessionless-workspace-authority-corrective/001-the-command-scope-names-the-bound-workspace.md` | `plans/closure/sessionless-workspace-authority-corrective/001-status.md` | none |
+| C002 sessionless surfaces and Git truth | closed | `plans/implementation/sessionless-workspace-authority-corrective/002-sessionless-surfaces-and-truthful-git.md` | `plans/closure/sessionless-workspace-authority-corrective/002-status.md` | none |
+| C003 sessionless terminal | closed | `plans/implementation/sessionless-workspace-authority-corrective/003-the-terminal-without-a-chat-session.md` | `plans/closure/sessionless-workspace-authority-corrective/003-status.md` | none |
+| C004 live panel data | closed | `plans/implementation/sessionless-workspace-authority-corrective/004-live-panel-data.md` | `plans/closure/sessionless-workspace-authority-corrective/004-status.md` | none |
+| C005 resume transcript | closed | `plans/implementation/sessionless-workspace-authority-corrective/005-a-resumed-session-shows-its-transcript.md` | `plans/closure/sessionless-workspace-authority-corrective/005-status.md` | none |
+| C006 background-run proof | closed | `plans/implementation/sessionless-workspace-authority-corrective/006-proof-that-a-run-survives-the-tui.md` | `plans/closure/sessionless-workspace-authority-corrective/006-status.md` | none |
 
 ## Source verification
 
@@ -284,3 +284,5 @@ Closed when: a fresh directory launch shows no `run_store_unavailable` anywhere;
 2026-12-04 — read against `feat-auto-20261128-eff72923` at `7ea5d47b7`, plus a live run of the installed 0.1.0 binary in an isolated lane. The symbols named here (`scope_for`, `command_workspace_root`, `bootstrap_launch_project_context`, `set_active_identities`, `populate_session_panel`, `require_explicit_project`, `file_tree::rebuild`, `apply_session_messages_loaded`) were read directly. The changed-file stat question is recorded as a discrepancy between two evidence passes and is deliberately not resolved here.
 
 2026-12-04 (milestone plans written, same branch at `1c40b84cb`) — re-read for C001–C006: `command_route.rs::scope_for` and its doc comment, `core/daemon_commands.rs::command_workspace_root` and both `REFUSAL_RUN_STORE_UNAVAILABLE` sites, `app/mod.rs::bootstrap_launch_project_context`, `ProjectTabs::set_active_identities`, `app/project_session.rs::project_execution_context`, `app/render.rs::populate_session_panel`, `components/sidebar.rs`'s "not a git repo" branch, `runtime/app_events.rs`'s `FileChanged` arm, `commands/file_tree.rs::rebuild`, both transcript load paths and `apply_session_messages_loaded`. **Not re-read this pass:** `src/server/scope.rs::require_explicit_project`, which C002 work package A reads before changing it; the Git probe's root source; and whether closing the TUI sends anything the daemon treats as a cancel (C006 work package A).
+
+2026-12-05 (status reconciliation) — re-read the six milestone closure records' first Status: lines and the record links in the §12 table for this edit; no production source was re-read.

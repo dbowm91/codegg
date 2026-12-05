@@ -145,3 +145,12 @@ This follow-up supersedes the timestamp-unit ownership blocker in the earlier fi
 ## Source verification
 
 Checked 2026-12-04 against `App::build_session_vitals` and `completed_turn_metrics_convert_projection_milliseconds_to_seconds` in `crates/codegg-tui/src/app/render.rs`; `TurnProjection` in `crates/codegg-protocol/src/projection/dto.rs`; `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`; `SessionVitals::paint` in `crates/codegg-tui/src/components/session_vitals.rs`; and the focused test, rustfmt, and comment-budget results listed above. The production builder and rendered test value use seconds and tokens per second respectively. The capture's missing active snapshot/revision still leaves the frame-level omission unexplained; the orchestrator's final quick gate remains pending.
+
+### Renamed regression (2026-12-05)
+
+Two test names this record cites no longer exist, so those citations are historical rather than resolvable.
+
+- `completed_turn_metrics_convert_projection_milliseconds_to_seconds` is now `turn_completed_projection_envelope_populates_session_vitals` in `crates/codegg-tui/src/app/render.rs`. The replacement is broader: the old body pushed a pre-completed `TurnProjection` into a snapshot and asserted a nonzero age and `9 tok/s`; the new body installs an empty snapshot, sends `ProjectionEvent::TurnStarted` and `ProjectionEvent::TurnCompleted` through the projection controller, and then asserts `LAST TURN` `2h`, `25% / 16 / 48` and `9 tok/s` from the rendered block. The units assertion is kept and the delivery path is added.
+- `uppercase_j_and_k_reorder_only_inside_the_selected_section_block` is now `uppercase_j_and_k_reorder_within_the_selected_sections`, renamed under the flat selected-list model D1 chose on 2026-12-05.
+
+Neither rename narrows a claim: the first adds the reducer to the path under test, and the second drops a block boundary the code never enforced. Both new names pass on this tree.

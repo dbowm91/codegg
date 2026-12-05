@@ -41,12 +41,42 @@ fn hint(action_mode: bool) -> HintLine {
 #[derive(Debug, Clone)]
 pub struct McpServerInfo {
     pub name: String,
+    pub origin: String,
     pub status: String,
     pub status_error: Option<String>,
-    pub server_type: String,
+    pub tool_count: Option<usize>,
     pub tools: Vec<McpToolInfo>,
     pub resources: Vec<McpResourceInfo>,
-    pub has_oauth: bool,
+    pub has_oauth: Option<bool>,
+}
+
+impl From<codegg_protocol::core::McpServerDto> for McpServerInfo {
+    fn from(server: codegg_protocol::core::McpServerDto) -> Self {
+        let origin = match server.origin {
+            codegg_protocol::core::McpServerOriginDto::Configured => "configured".to_string(),
+            codegg_protocol::core::McpServerOriginDto::Plugin {
+                plugin_id,
+                plugin_version,
+            } => format!("plugin {plugin_id}@{plugin_version}"),
+        };
+        let (status, status_error) = match server.status {
+            codegg_protocol::core::McpServerStatusDto::Disabled => ("disabled", None),
+            codegg_protocol::core::McpServerStatusDto::Disconnected => ("disconnected", None),
+            codegg_protocol::core::McpServerStatusDto::Connecting => ("connecting", None),
+            codegg_protocol::core::McpServerStatusDto::Connected => ("connected", None),
+            codegg_protocol::core::McpServerStatusDto::Error(message) => ("error", Some(message)),
+        };
+        Self {
+            name: server.name,
+            origin,
+            status: status.to_string(),
+            status_error,
+            tool_count: Some(server.tool_count),
+            tools: Vec::new(),
+            resources: Vec::new(),
+            has_oauth: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +96,8 @@ pub struct McpResourceInfo {
 pub struct McpDialog {
     pub servers: Vec<McpServerInfo>,
     pub selected: usize,
+    server_total: Option<usize>,
+    server_list_available: bool,
     pub action_mode: bool,
     pub selected_action: usize,
     pub browse_mode: BrowseMode,
@@ -82,6 +114,8 @@ impl McpDialog {
         Self {
             servers: Vec::new(),
             selected: 0,
+            server_total: None,
+            server_list_available: false,
             action_mode: false,
             selected_action: 0,
             browse_mode: BrowseMode::None,
@@ -89,11 +123,42 @@ impl McpDialog {
     }
 
     pub fn set_servers(&mut self, servers: Vec<McpServerInfo>) {
-        let old_selected = self.selected_server().map(|s| s.name.clone());
+        let total = servers.len();
+        self.replace_servers(servers, Some(total), true);
+    }
+
+    pub fn set_server_list(&mut self, snapshot: Option<codegg_protocol::core::McpServerListDto>) {
+        match snapshot {
+            Some(snapshot) => {
+                let total = snapshot.total_count.max(snapshot.servers.len());
+                let servers = snapshot
+                    .servers
+                    .into_iter()
+                    .map(McpServerInfo::from)
+                    .collect();
+                self.replace_servers(servers, Some(total), true);
+            }
+            None => self.replace_servers(Vec::new(), None, false),
+        }
+    }
+
+    fn replace_servers(
+        &mut self,
+        servers: Vec<McpServerInfo>,
+        total: Option<usize>,
+        available: bool,
+    ) {
+        let old_selected = self.selected_server().map(|server| server.name.clone());
         self.servers = servers;
+        self.server_total = total;
+        self.server_list_available = available;
 
         if let Some(selected_name) = old_selected {
-            if let Some(new_idx) = self.servers.iter().position(|s| s.name == selected_name) {
+            if let Some(new_idx) = self
+                .servers
+                .iter()
+                .position(|server| server.name == selected_name)
+            {
                 self.selected = new_idx;
             } else {
                 self.selected = self.selected.min(self.servers.len().saturating_sub(1));
@@ -182,7 +247,7 @@ impl McpDialog {
                 "error" => vec!["Configure OAuth", "Reconnect", "Remove"],
                 _ => vec!["Configure OAuth", "Connect", "Remove"],
             };
-            if !server.has_oauth {
+            if server.has_oauth != Some(true) {
                 actions.retain(|a| *a != "Configure OAuth");
             }
             actions
@@ -226,13 +291,13 @@ impl McpDialog {
         let mut lines: Vec<Line> = Vec::new();
 
         if self.servers.is_empty() {
+            let message = if self.server_list_available {
+                "  No MCP servers configured"
+            } else {
+                "  MCP servers unavailable"
+            };
             lines.push(Line::from(Span::styled(
-                "  (no servers configured)",
-                Style::default().fg(theme.muted),
-            )));
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                "  Use /mcps add to configure",
+                message,
                 Style::default().fg(theme.muted),
             )));
         } else {
@@ -266,6 +331,16 @@ impl McpDialog {
                     Span::styled(" ", Style::default()),
                     Span::styled(&server.name, style),
                 ]));
+            }
+            let hidden = self
+                .server_total
+                .unwrap_or(self.servers.len())
+                .saturating_sub(self.servers.len());
+            if hidden > 0 {
+                lines.push(Line::from(Span::styled(
+                    format!("  … {hidden} not shown"),
+                    Style::default().fg(theme.muted),
+                )));
             }
         }
 
@@ -311,10 +386,12 @@ impl McpDialog {
                 _ => theme.muted,
             };
             let status_text = match server.status.as_str() {
-                "connected" => "Connected",
+                "disabled" => "Disabled",
+                "disconnected" => "Disconnected",
                 "connecting" => "Connecting",
+                "connected" => "Connected",
                 "error" => "Error",
-                _ => "Disconnected",
+                _ => "Unknown",
             };
 
             lines.push(Line::from(vec![
@@ -322,8 +399,8 @@ impl McpDialog {
                 Span::raw(&server.name),
             ]));
             lines.push(Line::from(vec![
-                Span::styled("type:   ", Style::default().fg(theme.muted)),
-                Span::raw(&server.server_type),
+                Span::styled("origin: ", Style::default().fg(theme.muted)),
+                Span::raw(&server.origin),
             ]));
             lines.push(Line::from(vec![
                 Span::styled("status: ", Style::default().fg(theme.muted)),
@@ -338,7 +415,7 @@ impl McpDialog {
                 ]));
             }
 
-            if server.has_oauth {
+            if server.has_oauth == Some(true) {
                 lines.push(Line::from(vec![
                     Span::styled("oauth:  ", Style::default().fg(theme.muted)),
                     Span::styled("configured", Style::default().fg(theme.success)),
@@ -358,7 +435,7 @@ impl McpDialog {
 
                 if server.resources.is_empty() {
                     lines.push(Line::from(Span::styled(
-                        "  (no resources available)",
+                        "  (resource details unavailable)",
                         Style::default().fg(theme.muted),
                     )));
                 } else {
@@ -403,8 +480,13 @@ impl McpDialog {
                 lines.push(Line::from(""));
 
                 if server.tools.is_empty() {
+                    let message = match server.tool_count {
+                        Some(0) => "  (no tools available)".to_string(),
+                        Some(count) => format!("  {count} tool names unavailable"),
+                        None => "  (tool details unavailable)".to_string(),
+                    };
                     lines.push(Line::from(Span::styled(
-                        "  (no tools available)",
+                        message,
                         Style::default().fg(theme.muted),
                     )));
                 } else {
@@ -617,6 +699,89 @@ mod dialog_frame {
                     .collect()
             })
             .collect()
+    }
+
+    fn dialog_text(dialog: &mut McpDialog, theme: &Arc<Theme>) -> String {
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        rows(dialog, rect, theme).join("\n")
+    }
+
+    #[test]
+    fn configured_daemon_server_is_shown_with_its_summary_fields() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = McpDialog::new();
+        dialog.set_server_list(Some(codegg_protocol::core::McpServerListDto {
+            servers: vec![codegg_protocol::core::McpServerDto {
+                name: "configured-server".to_string(),
+                origin: codegg_protocol::core::McpServerOriginDto::Configured,
+                status: codegg_protocol::core::McpServerStatusDto::Connected,
+                tool_count: 2,
+            }],
+            total_count: 1,
+        }));
+
+        let text = dialog_text(&mut dialog, &theme);
+        assert!(text.contains("configured-server"), "{text}");
+        assert!(text.contains("origin: configured"), "{text}");
+        assert!(text.contains("Connected"), "{text}");
+        assert!(text.contains("2 tool names unavailable"), "{text}");
+        assert!(!text.contains("no tools available"), "{text}");
+    }
+
+    #[test]
+    fn unavailable_daemon_list_is_not_rendered_as_empty() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = McpDialog::new();
+        dialog.set_server_list(None);
+        let unavailable = dialog_text(&mut dialog, &theme);
+        assert!(
+            unavailable.contains("MCP servers unavailable"),
+            "{unavailable}"
+        );
+        assert!(
+            !unavailable.contains("No MCP servers configured"),
+            "{unavailable}"
+        );
+
+        dialog.set_server_list(Some(codegg_protocol::core::McpServerListDto::default()));
+        let empty = dialog_text(&mut dialog, &theme);
+        assert!(empty.contains("No MCP servers configured"), "{empty}");
+        assert!(!empty.contains("MCP servers unavailable"), "{empty}");
+    }
+
+    #[test]
+    fn partial_daemon_server_summary_keeps_name_and_status_and_marks_details_unknown() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = McpDialog::new();
+        dialog.set_server_list(Some(codegg_protocol::core::McpServerListDto {
+            servers: vec![codegg_protocol::core::McpServerDto {
+                name: "partial-server".to_string(),
+                origin: codegg_protocol::core::McpServerOriginDto::Plugin {
+                    plugin_id: "sample-plugin".to_string(),
+                    plugin_version: "1.2.3".to_string(),
+                },
+                status: codegg_protocol::core::McpServerStatusDto::Error(
+                    "connection refused".to_string(),
+                ),
+                tool_count: 3,
+            }],
+            total_count: 1,
+        }));
+
+        let text = dialog_text(&mut dialog, &theme);
+        assert!(text.contains("partial-server"), "{text}");
+        assert!(text.contains("Error"), "{text}");
+        assert!(text.contains("connection refused"), "{text}");
+        assert!(text.contains("plugin sample-plugin@1.2.3"), "{text}");
+        assert!(text.contains("3 tool names unavailable"), "{text}");
+        dialog.browse_mode = BrowseMode::Resources { selected: 0 };
+        let resource_text = dialog_text(&mut dialog, &theme);
+        assert!(
+            resource_text.contains("resource details unavailable"),
+            "{resource_text}"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -20,6 +21,89 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / "plans/closure/sessionless-workspace-authority-corrective/receipts"
 MARKERS = ("C006_BEFORE_CLOSE", "C006_DURING_CLOSE", "C006_COMPLETE")
+DETACH_PATH_SYMBOLS = (
+    "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop",
+    "crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown",
+    "src/core/transport/daemon_socket.rs::handle_client",
+    "src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+)
+IDENTITY_FIELDS = ("session_id", "submission_id", "turn_id")
+
+
+def check_receipt(receipt_path: Path) -> int:
+    failures: list[str] = []
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"receipt check failed: cannot read {receipt_path}: {error}", file=sys.stderr)
+        return 1
+    if not isinstance(receipt, dict):
+        print(f"receipt check failed: {receipt_path} must contain a JSON object", file=sys.stderr)
+        return 1
+
+    identities: list[tuple[str, dict[str, Any]]] = []
+    for phase, filename in (
+        ("before-close", "turn-before-close.json"),
+        ("while-closed", "turn-while-closed.json"),
+        ("after-reopen", "turn-after-reopen.json"),
+    ):
+        sidecar = receipt_path.parent / filename
+        try:
+            turn_document = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            failures.append(f"{filename}: cannot read turn receipt: {error}")
+            continue
+        turn = turn_document.get("turn_admission_receipt") if isinstance(turn_document, dict) else None
+        if not isinstance(turn, dict):
+            failures.append(f"{filename}: missing turn_admission_receipt object")
+            continue
+        identity = {field: turn.get(field) for field in IDENTITY_FIELDS}
+        for field, value in identity.items():
+            if not isinstance(value, str) or not value:
+                failures.append(f"{filename}: missing non-empty identity field {field}")
+        identities.append((phase, identity))
+
+    if len(identities) == 3:
+        expected = identities[0][1]
+        for phase, identity in identities[1:]:
+            for field in IDENTITY_FIELDS:
+                if identity[field] != expected[field]:
+                    failures.append(
+                        f"identity mismatch: {field} differs between before-close and {phase}"
+                    )
+
+    transcript_path = receipt_path.parent / "transcript-while-closed.json"
+    try:
+        transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        failures.append(f"transcript-while-closed.json: cannot read transcript: {error}")
+    else:
+        rows = transcript.get("rows") if isinstance(transcript, dict) else None
+        carries_all_markers = isinstance(rows, list) and any(
+            isinstance(row, dict)
+            and isinstance(row.get("markers"), list)
+            and all(marker in row["markers"] for marker in MARKERS)
+            for row in rows
+        )
+        if not carries_all_markers:
+            failures.append(
+                "transcript-while-closed.json: no single row carries all closed-phase markers"
+            )
+
+    detach_path = receipt.get("detach_path")
+    if not isinstance(detach_path, str):
+        failures.append("receipt: detach_path is missing or not a string")
+    else:
+        missing = [symbol for symbol in DETACH_PATH_SYMBOLS if symbol not in detach_path]
+        if missing:
+            failures.append(f"receipt: detach_path omits production symbols: {', '.join(missing)}")
+
+    if failures:
+        for failure in failures:
+            print(f"FAIL: {failure}", file=sys.stderr)
+        return 1
+    print(f"receipt check passed: {receipt_path}")
+    return 0
 
 
 def utc_now() -> str:
@@ -681,6 +765,17 @@ class Proof:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Run or check the isolated C006 run-survival proof.")
+    parser.add_argument(
+        "--check",
+        metavar="RECEIPT",
+        type=Path,
+        help="validate an existing proof receipt without launching a TUI",
+    )
+    args = parser.parse_args()
+    if args.check is not None:
+        return check_receipt(args.check)
+
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     proof = Proof()
     return proof.run()

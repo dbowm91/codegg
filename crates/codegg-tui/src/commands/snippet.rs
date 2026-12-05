@@ -316,6 +316,9 @@ pub fn apply_snippets_loaded(
         }
         Err(reason) => {
             app.sidebar.set_snippets_unavailable(reason.clone());
+            app.messages_state
+                .toasts
+                .warning(&format!("Snippet list unavailable: {reason}"));
             Vec::new()
         }
     };
@@ -825,7 +828,7 @@ mod tests {
     async fn type_snippet_command_and_apply_result(title: &str) {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-        let body = format!("body for {title}");
+        let body = format!("body for {title} <name=prod>\n");
         let client = std::sync::Arc::new(SnippetListClient::new(title, &body));
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         let mut app = app();
@@ -1005,6 +1008,47 @@ mod tests {
     }
 
     #[test]
+    fn an_over_bound_body_refusal_keeps_content_and_names_the_limit() {
+        use crate::components::component::Component;
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let mut app = app();
+        ensure_box(&mut app);
+        let body = "x".repeat(16_385);
+        {
+            let dialog = app
+                .focus_manager
+                .dialog_mut_any::<SnippetDialog>()
+                .expect("the snippet box is open");
+            dialog.begin_add();
+            for ch in "Build".chars() {
+                dialog.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+            }
+            dialog.handle_key(KeyEvent::from(KeyCode::Tab));
+            for ch in body.chars() {
+                dialog.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+            }
+            assert_eq!(dialog.editor().unwrap().body, body);
+        }
+
+        let refused = outcome_of_upsert(SnippetClientResult::Refused(
+            SnippetErrorDto::CommandBound { max_bytes: 16_384 },
+        ));
+        apply_write_finished(&mut app, refused);
+
+        let dialog = app
+            .focus_manager
+            .dialog_mut_any::<SnippetDialog>()
+            .expect("the refused editor remains open");
+        assert_eq!(dialog.notice(), Some("the body may be at most 16384 bytes"));
+        assert_eq!(
+            dialog.editor().unwrap().body,
+            body,
+            "the body is not truncated"
+        );
+    }
+
+    #[test]
     fn an_unknown_tag_refusal_is_the_unavailable_sentence() {
         let outcome = outcome_of_upsert(SnippetClientResult::Unavailable {
             code: "unknown_request_tag".to_string(),
@@ -1118,6 +1162,138 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn multi_word_snippet_title_dispatches_and_inserts_body() {
         type_snippet_command_and_apply_result("weekly report").await;
+    }
+
+    #[test]
+    fn insert_title_ambiguity_reports_count_and_ids_without_inserting() {
+        let mut app = app();
+        app.prompt_state.prompt.set_text("draft".to_string());
+        apply_snippets_loaded(
+            &mut app,
+            SnippetListPurpose::InsertTitle {
+                title: "daily".to_string(),
+            },
+            Ok(vec![
+                record("id-b", "daily", "b"),
+                record("id-a", "daily", "a"),
+            ]),
+        );
+
+        assert!(app.messages_state.toasts.iter().any(|toast| {
+            toast
+                .message
+                .contains("2 snippets are titled daily: id-a, id-b")
+        }));
+        assert_eq!(app.prompt_state.prompt.text(), "draft");
+        assert!(!app.prompt_state.pending_send);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_and_older_daemon_lists_render_unavailable_in_the_box_and_sidebar() {
+        struct UnknownTagClient;
+
+        #[async_trait::async_trait]
+        impl codegg::core::CoreClient for UnknownTagClient {
+            async fn request(
+                &self,
+                _request: codegg::protocol::core::RequestEnvelope<
+                    codegg::protocol::core::CoreRequest,
+                >,
+            ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+                Ok(codegg::protocol::core::CoreResponse::Error {
+                    code: "unknown_request_tag".to_string(),
+                    message: "unknown request tag".to_string(),
+                })
+            }
+
+            fn subscribe(
+                &self,
+            ) -> tokio::sync::mpsc::Receiver<
+                codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+            > {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                rx
+            }
+        }
+
+        let clients: Vec<(std::sync::Arc<dyn codegg::core::CoreClient>, &str)> = vec![
+            (std::sync::Arc::new(OfflineClient), "tui error: offline"),
+            (std::sync::Arc::new(UnknownTagClient), "unknown request tag"),
+        ];
+        for (client, expected) in clients {
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let mut app = app();
+            app.tui_cmd_tx = Some(tx);
+            app.tui_cmd_rx = Some(rx);
+            app.core_client = Some(client);
+            start_list(&mut app, SnippetListPurpose::Open);
+            apply_sidebar_list(&mut app).await;
+
+            assert_eq!(app.sidebar.snippets_unavailable(), Some(expected));
+            assert!(
+                app.messages_state
+                    .toasts
+                    .iter()
+                    .any(|toast| toast.message.contains(expected)),
+                "the retained notification log includes the list failure reason"
+            );
+            let dialog = app
+                .focus_manager
+                .dialog_mut_any::<SnippetDialog>()
+                .expect("the failed list keeps the box open");
+            assert!(matches!(
+                dialog.state(),
+                crate::components::dialogs::snippet::SnippetListState::Unavailable(reason)
+                    if reason == expected
+            ));
+            assert_ne!(
+                dialog.state(),
+                &crate::components::dialogs::snippet::SnippetListState::Ready(Vec::new()),
+                "a failure must not be reported as an empty corpus"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_write_conflict_relists_and_preserves_the_surviving_record() {
+        let client = std::sync::Arc::new(SnippetListClient::new("daily", "fresh body"));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let mut app = app();
+        app.core_client = Some(client.clone());
+        app.tui_cmd_tx = Some(tx);
+        app.tui_cmd_rx = Some(rx);
+        ensure_box(&mut app);
+        app.focus_manager
+            .dialog_mut_any::<SnippetDialog>()
+            .expect("the box is open")
+            .set_records(vec![record("snippet-1", "daily", "stale body")]);
+
+        apply_write_finished(
+            &mut app,
+            SnippetWriteOutcome::Conflict {
+                id: "snippet-1".to_string(),
+            },
+        );
+        assert_eq!(
+            client.list_calls.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        apply_sidebar_list(&mut app).await;
+
+        assert_eq!(
+            client.list_calls.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        let dialog = app
+            .focus_manager
+            .dialog_mut_any::<SnippetDialog>()
+            .expect("the conflicted box remains open");
+        assert_eq!(dialog.notice(), Some("snippet changed elsewhere; reloaded"));
+        assert_eq!(
+            dialog.selected_record().map(|record| record.body.as_str()),
+            Some("fresh body"),
+            "the canonical re-list retains the daemon's surviving record"
+        );
     }
 
     #[test]

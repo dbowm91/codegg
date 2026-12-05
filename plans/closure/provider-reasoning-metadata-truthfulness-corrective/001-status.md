@@ -1,6 +1,6 @@
 # Provider Reasoning Metadata Truthfulness R001 — Closure Status
 
-Status: conditionally closed — the offer, the encode refusal and the policy change are in the tree with their rewritten tests, and the orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The live selector receipt remains outstanding and cannot be produced in this environment: `crates/codegg-providers/src/opencode_go.rs::models` calls the live `discovery.models().await` endpoint, and the only loopback seam, `crates/codegg-providers/src/connection.rs::ProviderConnectionFactory::with_test_capture_base`, has no caller outside the `codegg-providers` crate.
+Status: closed — the captured-catalog selector trajectory `tests/agent_loop/opencode_go_connection_trajectory.inc::captured_catalog_discovery_resolves_only_declared_effort_choices` over `ProviderConnectionFactory::with_test_capture_base` discharges the outstanding live-selector condition, and no live provider request was made.
 
 Source implementation plan:
 
@@ -22,6 +22,16 @@ New text:
 > Status: conditionally closed — the offer, the encode refusal and the policy change are in the tree with their rewritten tests, and the orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The live selector receipt remains outstanding and cannot be produced in this environment: `crates/codegg-providers/src/opencode_go.rs::models` calls the live `discovery.models().await` endpoint, and the only loopback seam, `crates/codegg-providers/src/connection.rs::ProviderConnectionFactory::with_test_capture_base`, has no caller outside the `codegg-providers` crate.
 
 Reason: The orchestrator’s `quick` gate is discharged by that run’s `quick` tier. The live selector receipt cannot be produced in this environment: `crates/codegg-providers/src/opencode_go.rs::models` calls the live `discovery.models().await` endpoint, and the only loopback seam, `crates/codegg-providers/src/connection.rs::ProviderConnectionFactory::with_test_capture_base`, has no caller outside the `codegg-providers` crate.
+
+### Status correction 2026-12-05 — the captured selector discharges the live-selector condition
+
+Old text:
+> Status: conditionally closed — the offer, the encode refusal and the policy change are in the tree with their rewritten tests, and the orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The live selector receipt remains outstanding and cannot be produced in this environment: `crates/codegg-providers/src/opencode_go.rs::models` calls the live `discovery.models().await` endpoint, and the only loopback seam, `crates/codegg-providers/src/connection.rs::ProviderConnectionFactory::with_test_capture_base`, has no caller outside the `codegg-providers` crate.
+
+New text:
+> Status: closed — the captured-catalog selector trajectory `tests/agent_loop/opencode_go_connection_trajectory.inc::captured_catalog_discovery_resolves_only_declared_effort_choices` over `ProviderConnectionFactory::with_test_capture_base` discharges the outstanding live-selector condition, and no live provider request was made.
+
+Reason: The loopback evidence is in `plans/closure/provider-reasoning-metadata-truthfulness-corrective/receipts/20261205-e002-selector-receipt.md` and `tests/agent_loop/opencode_go_connection_trajectory.inc::captured_catalog_discovery_resolves_only_declared_effort_choices`, using `ProviderConnectionFactory::with_test_capture_base`; no live provider request was made.
 
 ## 1. Result
 

@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Milestone B001 — Truthful absence and first paint
 
-Status: ready for handoff
+Status: implemented — closed; closure record `plans/closure/tui-absence-and-box-behaviour-corrective/001-status.md`.
 
 Repository baseline: `7ea5d47b7` (branch `feat/auto-20261128-eff72923`). No code change precedes this plan; the planning documents added with it are `plans/subsystems/tui-absence-and-box-behaviour-corrective-addendum.md` and this file.
 

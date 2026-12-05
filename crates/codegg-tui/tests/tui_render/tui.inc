@@ -1700,6 +1700,47 @@ fn test_permission_dialog_options() {
 }
 
 #[test]
+fn browser_act_permission_dialog_renders_tool_and_action_arguments() {
+    use codegg::permission::PermissionRequest;
+    use codegg_tui::components::dialogs::permission::PermissionDialog;
+
+    let action_args = serde_json::json!({"action":"click","target":"#submit"});
+    let theme = Arc::new(Theme::dark());
+    let mut dialog = PermissionDialog::new(
+        PermissionRequest {
+            tool: "browser_act".to_owned(),
+            path: None,
+            args: Some(action_args),
+        },
+        theme.clone(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 20)).expect("test terminal");
+    terminal
+        .draw(|frame| dialog.render(frame, frame.area(), &theme))
+        .expect("render browser_act permission dialog");
+    let rendered = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+
+    assert!(
+        rendered.contains("Permission Request — browser_act"),
+        "approval title names the requested tool: {rendered}"
+    );
+    assert!(
+        rendered.contains("Args:"),
+        "approval renders action arguments: {rendered}"
+    );
+    assert!(
+        rendered.contains("\"action\":\"click\"") && rendered.contains("\"target\":\"#submit\""),
+        "approval renders the browser action and target: {rendered}"
+    );
+}
+
+#[test]
 fn test_permission_dialog_cursor_navigation() {
     use codegg::permission::PermissionRequest;
     use codegg_tui::components::dialogs::permission::PermissionDialog;

@@ -40,12 +40,16 @@ Modes:
   scoped  Developer-local verification of only the tests a change can
           affect. Takes an optional base ref (default: origin/main).
           The hosted CI job's scope is unchanged.
+  run-survival
+          Opt-in C006 proof: launches two isolated TUI sessions and
+          records the run-survival receipt. Runtime is unmeasured; it is
+          not part of quick, full, scoped or CI.
   help    Print this message.
 
 Resource policy:
   Both modes set CARGO_BUILD_JOBS=2 by default.
-  Test execution uses nextest profile `ci` (serial within each binary,
-  parallel across binaries); plain `cargo test` broad runs keep
+  Test execution uses nextest profile \`ci\` (serial within each binary,
+  parallel across binaries); plain \`cargo test\` broad runs keep
   --test-threads=1.
   Callers may override via environment variables.
   cargo-nextest is required for full mode.
@@ -1149,6 +1153,14 @@ run_scoped() {
     echo "==> Scoped verification passed."
 }
 
+# ── Opt-in run-survival proof ───────────────────────────────────────────────
+# C006's two-TUI driver. It is not part of quick, full, scoped or CI: it
+# launches isolated sessions and its wall-clock runtime is unmeasured.
+run_survival() {
+    echo "==> Run-survival proof (opt-in; two isolated TUI sessions)"
+    (cd "$REPO_ROOT" && python3 "$REPO_ROOT/scripts/codegg_run_survives_tui.py")
+}
+
 # ── Main ────────────────────────────────────────────────────────────────────
 case "${1:-}" in
     quick)
@@ -1160,6 +1172,9 @@ case "${1:-}" in
     scoped)
         shift
         run_scoped "${1:-origin/main}"
+        ;;
+    run-survival)
+        run_survival
         ;;
     help|--help|-h)
         usage

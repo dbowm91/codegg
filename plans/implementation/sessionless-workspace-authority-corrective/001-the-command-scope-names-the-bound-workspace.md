@@ -1,6 +1,6 @@
 # Sessionless Workspace Authority Milestone C001 — The command scope names the bound workspace
 
-Status: ready for handoff
+Status: implemented — closed; closure record `plans/closure/sessionless-workspace-authority-corrective/001-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

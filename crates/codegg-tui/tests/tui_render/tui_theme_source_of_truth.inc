@@ -188,13 +188,14 @@ fn mcp_dialog(_theme: &Arc<Theme>) -> Box<dyn Component> {
         name: "files".to_string(),
         status: "connected".to_string(),
         status_error: None,
-        server_type: "stdio".to_string(),
+        origin: "configured".to_string(),
+        tool_count: Some(1),
         tools: vec![McpToolInfo {
             name: "read_file".to_string(),
             description: "Read a file from disk".to_string(),
         }],
         resources: Vec::new(),
-        has_oauth: false,
+        has_oauth: Some(false),
     }]);
     Box::new(d)
 }

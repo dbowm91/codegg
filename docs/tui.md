@@ -150,7 +150,7 @@ The file tree follows the agent: a file the agent writes appears on its own, aft
 
 ### Session panel vitals
 
-The Session panel starts with a read-only vitals block: status, recent-turn age, a shortened session ID, model/provider and thinking mode, context usage, cache read/hit counts, and whole-turn speed. `SPEED (turn)` is output tokens over the turn's wall-clock duration; it is not a decode-speed measurement. The context percentage is absent when no usable limit is known. Cache hit rate is absent unless input and cached-token counts are available and input is positive. A sparkline appears only with at least two valid completed-turn samples. The panel does not show a total turn count or a cache-write count because neither is measured by the available fields.
+The Session panel starts with a read-only vitals block: status, recent-turn age, a shortened session ID, model/provider and thinking mode, context usage, cache read/hit counts, and whole-turn speed. `SPEED (turn)` is output tokens over the turn's wall-clock duration; it is not a decode-speed measurement. The context percentage is absent when no usable limit is known. Cache hit rate is absent unless input and cached-token counts are available and input is positive. `HIT / READ / NEW` means cached-token percentage / cached-token count / input-minus-cached count; the percentage is rounded to a whole number and capped at 100. A sparkline appears only with at least two valid completed-turn samples. The panel does not show a total turn count or a cache-write count because neither is measured by the available fields.
 
 The ordered `sections` list in `[session_panel]` chooses which panel blocks appear and in what order. `vitals` is required and remains first; unknown IDs are ignored. A configured list seeds the display preference when no saved preference exists.
 
@@ -162,7 +162,10 @@ sections = ["vitals", "session", "todos"]
 The MCP servers section lists the daemon's server summaries and reported status. It
 shows the number of rows on screen, indicates when additional rows are omitted,
 and distinguishes an empty MCP table from an unavailable read. It is
-informational and does not connect, disconnect, or change servers.
+informational and does not connect, disconnect, or change servers. `/mcps` uses
+that same daemon-backed list; it says “MCP servers unavailable” when no
+authoritative list is available, and marks tool/resource details absent from the
+summary as unavailable rather than empty.
 
 The Skills section lists the daemon's skill catalogue for the bound project and
 labels each source. It distinguishes an unavailable catalogue from an empty one,
@@ -174,8 +177,8 @@ count.
 With the Session panel focused in Normal mode, press `e` to edit its visible
 sections. Space toggles the highlighted row; `vitals` is required and cannot be
 hidden, and the refusal is shown rather than silent. Uppercase `J`/`K` reorder
-the selected rows within the selected group — a row that is not selected
-cannot be reordered. `h`/`l` page the editor, `i` opens its filter, and
+the selected sections within their flat ordered list — an unselected row cannot
+be reordered. `h`/`l` page the editor, `i` opens its filter, and
 Ctrl+U/Ctrl+D page any filterable list. Enter saves the selection; Esc cancels
 and restores the exact order shown when the editor opened. The panel behind
 the box reflects every toggle before you press Enter.
@@ -304,13 +307,13 @@ Open `/queue` to manage prompts submitted while a turn is running. Use `j` and `
 
 ## Snippets
 
-`/snippet` opens a box over the daemon's own snippet store. `j` and `k` move one row, `h` and `l` jump to the first and last row, and `Ctrl+U`/`Ctrl+D` (or PageUp/PageDown) page. `a` opens an empty editor, `e` opens the highlighted record, and `d` asks once and then tombstones the record. `i` enters the shared filter; while the filter is in Insert mode, `h`, `j`, `k` and `l` are ordinary text.
+`/snippet` opens a box over the daemon's own snippet store. `j` and `k` move one row, `h` and `l` jump to the first and last row, and `Ctrl+U`/`Ctrl+D` (or PageUp/PageDown) page. `a` opens an empty editor, `e` opens the highlighted record, and `d` arms a visible confirmation: `y` deletes and `Esc` cancels. `i` enters the shared filter; while the filter is in Insert mode, `h`, `j`, `k` and `l` are ordinary text.
 
-`Enter` in the editor writes through the revision compare-and-set. A conflict re-lists and says the record changed elsewhere; the box never retries the write on its own, and a refused write leaves the box open with its content. `Tab` moves between the title and the body, `Alt+Enter` (or `Ctrl+J`) inserts a newline in the body, and `Enter` saves. An empty title or an empty body is refused by name.
+`Enter` in the editor writes through the revision compare-and-set. A conflict re-lists and says the record changed elsewhere; the box never retries the write on its own, and a refused write leaves the box open with its content. `Tab` and `BackTab` move between the title and the body, `Alt+Enter` (or `Ctrl+J`) inserts a newline in the body, and `Enter` saves. An empty title or body is refused by name; an over-bound body is refused with the daemon-reported limit and is not truncated.
 
-`Enter` on a listed record inserts its body into the composer at the caret. The insertion is literal: nothing is expanded, nothing is executed, and no turn starts.
+`/snippet ` and `/snippet edit ` offer a bounded list of prefix-filtered titles from the same daemon-backed list. Choosing a row inserts or edits that title; typing an exact title remains available even when it is not among the completion rows. `Enter` on a listed box record or an activated Session panel row inserts its body into the composer at the caret, using the same title-resolution path. The insertion is literal: nothing is expanded, nothing is executed, and no turn starts.
 
-Snippets live in the daemon's own store and survive a restart. A snippet's title is a label, not an identity: if two snippets share a title, `/snippet <title>` refuses and names every id rather than picking one. A failed read paints `snippets unavailable` — never an empty list.
+Snippets live in the daemon's own store and survive a restart. A snippet's title is a label, not an identity: if two snippets share a title, `/snippet <title>` refuses and names the count and every id rather than picking one. Unknown, loading, verified-empty and unavailable panel states are distinct; a failed read paints `snippets unavailable` — never an empty list.
 
 `/snippet import <path>` reads a snip-it library file and writes every record it accepts into the
 daemon's store. `/snippet export <path>` writes every stored record, tombstones included, as one
@@ -1299,7 +1302,7 @@ Checked 2026-12-04 for the section editor wording against
 Insert-mode statement follows the Session panel's default non-claim of
 Insert-mode keys.
 
-Re-verified 2026-12-04 for the snippet milestone: the box's keys and states were read from `crates/codegg-tui/src/components/dialogs/snippet.rs` (`SnippetDialog`, `SnippetListState`), the gestures from `crates/codegg-tui/src/commands/snippet.rs` (`SnippetIntent`, `insert_body`), the literal insertion from `insert_body`'s single call to `PromptWidget::paste`, and the panel row from `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here.
+Re-verified 2026-12-04 for the snippet milestone: the box's keys and states were read from `crates/codegg-tui/src/components/dialogs/snippet.rs` (`SnippetDialog`, `SnippetListState`), the gestures from `crates/codegg-tui/src/commands/snippet.rs` (`SnippetIntent`, `insert_body`), the literal insertion from `insert_body`'s single call to `PromptWidget::paste`, and the panel row from `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here. Checked 2026-12-05 against `SidebarWidget::toggle_focused` and `activate_focused`, `App::dispatch_sidebar_activation`, `App::argument_source_rows` and `App::accept_completion`, `SessionPanel::handle_key`, `SnippetDialog::handle_key` and `paint_state`, `apply_snippets_loaded`, `resolve_title`, `apply_resolution`, `insert_body` and `apply_write_finished`. The focused regressions verify keyboard/pointer insertion, title completion rows for both forms with the 64-row bound, and literal insertion without submitting a turn.
 
 Checked 2026-12-04 for the media transcript placeholder against
 `crates/codegg-tui/src/commands/sessions.rs::transcript_part` and
@@ -1320,3 +1323,12 @@ Checked 2026-12-04 for the snippet import and export forms against
 The two forms are slash commands reachable only through the daemon:
 `crates/codegg-cli/src/` carries no snippet surface, so `docs/cli.md` is
 unchanged by this note.
+
+Checked 2026-12-05 for the Session panel MCP dialog and section-ordering wording
+against `crates/codegg-tui/src/app/modal.rs::App::open_dialog`,
+`crates/codegg-tui/src/components/sidebar.rs::SidebarWidget::mcp_server_list`,
+`crates/codegg-tui/src/components/dialogs/mcp.rs::McpDialog::set_server_list`,
+`McpServerInfo::from`, and `SessionPanelSectionsDialog::move_highlighted` in
+`crates/codegg-tui/src/components/dialogs/session_panel_sections.rs`. The dialog
+uses the same daemon list as the panel; missing summary fields are not presented
+as empty data, and reordering is a flat selected-list operation.

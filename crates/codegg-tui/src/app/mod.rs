@@ -750,6 +750,8 @@ pub struct App {
     pub change_review_state: crate::app::state::change_review::ChangeReviewState,
 }
 
+const MAX_SNIPPET_COMPLETION_ROWS: usize = 64;
+
 struct SlashCompletionLevel {
     /// The fully resolved node whose children form this level, or the root
     /// when no command segment has been completed.
@@ -1110,7 +1112,6 @@ impl App {
                 project_dir,
                 last_edited_file: None,
                 changed_files: Vec::new(),
-                mcp_servers: Vec::new(),
                 context_tokens: 0,
                 // 0 means "unresolved". The footer degrades a zero limit to
                 // `0%`; seeding 128_000 would show a confident percentage
@@ -1699,7 +1700,6 @@ impl App {
                 project_dir,
                 last_edited_file: None,
                 changed_files: Vec::new(),
-                mcp_servers: Vec::new(),
                 context_tokens: 0,
                 // 0 means "unresolved". The footer degrades a zero limit to
                 // `0%`; seeding 128_000 would show a confident percentage
@@ -4529,7 +4529,8 @@ impl App {
                 if workspace_active {
                     crate::commands::workspace_dashboard::toggle_dashboard_expand(self);
                 } else if self.panel_host.any_visible() {
-                    self.sidebar.toggle_focused();
+                    let activation = self.sidebar.toggle_focused();
+                    self.dispatch_sidebar_activation(activation);
                 }
             }
             Some(InputAction::CloseSession) => self.process_msg(TuiMsg::CloseSession),
@@ -5899,6 +5900,32 @@ impl App {
         }
     }
 
+    fn dispatch_sidebar_activation(
+        &mut self,
+        activation: crate::components::sidebar::SidebarActivation,
+    ) {
+        use crate::components::sidebar::SidebarActivation;
+        match activation {
+            SidebarActivation::InspectRun(run_id) => {
+                self.process_msg(TuiMsg::OpenRunDetail { run_id });
+            }
+            SidebarActivation::InspectSubagent(task_id) => {
+                self.process_msg(TuiMsg::OpenSubagentTab { task_id });
+            }
+            SidebarActivation::InspectJob(job_id) => {
+                self.process_msg(TuiMsg::OpenJobDetail { job_id });
+            }
+            SidebarActivation::InsertSnippet(title) => {
+                self.process_msg(TuiMsg::Snippet(
+                    crate::commands::snippet::SnippetIntent::InsertTitle { title },
+                ));
+            }
+            SidebarActivation::None
+            | SidebarActivation::ToggleSection
+            | SidebarActivation::ToggleAgentNode(_) => {}
+        }
+    }
+
     fn on_click(&mut self, target: &ClickTarget, x: u16, y: u16) {
         match target {
             ClickTarget::Viewport => {
@@ -5969,33 +5996,17 @@ impl App {
                 self.prompt_state.prompt.set_cursor_at_column(line, column);
             }
             ClickTarget::Sidebar => {
-                self.sidebar.focus_hovered();
+                self.sidebar.focus_at(x, y, self.sidebar_area);
                 if let Some(area) = self.sidebar_area {
                     self.sidebar.ensure_focused_visible(area);
                 }
-                match self.sidebar.activate_focused() {
+                let activation = self.sidebar.activate_focused();
+                match activation {
                     crate::components::sidebar::SidebarActivation::ToggleSection
                     | crate::components::sidebar::SidebarActivation::ToggleAgentNode(_) => {
                         self.sidebar.toggle_focused();
                     }
-                    crate::components::sidebar::SidebarActivation::InspectRun(run_id) => {
-                        self.process_msg(TuiMsg::OpenRunDetail { run_id });
-                    }
-                    // The same tab the panel's `Enter` opens. Both routes
-                    // resolve to one `SidebarActivation` so a click and a
-                    // keystroke cannot open different tabs for the same row.
-                    crate::components::sidebar::SidebarActivation::InspectSubagent(task_id) => {
-                        self.process_msg(TuiMsg::OpenSubagentTab { task_id });
-                    }
-                    crate::components::sidebar::SidebarActivation::InspectJob(job_id) => {
-                        self.process_msg(TuiMsg::OpenJobDetail { job_id });
-                    }
-                    crate::components::sidebar::SidebarActivation::InsertSnippet(title) => {
-                        self.process_msg(TuiMsg::Snippet(
-                            crate::commands::snippet::SnippetIntent::InsertTitle { title },
-                        ));
-                    }
-                    crate::components::sidebar::SidebarActivation::None => {}
+                    activation => self.dispatch_sidebar_activation(activation),
                 }
             }
             ClickTarget::Scrollbar {
@@ -8858,19 +8869,31 @@ impl App {
     }
 
     /// The values a declared source offers at this level, one row each.
-    ///
-    /// Worktree rows use the picker snapshot. Unsupported or not-yet-loaded
-    /// sources return no rows, leaving typed arguments available.
     fn argument_source_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
         use crate::components::completion_overlay::CompletionItem;
         let Some(node) = self.slash_level().current else {
             return Vec::new();
         };
         match node.argument_source {
-            Some(codegg_core::command_catalog::ArgumentSource::WorktreeNames) => {}
-            Some(codegg_core::command_catalog::ArgumentSource::SnippetTitles) | None => {
-                return Vec::new();
+            Some(codegg_core::command_catalog::ArgumentSource::SnippetTitles) => {
+                let needle = self.slash_level().filter.to_ascii_lowercase();
+                return self
+                    .sidebar
+                    .snippets()
+                    .iter()
+                    .filter(|snippet| {
+                        needle.is_empty() || snippet.title.to_ascii_lowercase().starts_with(&needle)
+                    })
+                    .take(MAX_SNIPPET_COMPLETION_ROWS)
+                    .map(|snippet| CompletionItem {
+                        label: snippet.title.clone(),
+                        description: Some(format!("id: {}", snippet.id)),
+                        kind: Default::default(),
+                    })
+                    .collect();
             }
+            Some(codegg_core::command_catalog::ArgumentSource::WorktreeNames) => {}
+            None => return Vec::new(),
         }
         let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
             return Vec::new();
@@ -9089,8 +9112,19 @@ impl App {
         let Some(level) = self.slash_level().current else {
             return;
         };
-        let command = level.segment.to_string();
-        let query = format!("{command} {name}");
+        let Some(command) = codegg_core::command_tree::top_level()
+            .iter()
+            .find(|node| node.command_id == level.command_id)
+        else {
+            return;
+        };
+        let mut query = format!("/{}", command.segment.trim_start_matches('/'));
+        if !level.form.trim().is_empty() {
+            query.push(' ');
+            query.push_str(level.form);
+        }
+        query.push(' ');
+        query.push_str(name);
         self.finish_slash_resolution(&query);
     }
 

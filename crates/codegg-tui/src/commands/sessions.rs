@@ -2670,6 +2670,328 @@ mod tests {
             .expect("session dialog is on the focus stack");
         assert!(painted, "the painted focus-manager clone must move too");
     }
+
+    struct ScriptedLoadClient {
+        responses: tokio::sync::Mutex<std::collections::VecDeque<CoreResponse>>,
+        request_error: Option<String>,
+        requests: std::sync::Mutex<Vec<CoreRequest>>,
+    }
+
+    impl ScriptedLoadClient {
+        fn with_response(response: CoreResponse) -> Self {
+            Self {
+                responses: tokio::sync::Mutex::new(std::collections::VecDeque::from([response])),
+                request_error: None,
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn with_request_error(error: impl Into<String>) -> Self {
+            Self {
+                responses: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+                request_error: Some(error.into()),
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<CoreRequest> {
+            self.requests.lock().expect("request capture lock").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for ScriptedLoadClient {
+        async fn request(
+            &self,
+            request: codegg::protocol::core::RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            self.requests
+                .lock()
+                .expect("request capture lock")
+                .push(request.payload);
+            if let Some(error) = &self.request_error {
+                return Err(codegg::error::AppError::Other(anyhow::anyhow!(
+                    error.clone()
+                )));
+            }
+            self.responses.lock().await.pop_front().ok_or_else(|| {
+                codegg::error::AppError::Other(anyhow::anyhow!("no scripted response"))
+            })
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    fn app_with_active_session(session_id: &str) -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_state.session = Some(codegg::session::Session {
+            id: session_id.into(),
+            project_id: "project-test".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app
+    }
+
+    fn transcript_dto(
+        session_id: &str,
+        message_id: &str,
+        role: codegg::protocol::dto::MessageRole,
+        text: &str,
+    ) -> codegg::protocol::dto::Message {
+        codegg::protocol::dto::Message {
+            id: message_id.into(),
+            session_id: session_id.into(),
+            time_created: 1,
+            time_updated: 1,
+            data: codegg::protocol::dto::MessageData {
+                id: message_id.into(),
+                session_id: session_id.into(),
+                message_id: message_id.into(),
+                parts: vec![codegg::protocol::dto::PartInfo {
+                    id: format!("{message_id}-part"),
+                    session_id: session_id.into(),
+                    message_id: message_id.into(),
+                    data: codegg::protocol::dto::PartData::Text { text: text.into() },
+                }],
+                role: Some(role),
+            },
+        }
+    }
+
+    fn wire_load_client(
+        app: &mut App,
+        client: std::sync::Arc<ScriptedLoadClient>,
+    ) -> tokio::sync::mpsc::Receiver<TuiCommand> {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        app.set_core_client(client);
+        rx
+    }
+
+    fn wire_load_channel(app: &mut App) -> tokio::sync::mpsc::Receiver<TuiCommand> {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        rx
+    }
+
+    fn seed_local_transcript_row(app: &mut App, text: &str) {
+        app.messages_state
+            .messages
+            .messages
+            .push(crate::components::messages::UIMessage {
+                role: crate::components::messages::MessageRole::User,
+                parts: vec![crate::components::messages::MsgPart::Text {
+                    content: text.into(),
+                }],
+                timestamp: None,
+                is_plan_mode: None,
+            });
+    }
+
+    async fn dispatch_load_completion(
+        app: &mut App,
+        rx: &mut tokio::sync::mpsc::Receiver<TuiCommand>,
+    ) {
+        let command = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+            .await
+            .expect("transcript-load command timed out")
+            .expect("transcript-load command channel closed");
+        assert!(
+            matches!(&command, TuiCommand::SessionMessagesLoaded { .. }),
+            "expected a transcript-load completion, got {command:?}"
+        );
+        crate::runtime::command_dispatch::dispatch_tui_command(app, command).await;
+    }
+
+    #[tokio::test]
+    async fn client_driven_load_applies_a_successful_transcript() {
+        let session_id = "load-success";
+        let mut app = app_with_active_session(session_id);
+        let response = CoreResponse::SessionMessages {
+            session_id: session_id.into(),
+            messages: vec![
+                transcript_dto(
+                    session_id,
+                    "message-user",
+                    codegg::protocol::dto::MessageRole::User,
+                    "question",
+                ),
+                transcript_dto(
+                    session_id,
+                    "message-assistant",
+                    codegg::protocol::dto::MessageRole::Assistant,
+                    "answer",
+                ),
+            ],
+        };
+        let client = std::sync::Arc::new(ScriptedLoadClient::with_response(response));
+        let mut rx = wire_load_client(&mut app, client);
+
+        start_load_session_messages(&mut app, session_id.into());
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        let rows = &app.messages_state.messages.messages;
+        assert_eq!(rows.len(), 2, "both daemon transcript rows must be applied");
+        assert_eq!(rows[0].role, crate::components::messages::MessageRole::User);
+        assert!(matches!(
+            &rows[0].parts[0],
+            crate::components::messages::MsgPart::Text { content } if content == "question"
+        ));
+        assert_eq!(
+            rows[1].role,
+            crate::components::messages::MessageRole::Assistant
+        );
+        assert!(matches!(
+            &rows[1].parts[0],
+            crate::components::messages::MsgPart::Text { content } if content == "answer"
+        ));
+    }
+
+    #[tokio::test]
+    async fn client_driven_load_error_preserves_rows_and_shows_a_toast() {
+        let session_id = "load-error";
+        let mut app = app_with_active_session(session_id);
+        seed_local_transcript_row(&mut app, "local turn row");
+        let client = std::sync::Arc::new(ScriptedLoadClient::with_response(CoreResponse::Error {
+            code: "storage_unavailable".into(),
+            message: "database unavailable".into(),
+        }));
+        let mut rx = wire_load_client(&mut app, client);
+
+        start_load_session_messages(&mut app, session_id.into());
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        assert_eq!(app.messages_state.messages.messages.len(), 1);
+        assert!(matches!(
+            &app.messages_state.messages.messages[0].parts[0],
+            crate::components::messages::MsgPart::Text { content } if content == "local turn row"
+        ));
+        assert!(
+            app.messages_state.toasts.history().any(|toast| toast
+                .message
+                .contains("Failed to load messages: database unavailable")),
+            "the daemon load error must be shown to the user"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_error_with_unknown_part_detail_uses_unsupported_transcript_toast() {
+        let session_id = "load-unsupported-part";
+        let mut app = app_with_active_session(session_id);
+        seed_local_transcript_row(&mut app, "local turn row");
+        let client = std::sync::Arc::new(ScriptedLoadClient::with_request_error(
+            "unknown variant `future_media`, expected one of the saved transcript part types",
+        ));
+        let mut rx = wire_load_client(&mut app, client);
+
+        start_load_session_messages(&mut app, session_id.into());
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        assert_eq!(app.messages_state.messages.messages.len(), 1);
+        assert!(app
+            .messages_state
+            .toasts
+            .history()
+            .any(|toast| toast.message.contains(
+                "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session."
+            )),
+            "an unknown saved-part detail must be presented as an unsupported transcript"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_driven_load_without_a_client_preserves_rows_and_reports_unavailable() {
+        let session_id = "load-no-client";
+        let mut app = app_with_active_session(session_id);
+        seed_local_transcript_row(&mut app, "local turn row");
+        let mut rx = wire_load_channel(&mut app);
+
+        start_load_session_messages(&mut app, session_id.into());
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        assert_eq!(app.messages_state.messages.messages.len(), 1);
+        assert!(
+            app.messages_state
+                .toasts
+                .history()
+                .any(|toast| toast.message.contains("Core unavailable")),
+            "missing client must be visible to the user"
+        );
+    }
+
+    #[tokio::test]
+    async fn client_driven_load_for_an_inactive_session_is_ignored() {
+        let requested_session = "session-before-switch";
+        let mut app = app_with_active_session(requested_session);
+        let client = std::sync::Arc::new(ScriptedLoadClient::with_response(
+            CoreResponse::SessionMessages {
+                session_id: requested_session.into(),
+                messages: vec![transcript_dto(
+                    requested_session,
+                    "late-message",
+                    codegg::protocol::dto::MessageRole::Assistant,
+                    "stale response",
+                )],
+            },
+        ));
+        let mut rx = wire_load_client(&mut app, client);
+
+        start_load_session_messages(&mut app, requested_session.into());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-after-switch".into(),
+            project_id: "project-test".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        seed_local_transcript_row(&mut app, "new session local row");
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        assert!(!app.dialog_state.session_messages_request.is_loading());
+        assert_eq!(app.messages_state.messages.messages.len(), 1);
+        assert!(matches!(
+            &app.messages_state.messages.messages[0].parts[0],
+            crate::components::messages::MsgPart::Text { content } if content == "new session local row"
+        ));
+    }
+
+    #[tokio::test]
+    async fn client_driven_load_records_the_caller_session_id_in_its_request() {
+        let caller_session_id = "caller-session-id";
+        let mut app = app_with_active_session(caller_session_id);
+        let client = std::sync::Arc::new(ScriptedLoadClient::with_response(
+            CoreResponse::SessionMessages {
+                session_id: caller_session_id.into(),
+                messages: vec![],
+            },
+        ));
+        let mut rx = wire_load_client(&mut app, client.clone());
+
+        start_load_session_messages(&mut app, caller_session_id.into());
+        dispatch_load_completion(&mut app, &mut rx).await;
+
+        let requests = client.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "the transcript load sends one core request"
+        );
+        assert!(
+            matches!(
+                &requests[0],
+                CoreRequest::SessionMessagesLoad { session_id }
+                    if session_id == caller_session_id
+            ),
+            "the load request must carry exactly the caller's session id: {requests:?}"
+        );
+    }
 }
 
 /// Reloading a session must reproduce the conversation, not an empty one.

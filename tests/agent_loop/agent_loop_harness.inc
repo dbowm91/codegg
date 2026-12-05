@@ -4706,6 +4706,262 @@ async fn test_permission_ask_deny_once() {
     assert_no_orphan_tool_results(&req2.messages);
 }
 
+#[cfg(feature = "browser-real-chrome-tests")]
+async fn run_browser_act_approval_case(
+    session_id: &str,
+    tool_call_id: &str,
+    args: serde_json::Value,
+    decision: codegg::bus::PermissionDecision,
+) -> Result<(String, Option<serde_json::Value>, String), String> {
+    use codegg::bus::PermissionRegistry;
+    use codegg::permission::{PermissionLevel, PermissionRuleset, ToolRule};
+    use codegg::tool::browser::tools::BrowserActTool;
+
+    let permission_id = format!("{tool_call_id}-browser_act");
+    let responses = vec![
+        vec![
+            ChatEvent::ToolCall(ToolCall {
+                id: tool_call_id.to_owned().into(),
+                name: "browser_act".to_owned().into(),
+                arguments: args,
+            }),
+            ChatEvent::Finish {
+                stop_reason: "tool_calls".to_owned().into(),
+                usage: TokenUsage::default(),
+            },
+        ],
+        vec![
+            ChatEvent::TextDelta("approval case complete".to_owned().into()),
+            ChatEvent::Finish {
+                stop_reason: "stop".to_owned().into(),
+                usage: TokenUsage::default(),
+            },
+        ],
+    ];
+    let scripted_provider = Box::new(ScriptedProvider::new(responses));
+    let mut registry = ToolRegistry::new();
+    registry.register(BrowserActTool::new(None));
+    let permission_checker =
+        PermissionChecker::new(None, None).with_agent_rules(PermissionRuleset {
+            default: PermissionLevel::Allow,
+            tool_rules: vec![ToolRule {
+                tool: "browser_act".to_owned(),
+                level: PermissionLevel::Ask,
+                paths: None,
+                bash_patterns: None,
+            }],
+            path_rules: vec![],
+        });
+    let mut agent_loop = build_test_agent_loop_with_permissions(
+        scripted_provider.clone(),
+        registry,
+        permission_checker,
+    )
+    .await;
+    agent_loop.set_session_id(session_id);
+    let mut events = GlobalEventBus::subscribe();
+    let handle = tokio::spawn(async move {
+        agent_loop
+            .run(make_chat_request("approve browser action"))
+            .await
+    });
+
+    let pending = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Ok(AppEvent::PermissionPending {
+                    session_id: event_session,
+                    perm_id,
+                    tool,
+                    args,
+                    ..
+                }) if event_session == session_id && perm_id == permission_id => {
+                    return Ok((tool, args));
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(count)) => {
+                    return Err(format!("permission event receiver lagged by {count}"));
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err("permission event bus closed".to_owned());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| "timed out waiting for browser_act PermissionPending".to_owned())??;
+    let (pending_tool, pending_args) = pending;
+    if pending_tool != "browser_act" {
+        return Err(format!(
+            "pending tool was {pending_tool:?}, not browser_act"
+        ));
+    }
+
+    if !PermissionRegistry::respond_scoped(session_id, &permission_id, decision) {
+        return Err("scoped permission response was not accepted".to_owned());
+    }
+    handle
+        .await
+        .map_err(|error| format!("agent loop task failed: {error}"))?
+        .map_err(|error| format!("agent loop failed: {error}"))?;
+
+    let requests = scripted_provider.get_requests().await;
+    let result_request = requests
+        .iter()
+        .find(|request| {
+            request.messages.iter().any(|message| {
+                matches!(message, Message::Tool { tool_call_id: id, .. } if id.as_ref() == tool_call_id)
+            })
+        })
+        .ok_or_else(|| format!("no provider request recorded tool result {tool_call_id}"))?;
+    let content = match find_tool_message(&result_request.messages, tool_call_id) {
+        Some(Message::Tool { content, .. }) => content.to_string(),
+        _ => return Err(format!("missing tool result message for {tool_call_id}")),
+    };
+    Ok((pending_tool, pending_args, content))
+}
+
+#[cfg(feature = "browser-real-chrome-tests")]
+#[tokio::test(flavor = "current_thread")]
+async fn browser_act_approval_records_grant_deny_and_pending_args() {
+    use codegg::bus::PermissionDecision;
+    use codegg::tool::backend::{ToolBackendKind, ToolExecutionContext};
+    use codegg::tool::browser::tools::{BrowserActTool, BrowserTool};
+    use codegg::tool::Tool;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback browser fixture");
+    listener
+        .set_nonblocking(true)
+        .expect("make fixture server stoppable");
+    let address = listener.local_addr().expect("fixture server address");
+    let stopping = Arc::new(AtomicBool::new(false));
+    let server_stopping = Arc::clone(&stopping);
+    let fixture = include_str!("../fixtures/browser-review/index.html").to_owned();
+    let server = std::thread::spawn(move || {
+        while !server_stopping.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut request = [0_u8; 4096];
+                    let count = stream.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..count]);
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (status, content_type, body) = if path == "/" {
+                        ("200 OK", "text/html; charset=utf-8", fixture.as_str())
+                    } else {
+                        ("404 Not Found", "application/json", "{}")
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let session_id = "browser-act-approval-gate";
+    let browser = BrowserTool::new(None);
+    let mut context = ToolExecutionContext::with_backend(ToolBackendKind::Native);
+    context.session_id = Some(session_id.to_owned());
+    let case_results = async {
+        let opened = browser
+            .execute_structured(
+                serde_json::json!({"action":"open","url":format!("http://{address}/")}),
+                Some(context.clone()),
+            )
+            .await
+            .map_err(|error| format!("open local fixture: {error}"))?;
+        if !opened.output.contains("Browser review fixture") {
+            return Err(format!("local fixture title missing: {}", opened.output));
+        }
+
+        let grant_args = serde_json::json!({
+            "action":"evaluate",
+            "expression":"(() => { document.body.dataset.granted = 'grant-ran'; return document.body.dataset.granted; })()"
+        });
+        let grant = run_browser_act_approval_case(
+            session_id,
+            "browser_act_grant",
+            grant_args,
+            PermissionDecision::AllowOnce,
+        )
+        .await?;
+
+        let deny_args = serde_json::json!({
+            "action":"evaluate",
+            "expression":"(() => { document.body.dataset.denied = 'deny-ran'; return document.body.dataset.denied; })()"
+        });
+        let deny = run_browser_act_approval_case(
+            session_id,
+            "browser_act_deny",
+            deny_args,
+            PermissionDecision::DenyOnce,
+        )
+        .await?;
+        let probe = BrowserActTool::new(None)
+            .execute_structured(
+                serde_json::json!({
+                    "action":"evaluate",
+                    "expression":"document.body.dataset.denied || 'not-executed'"
+                }),
+                Some(context.clone()),
+            )
+            .await
+            .map_err(|error| format!("probe denied browser action: {error}"))?;
+        Ok::<_, String>((grant, deny, probe.output))
+    }
+    .await;
+
+    let _ = browser
+        .execute_structured(serde_json::json!({"action":"close"}), Some(context))
+        .await;
+    stopping.store(true, Ordering::SeqCst);
+    server.join().expect("loopback fixture server exits");
+
+    let (grant, deny, probe) =
+        case_results.expect("browser approval cases complete against the local fixture");
+    assert_eq!(grant.0, "browser_act", "pending grant names browser_act");
+    eprintln!(
+        "MED-P005 browser_act grant PermissionPending.tool={} args={}",
+        grant.0.as_str(),
+        if grant.1.is_some() { "Some" } else { "None" }
+    );
+    eprintln!("MED-P005 browser_act grant result: {}", grant.2);
+    assert!(
+        grant.2.contains("grant-ran"),
+        "granted browser_act execution is recorded in the tool result: {}",
+        grant.2
+    );
+    assert_eq!(deny.0, "browser_act", "pending denial names browser_act");
+    eprintln!(
+        "MED-P005 browser_act deny PermissionPending.tool={} args={}",
+        deny.0.as_str(),
+        if deny.1.is_some() { "Some" } else { "None" }
+    );
+    eprintln!("MED-P005 browser_act deny result: {}", deny.2);
+    assert!(
+        deny.2.contains("denied"),
+        "denial is recorded as a refusal: {}",
+        deny.2
+    );
+    eprintln!("MED-P005 browser_act denied-action probe: {probe}");
+    assert!(
+        probe.contains("not-executed"),
+        "denied browser_act must not apply its requested DOM mutation: {probe}"
+    );
+}
+
 // =============================================================================
 // Packet 5: Mixed Multi-Tool Ordering And Concurrency
 // =============================================================================

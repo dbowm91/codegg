@@ -68,12 +68,9 @@ pub enum SidebarActivation {
     InspectRun(String),
     /// Open this task as a tab in the main buffer.
     ///
-    /// Separate from [`SidebarActivation::InspectRun`] rather than folded
-    /// into it: the agent-tree rows keep resolving to the run-detail dialog,
-    /// which is a working surface, and repurposing it to open a tab would
-    /// trade one for the other. The two questions are genuinely different —
-    /// "what happened to this run" and "show me its transcript" — so they get
-    /// different answers on different rows.
+    /// Separate from [`SidebarActivation::InspectRun`]: agent-tree rows keep
+    /// resolving to the run-detail dialog, so "what happened to this run" and
+    /// "show me its transcript" stay different answers on different rows.
     InspectSubagent(String),
     InspectJob(String),
     InsertSnippet(String),
@@ -355,15 +352,11 @@ pub enum SidebarLiveWorkStatus {
 
 /// The inputs a frame's population step would copy into the sidebar.
 ///
-/// Every field is borrowed. The population is a pure copy of exactly these
-/// values, so [`SidebarWidget::population_is_current`] can answer "would the
-/// population change anything?" without cloning the very things the
-/// population exists to clone.
-///
-/// The projection-derived sections are not listed: they all come from one
-/// snapshot, and the frame gates them on the snapshot's
-/// `(stream_id, event_seq)` revision instead. A snapshot that arrives is
-/// therefore always reflected, whatever this comparison says.
+/// Every field is borrowed, so [`SidebarWidget::population_is_current`] can
+/// answer "would the population change anything?" without cloning what it
+/// exists to clone. The projection-derived sections are not listed: they share
+/// one snapshot and the frame gates them on its `(stream_id, event_seq)`
+/// revision, so an arriving snapshot is always reflected.
 pub struct SidebarPopulationInputs<'a> {
     pub project_scope: Option<&'a str>,
     pub session: Option<&'a Session>,
@@ -547,6 +540,17 @@ impl SidebarWidget {
     /// Job rows the bound truncated away.
     pub fn truncated_jobs(&self) -> usize {
         self.job_total.saturating_sub(self.jobs.len())
+    }
+
+    /// Snapshot the daemon-backed MCP list currently held by the panel.
+    /// `None` means the read is unavailable or has not completed; `Some` with
+    /// no rows is an authoritative empty list.
+    pub fn mcp_server_list(&self) -> Option<codegg_protocol::core::McpServerListDto> {
+        let total_count = self.mcp_server_total?;
+        Some(codegg_protocol::core::McpServerListDto {
+            servers: self.mcp_servers.clone(),
+            total_count,
+        })
     }
 
     pub fn set_mcp_servers(&mut self, snapshot: Option<codegg_protocol::core::McpServerListDto>) {
@@ -945,16 +949,17 @@ impl SidebarWidget {
         matches!(&self.snippets_state, SidebarSnippetState::Loading)
     }
 
-    pub fn toggle_focused(&mut self) {
-        match self.activate_focused() {
+    pub fn toggle_focused(&mut self) -> SidebarActivation {
+        let activation = self.activate_focused();
+        match &activation {
             SidebarActivation::ToggleSection => {
                 if let Some(SidebarFocusTarget::Section(section)) = self.focused_target.clone() {
                     self.toggle_section(section);
                 }
             }
             SidebarActivation::ToggleAgentNode(task_id) => {
-                if !self.collapsed_agent_nodes.insert(task_id) {
-                    self.collapsed_agent_nodes.remove(&task_id);
+                if !self.collapsed_agent_nodes.insert(*task_id) {
+                    self.collapsed_agent_nodes.remove(task_id);
                 }
             }
             SidebarActivation::None
@@ -964,6 +969,7 @@ impl SidebarWidget {
             | SidebarActivation::InsertSnippet(_) => {}
         }
         self.reconcile_focus();
+        activation
     }
 
     pub fn focus_next(&mut self) {
@@ -1020,6 +1026,12 @@ impl SidebarWidget {
             _ => {}
         }
         self.reconcile_focus();
+    }
+
+    /// Focus the row at a click's coordinates; hover state is not required.
+    pub fn focus_at(&mut self, x: u16, y: u16, area: Option<Rect>) {
+        self.set_hover_position(x, y, area);
+        self.focus_hovered();
     }
 
     pub fn focus_hovered(&mut self) {
@@ -3861,6 +3873,15 @@ mod tests {
         let empty = sidebar_text(&sidebar, 100);
         assert!(empty.contains("No snippets"), "{empty}");
         assert!(!empty.contains("Snippets unavailable"), "{empty}");
+
+        sidebar.set_snippets(vec![SidebarSnippet {
+            id: "snippet-1".to_string(),
+            title: "Build".to_string(),
+        }]);
+        let loaded_rows = sidebar_text(&sidebar, 100);
+        assert!(loaded_rows.contains("Snippets (1)"), "{loaded_rows}");
+        assert!(loaded_rows.contains("Build"), "{loaded_rows}");
+        assert!(!loaded_rows.contains("No snippets"), "{loaded_rows}");
     }
 
     #[test]

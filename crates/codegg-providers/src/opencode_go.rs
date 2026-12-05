@@ -201,7 +201,19 @@ impl OpenCodeGoProvider {
     /// the single owner of endpoint facts. See the note on this module.
     #[cfg(any(test, feature = "capture-test-support"))]
     pub fn with_capture_base(mut self, base: &str) -> Self {
-        self.capture_base = Some(base.trim_end_matches('/').to_string());
+        let base = base.trim_end_matches('/').to_string();
+        self.discovery = provider_profile::shared_base_url(&self.id).and_then(|profile_base| {
+            let authority = profile_base.split_once("://")?.1;
+            let path_start = authority.find('/')?;
+            let discovery_base = format!("{base}{}", &authority[path_start..]);
+            Some(OpenAiCompatibleProvider::simple_with_credential(
+                &self.id,
+                "OpenCode Go",
+                self.credential.clone(),
+                &discovery_base,
+            ))
+        });
+        self.capture_base = Some(base);
         self
     }
 
@@ -791,6 +803,29 @@ mod capture_tests {
         (format!("http://{addr}"), handle)
     }
 
+    fn spawn_model_discovery_capture(
+        response_body: &'static str,
+    ) -> (String, std::thread::JoinHandle<Vec<Capture>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind discovery server");
+        let addr = listener.local_addr().expect("discovery address");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept discovery request");
+            let capture = read_request(&mut stream);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response_body.len()
+            )
+            .expect("write discovery headers");
+            stream
+                .write_all(response_body.as_bytes())
+                .expect("write discovery body");
+            stream.flush().ok();
+            vec![capture]
+        });
+        (format!("http://{addr}"), handle)
+    }
+
     /// Capture server returning a bare HTTP status, for auth/transport cases.
     fn spawn_status(
         status: &'static str,
@@ -826,6 +861,29 @@ mod capture_tests {
 
     fn provider_at(base: &str) -> OpenCodeGoProvider {
         OpenCodeGoProvider::new(Credential::api_key("sk-test-secret-value")).with_capture_base(base)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn capture_base_reaches_model_discovery_once_at_the_profile_path() {
+        let (base, handle) = spawn_model_discovery_capture(r#"{"data":[{"id":"gpt-6-luna"}]}"#);
+        let provider = provider_at(&base);
+
+        let models = provider.models().await.expect("discover captured models");
+        let requests = handle.join().expect("discovery server");
+
+        assert_eq!(requests.len(), 1, "models() sends one discovery request");
+        assert_eq!(
+            requests[0].request_line, "GET /zen/go/v1/models HTTP/1.1",
+            "the shared profile owns the discovery path"
+        );
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["gpt-6-luna"],
+            "the loopback catalog response is returned after wire qualification"
+        );
     }
 
     fn request(model: &str, session: Option<&str>) -> ChatRequest {

@@ -25,6 +25,16 @@ New text:
 
 Reason: The orchestrator-owned `scripts/verify.sh quick` gate was the closure condition and the orchestrator’s `quick` gate discharges it.
 
+### Status correction 2026-12-05 — the P002 dependency and quick gate are discharged
+
+Old text:
+> P003 is **blocked, not closed**.
+
+New text:
+> Status: closed — all seven provider-encoder criteria and the real `ReadTool`-to-provider-history chain are evidenced, and the orchestrator-owned `scripts/verify.sh quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+Reason: The real attachment path is evidenced by `src/core/daemon_commands.rs::real_read_png_persists_and_replays_provider_history`, and `scripts/verify.sh::run_quick` passed.
+
 ## 1. Executive finding
 
 The provider-side media encoding and refusal boundary is implemented and has focused body-fixture and bounds coverage. All seven criteria are met at the provider-encoder boundary. Criterion 1 is evidenced by a byte-for-byte comparison against bodies produced by the pre-change code at `1c40b84cb`: all five image-accepting families serialize the same bytes now as they did before the media work.

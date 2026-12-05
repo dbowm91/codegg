@@ -1,6 +1,6 @@
 # Session Panel Milestone P003 — The section editor on `e`
 
-Status: proposed — one hard dependency open (P001), one interface dependency (P002)
+Status: conditionally closed; closure record `plans/closure/session-panel-information-and-snippet/003-status.md` names the unmet condition.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P003

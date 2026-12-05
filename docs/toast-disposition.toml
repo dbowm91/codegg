@@ -2229,6 +2229,15 @@ rule = "Missing asset snapshot remains in retained history with /reload as the r
 messages = ["\"No active asset snapshot is available\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/snippet.rs"
+symbol = "apply_snippets_loaded"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "Missable failure; the snippet box cannot open on a failed list, so the reason is retained as an alert in searchable toast history and the panel section carries the same reason while it is hidden."
+messages = ["&format!(\"Snippet list unavailable: {reason}\")"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/subagent_steer.rs"
 symbol = "apply_subagent_steer_finished"
 constructor = "info"

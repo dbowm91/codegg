@@ -4618,7 +4618,7 @@ mod reasoning_indicator_tests {
 #[cfg(test)]
 mod session_panel_vitals_tests {
     use super::*;
-    use crate::components::session_vitals::{ContextVitals, SessionVitals};
+    use crate::components::session_vitals::{CacheVitals, ContextVitals, SessionVitals};
     use codegg::protocol::core::ReasoningMode;
     use std::collections::VecDeque;
 
@@ -4659,9 +4659,10 @@ mod session_panel_vitals_tests {
         assert!(vitals.speed.is_none());
     }
 
-    #[test]
-    fn completed_turn_metrics_convert_projection_milliseconds_to_seconds() {
+    #[tokio::test]
+    async fn turn_completed_projection_envelope_populates_session_vitals() {
         use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
+        use codegg::protocol::projection::event::{ProjectionEnvelope, ProjectionEvent};
         use codegg::protocol::projection::replay::{
             ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
             ProjectionSubscriptionId,
@@ -4676,37 +4677,19 @@ mod session_panel_vitals_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock is after the Unix epoch")
             .as_secs() as i64;
-        let updated_at_ms = (now_seconds - 5) * 1_000;
+        let updated_at_ms = now_seconds.saturating_sub(7_200) * 1_000;
         let started_at_ms = updated_at_ms - 2_000;
-        let mut snapshot = codegg::protocol::projection::SessionProjectionSnapshot::empty(
+        let subscription_id = ProjectionSubscriptionId::new("sub-session-vitals");
+        let stream_id = ProjectionStreamId::new("stream-session-vitals").expect("valid stream id");
+        let snapshot = codegg::protocol::projection::SessionProjectionSnapshot::empty(
             "session-123456",
             "project-1",
             "workspace-1",
         );
-        snapshot.recent_turns.push_front(TurnProjection {
-            turn_id: "turn-1".to_string(),
-            status: TurnStatus::Completed,
-            started_at: started_at_ms,
-            updated_at: updated_at_ms,
-            stop_reason: Some("completed".to_string()),
-            error: None,
-            messages: VecDeque::new(),
-            tools: VecDeque::new(),
-            pending_permissions: VecDeque::new(),
-            pending_questions: VecDeque::new(),
-            agent_tree: VecDeque::new(),
-            subagent_count: 0,
-            input_tokens: Some(64),
-            output_tokens: Some(18),
-            cached_tokens: Some(16),
-            reasoning_tokens: None,
-            context_limit: None,
-        });
         let installed = app.projection_client.controller_mut().install_subscription(
-            ProjectionSubscriptionId::new("sub-session-vitals"),
+            subscription_id.clone(),
             ProjectionStreamDescriptor {
-                stream_id: ProjectionStreamId::new("stream-session-vitals")
-                    .expect("valid stream id"),
+                stream_id: stream_id.clone(),
                 kind: ProjectionStreamKind::Session,
                 project_id: "project-1".to_string(),
                 workspace_id: Some("workspace-1".to_string()),
@@ -4723,17 +4706,88 @@ mod session_panel_vitals_tests {
             codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
         ));
 
+        let started = ProjectionEnvelope::session_event(
+            1,
+            started_at_ms,
+            "session-123456",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnStarted {
+                turn: TurnProjection {
+                    turn_id: "turn-1".to_string(),
+                    status: TurnStatus::Active,
+                    started_at: started_at_ms,
+                    updated_at: started_at_ms,
+                    stop_reason: None,
+                    error: None,
+                    messages: VecDeque::new(),
+                    tools: VecDeque::new(),
+                    pending_permissions: VecDeque::new(),
+                    pending_questions: VecDeque::new(),
+                    agent_tree: VecDeque::new(),
+                    subagent_count: 0,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    context_limit: None,
+                },
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                started,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 1
+            }
+        ));
+
+        let completed = ProjectionEnvelope::session_event(
+            2,
+            updated_at_ms,
+            "session-123456",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnCompleted {
+                turn_id: "turn-1".into(),
+                stop_reason: "completed".into(),
+                completed_at: updated_at_ms,
+                input_tokens: Some(64),
+                output_tokens: Some(18),
+                cached_tokens: Some(16),
+                reasoning_tokens: None,
+                provider_allowance_micros: None,
+                context_limit: None,
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                completed,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 2
+            }
+        ));
+
         let vitals = app.build_session_vitals();
-        let age = vitals
-            .last_turn_age
-            .as_deref()
-            .expect("completed projection supplies a turn age");
-        assert_ne!(age, "0s");
-        let speed = vitals
-            .speed
-            .as_ref()
-            .expect("completed projection supplies a turn rate");
-        assert_eq!(speed.tokens_per_second, 9);
+        assert_eq!(vitals.last_turn_age.as_deref(), Some("2h"));
+        assert_eq!(
+            vitals.cache,
+            Some(CacheVitals {
+                hit_percentage: 25,
+                read_tokens: 16,
+                new_tokens: 48,
+            })
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
 
         let rendered = vitals
             .paint(
@@ -4746,8 +4800,14 @@ mod session_panel_vitals_tests {
             .collect::<Vec<_>>();
         assert!(rendered
             .iter()
-            .any(|line| line.contains("LAST TURN") && line.contains(age)));
-        assert!(rendered.iter().any(|line| line.contains("9 tok/s")));
+            .any(|line| line.contains("LAST TURN") && line.contains("2h")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("HIT / READ / NEW") && line.contains("25% / 16 / 48")));
+        assert!(rendered.iter().any(|line| line.contains("SPEED (TURN)")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("TOKENS / SEC") && line.contains("9 tok/s")));
     }
 }
 

@@ -12,7 +12,7 @@
 <body>
   <h1>Browser review fixture</h1>
   <div id="contained">A block that fits every configured viewport.</div>
-  <div id="overflow">This block is 375px wide and starts 8px from the left edge, so its right edge is 383px.</div>
+  <div id="overflow" data-codegg-ref="overflow">This block is 375px wide and starts 8px from the left edge, so its right edge is 383px.</div>
   <script>
     console.error('browser-review fixture console error');
     fetch('./missing-asset.json').catch(function () {});

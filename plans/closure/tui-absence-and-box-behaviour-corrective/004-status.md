@@ -19,6 +19,16 @@ New text:
 
 Reason: The milestone’s acceptance criterion 5 (`quick` passes) was the outstanding condition and the orchestrator’s `quick` gate discharges it.
 
+### Status correction 2026-12-05 — the quick gate is discharged
+
+Old text:
+> Status: conditionally closed — the production change, the focused unit tests, the render family and the disposition guard are green. The milestone's acceptance criterion 5 (`quick` passes) is the outstanding condition: `scripts/verify.sh quick` was not run by the implementer and remains an orchestrator check. The owner's live launch frame is covered by the render evidence below rather than by a separate interactive reproduction.
+
+New text:
+> Status: closed — the production change, the focused unit tests, the render family and the disposition guard are green, and the milestone’s acceptance criterion 5 (`quick` passes) is discharged by the orchestrator’s `quick` gate: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The owner's live launch frame is covered by the render evidence below rather than by a separate interactive reproduction.
+
+Reason: The recorded gate uses `scripts/verify.sh::run_quick`, and `crates/codegg-tui/src/components/toast.rs::ToastManager::add` provides the live-toast behavior evidence.
+
 ## 1. Result
 
 One event produces one live toast, and the toast layer is painted inside its own region.

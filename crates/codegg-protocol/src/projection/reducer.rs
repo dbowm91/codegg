@@ -689,8 +689,7 @@ impl ProjectionReducer {
                         "TurnCompleted referenced an unknown turn",
                     );
                 }
-                // Usage is accumulated onto the turn record so a completed
-                // turn carries the cost it actually incurred.
+                // Accumulated usage stays on the completed turn record.
                 if let Some(value) = input_tokens {
                     turn.input_tokens = Some(*value);
                 }
@@ -709,6 +708,8 @@ impl ProjectionReducer {
                 turn.status = TurnStatus::Completed;
                 turn.stop_reason =
                     Some(clip_str(stop_reason, MAX_PROJECTION_STRING_BYTES).to_string());
+                // Completion is the turn's last update; LAST TURN age and rate both read it.
+                turn.updated_at = *completed_at;
                 snapshot.primary_session.has_active_turn = false;
                 snapshot.primary_session.time_updated_at = Some(*completed_at);
                 let completed = snapshot.active_turn.take().expect("just checked");

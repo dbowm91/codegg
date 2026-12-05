@@ -54,7 +54,7 @@ pub struct ViewportReport {
     pub console_errors: u32,
     pub console_samples: Vec<String>,
     pub failed_requests: Vec<FailedRequest>,
-    pub screenshot: Option<String>,
+    pub screenshot_attachment: Option<String>,
     pub screenshot_withheld: Option<String>,
 }
 
@@ -158,13 +158,18 @@ pub fn review_report(reports: &[ViewportReport]) -> (String, AuditVerdict) {
                 request.url, request.reason
             ));
         }
-        match (&report.screenshot, &report.screenshot_withheld) {
-            (Some(handle), None) => lines.push(format!("  screenshot: {handle}")),
-            (Some(handle), Some(reason)) => {
-                lines.push(format!("  screenshot: {handle}; withheld note: {reason}"));
+        match (
+            report.screenshot_attachment.as_deref(),
+            report.screenshot_withheld.as_deref(),
+        ) {
+            (Some(name), None) => lines.push(format!("  screenshot attachment: {name}")),
+            (Some(name), Some(reason)) => {
+                lines.push(format!(
+                    "  screenshot attachment: {name}; withheld: {reason}"
+                ));
             }
             (None, Some(reason)) => lines.push(format!("  screenshot withheld: {reason}")),
-            (None, None) => lines.push("  screenshot: none".to_owned()),
+            (None, None) => lines.push("  screenshot attachment: none".to_owned()),
         }
     }
     if reports.is_empty() {
@@ -235,7 +240,7 @@ mod tests {
             console_errors: 0,
             console_samples: Vec::new(),
             failed_requests: Vec::new(),
-            screenshot: None,
+            screenshot_attachment: None,
             screenshot_withheld: None,
         }
     }

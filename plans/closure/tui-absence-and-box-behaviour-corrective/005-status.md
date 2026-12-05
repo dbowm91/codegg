@@ -19,6 +19,16 @@ New text:
 
 Reason: §13 criterion 5 was the one remaining condition and the orchestrator’s `quick` gate discharges it.
 
+### Status correction 2026-12-05 — the quick gate is discharged
+
+Old text:
+> Status: **conditionally closed** — the render-lane condition is discharged. On current source both previously red assertions pass: `cargo test -p codegg-tui --test tui_render --locked -- tui_terminal_absence` exits 0 with 1 passed, and `cargo test -p codegg-tui --test tui_render --locked -- invariants` exits 0 with 41 passed, the chrome digest control case included. Neither failure reproduces, and no digest or body expectation was changed to get there. The one remaining condition is `scripts/verify.sh quick` (§13 criterion 5), the orchestrator's gate, which was not run.
+
+New text:
+> Status: **closed** — the render-lane condition is discharged. On current source both previously red assertions pass: `cargo test -p codegg-tui --test tui_render --locked -- tui_terminal_absence` exits 0 with 1 passed, and `cargo test -p codegg-tui --test tui_render --locked -- invariants` exits 0 with 41 passed, the chrome digest control case included. Neither failure reproduces, and no digest or body expectation was changed to get there. The one remaining condition — `scripts/verify.sh quick` (§13 criterion 5), the orchestrator’s gate — is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+Reason: The gate uses `scripts/verify.sh::run_quick`, and `crates/codegg-tui/tests/tui_render/tui_terminal_absence.inc::tui_terminal_absence` records the render assertion passing.
+
 ## 1. Result
 
 `HelpDialog` now maps exact Ctrl+U and Ctrl+D key events to the existing `scroll_by` helper with the existing `PAGE_STEP` (10 rows), matching PageUp/PageDown. Both keys remain paging actions while filtering; neither enters a query. No shared pager was extracted.

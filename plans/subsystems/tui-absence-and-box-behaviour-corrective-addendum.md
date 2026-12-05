@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Corrective Addendum
 
-Status: proposed
+Status: closed — all five milestones (B001–B005) are closed.
 
 Long-term references:
 
@@ -227,14 +227,16 @@ Closed when no hosted panel states an unestablished absence; the terminal paints
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| B001 truthful absence and first paint | ready | `plans/implementation/tui-absence-and-box-behaviour-corrective/001-truthful-absence-and-first-paint.md` | — | none |
-| B002 close and filter keys | proposed | `plans/implementation/tui-absence-and-box-behaviour-corrective/002-one-close-key-and-one-filter-key.md` | — | inventory work package (work package A) |
-| B003 box-to-panel handoff | proposed | `plans/implementation/tui-absence-and-box-behaviour-corrective/003-a-box-can-become-a-panel.md` | — | B002 |
-| B004 toast frame and duplication | proposed | `plans/implementation/tui-absence-and-box-behaviour-corrective/004-one-toast-per-event.md` | — | none |
-| B005 help pager | proposed | `plans/implementation/tui-absence-and-box-behaviour-corrective/005-help-pager-keys.md` | — | none |
+| B001 truthful absence and first paint | closed | `plans/implementation/tui-absence-and-box-behaviour-corrective/001-truthful-absence-and-first-paint.md` | `plans/closure/tui-absence-and-box-behaviour-corrective/001-status.md` | none |
+| B002 close and filter keys | closed | `plans/implementation/tui-absence-and-box-behaviour-corrective/002-one-close-key-and-one-filter-key.md` | `plans/closure/tui-absence-and-box-behaviour-corrective/002-status.md` | none |
+| B003 box-to-panel handoff | closed | `plans/implementation/tui-absence-and-box-behaviour-corrective/003-a-box-can-become-a-panel.md` | `plans/closure/tui-absence-and-box-behaviour-corrective/003-status.md` | none |
+| B004 toast frame and duplication | closed | `plans/implementation/tui-absence-and-box-behaviour-corrective/004-one-toast-per-event.md` | `plans/closure/tui-absence-and-box-behaviour-corrective/004-status.md` | none |
+| B005 help pager | closed | `plans/implementation/tui-absence-and-box-behaviour-corrective/005-help-pager-keys.md` | `plans/closure/tui-absence-and-box-behaviour-corrective/005-status.md` | none |
 
 ## Source verification
 
 2026-12-04 — read against `feat-auto-20261128-eff72923` at `7ea5d47b7`. Verified directly: the placeholder string in `crates/codegg-tui/src/panels/hosted.rs`, the terminal hint in `crates/codegg-tui/src/panels/terminal.rs`, the two-toast frame in the owner's `bad_toast.png`, the duplicate-message mechanism in `crates/codegg-tui/src/commands/manifest_restore.rs::record_launch_override` and `apply_plan`, and the two `docs/toast-disposition.toml` entries. **Not** verified in this pass: the close-key/filter-key inventory, the `/toast` binding behaviour, the existence of a shared pager, and whether `Ctrl+U`/`Ctrl+D` reach the help box. Those are named as the first work package of the milestones that need them, and no change is planned before they are answered.
 
 2026-12-04 (milestone plans written, same branch at `1c40b84cb`) — re-read for B002–B005: the close and filter handlers in `components/dialogs/help.rs`, `files.rs` and `agents.rs`; the `Esc | q` handlers in `job_detail.rs`, `task_view.rs`, `run_detail.rs`, `connection_selection.rs`, `security_review.rs`, `source_preview.rs`, `device_secret.rs` and `trigger_secret.rs`; `SidePanelHost::with_placement` and `materialize_hosted_panel`; `record_launch_override` and its caller `apply_plan`; `PAGE_STEP` and `scroll_by` in `help.rs`. The inventory is now **partial, not exhaustive**: the remaining dialog modules are B002 work package A. **Still not verified:** whether `/toast` today binds a panel or opens a box (B003 work package A resolves it), and whether a shared pager exists outside the help dialog.
+
+2026-12-05 (status reconciliation) — re-read the five milestone closure records' first Status: lines and the record links in the §12 table for this edit; no production source was re-read.

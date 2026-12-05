@@ -35,11 +35,9 @@ pub(crate) enum LogsView {
 /// the lines it contains, oldest first.
 ///
 /// A read that starts mid-file can cut the first record in half, so that
-/// fragment is dropped. Undecodable bytes are replaced rather than
-/// rejecting the whole tail.
-///
-/// Opening the surface paints `Pending` and reads off the event loop; the
-/// completion replaces it with the read's outcome.
+/// fragment is dropped; undecodable bytes are replaced rather than rejecting
+/// the whole tail. Opening the surface paints `Pending` and reads off the
+/// event loop; completion replaces it with the read's outcome.
 #[derive(Clone)]
 enum LogTail {
     Pending,
@@ -92,10 +90,9 @@ impl App {
         }
     }
 
-    /// Show short text as a toast, or open a scrollable info dialog
-    /// when the content is multi-line. Use this for command outputs
-    /// whose length is data-dependent (lists, reports, structured
-    /// results) to keep the toast column readable.
+    /// Show short text as a toast, or open a scrollable info dialog when the
+    /// content is multi-line. Use this for data-dependent command output
+    /// (lists, reports, structured results) to keep the toast column readable.
     pub(crate) fn show_short_or_info(
         &mut self,
         info_type: crate::components::dialogs::info::InfoType,
@@ -514,23 +511,7 @@ impl App {
                         Some(crate::components::dialogs::mcp::McpDialog::new());
                 }
                 if let Some(ref mut mcp_dialog) = self.dialog_state.mcp_dialog {
-                    let servers: Vec<crate::components::dialogs::mcp::McpServerInfo> = self
-                        .session_state
-                        .mcp_servers
-                        .iter()
-                        .map(
-                            |(name, status)| crate::components::dialogs::mcp::McpServerInfo {
-                                name: name.clone(),
-                                status: status.clone(),
-                                status_error: None,
-                                server_type: "unknown".to_string(),
-                                tools: Vec::new(),
-                                resources: Vec::new(),
-                                has_oauth: false,
-                            },
-                        )
-                        .collect();
-                    mcp_dialog.set_servers(servers);
+                    mcp_dialog.set_server_list(self.sidebar.mcp_server_list());
                     self.focus_manager.push(Box::new((*mcp_dialog).clone()));
                 }
             }

@@ -108,8 +108,7 @@ service bus, or DI framework:
 - Construction has a single assembly point with no partial publish;
   shutdown aborts projection-maintenance then worktree-reconcile in order
   (scheduler loop stays detached by design).
-- New lifecycle behavior needs explicit ordering tests at the extracted seam,
-  not a line-count gate.
+- Test lifecycle ordering at the seam; disconnect leaves jobs running (`src/core/daemon.rs::CoreDaemon::note_client_disconnected`).
 
 ## Core Client Types
 
@@ -270,4 +269,4 @@ cargo test -p codegg-core               # domain types, workspace, storage
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Previously verified 2026-12-03; disconnect checked 2026-12-05 at `src/core/daemon.rs::CoreDaemon::note_client_disconnected`.

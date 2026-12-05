@@ -1,6 +1,6 @@
 # Agent media milestone P006 — Closure Status
 
-Status: blocked — P006 now has a live desktop/mobile audit receipt and a passing non-`.git`/non-`target` source-tree byte-identity measurement. It remains blocked on the missing screenshot-to-model description receipt (no provider credential), the live report’s generic `<div>` offender instead of the fixture’s `#overflow` id, and unverified loop/schema criteria. The managed Chrome test resolved the pinned shell, and the concurrent incomplete `EgressProxy` code that blocked a rebuild was reverted: `src/browser/session.rs` no longer references it, so the tree compiles again. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+Status: conditionally closed — E006’s local and live evidence is complete: the pinned-shell audit reports desktop 1280×800 pass and mobile 375×812 fail by 8 px with offender reference `overflow` and two matching PNG attachments; capped screenshot withholding, media-path annotation, viewport refusals, docs-to-schema and the background dev-server status/output/cancel lane are covered by passing tests; the source tree was byte-identical before and after the audit. Only the screenshot-to-model description remains credential-bound; no model interpretation is claimed. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
 
 Source implementation plan:
 
@@ -398,6 +398,20 @@ Corrected text:
 ````text
 Verified 2026-12-04 against `plans/implementation/agent-media-and-browser/006-frontend-review-loop.md`; `src/browser/review.rs::classify_overflow`/`review_report`; `src/browser/tools.rs::BrowserTool::run`/`BrowserTool::review`/`ReviewSettings::resolve`/`validate_viewports`/`apply_input_viewports`; `src/browser/session.rs::BrowserSession::open_page`; `crates/codegg-config/src/schema.rs::BrowserReviewConfig`; `tests/browser_review/mod.rs`/`checks.inc`; `Cargo.toml`; `docs/test-ownership.toml`; `src/agent/media.rs::append_withheld_notice`; and `docs/browser.md`. Historical command results in §3 were not rerun; no cargo or live-browser command was run in this source audit.
 ````
+### Correction 9 (2026-12-05) — the live audit names the fixture's reference, so the status moves to conditionally closed
+
+Previous text:
+````text
+Status: blocked — P006 now has a live desktop/mobile audit receipt and a passing non-`.git`/non-`target` source-tree byte-identity measurement. It remains blocked on the missing screenshot-to-model description receipt (no provider credential), the live report’s generic `<div>` offender instead of the fixture’s `#overflow` id, and unverified loop/schema criteria. The managed Chrome test resolved the pinned shell, and the concurrent incomplete `EgressProxy` code that blocked a rebuild was reverted: `src/browser/session.rs` no longer references it, so the tree compiles again. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+````
+
+Corrected text:
+````text
+Status: conditionally closed — E006’s local and live evidence is complete: the pinned-shell audit reports desktop 1280×800 pass and mobile 375×812 fail by 8 px with offender reference `overflow` and two matching PNG attachments; capped screenshot withholding, media-path annotation, viewport refusals, docs-to-schema and the background dev-server status/output/cancel lane are covered by passing tests; the source tree was byte-identical before and after the audit. Only the screenshot-to-model description remains credential-bound; no model interpretation is claimed. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+````
+
+Reason: E006 supplied the evidence this paragraph named as missing. The live audit now reports offender reference `overflow` rather than a generic `<div>`, the docs-to-schema check and the background dev-server status/output/cancel lane are passing tests, and the fixture carries `data-codegg-ref="overflow"`. The receipt is `plans/closure/agent-media-and-browser/receipts/E006-review-loop-artifact-truth.md`; the milestone record is `plans/closure/closure-evidence-completion-corrective/006-status.md`. The screenshot-to-model description stays named as the one credential-bound condition, and no model interpretation is claimed.
+
 ### Correction 8
 
 Previous text:

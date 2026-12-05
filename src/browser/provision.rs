@@ -1,5 +1,35 @@
 use std::fs::{self, File};
 use std::io::Read;
+
+#[cfg(test)]
+std::thread_local! {
+    static MANAGED_ROOT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
+    static INSTALL_CALL_COUNT: std::cell::Cell<usize> = std::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+pub(crate) struct ManagedRootOverride(Option<PathBuf>);
+
+#[cfg(test)]
+impl ManagedRootOverride {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self(MANAGED_ROOT_OVERRIDE.with(|current| current.replace(Some(root))))
+    }
+}
+
+#[cfg(test)]
+impl Drop for ManagedRootOverride {
+    fn drop(&mut self) {
+        MANAGED_ROOT_OVERRIDE.with(|current| {
+            current.replace(self.0.take());
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_call_count() -> usize {
+    INSTALL_CALL_COUNT.with(std::cell::Cell::get)
+}
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -129,6 +159,8 @@ pub fn resolve(config: Option<&BrowserConfig>) -> Result<ResolvedBrowser, String
 }
 
 pub fn install() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    INSTALL_CALL_COUNT.with(|count| count.set(count.get() + 1));
     let platform = current_platform().ok_or_else(|| {
         "codegg browser install has no pinned Chrome-for-Testing shell for this platform (currently mac-arm64)".to_owned()
     })?;
@@ -243,6 +275,10 @@ pub fn install() -> Result<PathBuf, String> {
 }
 
 fn managed_browser_root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(root) = MANAGED_ROOT_OVERRIDE.with(|current| current.borrow().clone()) {
+        return root;
+    }
     let base = dirs::data_dir().unwrap_or_else(std::env::temp_dir);
     base.join("codegg").join("browser")
 }

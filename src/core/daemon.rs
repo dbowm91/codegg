@@ -5906,6 +5906,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_disconnect_leaves_a_running_job_running() {
+        let daemon = test_daemon().await;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("src")).unwrap();
+        std::fs::write(root.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        let (project_id, workspace_id) = seed_test_context(&daemon, root.path()).await;
+        let (document, _) = daemon
+            .documents
+            .open(
+                project_id.clone(),
+                workspace_id.clone(),
+                root.path(),
+                "src/main.rs",
+                "client-1",
+                false,
+                codegg_protocol::document::DocumentScope::Workspace,
+            )
+            .await
+            .expect("open client document attachment");
+        assert!(
+            daemon.deps.scheduler.is_some(),
+            "test daemon must install its scheduler handle"
+        );
+
+        let kind = codegg_core::jobs::JobKind::AgentTurn;
+        let job = daemon
+            .deps
+            .job_store
+            .create_job(codegg_core::jobs::NewJob {
+                workspace_id: codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id),
+                session_id: None,
+                turn_id: None,
+                kind,
+                source: codegg_core::jobs::JobSource::Api,
+                priority: codegg_core::jobs::JobPriority::Normal,
+                payload: codegg_core::jobs::JobPayload::AgentTurn {
+                    prompt: "keep running after detach".into(),
+                    agent: "build".into(),
+                    model: None,
+                    submission_key: None,
+                },
+                resource_request: codegg_core::jobs::ResourceRequest::for_kind(kind),
+                timeout: None,
+                retry_policy: codegg_core::jobs::RetryPolicy::no_retry(),
+                idempotency: codegg_core::jobs::IdempotencyClass::SafeRepeat,
+                not_before: None,
+                deadline: None,
+                schedule_id: None,
+                depends_on: Vec::new(),
+                parent_job_id: None,
+                parent_attempt_id: None,
+                parent_call_id: None,
+                parent_program_id: None,
+                parent_instruction_sequence: None,
+                relation_kind: None,
+                target: codegg_core::jobs::ExecutionTarget::Local,
+            })
+            .await
+            .expect("create durable agent-turn job");
+        daemon
+            .deps
+            .job_store
+            .begin_attempt(&job.job_id, &daemon.deps.daemon_generation)
+            .await
+            .expect("transition job to running");
+        assert_eq!(
+            daemon
+                .deps
+                .job_store
+                .get_job(&job.job_id)
+                .await
+                .expect("read running job")
+                .expect("job exists")
+                .state,
+            codegg_core::jobs::JobState::Running
+        );
+
+        daemon.note_client_disconnected("client-1");
+        let detached = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                match daemon
+                    .documents
+                    .status(&document.document_id, &project_id, "client-1")
+                    .await
+                {
+                    Err(crate::document_service::DocumentServiceError::NotFound) => break,
+                    Ok(_) => tokio::task::yield_now().await,
+                    Err(error) => {
+                        panic!("unexpected document status error while waiting for detach: {error}")
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            detached.is_ok(),
+            "client document attachment was not detached"
+        );
+
+        let after_disconnect = daemon
+            .deps
+            .job_store
+            .get_job(&job.job_id)
+            .await
+            .expect("read job after disconnect")
+            .expect("job remains durable");
+        assert_eq!(after_disconnect.state, codegg_core::jobs::JobState::Running);
+        assert!(
+            daemon.deps.scheduler.is_some(),
+            "disconnect removed the daemon scheduler"
+        );
+    }
+
+    #[tokio::test]
     async fn poolless_standalone_human_shell_uses_registered_workspace() {
         let daemon = CoreDaemon::new(None, None, None);
         let root = tempfile::tempdir().unwrap();

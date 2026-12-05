@@ -1,6 +1,6 @@
 # Provider Reasoning Metadata Truthfulness Corrective Addendum
 
-Status: proposed
+Status: closed — all three milestones (R001–R003) are closed; R001's live-selector condition is discharged by a captured-catalog trajectory over loopback, not by a live provider request.
 
 Long-term references:
 
@@ -179,7 +179,7 @@ None material; the records are compiled data.
 
 ## 10. Risks and decision points
 
-- **D1 — answered by the owner on 2026-12-04: option (a), offer nothing.** The owner's definition of the guess is the **offer**, not the transport: "we cannot guess (provide incorrect reasoning levels the user can select) on having known, real per model reasoning levels as the model/provider exposes them." A marked ladder is still an incorrect level a user can select, and a local refusal is that same offer followed by a refusal, so both (b) and (c) were rejected. A model whose record declares no effort axis offers no effort options; the selector shows the model's own default and nothing else. The decision also names the recurrence: the blanket ladder existed because a missing declaration fell back to `KNOWN_REASONING_EFFORT_LABELS`, so the fix is an exact per-model record plus a guard that fails when the offer can leave the declared set.
+- **D1 — answered by the owner on 2026-12-04: option (a), offer nothing.** The owner's definition of the guess is the **offer**, not the transport: "we cannot guess (provide incorrect reasoning levels the user can select) on having known, real per model reasoning levels as the model/provider exposes them." A marked ladder is still an incorrect level a user can select, and a local refusal is that same offer followed by a refusal, so both (b) and (c) were rejected. Unestablished effort axis: no offer. Unestablished budget axis: allowed and forwarded. `Inherit` and `Off` stay available. The decision also names the recurrence: the blanket ladder existed because a missing declaration fell back to `KNOWN_REASONING_EFFORT_LABELS`, so the fix is an exact per-model record plus a guard that fails when the offer can leave the declared set.
 - **Risk — the oscillation.** Every prior correction was made at the symptom. If D1 is not written down before R001 is implemented, R004 will be this document again.
 - **Risk — an unverified premise.** The shipped dispositions are quoted from a closure record, not re-read. R001's second work package exists for that reason and must precede any code change.
 
@@ -191,12 +191,14 @@ Closed when the declaration alone determines both what is offered and what is se
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| R001 declaration only | ready | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/001-the-declaration-is-the-offer.md` | — | none (D1 answered 2026-12-04) |
-| R002 generated records | proposed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/002-records-from-a-captured-catalog.md` | — | none to start |
-| R003 non-reversion guard | proposed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/003-the-guard-that-cannot-silently-revert.md` | — | R001 |
+| R001 declaration only | closed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/001-the-declaration-is-the-offer.md` | `plans/closure/provider-reasoning-metadata-truthfulness-corrective/001-status.md` | none |
+| R002 generated records | closed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/002-records-from-a-captured-catalog.md` | `plans/closure/provider-reasoning-metadata-truthfulness-corrective/002-status.md` | none |
+| R003 non-reversion guard | closed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/003-the-guard-that-cannot-silently-revert.md` | `plans/closure/provider-reasoning-metadata-truthfulness-corrective/003-status.md` | none |
 
 ## Source verification
 
 2026-12-04 — read against `feat-auto-20261128-eff72923` at `7ea5d47b7`. Read directly: `reasoning_options` and `ReasoningCapabilityAxis::is_supported` in `crates/codegg-protocol/src/provider.rs`; `apply_reasoning_capability_policy` and `wire_intent` in `crates/codegg-providers/src/capability.rs`; the capability and resolution modules in `crates/codegg-core/src/model_profile/`; the `opencode_go` and `opencode_go_deepseek` adapter assets. **Not** re-read: the constructed `ReasoningCapabilityPolicy` value, whose dispositions are quoted from `plans/closure/provider-reasoning-admission-corrective/001-status.md` and flagged for verification in R001.
 
 2026-12-04 (decision D1 recorded, on the owner's instruction) — re-read on the same branch at `1c40b84cb`: `crates/codegg-protocol/src/provider.rs::reasoning_options`, its three `fallback = true` arms returning `KNOWN_REASONING_EFFORT_LABELS`, and the test beside it that asserts the fallback offers every known label; `crates/codegg-core/assets/model-adapters/opencode_go_deepseek.toml` (exact records for `deepseek-v4.1-flash` and `deepseek-v4-pro`, and the declares-nothing `(?i)deepseek` family match). **Still not re-read:** the constructed `ReasoningCapabilityPolicy` value, which R001 verifies before changing code.
+
+2026-12-05 (status reconciliation) — re-read the three milestone closure records' first Status: lines and the record links in the §12 table for this edit; no production source was re-read.

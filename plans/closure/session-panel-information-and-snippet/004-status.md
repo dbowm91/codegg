@@ -1,11 +1,6 @@
 # Session Panel Milestone P004 — Closure Status
 
-Status: blocked — the store, the wire, the catalog and the box are landed, and a fresh isolated
-lane on 2026-12-05 proves the add editor’s empty-title refusal, the title-to-body `Tab`
-transition, a saved edit and a single-token body inserted into the composer. The same lane shows
-that a panel-row click does **not** insert, and that no delete confirmation is painted. The remaining
-gates are the panel-row insertion, the ambiguous-title refusal with the count and the ids, the delete
-confirmation, and the Unknown/Loading versus verified-empty correlation.
+Status: conditionally closed — both live defects are fixed and observed at both widths: a bare pointer click on a snippet row inserts its body and starts no turn, and the delete confirmation paints, confirms and cancels. Four gates are test-evidenced only, and the ambiguous notice's second id is not legible in either captured frame.
 
 Source implementation plan: plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md
 Accepted store contract: plans/adrs/ADR-0081-user-snippets-are-a-daemon-owned-store.md
@@ -15,6 +10,34 @@ Repository baseline reviewed: 1c40b84cb1bfc1a881fc38324830e05c6ec455b9
 Implementation commits or pull requests:
 
 - None claimed; 266 modified or untracked paths remain in a worktree with unrelated concurrent edits.
+
+### Evidence note 2026-12-05 — the retry lane confirms the keyboard path and the pointer defect
+
+The fresh isolated lane `plans/closure/session-panel-information-and-snippet/receipts/p004-live-retry-20261205-03/receipt.json` records all ten gates at 150×45 and 240×45 and keeps this record `blocked`.
+
+Keyboard insertion works at both widths, and so does the confirmation box: `Esc` cancels and retains the snippet, `y` deletes it. Loading, verified-empty and Unavailable were all observed, with `snippets unavailable` painted from an explicitly stopped isolated daemon. The defect the earlier lane named reproduces unchanged: a pointer click on a snippet row leaves the composer empty at both widths, so criterion 1 fails in its pointer half. The ambiguity count and the first id are visible but the second id is not legible at either width; the older-daemon unknown-tag refusal, the compare-and-set conflict with its re-list, the completion rows with the unique exact-title fallback, and the Tab return with the body bounds are unobserved or partial.
+
+No source, status or registry file was edited by that lane. The pointer path is the open production defect, and it is why this milestone stays `blocked` rather than `conditionally closed`.
+
+### Correction 15 (2026-12-05)
+
+The header above is superseded. Old text, quoted:
+
+> Status: blocked — the store, the wire, the catalog and the box are landed, and a fresh isolated lane on 2026-12-05 proves the add editor's empty-title refusal, the title-to-body `Tab` transition, a saved edit and a single-token body inserted into the composer. The same lane shows that a panel-row click does **not** insert, and that no delete confirmation is painted.
+
+New text, this record's first status line:
+
+> Status: conditionally closed — both live defects are fixed and observed at both widths: a bare pointer click on a snippet row inserts its body and starts no turn, and the delete confirmation paints, confirms and cancels. Four gates are test-evidenced only, and the ambiguous notice's second id is not legible in either captured frame.
+
+The pointer defect's cause was not the empty `SidebarActivation::InsertSnippet` arm alone. `crates/codegg-tui/src/app/mod.rs`'s `ClickTarget::Sidebar` arm called `SidebarWidget::focus_hovered`, which derives the focused row from `hovered_element` — a value only a `MouseEventKind::Moved` updates. A click that no move preceded therefore focused nothing and dispatched `SidebarActivation::None`. The arm now calls `SidebarWidget::focus_at(x, y, area)`, which resolves the row from the click's own coordinates and then focuses. The regression `app::slash_completion_tests::keyboard_and_pointer_sidebar_activation_share_title_resolution_and_literal_insertion` used to seed the hover with `pointer.sidebar.set_hover_position(1, y, Some(area));` before clicking; that line is removed, and reinstating `focus_hovered` in the click arm makes the test fail.
+
+New live evidence: `plans/closure/session-panel-information-and-snippet/receipts/p004-live-pointer-20261205-04/receipt.json` records `status: passed` — at 150x45 the row `E004-pointer` at columns 123–134, row 27, took one click at `(129, 27)` and the composer showed `pointer insert body`; at 240x45 the row `E004-pointer-wide` at columns 213–229, row 27, took one click at `(221, 27)` and the composer showed `wide pointer body`. No `mouse move` command was sent before either click, and the status line read `idle` after both. The delete confirmation is observed in `p004-live-retry-20261205-03/receipt.json` at both widths: it painted, `Esc` left the record listed at 150x45, and `y` deleted one of two duplicates at 240x45.
+
+The four test-only gates and their tests: the unknown and unavailable states (`snippet_box_distinguishes_reading_empty_rows_and_unavailable`, `failed_and_older_daemon_lists_render_unavailable_in_the_box_and_sidebar`), the older daemon's unknown-tag refusal (`an_unknown_tag_refusal_is_the_unavailable_sentence`), the compare-and-set conflict and its re-list (`a_write_conflict_relists_and_preserves_the_surviving_record`), and the `Tab` round trip with the empty and over-bound bodies (`focus_manager_delivers_tab_to_snippet_editor`, `empty_body_is_refused_by_name_without_emitting_a_write`, `an_over_bound_body_refusal_keeps_content_and_names_the_limit`).
+
+### Correction 15a (2026-12-05): what "conditionally closed" still does not claim
+
+The ambiguous-title notice carried the count and both ids in the message and the test `insert_title_ambiguity_reports_count_and_ids_without_inserting` asserts both, but neither captured frame renders the second UUID legibly: the receipt records `partial_second_id_not_visibly_rendered`. Nothing was inserted in either case, which is the invariant the criterion protects. The legibility of the notice at 150 and 240 columns is the remaining condition, and it is a rendering concern rather than a resolution defect.
 
 ## 1. Executive finding
 

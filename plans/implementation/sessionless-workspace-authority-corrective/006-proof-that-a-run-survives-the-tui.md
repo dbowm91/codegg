@@ -1,6 +1,6 @@
 # Sessionless Workspace Authority Milestone C006 — Proof that a run survives the TUI
 
-Status: ready for handoff
+Status: implemented — closed; closure record `plans/closure/sessionless-workspace-authority-corrective/006-status.md`.
 
 Repository baseline: `1c40b84cb` (branch `feat-auto-20261128-eff72923`).
 

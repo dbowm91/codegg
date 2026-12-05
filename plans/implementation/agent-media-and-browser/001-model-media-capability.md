@@ -1,6 +1,6 @@
 # Agent media milestone P001 — Model media capability
 
-Status: ready for handoff
+Status: implemented — closed; closure record `plans/closure/agent-media-and-browser/001-status.md`.
 Repository baseline: `809d841f2`
 
 Source roadmap: `plans/subsystems/agent-media-and-browser-roadmap.md` §7 P001

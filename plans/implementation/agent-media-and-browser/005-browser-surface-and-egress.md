@@ -1,6 +1,6 @@
 # Agent media milestone P005 — Browser surface and egress
 
-Status: blocked
+Status: conditionally closed; closure record `plans/closure/agent-media-and-browser/005-status.md` names the credential-bound condition and the two unrecorded measurements.
 Repository baseline: `809d841f2`
 
 Source roadmap: `plans/subsystems/agent-media-and-browser-roadmap.md` §7 P005
