@@ -353,6 +353,56 @@ fn the_worktree_listing_puts_new_above_the_worktrees() {
 /// was ever requested. This drives the real funnel — typed line, Enter,
 /// resolution, dispatch — so the argument the handler receives is the
 /// argument the user's line produces.
+#[test]
+fn snippet_title_source_falls_back_to_typed_input_not_worktree_rows() {
+    use crate::app::state::worktree_picker::{WorktreePickerState, WorktreeRow};
+
+    let mut app = app_with_query("/snippet typed-name");
+    let mut state = WorktreePickerState::default();
+    let request_id = state.begin_load(Some("ws-1".to_string()));
+    assert!(state.apply_answer(
+        request_id,
+        vec![WorktreeRow {
+            worktree_id: "wt-a".to_string(),
+            label: "typed-name".to_string(),
+            path: "/checkouts/typed-name".to_string(),
+            state: "ready".to_string(),
+            health: "healthy".to_string(),
+            lease_generation: 1,
+        }],
+        None
+    ));
+    app.dialog_state.worktree_picker = Some(state);
+
+    assert!(app.argument_source_rows().is_empty());
+    assert_eq!(app.prompt_state.prompt.get_text(), "/snippet typed-name");
+}
+
+#[test]
+fn slash_import_with_an_absolute_path_dispatches_from_the_composer() {
+    let mut app = app_with_query("/snippet import /tmp/library.toml");
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Snippets);
+    let dialog = app
+        .focus_manager
+        .dialog_mut_any::<crate::components::dialogs::snippet::SnippetDialog>()
+        .expect("the import form opens the snippet box");
+    assert_eq!(dialog.notice(), Some("no daemon connection"));
+    assert!(app.prompt_state.prompt.get_text().is_empty());
+    assert!(!app.ui_state.command_mode);
+}
+
+#[test]
+fn an_unresolved_slash_path_remains_inert_when_the_command_tree_rejects_it() {
+    let mut app = app_with_query("/not-a-command/path");
+    press(&mut app, KeyCode::Enter);
+
+    assert_eq!(app.prompt_state.prompt.get_text(), "/not-a-command/path");
+    assert!(app.ui_state.command_mode);
+    assert!(app.focus_manager.active_dialog_type() == DialogType::None);
+}
+
 #[tokio::test]
 async fn a_typed_worktree_new_creates_instead_of_opening_its_box() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);

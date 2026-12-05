@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::error::ToolError;
+use crate::provider::MediaKind;
 use crate::security::ssrf::{revalidate_dns, validate_host_ip};
+use crate::tool::backend::ToolAttachment;
 use crate::tool::{Tool, ToolCategory};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +29,57 @@ pub struct ImageTool {
 }
 
 impl ImageTool {
+    fn response_result(
+        data: Vec<ImageData>,
+    ) -> Result<crate::tool::StructuredToolResult, ToolError> {
+        let mut lines = Vec::with_capacity(data.len() + 1);
+        lines.push(format!("Generated {} image(s).", data.len()));
+        let mut result = crate::tool::StructuredToolResult::legacy("image", String::new());
+        for (index, image) in data.into_iter().enumerate() {
+            if let Some(encoded) = image.b64_json {
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    encoded.as_bytes(),
+                )
+                .map_err(|_| {
+                    ToolError::Format("image response contained invalid encoded data".into())
+                })?;
+                let decoded = image::load_from_memory(&bytes).map_err(|_| {
+                    ToolError::Format("generated image could not be decoded".into())
+                })?;
+                let media_type =
+                    if image::guess_format(&bytes).ok() == Some(image::ImageFormat::Jpeg) {
+                        "image/jpeg"
+                    } else {
+                        "image/png"
+                    };
+                lines.push(format!(
+                    "Image {}: {} {}x{}, {} bytes.",
+                    index + 1,
+                    media_type,
+                    decoded.width(),
+                    decoded.height(),
+                    bytes.len()
+                ));
+                result.attachments.push(ToolAttachment {
+                    kind: MediaKind::Image,
+                    media_type: media_type.to_owned(),
+                    bytes,
+                    name: Some(format!("generated-image-{}", index + 1)),
+                });
+            } else if let Some(url) = image.url {
+                lines.push(format!("Image {} URL: {}", index + 1, url));
+            } else {
+                lines.push(format!(
+                    "Image {}: no image data or URL returned.",
+                    index + 1
+                ));
+            }
+        }
+        result.output = lines.join("\n");
+        Ok(result)
+    }
+
     pub fn new() -> Self {
         Self {
             client: crate::http_client::ordinary_http_client_builder(Timeout::from_secs(120))
@@ -101,6 +154,14 @@ impl Tool for ImageTool {
     }
 
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError> {
+        Ok(self.execute_structured(input, None).await?.output)
+    }
+
+    async fn execute_structured(
+        &self,
+        input: serde_json::Value,
+        _ctx: Option<crate::tool::backend::ToolExecutionContext>,
+    ) -> Result<crate::tool::StructuredToolResult, ToolError> {
         let validate_only = input
             .get("validate_only")
             .and_then(|v| v.as_bool())
@@ -114,13 +175,16 @@ impl Tool for ImageTool {
             ));
         }
         if validate_only {
-            return Ok(format!(
-                "validate_only: prompt ({} chars), model {}, size {}, quality {}, n {} — no POST made",
-                prompt.chars().count(),
-                input["model"].as_str().unwrap_or("dall-e-3"),
-                input["size"].as_str().unwrap_or("1024x1024"),
-                input["quality"].as_str().unwrap_or("standard"),
-                input["n"].as_u64().unwrap_or(1)
+            return Ok(crate::tool::StructuredToolResult::legacy(
+                "image",
+                format!(
+                    "validate_only: prompt ({} chars), model {}, size {}, quality {}, n {} — no POST made",
+                    prompt.chars().count(),
+                    input["model"].as_str().unwrap_or("dall-e-3"),
+                    input["size"].as_str().unwrap_or("1024x1024"),
+                    input["quality"].as_str().unwrap_or("standard"),
+                    input["n"].as_u64().unwrap_or(1)
+                ),
             ));
         }
         let api_key = self
@@ -184,28 +248,46 @@ impl Tool for ImageTool {
             .await
             .map_err(|e| ToolError::Execution(format!("parse failed: {}", e)))?;
 
-        let mut output = format!("Generated {} image(s):\n\n", json.data.len());
-        for (i, image) in json.data.iter().enumerate() {
-            output.push_str(&format!("Image {}:\n", i + 1));
-            if let Some(url) = &image.url {
-                output.push_str(&format!("  URL: {}\n", url));
-            }
-            if let Some(b64) = &image.b64_json {
-                output.push_str(&format!("  [base64 data: {} bytes]\n", b64.len()));
-            }
-            if let Some(revised_prompt) = &image.revised_prompt {
-                output.push_str(&format!("  Revised prompt: {}\n", revised_prompt));
-            }
-            output.push('\n');
-        }
-
-        Ok(output)
+        Self::response_result(json.data)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn b64_json_becomes_an_image_attachment_without_base64_text() {
+        use image::ImageEncoder;
+
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[0, 255, 0, 255], 1, 1, image::ColorType::Rgba8.into())
+            .expect("encode PNG");
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+        let result = ImageTool::response_result(vec![ImageData {
+            url: None,
+            b64_json: Some(encoded),
+            revised_prompt: None,
+        }])
+        .expect("decode image response");
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].kind, MediaKind::Image);
+        assert!(result.output.contains("1x1"));
+        assert!(!result.output.to_ascii_lowercase().contains("base64"));
+    }
+
+    #[test]
+    fn url_only_response_is_text_and_is_not_attached() {
+        let result = ImageTool::response_result(vec![ImageData {
+            url: Some("https://example.invalid/image.png".into()),
+            b64_json: None,
+            revised_prompt: None,
+        }])
+        .expect("URL-only response");
+        assert!(result.attachments.is_empty());
+        assert!(result.output.contains("https://example.invalid/image.png"));
+    }
 
     #[tokio::test]
     async fn validate_only_needs_no_key() {

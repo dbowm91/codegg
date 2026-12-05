@@ -1,6 +1,6 @@
 # Agent media milestone P005 — Browser surface and egress
 
-Status: proposed
+Status: blocked
 Repository baseline: `809d841f2`
 
 Source roadmap: `plans/subsystems/agent-media-and-browser-roadmap.md` §7 P005

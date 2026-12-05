@@ -99,6 +99,10 @@ impl ReviewDialog {
 }
 
 impl Component for ReviewDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
@@ -461,6 +465,11 @@ mod dialog_frame {
             deletions: 1,
         }]);
         let rows = painted(&mut list, 80, 20);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("src/main.rs") && row.contains("+2/-1")),
+            "the review list must retain each file's diffstat: {rows:#?}"
+        );
         let last = rows.last().expect("the box paints at least one row");
         assert!(
             last.contains("Esc close · j/k move · enter diff"),

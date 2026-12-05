@@ -243,6 +243,7 @@ pub struct AgentLoop {
     pub(super) lifecycle: TurnLifecycle,
     pub(super) state: AgentLoopState,
     pub(super) limits: ExecutionLimits,
+    pub(super) media_budget: crate::agent::media::MediaBudget,
     /// The reason this run stopped when that reason is not the provider's own
     /// finish reason.
     ///
@@ -640,6 +641,7 @@ impl AgentLoop {
                 executed_tool_outcomes: ExecutedToolOutcomes::default(),
             },
             limits: ExecutionLimits::default(),
+            media_budget: crate::agent::media::MediaBudget::default(),
             retained_stop_reason: None,
             steering: Arc::new(AtomicBool::new(false)),
             follow_up_tx,
@@ -1340,6 +1342,7 @@ impl AgentLoop {
         // The retained tool outcomes describe exactly one run, so a previous
         // run's outcomes are never reported as this run's.
         self.state.executed_tool_outcomes = ExecutedToolOutcomes::default();
+        self.media_budget = crate::agent::media::MediaBudget::default();
         match self.run_inner(request).await {
             Ok(events) => Ok(events),
             Err(error) => {
@@ -2185,7 +2188,7 @@ impl AgentLoop {
             // result pair and require a fresh provider decision.
             let (deferred_peer_observations, fenced_results) =
                 self.fence_tool_batch_on_peer_update(&tool_calls);
-            let tool_results = if let Some(results) = fenced_results {
+            let mut tool_results = if let Some(results) = fenced_results {
                 results
             } else {
                 let advisor_context = self.advisor_batch_context(&request.messages);
@@ -2230,6 +2233,7 @@ impl AgentLoop {
                         missing_outcome = ToolExecutionOutcome {
                             status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
                             model_text: String::new(),
+                            attachments: Vec::new(),
                         };
                         &missing_outcome
                     }
@@ -2354,6 +2358,16 @@ impl AgentLoop {
                 request.messages.push(msg);
             }
 
+            let media_capabilities = request
+                .context
+                .wire_policy
+                .as_deref()
+                .map(|policy| policy.media)
+                .unwrap_or_default();
+            let (media_notices, media_parts) = self
+                .prepare_tool_result_media(media_capabilities, &tool_calls, &mut tool_results)
+                .await;
+
             for (id, outcome) in &tool_results {
                 let tool_name = tool_calls
                     .iter()
@@ -2361,7 +2375,11 @@ impl AgentLoop {
                     .map(|tc| tc.name.to_string())
                     .unwrap_or_default();
                 let success = tool_outcome_is_success(outcome);
-                let redacted_output = redact_local_paths(&outcome.model_text, &self.local_paths);
+                let noticed_output = crate::agent::media::append_withheld_notice(
+                    &outcome.model_text,
+                    media_notices.get(id).map(String::as_str),
+                );
+                let redacted_output = redact_local_paths(&noticed_output, &self.local_paths);
                 // Retain the outcome for the caller that needs to observe
                 // what the model saw. The retention is bounded and marks its
                 // own truncation, and the durable transcript store bounds it
@@ -2400,6 +2418,9 @@ impl AgentLoop {
                 }
 
                 let redacted_content = redact_local_paths(content, &self.local_paths);
+                let notice = media_notices.get(id).map(String::as_str);
+                let artifact_text =
+                    crate::agent::media::append_withheld_notice(&redacted_content, notice);
 
                 let tool_args = tool_calls
                     .iter()
@@ -2429,12 +2450,12 @@ impl AgentLoop {
                                     kind: crate::context::ArtifactKind::ToolResult,
                                     created_at_ms: chrono::Utc::now().timestamp_millis(),
                                     content_hash: crate::context::compute_content_hash(
-                                        &redacted_content,
+                                        &artifact_text,
                                     ),
-                                    redacted_content: redacted_content.clone(),
-                                    raw_bytes_len: redacted_content.len(),
+                                    redacted_content: artifact_text.clone(),
+                                    raw_bytes_len: artifact_text.len(),
                                     estimated_tokens: crate::context::estimate_tokens(
-                                        &redacted_content,
+                                        &artifact_text,
                                     ),
                                 })
                                 .await;
@@ -2467,7 +2488,7 @@ impl AgentLoop {
                     ""
                 };
 
-                let proj = crate::context::project_tool_output(
+                let mut proj = crate::context::project_tool_output(
                     &tool_name_str,
                     tool_args.as_deref(),
                     &redacted_content,
@@ -2475,10 +2496,15 @@ impl AgentLoop {
                     effective_handle,
                     &self.services.projection_config,
                 );
+                if let Some(notice) = notice {
+                    proj.model_text =
+                        crate::agent::media::append_withheld_notice(&proj.model_text, Some(notice));
+                }
 
                 self.context_ledger
                     .record_projection(&proj, effective_handle);
 
+                let delivered_text = proj.model_text.clone();
                 let msg = Message::Tool {
                     tool_call_id: id.clone().into(),
                     content: proj.model_text.into(),
@@ -2491,7 +2517,7 @@ impl AgentLoop {
                 // saw, and the flag is the tool's actual outcome — a failed
                 // tool records its failure, never a synthetic success.
                 let (delivered_output, delivered_truncated) =
-                    bound_retained_tool_output(&redacted_content);
+                    bound_retained_tool_output(&delivered_text);
                 self.capture_tool_result(
                     id.as_str(),
                     &tool_name_str,
@@ -2500,6 +2526,10 @@ impl AgentLoop {
                     &delivered_output,
                 )
                 .await;
+            }
+            if let Some(media_message) = crate::agent::media::media_user_message(media_parts) {
+                self.services.context_tracker.add_message(&media_message);
+                request.messages.push(media_message);
             }
 
             // Append the newly observed peer state only after the assistant's

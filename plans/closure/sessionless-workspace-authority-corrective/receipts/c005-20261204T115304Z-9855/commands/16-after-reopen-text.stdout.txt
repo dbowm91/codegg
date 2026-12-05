@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                        No messages yet. Type a prompt to begin.                         │C005_SAVED_TRANSCRIPT_OK    │
+│                                                                                         │id: ff013260                │
+│                                                                                         │live work: loading          │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │checking git…               │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│ ▌ Esc normal · type                                                                     │                            │
+│                             ┌ WARNING ─────────────────────────────────────────────────┐│                            │
+│                             │restored tabs did not include the directory you launched  ││                            │
+│                             │in                                                        ││                            │
+│                             │(/Users/davidbowman/projects/codegg/.worktrees/feat-auto-2││                            │
+│                             │0261128-eff72923/plans/closure/sessionless-workspace-autho││                            │
+│                             │rity-corrective/receipts/c005-20261204T115304Z-9855/worksp││                            │
+│                             └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ bg 8   workspace  build  default  tasks 8  messages                               ↓0 ↑0 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

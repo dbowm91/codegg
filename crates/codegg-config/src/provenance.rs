@@ -189,6 +189,8 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     scalar("panel_hotkeys"),
     scalar("panel_placement"),
     scalar("panel_layout"),
+    scalar("session_panel"),
+    scalar("browser"),
     scalar("hooks"),
     scalar("notifications"),
     scalar("catalog"),

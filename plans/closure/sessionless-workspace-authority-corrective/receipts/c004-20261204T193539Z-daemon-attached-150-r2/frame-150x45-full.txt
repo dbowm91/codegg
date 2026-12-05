@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Files ─────────────────────┐
+││ Create the marker file now.                                                                                          │└─  notes                  │
+│  ✓ write C004_TREE_b37b5681.txt (30ms) (+5 lines) expand                                                              │└─  C004_TREE_b37b5681.txt │
+│C004_WRITE_DONEC004_WRITE_DONE                                                                                         │└─  README.md              │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌ Esc normal · type                                                                                                   │                            │
+│                                                           ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                                                           │Restored runtime policy: approval=yolo                    ││                            │
+│                                                           │sandbox=workspace_write (revision 1). workspace_write     ││                            │
+│                                                           │requested; filesystem enforced (landlock); network        ││                            │
+│                                                           │unrestricted (no OS isolation) No last-used model         ││                            │
+│                                                           └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   workspace  build  default  yolo · workspace-write                                                     ↓0 ↑0 0% │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

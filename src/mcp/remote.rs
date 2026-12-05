@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eggfetch_core::{Client, Timeout};
+use futures_util::StreamExt;
 use tokio::join;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::sleep;
@@ -15,9 +16,30 @@ use tokio_util::sync::CancellationToken;
 use crate::error::McpError;
 use crate::mcp::{
     protocol, McpPrompt, McpPromptMessage, McpPromptResult, McpResource, McpResourceContent,
-    McpTool, McpToolCallResult, PromptArgument, MAX_RESOURCE_ENTRIES,
+    McpTool, McpToolCallResult, PromptArgument, MAX_MCP_RESPONSE_BYTES, MAX_RESOURCE_ENTRIES,
 };
 use crate::security::ssrf::{revalidate_dns, validate_host_ip, validate_url_host};
+
+async fn collect_mcp_response_body<S, B>(stream: S, max_bytes: usize) -> Result<String, McpError>
+where
+    S: futures_util::Stream<Item = Result<B, McpError>>,
+    B: AsRef<[u8]>,
+{
+    futures_util::pin_mut!(stream);
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        let bytes = chunk.as_ref();
+        if bytes.len() > max_bytes.saturating_sub(body.len()) {
+            return Err(McpError::Connection(format!(
+                "MCP response body exceeds {max_bytes} bytes"
+            )));
+        }
+        body.extend_from_slice(bytes);
+    }
+    String::from_utf8(body)
+        .map_err(|error| McpError::Connection(format!("MCP response body is not UTF-8: {error}")))
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum ConnectionState {
@@ -620,59 +642,7 @@ impl RemoteClient {
         });
 
         let result = self.send_request("tools/call", params).await?;
-        let content = result
-            .get("content")
-            .and_then(|c| c.as_array())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-
-        let text_parts: Vec<String> = content
-            .iter()
-            .filter_map(|c| {
-                c.get("type")
-                    .and_then(|t| t.as_str())
-                    .filter(|t| *t == "text")
-                    .and_then(|_| c.get("text").and_then(|t| t.as_str()))
-                    .map(String::from)
-            })
-            .collect();
-
-        let structured = result.get("structuredContent").cloned().or_else(|| {
-            content.iter().find_map(|c| {
-                (c.get("type").and_then(|t| t.as_str()) == Some("json"))
-                    .then(|| c.get("json").cloned())
-                    .flatten()
-            })
-        });
-        if content.is_empty() && structured.is_none() {
-            return Err(McpError::ToolCall("invalid tool result".into()));
-        }
-        let text = text_parts.join("\n");
-        let text = if text.is_empty() {
-            structured
-                .as_ref()
-                .map(serde_json::Value::to_string)
-                .unwrap_or_default()
-        } else {
-            text
-        };
-
-        Ok(McpToolCallResult {
-            text,
-            structured,
-            is_error: result
-                .get("isError")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            result_type: result
-                .get("resultType")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned),
-            metadata: protocol::bounded_optional_value(
-                result.get("_meta"),
-                protocol::MAX_MCP_METADATA_BYTES,
-            ),
-        })
+        protocol::parse_tool_call_result(&result)
     }
 
     pub async fn list_prompts(&mut self) -> Result<Vec<McpPrompt>, McpError> {
@@ -832,33 +802,11 @@ impl RemoteClient {
             .get("contents")
             .and_then(|c| c.as_array())
             .ok_or_else(|| McpError::Server("invalid resource response".into()))?;
-        Ok(contents
-            .iter()
-            .take(MAX_RESOURCE_ENTRIES)
-            .map(|content| {
-                let uri = content
-                    .get("uri")
-                    .and_then(|u| u.as_str())
-                    .unwrap_or(uri)
-                    .to_string();
-                let mime_type = content
-                    .get("mimeType")
-                    .and_then(|m| m.as_str())
-                    .map(|value| protocol::bounded_string(value, 256));
-                let text = content.get("text").and_then(|t| t.as_str()).map(|value| {
-                    protocol::bounded_string(value, crate::mcp::MAX_RESOURCE_TEXT_BYTES)
-                });
-                let blob = content.get("blob").and_then(|b| b.as_str()).map(|value| {
-                    protocol::bounded_string(value, crate::mcp::MAX_RESOURCE_TEXT_BYTES)
-                });
-                McpResourceContent {
-                    uri,
-                    mime_type,
-                    text,
-                    blob,
-                }
-            })
-            .collect())
+        Ok(protocol::parse_resource_contents(
+            contents,
+            uri,
+            protocol::DEFAULT_MEDIA_CAPS,
+        ))
     }
 
     pub async fn disconnect(&mut self) -> Result<(), McpError> {
@@ -1118,10 +1066,11 @@ impl RemoteClient {
         }
 
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| McpError::Connection(e.to_string()))?;
+        let body_stream = resp
+            .bytes_stream()
+            .map_err(|error| McpError::Connection(error.to_string()))?
+            .map(|chunk| chunk.map_err(|error| McpError::Connection(error.to_string())));
+        let text = collect_mcp_response_body(body_stream, MAX_MCP_RESPONSE_BYTES).await?;
 
         if text.is_empty() {
             if !status.is_success() {
@@ -1173,8 +1122,52 @@ impl RemoteClient {
 
 #[cfg(test)]
 mod tests {
-    use super::resolved_addresses_for_snapshot;
+    use super::{collect_mcp_response_body, resolved_addresses_for_snapshot};
+    use crate::error::McpError;
+    use futures_util::StreamExt;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_response_body_within_limit_is_returned_without_truncation() {
+        let stream = futures_util::stream::iter(vec![
+            Ok::<_, McpError>(b"va".to_vec()),
+            Ok(b"lid".to_vec()),
+        ]);
+
+        assert_eq!(
+            collect_mcp_response_body(stream, 5)
+                .await
+                .expect("body at the configured limit is valid"),
+            "valid"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn oversized_mcp_response_body_is_rejected_without_reading_the_remainder() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let reads_stream = Arc::clone(&reads);
+        let stream = futures_util::stream::iter(vec![
+            Ok::<_, McpError>(vec![1_u8, 2, 3]),
+            Ok(vec![4, 5]),
+            Ok(vec![6]),
+        ])
+        .inspect(move |_| {
+            reads_stream.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let error = collect_mcp_response_body(stream, 4)
+            .await
+            .expect_err("oversized response body is rejected");
+        assert!(matches!(error, McpError::Connection(message)
+            if message == "MCP response body exceeds 4 bytes" && message.len() <= 64));
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            2,
+            "the stream stops at the first over-limit chunk"
+        );
+    }
 
     #[test]
     fn mcp_snapshot_addresses_keep_logical_url_separate_from_wire_destination() {

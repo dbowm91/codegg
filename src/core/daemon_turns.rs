@@ -184,29 +184,28 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Admit one resolved reasoning
-    /// selection against the model's effective reasoning capability.
+    /// Admit one resolved reasoning selection against the model's
+    /// effective reasoning capability.
     ///
     /// The effective capability is resolved through the single resolution
     /// function in `codegg_core::model_profile::capability`, in the order
     /// operator override ▸ adapter baseline ▸ discovery overlay ▸ unknown.
     /// The resolved model profile already carries the operator's
-    /// configuration override — `apply_config_override` folds it into the
-    /// profile — so the override is applied **exactly once** here and is
-    /// not passed a second time. The discovery overlay is absent in this
-    /// milestone; the call is shaped so one can be passed without changing
-    /// the gate.
+    /// configuration override (`apply_config_override` folds it in), so it
+    /// is applied **exactly once** here and not passed a second time.
     ///
     /// The policy is `capability::local_admission_policy()`, not the
     /// kernel's fail-closed default. The kernel default refuses an
-    /// `unknown` dimension, and four of the seven adapter families
-    /// publish no capability record at all — so on those families every
-    /// resolved selection, including a persisted `Off`, refused the turn
-    /// before any provider request and no model call could start. The
-    /// shipped policy forwards an unknown dimension (no contract is not
-    /// evidence of unsupported) and drops a declared-`unsupported` one
-    /// with a notice, so a preference never decides whether the call
-    /// happens. See `local_admission_policy` for the full rule.
+    /// `unknown` dimension, and four of the seven adapter families publish
+    /// no capability record — so on those families every resolved
+    /// selection, including a persisted `Off`, refused the turn before any
+    /// provider request. The shipped policy forwards an unknown dimension
+    /// (no contract is not evidence of unsupported) and drops a
+    /// declared-`unsupported` one with a notice, so a preference never
+    /// decides whether the call happens. An unknown **effort** axis is the
+    /// one exception: the accepted set is CodeGG's own record, and an
+    /// undeclared label has none, so it is dropped too. See
+    /// `local_admission_policy` for the full rule.
     ///
     /// The check is **read-only**: it never mutates the adapter baseline,
     /// the configuration, or any in-flight turn state.
@@ -411,9 +410,11 @@ impl CoreDaemon {
                 // turns. Never silently route around a selected connection
                 // that has entered a non-active lifecycle state.
                 let mut selected_connection = None;
+                let mut selected_model_info = None;
                 if let Some(selection_service) = self.selection_service.as_ref() {
                     if let Ok(crate::protocol::provider::SessionSelectionDto::Selected {
                         connection,
+                        model,
                         ..
                     }) = selection_service.get(&session_id).await
                     {
@@ -426,6 +427,19 @@ impl CoreDaemon {
                                 ),
                             });
                         }
+                        selected_model_info = Some(crate::provider::ModelInfo {
+                            id: model.model_id,
+                            name: model.model_name,
+                            provider: connection.provider_kind.clone(),
+                            context_window: usize::try_from(model.context_window)
+                                .unwrap_or(usize::MAX),
+                            max_output_tokens: model
+                                .max_output_tokens
+                                .and_then(|tokens| usize::try_from(tokens).ok()),
+                            supports_tools: model.supports_tools,
+                            supports_vision: model.supports_vision,
+                            variants: Vec::new(),
+                        });
                         // Remember the exact selected revision so the
                         // turn's terminal inference outcome can feed
                         // revision-scoped connection credential qualification.
@@ -986,6 +1000,7 @@ impl CoreDaemon {
                     agents_dto: agents,
                     current_agent_idx,
                     model,
+                    selected_model_info,
                     messages_dto: messages,
                     plan_mode,
                     reasoning_override: reasoning,
@@ -3317,6 +3332,7 @@ mod tests {
         /// The selection the daemon
         /// resolved for the admitted turn.
         reasoning_override: std::sync::Mutex<Option<crate::protocol::core::ReasoningOverride>>,
+        selected_model_info: std::sync::Mutex<Option<crate::provider::ModelInfo>>,
     }
 
     impl RecordingTurnRuntime {
@@ -3324,6 +3340,13 @@ mod tests {
             self.reasoning_override
                 .lock()
                 .expect("reasoning override lock")
+                .clone()
+        }
+
+        fn selected_model_info(&self) -> Option<crate::provider::ModelInfo> {
+            self.selected_model_info
+                .lock()
+                .expect("selected model info lock")
                 .clone()
         }
     }
@@ -3339,6 +3362,10 @@ mod tests {
                 .reasoning_override
                 .lock()
                 .expect("reasoning override lock") = input.reasoning_override.clone();
+            *self
+                .selected_model_info
+                .lock()
+                .expect("selected model info lock") = input.selected_model_info.clone();
             let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
             let (steer_tx, _steer_rx) = tokio::sync::mpsc::channel(32);
             Ok(crate::agent::turn_runtime::TurnRunOutput {
@@ -3375,6 +3402,7 @@ mod tests {
         let runtime = Arc::new(RecordingTurnRuntime {
             called: AtomicBool::new(false),
             reasoning_override: std::sync::Mutex::new(None),
+            selected_model_info: std::sync::Mutex::new(None),
         });
         let deps = CoreRuntimeDeps::new(Some(pool), None, None)
             .with_turn_runtime(
@@ -3678,6 +3706,13 @@ mod tests {
                 level: "xhigh".to_string()
             }),
             "the daemon-owned selection must reach the turn verbatim"
+        );
+        assert!(
+            runtime
+                .selected_model_info()
+                .expect("durable model selection reaches the turn")
+                .supports_vision,
+            "the selected model's positive vision fact must reach the turn"
         );
     }
 
@@ -3991,21 +4026,20 @@ mod tests {
     }
 
     /// Corrective: a family with no capability baseline declares no
-    /// record, so every dimension is `Unknown` — and the selection is
-    /// forwarded **unchanged**.
+    /// record, so every dimension is `Unknown` — and an **effort** choice
+    /// is dropped while the turn still dispatches.
     ///
     /// `opencode_go` ships no model adapter, so it resolves to the generic
-    /// adapter, which declares no reasoning capability record. No contract
-    /// is not evidence of unsupported: the provider is the authority, and
-    /// a local refusal here is a fact nobody published. Forwarding is what
-    /// keeps the call possible.
+    /// adapter, which declares no reasoning capability record. An effort
+    /// *label* is not a preference a provider can honour when no axis is
+    /// declared: the accepted set is CodeGG's own record, and there is
+    /// none, so the label is dropped with a notice.
     #[tokio::test(flavor = "current_thread")]
-    async fn a_selection_on_an_unknown_dimension_is_forwarded_unchanged() {
+    async fn an_effort_on_an_unknown_dimension_is_dropped_and_the_turn_still_dispatches() {
         let (mut env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
         env.set_provider_key("GENERALCOMPUTE_API_KEY", "test-key-not-used");
         // The provider needs a live connection, a catalog entry and a
-        // credential, because this test's point is that admission lets the
-        // turn through to provider resolution — not that resolution is skipped.
+        // credential, so the turn reaches provider resolution.
         let connection_id =
             seed_connection(&pool, ProviderKind::Other("generalcompute".to_string())).await;
         seed_catalog(
@@ -4030,14 +4064,48 @@ mod tests {
         );
         assert!(
             runtime.called.load(Ordering::SeqCst),
+            "the turn must dispatch without the dropped selection"
+        );
+        assert_eq!(
+            runtime.reasoning_override(),
+            None,
+            "an undeclared effort axis must not carry an invented label to the provider"
+        );
+    }
+
+    /// The other half of an unknown dimension: a **budget** is forwarded.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_budget_on_an_unknown_dimension_is_forwarded_unchanged() {
+        let (mut env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
+        env.set_provider_key("GENERALCOMPUTE_API_KEY", "test-key-not-used");
+        let connection_id =
+            seed_connection(&pool, ProviderKind::Other("generalcompute".to_string())).await;
+        seed_catalog(
+            &pool,
+            &connection_id,
+            &["a-model-without-a-capability-baseline"],
+        )
+        .await;
+        let response = daemon
+            .handle_request(turn_request_with_reasoning(
+                &session_id,
+                "generalcompute/a-model-without-a-capability-baseline",
+                Some(crate::protocol::core::ReasoningOverride::Budget { tokens: 2048 }),
+            ))
+            .await
+            .expect("turn submit");
+        assert!(
+            !matches!(response, CoreResponse::Error { .. }),
+            "an unknown capability must not refuse the turn, got {response:?}"
+        );
+        assert!(
+            runtime.called.load(Ordering::SeqCst),
             "the turn must dispatch with the forwarded selection"
         );
         assert_eq!(
             runtime.reasoning_override(),
-            Some(crate::protocol::core::ReasoningOverride::Effort {
-                level: "high".to_string()
-            }),
-            "an unknown dimension must forward the selection unchanged"
+            Some(crate::protocol::core::ReasoningOverride::Budget { tokens: 2048 }),
+            "an unknown dimension must forward a budget unchanged"
         );
     }
 

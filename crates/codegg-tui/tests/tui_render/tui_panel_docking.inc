@@ -13,6 +13,7 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use codegg_tui::app::{App, TuiMsg};
 use codegg_tui::components::component::DialogType;
+use codegg_tui::components::toast::{Toast, ToastLevel};
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{direction_of, PanelDirection, SidePanelId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
@@ -1714,26 +1715,21 @@ async fn insert_mode_typing_reaches_the_docked_shell() {
 
 // ── The hint row follows the keyboard ───────────────────────────────
 
-/// The whole frame as text, one string per row.
-///
-/// Sized wide enough for the composer row to be drawn uncut: the hint line is
-/// truncated to the pane width, and a narrow frame would drop `TERM ·` mid
-/// word and make every assertion below pass or fail on wrapping instead of on
-/// the contract.
-fn frame_rows(app: &mut App) -> Vec<String> {
+/// The whole frame as text, one row per line: wide enough that the composer
+/// row is drawn uncut.
+fn render_buffer(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let backend = TestBackend::new(120, 40);
+    let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal
-        .draw(|frame| {
-            app.render(frame);
-        })
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
+    terminal.draw(|frame| app.render(frame)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn frame_rows(app: &mut App) -> Vec<String> {
+    let buffer = render_buffer(app, 120, 40);
+    buffer
         .content
         .chunks(120)
         .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
@@ -1821,13 +1817,242 @@ async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() 
     );
 }
 
-/// Row the composer box is drawn on.
-///
-/// Found from the prompt's own `❯` marker rather than from the hint line: the
-/// hint row is the thing under test, so locating the reflow by it would let the
-/// same change move both ends of the comparison.
+/// Row the composer box is drawn on, found from the prompt's own `❯` marker:
+/// locating it by the hint row under test would move both ends of the comparison.
 fn composer_row(rows: &[String]) -> usize {
     rows.iter()
         .position(|row| row.contains('❯'))
         .expect("the composer is always drawn")
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn toast_notifications_box_can_be_placed_without_changing_its_view() {
+    let mut app = test_app();
+    app.messages_state.toasts.info("toast-box sentinel");
+    app.ui_state.input_mode = InputMode::Insert;
+    for ch in "/toast".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert_eq!(
+        app.dock_target(),
+        Some(SidePanelId::Logs),
+        "/toast opens a dockable Logs viewer"
+    );
+    let before = frame_rows(&mut app);
+    assert!(
+        before.iter().any(|line| line.contains("== Notifications")),
+        "the box shows Notifications before placement: {before:?}"
+    );
+    assert!(
+        before
+            .iter()
+            .any(|line| line.contains("toast-box sentinel")),
+        "the box contains the retained toast: {before:?}"
+    );
+    assert!(
+        !before.iter().any(|line| line.contains("== Daemon log:")),
+        "the Notifications view does not include the daemon log: {before:?}"
+    );
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+
+    assert_eq!(app.panel_host.active(), SidePanelId::Logs);
+    assert!(app.panel_host.is_focused());
+    assert!(app.dock_target().is_none(), "the box was unmounted");
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Logs),
+        Some(true),
+        "the Logs panel adopts the opened viewer"
+    );
+    let after = frame_rows(&mut app);
+    assert!(
+        after.iter().any(|line| line.contains("== Notifications")),
+        "the placed panel keeps the Notifications view: {after:?}"
+    );
+    assert!(
+        after.iter().any(|line| line.contains("toast-box sentinel")),
+        "the placed panel keeps the same toast content: {after:?}"
+    );
+    assert!(
+        !after.iter().any(|line| line.contains("== Daemon log:")),
+        "placement must not replace Notifications with the default Logs view: {after:?}"
+    );
+}
+
+/// A filtered `/toast` view survives placement: the panel host adopts the same
+/// `InfoDialog`, so the query, the rows it kept and the line at the head of the
+/// body all move with it.
+#[tokio::test(flavor = "current_thread")]
+async fn toast_filter_and_selected_line_survive_box_placement() {
+    let mut app = test_app();
+    let record = |message: &str| Toast {
+        message: message.to_string(),
+        level: ToastLevel::Info,
+        created_at: std::time::Instant::now(),
+        duration: std::time::Duration::ZERO,
+    };
+    for index in 0..44 {
+        app.messages_state
+            .toasts
+            .add(record(&format!("b003 receipt line {index:02}")));
+    }
+    app.messages_state.toasts.add(record("zulu not a match"));
+    // Every record is history at once: a live popup would paint over the body.
+    app.messages_state.toasts.tick();
+    app.ui_state.input_mode = InputMode::Insert;
+    for ch in "/toast".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        app.dock_target(),
+        Some(SidePanelId::Logs),
+        "/toast opens a dockable Logs viewer"
+    );
+
+    app.on_key(plain('i'));
+    for ch in "b003".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.on_key(plain('j'));
+    app.on_key(plain('j'));
+
+    /// The query, the reader's row, a kept row and the dropped row, read back
+    /// from one painted frame. Row text and the offset instead of a line match:
+    /// a column wraps each record, and a toast popup is not the body.
+    fn filtered_view(app: &mut App, width: u16, label: &str) -> String {
+        let joined = buffer_rows(&render_buffer(app, width, 45)).concat();
+        assert!(
+            joined.contains("search b003_"),
+            "{label}: the filter row lost the query: {joined:?}"
+        );
+        assert!(
+            joined.contains("Showing 3-"),
+            "{label}: the reader's row is not the third one: {joined:?}"
+        );
+        assert!(
+            joined.contains("b003 receipt"),
+            "{label}: the body painted none of the matches: {joined:?}"
+        );
+        assert!(
+            !joined.contains("zulu not a match"),
+            "{label}: the body painted a row the query dropped: {joined:?}"
+        );
+        joined
+    }
+
+    let boxed_150 = filtered_view(&mut app, 150, "box at 150x45");
+    assert!(
+        boxed_150.contains("filtered: 44 of 46 lines"),
+        "the box must say how much of its body the query kept: {boxed_150:?}"
+    );
+    let boxed_240 = filtered_view(&mut app, 240, "box at 240x45");
+    assert!(
+        boxed_240.contains("filtered: 44 of 46 lines"),
+        "the box must say how much of its body the query kept: {boxed_240:?}"
+    );
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+
+    assert_eq!(app.panel_host.active(), SidePanelId::Logs);
+    assert!(app.panel_host.is_focused());
+    assert!(app.dock_target().is_none(), "the box was unmounted");
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Logs),
+        Some(true),
+        "the Logs panel adopts the opened viewer"
+    );
+
+    filtered_view(&mut app, 150, "panel at 150x45");
+    filtered_view(&mut app, 240, "panel at 240x45");
+}
+
+fn buffer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+    buffer
+        .content
+        .chunks(usize::from(buffer.area.width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+        .collect()
+}
+
+fn buffer_has_selected_label(
+    buffer: &ratatui::buffer::Buffer,
+    label: &str,
+    background: ratatui::style::Color,
+) -> bool {
+    let width = usize::from(buffer.area.width);
+    buffer.content.chunks(width).any(|cells| {
+        cells.windows(label.len()).any(|matched| {
+            matched.iter().map(|cell| cell.symbol()).collect::<String>() == label
+                && matched.iter().all(|cell| cell.bg == background)
+        })
+    })
+}
+
+fn assert_model_filter_and_selection(
+    buffer: &ratatui::buffer::Buffer,
+    background: ratatui::style::Color,
+) {
+    let rows = buffer_rows(buffer);
+    assert!(
+        rows.iter().any(|row| row.contains("filter: b003")),
+        "the filter is visible: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("model-b")),
+        "the selected model is visible: {rows:?}"
+    );
+    assert!(
+        buffer_has_selected_label(buffer, "model-b", background),
+        "the selected model row keeps its selection background: {rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn model_filter_and_selection_survive_box_placement() {
+    let mut app = test_app();
+    app.set_models(vec!["b003/model-a".to_string(), "b003/model-b".to_string()]);
+    app.process_msg(TuiMsg::OpenModelDialog);
+    app.on_key(plain('i'));
+    for ch in "b003".chars() {
+        app.on_key(plain(ch));
+    }
+    app.on_key(key(KeyCode::Down, KeyModifiers::NONE));
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
+
+    let state = app
+        .focus_manager
+        .with_component::<codegg_tui::components::dialogs::model::ModelDialog, _>(|dialog| {
+            (dialog.filter.clone(), dialog.selected())
+        })
+        .expect("the model picker is mounted");
+    assert_eq!(state.0, "b003");
+    assert_eq!(state.1.as_deref(), Some("b003/model-b"));
+
+    let selection = app.ui_state.theme.selection;
+    let before_150 = render_buffer(&mut app, 150, 45);
+    assert_model_filter_and_selection(&before_150, selection);
+    let before_240 = render_buffer(&mut app, 240, 45);
+    assert_model_filter_and_selection(&before_240, selection);
+
+    app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
+    assert_eq!(app.panel_host.active(), SidePanelId::Models);
+    assert!(app.panel_host.is_focused());
+    assert!(
+        app.dock_target().is_none(),
+        "the box was moved into the panel"
+    );
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Models),
+        Some(true),
+        "the Models panel holds the opened picker"
+    );
+
+    let after_150 = render_buffer(&mut app, 150, 45);
+    assert_model_filter_and_selection(&after_150, selection);
+    let after_240 = render_buffer(&mut app, 240, 45);
+    assert_model_filter_and_selection(&after_240, selection);
 }

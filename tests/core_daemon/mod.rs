@@ -139,6 +139,9 @@ pub mod single_daemon_lifecycle;
 #[path = "snapshot.inc"]
 pub mod snapshot;
 
+#[path = "snippet_import_export.inc"]
+pub mod snippet_import_export;
+
 #[path = "storage_migrations.inc"]
 pub mod storage_migrations;
 

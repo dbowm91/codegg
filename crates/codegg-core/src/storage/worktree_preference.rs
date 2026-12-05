@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn migration_is_idempotent_at_layout_version_100() {
+    async fn migration_is_idempotent_at_current_layout_version() {
         let pool = temp_pool().await;
         let before: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
             .fetch_one(&pool)
@@ -389,7 +389,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .expect("confirm preference table exists once");
-        assert_eq!(before, 100);
+        assert_eq!(before, crate::storage::STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
             after, before,
             "a second migration leaves the version unchanged"

@@ -272,11 +272,27 @@ fn app_with_sidebar() -> App {
         },
     ];
 
-    // MCP servers
-    app.session_state.mcp_servers = vec![
-        ("github".into(), "connected".into()),
-        ("filesystem".into(), "error".into()),
-    ];
+    app.sidebar
+        .set_mcp_servers(Some(codegg_protocol::core::McpServerListDto {
+            servers: vec![
+                codegg_protocol::core::McpServerDto {
+                    name: "github".into(),
+                    origin: codegg_protocol::core::McpServerOriginDto::Configured,
+                    status: codegg_protocol::core::McpServerStatusDto::Connected,
+                    tool_count: 3,
+                },
+                codegg_protocol::core::McpServerDto {
+                    name: "filesystem".into(),
+                    origin: codegg_protocol::core::McpServerOriginDto::Plugin {
+                        plugin_id: "filesystem".into(),
+                        plugin_version: "1.0.0".into(),
+                    },
+                    status: codegg_protocol::core::McpServerStatusDto::Error("timeout".into()),
+                    tool_count: 1,
+                },
+            ],
+            total_count: 2,
+        }));
 
     // Git info
     app.sidebar
@@ -861,6 +877,53 @@ fn stacked_toasts_leave_the_live_column_less_occupied() {
     );
     assert_toast_shape(&buf, strip, "first notification");
     assert_toast_shape(&buf, strip, "second notification");
+}
+
+#[test]
+fn toast_stays_in_its_own_dark_composer_band_at_wide_terminal_sizes() {
+    for width in [150u16, 240] {
+        let mut app = test_app();
+        app.ui_state.theme = std::sync::Arc::new(Theme::dark());
+        app.prompt_state
+            .prompt
+            .set_text("composer input remains visible".to_string());
+        app.messages_state.toasts.warning("launch override warning");
+
+        let buffer = assert_render_ok(&mut app, width, 45);
+        let plan = app.frame_plan;
+        let composer = plan.composer;
+        let toast = plan.toast.expect("the warning has a planned toast region");
+        let prompt = plan.prompt;
+
+        assert!(
+            toast.x >= composer.x
+                && toast.y >= composer.y
+                && toast.x + toast.width <= composer.x + composer.width
+                && toast.y + toast.height <= composer.y + composer.height,
+            "{width}x45: toast must stay inside the composer allocation: toast={toast:?}, composer={composer:?}"
+        );
+        let overlaps_prompt = toast.x < prompt.x + prompt.width
+            && prompt.x < toast.x + toast.width
+            && toast.y < prompt.y + prompt.height
+            && prompt.y < toast.y + toast.height;
+        assert!(
+            !overlaps_prompt,
+            "{width}x45: toast must not cover the input prompt: toast={toast:?}, prompt={prompt:?}"
+        );
+        assert!(
+            (toast.y..toast.y + toast.height)
+                .any(|y| text_row(&buffer, y).contains("launch override warning")),
+            "{width}x45: warning is painted inside its toast region"
+        );
+
+        let prompt_row = (prompt.y..prompt.y + prompt.height)
+            .find(|&y| text_row(&buffer, y).contains("composer input remains visible"))
+            .unwrap_or_else(|| panic!("{width}x45: dark composer input remains visible"));
+        assert!(
+            !text_row(&buffer, prompt_row).contains("launch override warning"),
+            "{width}x45: the toast must not splice into the composer input"
+        );
+    }
 }
 
 #[test]

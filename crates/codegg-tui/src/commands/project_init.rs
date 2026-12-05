@@ -191,6 +191,30 @@ mod tests {
         pool
     }
 
+    async fn recv_matching(app: &mut App, wanted: fn(&TuiCommand) -> bool) -> TuiCommand {
+        loop {
+            let command = tokio::time::timeout(
+                Duration::from_secs(5),
+                app.tui_cmd_rx.as_mut().unwrap().recv(),
+            )
+            .await
+            .expect("the shared command channel answers within the timeout")
+            .expect("the shared command channel stays open");
+            if wanted(&command) {
+                return command;
+            }
+        }
+    }
+
+    fn assert_no_publish_request(app: &mut App, context: &str) {
+        while let Ok(command) = app.tui_cmd_rx.as_mut().unwrap().try_recv() {
+            assert!(
+                !matches!(command, TuiCommand::ProjectInitPublish { .. }),
+                "{context} queues no publish request on the shared command channel"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn tui_approval_publishes_through_core_client_and_daemon() {
         let root = tempfile::tempdir().unwrap();
@@ -249,13 +273,10 @@ mod tests {
         app.ensure_tui_cmd_channel();
         start_project_init_draft(&mut app);
 
-        let preview = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let preview = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::ProjectInitDraftFinished { .. })
+        })
+        .await;
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, preview).await;
         assert!(
             !root.path().join("AGENTS.md").exists(),
@@ -267,69 +288,48 @@ mod tests {
             !root.path().join("AGENTS.md").exists(),
             "a switched project cannot receive the draft"
         );
-        assert!(
-            app.tui_cmd_rx.as_mut().unwrap().try_recv().is_err(),
-            "stale approval queues no publish request"
-        );
+        assert_no_publish_request(&mut app, "stale approval");
         app.project_tabs.active_mut().unwrap().project_id = Some(project.project_id.clone());
         start_project_init_draft(&mut app);
-        let preview = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let preview = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::ProjectInitDraftFinished { .. })
+        })
+        .await;
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, preview).await;
         app.process_msg(crate::app::TuiMsg::CloseDialog);
         assert!(
             !root.path().join("AGENTS.md").exists(),
             "cancel leaves the workspace unchanged"
         );
-        assert!(
-            app.tui_cmd_rx.as_mut().unwrap().try_recv().is_err(),
-            "cancel queues no publish request"
-        );
+        assert_no_publish_request(&mut app, "cancel");
         start_project_init_draft(&mut app);
-        let preview = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let preview = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::ProjectInitDraftFinished { .. })
+        })
+        .await;
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, preview).await;
         app.process_msg(crate::app::TuiMsg::ProjectInitApprove);
 
-        let publish = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let publish = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::ProjectInitPublish { .. })
+        })
+        .await;
         assert!(matches!(publish, TuiCommand::ProjectInitPublish { .. }));
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, publish).await;
-        let completion = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let completion = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::ProjectInitPublishFinished { .. })
+        })
+        .await;
         assert!(matches!(
             &completion,
             TuiCommand::ProjectInitPublishFinished { error: None, .. }
         ));
         assert!(root.path().join("AGENTS.md").is_file());
         crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
-        let refresh = tokio::time::timeout(
-            Duration::from_secs(5),
-            app.tui_cmd_rx.as_mut().unwrap().recv(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let refresh = recv_matching(&mut app, |command| {
+            matches!(command, TuiCommand::AssetRefreshFinished { .. })
+        })
+        .await;
         assert!(matches!(
             refresh,
             TuiCommand::AssetRefreshFinished {

@@ -316,6 +316,7 @@ pub fn build_session_tool_registry_with_run_store_root(
         document_service: document_service.clone(),
         lsp_preview_registry: None,
         tool_backends: crate::tool::ToolBackendConfig::from_config(config),
+        browser: config.browser.clone(),
         context_artifact_store: if context_read_enabled {
             Some(artifact_store.clone())
         } else {

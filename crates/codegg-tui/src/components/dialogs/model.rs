@@ -358,11 +358,7 @@ impl ModelDialog {
         let mut hint = HintLine::new();
         match self.mode {
             InputMode::Normal => {
-                if self.filter.is_empty() {
-                    hint.push_required("Esc", "close");
-                } else {
-                    hint.push_required("Esc", "clear filter");
-                }
+                hint.push_required("Esc", "close");
                 hint.push("i", "filter").push("↑/↓", "navigate");
                 if self.has_ladder() {
                     hint.push("h/l", "level");
@@ -1324,6 +1320,13 @@ fn test_enter_no_match_does_nothing() {
 }
 
 impl Component for ModelDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.mode == crate::input::InputMode::Insert || self.adding_model {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         // The panel docking gesture, answered in Normal mode.
         if self.mode == InputMode::Normal && !self.adding_model {
@@ -1475,11 +1478,7 @@ impl Component for ModelDialog {
                 if self.adding_model {
                     self.cancel_adding_model();
                 } else if self.mode == InputMode::Insert {
-                    // Leave Insert with the filter intact.
                     self.mode = InputMode::Normal;
-                } else if !self.filter.is_empty() {
-                    // Normal mode: Esc clears the filter, then closes.
-                    self.clear_filter();
                 } else {
                     return Some(TuiMsg::CloseDialog);
                 }
@@ -2140,30 +2139,22 @@ mod mode_and_level_tests {
     }
 
     #[test]
-    fn esc_in_normal_clears_the_filter_before_it_closes_the_box() {
+    fn esc_in_normal_closes_without_clearing_the_filter() {
         let mut dialog = dialog();
         dialog.handle_key(typed('i'));
         dialog.handle_key(typed('g'));
         assert_eq!(dialog.filter, "g");
 
-        // Esc out of Insert keeps the query.
-        dialog.handle_key(key(KeyCode::Esc));
-        assert_eq!(dialog.filter, "g", "Esc must not discard the query");
+        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), None);
+        assert_eq!(dialog.input_mode(), InputMode::Normal);
+        assert_eq!(dialog.filter, "g", "Esc out of Insert keeps the query");
 
-        // Esc in Normal clears it instead of closing the box.
-        let msg = dialog.handle_key(key(KeyCode::Esc));
-        assert!(
-            msg.is_none(),
-            "a live filter is cleared before the box closes"
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::CloseDialog),
+            "one Normal-mode Esc closes even with a query"
         );
-        assert_eq!(dialog.filter, "");
-
-        // Only an empty filter lets Esc close the box.
-        let msg = dialog.handle_key(key(KeyCode::Esc));
-        assert!(
-            matches!(msg, Some(TuiMsg::CloseDialog)),
-            "the second Esc closes the box"
-        );
+        assert_eq!(dialog.filter, "g", "the query is not cleared first");
     }
 
     #[test]
@@ -2279,11 +2270,10 @@ mod mode_and_level_tests {
             .collect()
     }
 
-    /// A model the daemon published no capability for is the **fallback**,
-    /// never an empty ladder and never an error: the row lists the
-    /// known-label ladder and says that is what it is.
+    /// An absent capability leaves effort unknown: the row offers the
+    /// model default and disable, but no effort levels.
     #[test]
-    fn an_absent_capability_renders_the_known_label_ladder_as_a_fallback() {
+    fn an_absent_capability_renders_no_effort_levels() {
         let mut dialog = dialog();
         assert!(
             dialog.capabilities.is_empty(),
@@ -2291,32 +2281,32 @@ mod mode_and_level_tests {
         );
 
         let set = dialog.ladder("anthropic/claude");
-        assert!(set.fallback, "an absent capability reads as a fallback");
-        assert_eq!(
-            effort_labels(&set),
-            codegg_protocol::core::KNOWN_REASONING_EFFORT_LABELS.to_vec(),
-            "the fallback is the known-label vocabulary, in its order"
+        assert!(
+            set.fallback,
+            "an absent capability records unknown provenance"
+        );
+        assert!(
+            effort_labels(&set).is_empty(),
+            "an absent capability cannot supply effort labels"
         );
         assert!(
             set.allows_disable(),
-            "the known-label vocabulary carries the historic off option"
+            "the disable option is separate from effort levels"
         );
 
-        // The row says so, and no row falls back to an em-dash.
         let text = render_to_text(&mut dialog, 100, 20);
+        let row = text
+            .lines()
+            .find(|line| line.contains("claude"))
+            .expect("the model row is rendered");
         assert!(
-            text.contains("fallback"),
-            "a fallback ladder must be marked as one:\n{text}"
+            row.contains("default · off · fallback"),
+            "the rendered row offers only the default and off, with no effort level: {row:?}"
         );
-        assert!(
-            !text.contains('—'),
-            "no row may render an em-dash in place of a ladder:\n{text}"
-        );
-
-        // The fallback is selectable, not a read-only decoration.
         assert_eq!(
             dialog.cycle_level(1),
-            Some(ReasoningMode::Effort("minimal".to_string()))
+            Some(ReasoningMode::Off),
+            "the picker cannot select an undeclared effort level"
         );
     }
 

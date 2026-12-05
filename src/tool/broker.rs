@@ -533,6 +533,7 @@ pub enum ProgrammaticOutcome {
 pub struct BrokerResult {
     /// Typed tool value with display, artifacts, and status.
     pub value: ToolValue,
+    pub attachments: Vec<super::backend::ToolAttachment>,
     /// The contract that was used for this invocation.
     pub contract: ToolContract,
     /// Invocation identifier for correlation.
@@ -995,6 +996,7 @@ impl ToolBroker {
                 let elapsed_ms = start.elapsed().as_millis() as u64;
                 return Ok(BrokerResult {
                     value,
+                    attachments: Vec::new(),
                     contract: contract.clone(),
                     invocation_id,
                     elapsed_ms,
@@ -1026,7 +1028,8 @@ impl ToolBroker {
                     // Explicit tool outcome (success or structured error) is
                     // acknowledged: no commit ambiguity, no retry on
                     // success=false. Only transport errors below retry.
-                    let value = self.normalize_result(tool_name, structured, elapsed_ms);
+                    let (value, attachments) =
+                        self.normalize_result(tool_name, structured, elapsed_ms);
                     let value = self.validate_output(&contract, value)?;
                     let value = self
                         .register_artifacts(tool_name, value, &ctx, &invocation_id)
@@ -1041,6 +1044,7 @@ impl ToolBroker {
                     }
                     return Ok(BrokerResult {
                         value,
+                        attachments,
                         contract: contract.clone(),
                         invocation_id,
                         elapsed_ms,
@@ -1073,6 +1077,7 @@ impl ToolBroker {
                         let value = self.terminal_error_value(&e);
                         return Ok(BrokerResult {
                             value,
+                            attachments: Vec::new(),
                             contract: contract.clone(),
                             invocation_id,
                             elapsed_ms,
@@ -1134,6 +1139,7 @@ impl ToolBroker {
                                         let elapsed_ms = start.elapsed().as_millis() as u64;
                                         return Ok(BrokerResult {
                                             value,
+                                            attachments: Vec::new(),
                                             contract: contract.clone(),
                                             invocation_id,
                                             elapsed_ms,
@@ -1157,6 +1163,7 @@ impl ToolBroker {
                             let value = self.terminal_error_value(&e);
                             return Ok(BrokerResult {
                                 value,
+                                attachments: Vec::new(),
                                 contract: contract.clone(),
                                 invocation_id,
                                 elapsed_ms,
@@ -1185,6 +1192,7 @@ impl ToolBroker {
                             let value = ToolValue::uncertain(display);
                             return Ok(BrokerResult {
                                 value,
+                                attachments: Vec::new(),
                                 contract: contract.clone(),
                                 invocation_id,
                                 elapsed_ms,
@@ -1202,6 +1210,7 @@ impl ToolBroker {
         if let Some(value) = last_err_value {
             return Ok(BrokerResult {
                 value,
+                attachments: Vec::new(),
                 contract: contract.clone(),
                 invocation_id,
                 elapsed_ms,
@@ -1210,6 +1219,7 @@ impl ToolBroker {
         let value = ToolValue::timed_out();
         Ok(BrokerResult {
             value,
+            attachments: Vec::new(),
             contract: contract.clone(),
             invocation_id,
             elapsed_ms,
@@ -1224,7 +1234,7 @@ impl ToolBroker {
         tool_name: &str,
         result: StructuredToolResult,
         elapsed_ms: u64,
-    ) -> ToolValue {
+    ) -> (ToolValue, Vec<super::backend::ToolAttachment>) {
         let terminal_status = if result.success {
             ToolTerminalStatus::Success
         } else {
@@ -1248,14 +1258,16 @@ impl ToolBroker {
             })
         });
 
-        ToolValue {
+        let attachments = result.attachments;
+        let value = ToolValue {
             display: result.output,
             value: result.value,
             artifacts: Vec::new(),
             provenance,
             terminal_status,
             truncated,
-        }
+        };
+        (value, attachments)
     }
 
     // ── Step 8: Output validation ──────────────────────────────

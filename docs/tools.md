@@ -18,6 +18,7 @@ Workspace-rooted execution is target-scoped: local targets resolve to local file
 |---|---|---|
 | Filesystem | `read`, `write`, `edit`, `apply_patch`, `replace`, `diff`, `glob`, `grep`, `list` | Inspecting and changing workspace files |
 | Shell and execution | `bash`, `terminal`, `test`, `batch`, `python_script`, `verify` | Shell commands, tests, scripts, and bounded project checks. Interactive PTYs are a TUI surface. |
+| Browser | `browser`, `browser_act` | Open and inspect a session-owned page, capture screenshots, read bounded console and network evidence, measure layout (`layout`), and audit every configured viewport in one call (`audit`). The overflow verdict is computed by CodeGG, not by the model. See [Browser](browser.md); live launch requires a verified pin that is not populated. |
 | Programs and discovery | `tool_program`, `tool_search`, `question`, `skill`, `skill_proposal`, `image`, `context_read`, `invalid` | Reusable read-only tool sequences, discovery, questions, skills, image and context reads |
 | Source intelligence | `lsp`, `lsp_read`, `lsp_preview_apply`, `codesearch`, `repo_map`, `ci_watch` | Code navigation, diagnostics, previews, and repository inspection |
 | Version control | `git`, `git_query`, `git_read`, `commit` | Repository facts, changes, and commits |
@@ -36,10 +37,44 @@ The list can vary with enabled tools, provider and server configuration, and the
 - Use `repo_search`, `repo_fetch`, and `repo_map` for repository search. CodeGG uses the Eggsearch sidecar for search; check `codegg doctor search` if it is unavailable.
 - Use configured MCP servers and installed plugins for their contributed tools. See [docs/MCP.md](MCP.md) and [docs/PLUGINS.md](PLUGINS.md).
 
+## Image and PDF reads
+
+The `read` tool returns supported image and PDF files as typed attachments
+alongside a concise text summary; it does not place base64 payloads in tool
+text. Whether an attachment is sent to the model depends on the request’s
+resolved media capability. Unknown or unsupported media is withheld and
+reported in a text notice.
+
+## MCP resource media
+
+`mcp_resource_read` returns a bounded text resource as text. A supported
+image, audio, or PDF blob is returned as a typed attachment plus one entry
+naming its MIME type and byte length; the blob bytes are not written into the
+tool text. Other blob types are reported as metadata only. Malformed or
+over-limit media is omitted with a short warning. Whether an attachment
+reaches the model follows the same resolved media capability rule as the
+`read` tool.
+
 ## Process tools
 
 The `test` tool and other managed process work use the daemon's scheduler. Under `--standalone`, tools that require daemon scheduling refuse rather than starting unsupervised work. A required filesystem sandbox that cannot be enforced also refuses before the process starts.
 
 ## Source verification
 
+Verified 2026-12-04 against `ReadTool::execute_structured` and
+`read_png_and_pdf_return_typed_attachments_without_base64_text` in
+`src/tool/read.rs`; `ToolAttachment` and `StructuredToolResult` in
+`src/tool/backend.rs`; and `prepare_tool_attachments` in `src/agent/media.rs`.
+
+Verified 2026-12-04 for the Browser family against `BrowserTool`, `BrowserActTool`,
+`get_session`, `EgressPolicy::check`, `PINNED_SHELL`, and the new `docs/browser.md`.
+
+Verified 2026-12-04 for browser review against `BrowserTool::review`,
+`ReviewSettings::resolve`, `MEASURE_EXPRESSION`, and `BrowserReviewConfig`.
+
 Checked 2026-11-23 against `crates/codegg-core/src/command_catalog.rs`, the tool implementations under `src/tool/`, `crates/codegg-tui/src/command.rs`, `crates/codegg-config/src/schema.rs`, and the LSP gate in the config schema.
+
+Verified 2026-12-04 for MCP resource media against
+`src/tool/mcp_resource.rs::McpResourceReadTool::execute_result`,
+`src/mcp/protocol.rs::parse_resource_contents`, and
+`src/agent/media.rs::prepare_tool_attachments`.

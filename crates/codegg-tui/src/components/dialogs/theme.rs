@@ -369,6 +369,14 @@ fn push_theme_row<'a>(lines: &mut Vec<Line<'a>>, theme: &'a Theme, chrome: &Them
 }
 
 impl Component for ThemePickerDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.filter.mode() == crate::input::InputMode::Insert || self.is_previewing() {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     /// A plain list box with a filter of its own; the host may resolve
     /// `Shift+←/→/↑/↓` as the docking gesture before this dialog sees the key.
     fn docks_as_viewer(&self) -> bool {
@@ -889,10 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn esc_ladder_clears_before_it_reverts() {
-        // Insert to Normal keeps the query, the next Esc clears it, and only
-        // the third leaves. A user who typed a filter must not lose the preview
-        // on the keystroke that meant "stop typing".
+    fn esc_leaves_insert_then_reverts_the_active_preview() {
         let mut picker = ThemePickerDialog::with_themes(
             Arc::new(Theme::dark()),
             make_display_named_themes(&[("cyber-red", "Cyber Red"), ("nord", "Nord")]),
@@ -905,33 +910,24 @@ mod tests {
             let _ = picker.handle_key(key(KeyCode::Char(ch)));
         }
 
-        let msg = picker.handle_key(key(KeyCode::Esc));
-        assert!(msg.is_none(), "the first Esc only leaves Insert: {msg:?}");
-        assert!(matches!(
-            picker.filter.mode(),
-            crate::input::InputMode::Normal
-        ));
+        assert_eq!(picker.handle_key(key(KeyCode::Esc)), None);
+        assert_eq!(picker.filter.mode(), crate::input::InputMode::Normal);
+        assert_eq!(picker.filter.query(), "red", "Insert Esc retains the query");
+        assert_eq!(
+            picker.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert,
+            "an active preview must reach the component's rollback path"
+        );
+
+        assert_eq!(
+            picker.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::ThemeRevert),
+            "Normal Esc reverts the active preview immediately"
+        );
         assert_eq!(
             picker.filter.query(),
             "red",
-            "the query must survive the first Esc"
-        );
-
-        let msg = picker.handle_key(key(KeyCode::Esc));
-        assert!(
-            msg.is_none(),
-            "the second Esc only clears the query: {msg:?}"
-        );
-        assert_eq!(picker.filter.query(), "", "the filter is gone");
-        assert!(
-            picker.is_previewing(),
-            "clearing a filter must not revert the preview"
-        );
-
-        let msg = picker.handle_key(key(KeyCode::Esc));
-        assert!(
-            matches!(msg, Some(TuiMsg::ThemeRevert)),
-            "only the third Esc leaves, and it reverts: {msg:?}"
+            "rollback does not clear the query first"
         );
     }
 

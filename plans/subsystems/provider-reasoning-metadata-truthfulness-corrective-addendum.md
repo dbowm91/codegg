@@ -29,15 +29,15 @@ It does not own the kernel's decision function (`eggpool_wire::adaptation`), the
 
 ### Invariants
 
-- No reasoning label reaches a request unless the model's own record declares it, or the label was dropped before encoding.
-- No label is offered to a user unless it traces to a dated, attributable source. An unattributed ladder is not a source.
+- No reasoning label reaches a request unless the model's own record declares it. The one exception is a **stored** selection the record no longer declares: it is dropped before encoding, with a notice, and never silently rewritten.
+- No label is offered to a user unless it traces to a dated, attributable source. The known-label ladder is not a source and is never an offer: a model whose record declares no effort axis offers no effort options.
 - A stored selection that a model no longer declares degrades with a visible notice, never a provider-side 400.
 - The model's own accepted labels and their order are preserved; CodeGG never reorders or invents one.
 
 ### Capabilities
 
 - The effort choices a user sees are the model's published ones.
-- When nothing is published, the surface says so instead of presenting a vocabulary as fact.
+- When nothing is published, the surface offers no effort options and says why, instead of presenting a vocabulary as fact.
 
 ### Infrastructure
 
@@ -73,7 +73,7 @@ So the owner's "blanket covering of minimal/default to high" is, mechanically, `
 ## 5. Target architecture
 
 - **One provenance rule, enforced twice.** A label is offerable only from the model's record; a label is sendable only from the model's record. `reasoning_options` cannot manufacture one, and the wire path cannot forward one the record did not declare.
-- **Unestablished is not a vocabulary.** A dimension nobody published yields no effort options — or, if the owner wants a convenience ladder, a visibly marked one that is dropped before encoding. That choice is D1 and it is the whole of this line's design.
+- **Unestablished is not a vocabulary.** A dimension nobody published yields no effort options. Offering the known-label ladder to such a model *is* the guess, however it is marked; D1 was answered on 2026-12-04 and closes that door. The only surviving drop path is a stored selection the record no longer declares.
 - **Records are generated.** A capture command writes the adapter TOML's reasoning blocks from a provider catalog dump; a `--check` fails when the checked-in file and the capture differ. `build.rs` continues to compile them, unchanged.
 - **A named cause for every model.** Each model a user can select either resolves to an exact record or to a record whose `model_regex` is deliberate and dated. A silent fall-through to a declares-nothing family match is the defect R002 removes.
 
@@ -87,7 +87,7 @@ R001 declaration is the only offerable set  (invariant; needs decision D1)
     `--> R003 non-reversion guard  (invariant; needs R001 landed)
 ```
 
-R002 can start before D1 is answered, because generation does not depend on fallback semantics. R003 cannot: it must encode whichever rule R001 chose.
+R002 does not depend on D1, because generation does not read fallback semantics. R003 cannot proceed alone: it must encode the rule R001 chose, which D1 now fixes.
 
 ## 7. Milestones
 
@@ -97,15 +97,15 @@ Class: invariant
 
 Objective: answer D1 and implement it, so that an undeclared label is neither offered as fact nor forwarded to a provider.
 
-Dependencies: decision D1.
+Dependencies: none. Decision D1 was answered on 2026-12-04 (§10).
 
-Deliverable boundary: `crates/codegg-protocol/src/provider.rs::reasoning_options`, the policy passed by `crates/codegg-providers/src/capability.rs`, the selector that consumes `fallback`, and the TOML records where a declaration is missing. Not the kernel, not the encoders.
+Deliverable boundary: `crates/codegg-protocol/src/provider.rs::reasoning_options`, the policy and the encode path in `crates/codegg-providers/src/capability.rs`, the selector that consumes `fallback`, and the TOML records where a declaration is missing. Not the kernel's `adaptation` decision function.
 
 User or operator value: choosing an effort level cannot make a model call fail because CodeGG invented the level.
 
-Exit conditions: the constructed policy is read and recorded in code (not quoted from a closure record); the `deepseek-v4-flash` / `deepseek-v4.1-flash` question is settled against the owner's configuration; a test that an unestablished model offers no unattributed label (or offers it visibly marked and drops it before encoding, per D1); a test that a stored label a model no longer declares degrades with a notice; a live lane receipt showing the selector for a declares-nothing model.
+Exit conditions: the constructed policy is read and recorded in code (not quoted from a closure record); the `deepseek-v4-flash` / `deepseek-v4.1-flash` question is settled against the owner's configuration, and an exact record for the configured model lands **before** the ladder is removed, so the decision is not delivered as a lost control; a test that an unestablished model offers no effort label at all; a test that an undeclared label supplied to the encoder is refused, so an older frontend cannot put one on the wire; a test that a stored label a model no longer declares degrades with a notice and is not rewritten; the fallback test beside `reasoning_options` is rewritten, with the old and the new expectation quoted; a live lane receipt showing the selector for a declares-nothing model.
 
-Deferred work: the allowances for providers that publish nothing (that is the outage the previous corrective fixed; the decision must keep it fixed).
+Deferred work: none for the offer path. A provider that publishes nothing stays usable — the turn proceeds on the model's own default and nothing refuses — which is the property the previous corrective fixed.
 
 ### R002 — Records generated from a captured catalog
 
@@ -179,26 +179,24 @@ None material; the records are compiled data.
 
 ## 10. Risks and decision points
 
-- **D1 — What "never guess" means for a dimension nobody published.** Three coherent answers:
-  (`a`) offer no effort options at all (Inherit only);
-  (`b`) offer the known-label ladder, visibly marked, and drop it before encoding so the turn proceeds with the model's own default;
-  (`c`) offer it and refuse locally with a typed reason.
-  Each is defensible; they differ in what the user loses. `(a)` is the strictest reading of "MUST be forbidden"; `(b)` keeps a convenience that a self-describing model may genuinely lack while guaranteeing no bad level is sent; `(c)` maximises explanation and minimises usable turns. **This line does not pick one.**
+- **D1 — answered by the owner on 2026-12-04: option (a), offer nothing.** The owner's definition of the guess is the **offer**, not the transport: "we cannot guess (provide incorrect reasoning levels the user can select) on having known, real per model reasoning levels as the model/provider exposes them." A marked ladder is still an incorrect level a user can select, and a local refusal is that same offer followed by a refusal, so both (b) and (c) were rejected. A model whose record declares no effort axis offers no effort options; the selector shows the model's own default and nothing else. The decision also names the recurrence: the blanket ladder existed because a missing declaration fell back to `KNOWN_REASONING_EFFORT_LABELS`, so the fix is an exact per-model record plus a guard that fails when the offer can leave the declared set.
 - **Risk — the oscillation.** Every prior correction was made at the symptom. If D1 is not written down before R001 is implemented, R004 will be this document again.
 - **Risk — an unverified premise.** The shipped dispositions are quoted from a closure record, not re-read. R001's second work package exists for that reason and must precede any code change.
 
 ## 11. Completion definition
 
-Closed when the declaration alone determines both what is offered and what is sent; a captured catalog regenerates the records with a passing `--check`; a guard with a self-test prevents the rule from silently reverting; and the fallback decision is written down, applied, and visible in the selector.
+Closed when the declaration alone determines both what is offered and what is sent; a captured catalog regenerates the records with a passing `--check`; a guard with a self-test prevents the rule from silently reverting; and a model that declares nothing offers nothing, with no fallback ladder anywhere in the selector.
 
 ## 12. Milestone status
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| R001 declaration only | blocked | — | — | decision D1 |
-| R002 generated records | proposed | — | — | none to start |
-| R003 non-reversion guard | proposed | — | — | R001 |
+| R001 declaration only | ready | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/001-the-declaration-is-the-offer.md` | — | none (D1 answered 2026-12-04) |
+| R002 generated records | proposed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/002-records-from-a-captured-catalog.md` | — | none to start |
+| R003 non-reversion guard | proposed | `plans/implementation/provider-reasoning-metadata-truthfulness-corrective/003-the-guard-that-cannot-silently-revert.md` | — | R001 |
 
 ## Source verification
 
 2026-12-04 — read against `feat-auto-20261128-eff72923` at `7ea5d47b7`. Read directly: `reasoning_options` and `ReasoningCapabilityAxis::is_supported` in `crates/codegg-protocol/src/provider.rs`; `apply_reasoning_capability_policy` and `wire_intent` in `crates/codegg-providers/src/capability.rs`; the capability and resolution modules in `crates/codegg-core/src/model_profile/`; the `opencode_go` and `opencode_go_deepseek` adapter assets. **Not** re-read: the constructed `ReasoningCapabilityPolicy` value, whose dispositions are quoted from `plans/closure/provider-reasoning-admission-corrective/001-status.md` and flagged for verification in R001.
+
+2026-12-04 (decision D1 recorded, on the owner's instruction) — re-read on the same branch at `1c40b84cb`: `crates/codegg-protocol/src/provider.rs::reasoning_options`, its three `fallback = true` arms returning `KNOWN_REASONING_EFFORT_LABELS`, and the test beside it that asserts the fallback offers every known label; `crates/codegg-core/assets/model-adapters/opencode_go_deepseek.toml` (exact records for `deepseek-v4.1-flash` and `deepseek-v4-pro`, and the declares-nothing `(?i)deepseek` family match). **Still not re-read:** the constructed `ReasoningCapabilityPolicy` value, which R001 verifies before changing code.

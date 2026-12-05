@@ -426,7 +426,10 @@ pub(crate) fn dispatch_research_show(app: &mut App, argument: &str) {
 mod tests {
     use super::*;
 
-    fn assert_refused_state(app: &App, expected_toasts: usize) {
+    /// Each refusal reports the same message from the same emitting site,
+    /// so the live column holds one toast while the retained history
+    /// keeps every occurrence.
+    fn assert_refused_state(app: &App, expected_occurrences: usize) {
         assert_eq!(app.task_registry.active_count(), 0);
         assert_eq!(app.dialog_state.research_request.request_id(), 0);
         assert!(!app.dialog_state.research_request.is_loading());
@@ -438,10 +441,25 @@ mod tests {
                 .loading
         );
         let toasts: Vec<_> = app.messages_state.toasts.iter().collect();
-        assert_eq!(toasts.len(), expected_toasts);
+        assert_eq!(
+            toasts.len(),
+            1,
+            "a repeated refusal from one site replaces its live toast"
+        );
         assert!(toasts.iter().all(|toast| {
             toast.level.label() == "warning" && toast.message.contains("workspace root")
         }));
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            expected_occurrences,
+            "every refusal is retained in the history"
+        );
+        assert!(app
+            .messages_state
+            .toasts
+            .history()
+            .all(|record| record.level.label() == "warning"
+                && record.message.contains("workspace root")));
     }
 
     #[test]

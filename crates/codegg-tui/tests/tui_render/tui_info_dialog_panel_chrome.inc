@@ -377,13 +377,13 @@ fn a_hosted_info_dialog_reaches_the_same_end_position_as_a_modal_one() {
 }
 
 #[test]
-fn modal_rendering_is_unchanged() {
+fn modal_rendering_shows_the_logs_filter_row() {
     // The regression net for the extraction that made the two paths share one
     // routine. Modal `InfoDialog` is what `/cost` and thirteen siblings show on
     // first open. Its frame is, for a 44×16 modal:
     //
     //   rows 0-2   title box    (border, ` Logs `, border)
-    //   rows 3-15  content box  (border + eleven body rows + border)
+    //   rows 3-15  content box  (filter row + ten content rows + bottom hint edge)
     //
     // The verbs ride the content box's **bottom edge**: there is no third box
     // around the footer row any more, so the last row of the dialog is the
@@ -426,7 +426,12 @@ fn modal_rendering_is_unchanged() {
         rule('┌', '┐'),
         "modal content box top border moved"
     );
-    for (row, expected) in [(4, "alpha"), (5, "beta"), (6, "gamma")] {
+    assert_eq!(
+        rows[4],
+        format!("│i to filter lines   NOR{}│", " ".repeat((w - 25) as usize)),
+        "the Logs filter invitation and mode badge occupy the first body row"
+    );
+    for (row, expected) in [(5, "alpha"), (6, "beta"), (7, "gamma")] {
         assert!(
             rows[row].starts_with(&format!("│{expected}")) && rows[row].ends_with('│'),
             "content row {} changed: {:?}",
@@ -434,7 +439,7 @@ fn modal_rendering_is_unchanged() {
             rows[row]
         );
     }
-    for (row, line) in rows.iter().enumerate().skip(7).take(8) {
+    for (row, line) in rows.iter().enumerate().skip(8).take(7) {
         assert_eq!(
             line,
             &format!("│{}│", " ".repeat((w - 2) as usize)),
@@ -444,7 +449,8 @@ fn modal_rendering_is_unchanged() {
         );
     }
     assert!(
-        rows[15].starts_with("└ Esc/Enter close · j/k scroll") && rows[15].ends_with('┘'),
+        rows[15].starts_with("└ Esc/Enter close · i filter · j/k scroll")
+            && rows[15].ends_with('┘'),
         "the verbs must ride the box's bottom edge: {:?}",
         rows[15]
     );

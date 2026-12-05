@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│C006_BEFORE_CLOSE C006_DURING_CLOSE C006_AFTER_REOPEN                                    │VITALS                      │
+│⠹ writing 0s                                                                             │STATUS                  idle│
+│                                                                                         │SESSION             6dbb3294│
+│                                                                                         │────────────────────────────│
+│                                                                                         │MODEL                       │
+│                                                                                         │MODEL            gpt-4o-mini│
+│                                                                                         │PROVIDER              openai│
+│                                                                                         │THINKING             default│
+│                                                                                         │────────────────────────────│
+│                                                                                         │                            │
+│                                                                                         │Untitled                    │
+│                                                                                         │id: 6dbb3294                │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │branch: feat/auto-2026112…  │
+│                                                                                         │status: 174 unstaged, 28 unt│
+│                                                                                         │sync: ↑37 ↓0                │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│ ▌ Esc normal · type                                                                     │agent: build                │
+│                             ┌ WARNING ─────────────────────────────────────────────────┐│provider: openai            │
+│                             │restored tabs did not include the directory you launched  ││model: gpt-4o-mini          │
+│                             │in                                                        ││                            │
+│                             │(/Users/davidbowman/projects/codegg/.worktrees/feat-auto-2││[-]  Todos (0)              │
+│                             │0261128-eff72923/plans/closure/sessionless-workspace-autho││  No todos                  │
+│                             │rity-corrective/receipts/c006-20261204T150824Z-12867/works││                            │
+│                             └──────────────────────────────────────────────────────────┘│[-]  Subagents (0)          │
+│                                                                                         │  No subagents              │
+│                             ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                             │Restored runtime policy: approval=interactive             ││[-]  Jobs (0)               │
+│                             │sandbox=workspace_write (revision 0). workspace_write     ││  No jobs                   │
+│                             │requested; filesystem enforced (landlock); network        ││                            │
+│                             │unrestricted (no OS isolation) No last-used model         ││ MCP Servers                │
+│                             └──────────────────────────────────────────────────────────┘│  MCP servers unavailable   │
+│[INS] [build][LLM]  ❯                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ idle   workspace  build  default  interactive · workspace-write                 ↓0 ↑~14 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

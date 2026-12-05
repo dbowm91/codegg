@@ -540,6 +540,15 @@ rule = "The status line did not survive the write, so the footer the operator is
 messages = ["&format!(\"Failed to load config: {}\", error)", "&format!(\"Status line applied, but failed to save config: {}\", error)"]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/appearance.rs"
+symbol = "commit_session_panel_sections"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "The panel-section selection did not survive the write, so the next launch restores a different selection; the status-line precedent in this file records the same class."
+messages = ["&format!(\"Failed to load config: {}\", error)", "&format!(\"Session panel sections applied, but failed to save config: {}\", error)"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
 symbol = "apply_opened"
 constructor = "warning"
@@ -2610,9 +2619,9 @@ messages = ["\"No project selected — select a project before chatting\""]
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
 symbol = "focus_workspace_chat"
 constructor = "info"
-count = 1
-disposition = "alert"
-rule = "Panel-focus refusal has no inline failure state, so retain it in toast history for recovery."
+count = 0
+disposition = "removed"
+rule = "Removed: the Workspace chat route now opens a placeable Chat box instead of focusing a panel, so this refusal cannot occur."
 messages = ["\"Chat panel cannot take focus for this project\""]
 
 [[site]]
@@ -4300,15 +4309,6 @@ messages = ["\"No panel for this box — open a panel-capable box first\"", "&fo
 
 [[site]]
 path = "crates/codegg-tui/src/commands/panels.rs"
-symbol = "focus_side_panel"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "Duplicate: the side-panel placeholder already says it has nothing to show."
-messages = ["\"Side panel has nothing to show yet\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "move_manager_panel"
 constructor = "info"
 count = 0
@@ -4378,15 +4378,6 @@ count = 0
 disposition = "removed"
 rule = "Echo: the rendered panel layout shows the placement change; no toast is needed."
 messages = ["&format!( \"Panel moved to the {}; the {} is now {}\", placement.label(), from.label(), describe_vacated(app,...", "&format!(\"Panel is already {}\", placement.label())"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/panels.rs"
-symbol = "toggle_selected_pane"
-constructor = "info"
-count = 0
-disposition = "removed"
-rule = "Duplicate: the side-panel placeholder already says it has nothing to show."
-messages = ["\"Side panel has nothing to show yet\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/plugin_catalogue.rs"

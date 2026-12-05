@@ -16,12 +16,17 @@ pub enum ArtifactKind {
     TestOutput,
     WebFetch,
     Image,
+    Audio,
+    Video,
+    Document,
     /// Bounded exact continuation evidence for recovery references.
     /// Serializes as `continuation_evidence`; old runtimes treat files with
     /// this variant as forward-only data, while the current runtime reads
     /// all historical variants.
     ContinuationEvidence,
 }
+
+pub const MAX_MEDIA_ARTIFACT_BYTES: usize = 16_777_216;
 
 /// True for checkpoint-scoped evidence handles (`ctx://evidence/...`).
 /// Used to scope deterministic-identity collision checks without paying a
@@ -58,16 +63,26 @@ pub trait ContextArtifactStore: Send + Sync {
         session_id: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ContextArtifact>>;
+
+    async fn put_media_bytes(&self, _handle: &str, _bytes: &[u8]) -> anyhow::Result<()> {
+        anyhow::bail!("binary media storage is unsupported by this artifact store")
+    }
+
+    async fn get_media_bytes(&self, _handle: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        anyhow::bail!("binary media storage is unsupported by this artifact store")
+    }
 }
 
 pub struct InMemoryArtifactStore {
     inner: tokio::sync::RwLock<HashMap<String, ContextArtifact>>,
+    media_bytes: tokio::sync::RwLock<HashMap<String, Vec<u8>>>,
 }
 
 impl InMemoryArtifactStore {
     pub fn new() -> Self {
         Self {
             inner: tokio::sync::RwLock::new(HashMap::new()),
+            media_bytes: tokio::sync::RwLock::new(HashMap::new()),
         }
     }
 }
@@ -121,6 +136,28 @@ impl ContextArtifactStore for InMemoryArtifactStore {
         artifacts.truncate(limit);
         Ok(artifacts)
     }
+
+    async fn put_media_bytes(&self, handle: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        if handle.is_empty() {
+            anyhow::bail!("media artifact handle must not be empty");
+        }
+        if bytes.len() > MAX_MEDIA_ARTIFACT_BYTES {
+            anyhow::bail!("media artifact exceeds the per-attachment byte limit");
+        }
+        let mut media = self.media_bytes.write().await;
+        if let Some(existing) = media.get(handle) {
+            if existing.as_slice() != bytes {
+                anyhow::bail!("media artifact handle collision with different bytes");
+            }
+            return Ok(());
+        }
+        media.insert(handle.to_owned(), bytes.to_vec());
+        Ok(())
+    }
+
+    async fn get_media_bytes(&self, handle: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(self.media_bytes.read().await.get(handle).cloned())
+    }
 }
 
 /// A13: bounded retention for `.codegg/context_artifacts` (was unbounded —
@@ -141,7 +178,9 @@ pub fn gc_context_artifacts_dir(base_dir: &Path, now_ms: i64) -> usize {
     let mut files: Vec<(PathBuf, i64, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        let extension = path.extension().and_then(|e| e.to_str());
+        let is_media_payload = extension == Some("media");
+        if extension != Some("json") && !is_media_payload {
             continue;
         }
         let Ok(meta) = path.metadata() else {
@@ -154,13 +193,17 @@ pub fn gc_context_artifacts_dir(base_dir: &Path, now_ms: i64) -> usize {
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(now_ms),
         );
-        // created_at_ms lives inside the JSON; mtime is a cheap proxy for age.
-        // Prefer the inner timestamp when readable.
-        let created_ms = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<ContextArtifact>(&b).ok())
-            .map(|a| a.created_at_ms)
-            .unwrap_or(now_ms - age_ms);
+        // Metadata records carry their exact timestamp in JSON. Binary media
+        // sidecars use mtime, which is sufficient for the same bounded sweep.
+        let created_ms = if is_media_payload {
+            now_ms - age_ms
+        } else {
+            std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<ContextArtifact>(&b).ok())
+                .map(|a| a.created_at_ms)
+                .unwrap_or(now_ms - age_ms)
+        };
         files.push((path, created_ms, meta.len()));
     }
     files.sort_by_key(|(_, created, _)| *created);
@@ -181,9 +224,8 @@ pub fn gc_context_artifacts_dir(base_dir: &Path, now_ms: i64) -> usize {
     reclaimed
 }
 
-/// Workspace-local artifact store used by production sessions. Artifacts are
-/// written as bounded JSON records under `.codegg/context_artifacts`, so a
-/// broker handle remains resolvable after the daemon restarts.
+/// Workspace-local artifact store used by production sessions. Metadata and
+/// media sidecars share a stable handle and retention sweep.
 ///
 /// F20: the `write` tool's large-overwrite sidecar (`<path>.bak`) is a
 /// filesystem recovery path, not an artifact-store version: the artifact
@@ -208,6 +250,11 @@ impl FileArtifactStore {
     fn path_for(&self, handle: &str) -> PathBuf {
         self.base_dir
             .join(format!("{}.json", stable_hash_hex(handle)))
+    }
+
+    fn media_path_for(&self, handle: &str) -> PathBuf {
+        self.base_dir
+            .join(format!("{}.media", stable_hash_hex(handle)))
     }
 }
 
@@ -291,6 +338,73 @@ impl ContextArtifactStore for FileArtifactStore {
         artifacts.sort_by_key(|artifact| std::cmp::Reverse(artifact.created_at_ms));
         artifacts.truncate(limit);
         Ok(artifacts)
+    }
+
+    async fn put_media_bytes(&self, handle: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        if handle.is_empty() {
+            anyhow::bail!("media artifact handle must not be empty");
+        }
+        if bytes.len() > MAX_MEDIA_ARTIFACT_BYTES {
+            anyhow::bail!("media artifact exceeds the per-attachment byte limit");
+        }
+        tokio::fs::create_dir_all(&self.base_dir).await?;
+        let target = self.media_path_for(handle);
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .await
+        {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).await {
+                    let _ = tokio::fs::remove_file(&target).await;
+                    return Err(error.into());
+                }
+                if let Err(error) = file.sync_all().await {
+                    let _ = tokio::fs::remove_file(&target).await;
+                    return Err(error.into());
+                }
+                Ok(())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let metadata = tokio::fs::symlink_metadata(&target).await?;
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.len() > MAX_MEDIA_ARTIFACT_BYTES as u64
+                {
+                    anyhow::bail!("media artifact path is invalid or oversized");
+                }
+                let existing = tokio::fs::read(&target).await?;
+                if existing == bytes {
+                    Ok(())
+                } else {
+                    anyhow::bail!("media artifact handle collision with different bytes");
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn get_media_bytes(&self, handle: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let path = self.media_path_for(handle);
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() > MAX_MEDIA_ARTIFACT_BYTES as u64
+        {
+            anyhow::bail!("media artifact path is invalid or oversized");
+        }
+        let bytes = tokio::fs::read(path).await?;
+        if bytes.len() > MAX_MEDIA_ARTIFACT_BYTES {
+            anyhow::bail!("media artifact exceeds the per-attachment byte limit");
+        }
+        Ok(Some(bytes))
     }
 }
 
@@ -446,6 +560,9 @@ mod tests {
             ArtifactKind::TestOutput,
             ArtifactKind::WebFetch,
             ArtifactKind::Image,
+            ArtifactKind::Audio,
+            ArtifactKind::Video,
+            ArtifactKind::Document,
             ArtifactKind::ContinuationEvidence,
         ];
         for variant in variants {
@@ -511,6 +628,63 @@ mod tests {
         let got = store.get("ctx://tool/s1/0/c1").await.unwrap();
         assert!(got.is_some());
         assert_eq!(got.unwrap().handle, "ctx://tool/s1/0/c1");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn in_memory_media_payload_roundtrips_and_rejects_handle_reuse() {
+        let store = InMemoryArtifactStore::new();
+        let handle = "ctx://tool/s1/0/c1/media-0";
+        let bytes = [0, 255, 17, 128];
+        store.put_media_bytes(handle, &bytes).await.unwrap();
+        store.put_media_bytes(handle, &bytes).await.unwrap();
+        assert_eq!(
+            store.get_media_bytes(handle).await.unwrap(),
+            Some(bytes.to_vec())
+        );
+
+        let error = store
+            .put_media_bytes(handle, &[1, 2, 3])
+            .await
+            .expect_err("a handle must not be rebound to different bytes");
+        assert!(error.to_string().contains("collision"));
+        assert_eq!(
+            store.get_media_bytes(handle).await.unwrap(),
+            Some(bytes.to_vec())
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn file_media_payload_survives_store_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = "ctx://tool/s1/7/c7/media-0";
+        let bytes = [0, 1, 2, 127, 128, 255];
+        {
+            let store = FileArtifactStore::new(dir.path());
+            store.put_media_bytes(handle, &bytes).await.unwrap();
+        }
+        {
+            let store = FileArtifactStore::new(dir.path());
+            assert_eq!(
+                store.get_media_bytes(handle).await.unwrap(),
+                Some(bytes.to_vec())
+            );
+            let error = store
+                .put_media_bytes(handle, &[9])
+                .await
+                .expect_err("a durable handle must not be rebound");
+            assert!(error.to_string().contains("collision"));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn media_payload_size_is_bounded_at_one_attachment() {
+        let store = InMemoryArtifactStore::new();
+        let oversized = vec![0; MAX_MEDIA_ARTIFACT_BYTES + 1];
+        let error = store
+            .put_media_bytes("ctx://tool/s1/0/c1/media-0", &oversized)
+            .await
+            .expect_err("one binary artifact may not exceed the configured cap");
+        assert!(error.to_string().contains("per-attachment byte limit"));
     }
 
     #[tokio::test(flavor = "current_thread")]

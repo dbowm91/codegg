@@ -1253,6 +1253,55 @@ mod async_cmd_tests {
     }
 
     #[test]
+    fn a_reopened_empty_session_applies_its_loaded_transcript() {
+        let mut app = make_test_app();
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-reopened".into(),
+            ..test_session()
+        });
+        let request_id = app.dialog_state.session_messages_request.begin();
+        let message = codegg::session::message::Message {
+            id: "persisted-message".into(),
+            session_id: "session-reopened".into(),
+            time_created: 1,
+            time_updated: 1,
+            data: codegg::session::message::MessageData {
+                id: "persisted-message".into(),
+                session_id: "session-reopened".into(),
+                message_id: "persisted-message".into(),
+                parts: vec![codegg::session::message::PartInfo {
+                    id: "persisted-part".into(),
+                    session_id: "session-reopened".into(),
+                    message_id: "persisted-message".into(),
+                    data: codegg::session::message::PartData::Text {
+                        text: "persisted assistant answer".into(),
+                    },
+                }],
+                role: Some(codegg::session::message::MessageRole::Assistant),
+            },
+        };
+
+        apply_session_messages_loaded(
+            &mut app,
+            request_id,
+            "session-reopened".into(),
+            vec![message],
+            None,
+        );
+
+        let messages = &app.messages_state.messages.messages;
+        assert_eq!(
+            messages.len(),
+            1,
+            "the reopened transcript row must be installed"
+        );
+        assert!(
+            format!("{:?}", messages[0].parts).contains("persisted assistant answer"),
+            "the reopened transcript must show the persisted content"
+        );
+    }
+
+    #[test]
     fn apply_session_messages_loaded_with_error_preserves_old_messages() {
         let mut app = make_test_app();
         let request_id = app.dialog_state.session_messages_request.begin();
@@ -1270,6 +1319,13 @@ mod async_cmd_tests {
             app.messages_state.messages.message_count(),
             1,
             "old messages should be preserved on error"
+        );
+        assert!(
+            app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("load failed")),
+            "a transcript load error must be visible rather than an empty transcript"
         );
     }
 

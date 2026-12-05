@@ -364,7 +364,8 @@ Tagged enum with 92 variants. Major groups:
 
 **Permission/Question (2)**: `PermissionPending`, `QuestionPending`
 
-**Session (2)**: `SessionUpdated`, `FileChanged`
+**Session (2)**: `SessionUpdated`, `FileChanged` (also carries an optional
+`workspace_id` — see below)
 
 **Subagent (4)**: `SubagentStarted`, `SubagentProgress`,
 `SubagentCompleted`, `SubagentFailed`
@@ -422,6 +423,24 @@ see `architecture/agent.md`
 **User Prompt Queue (1)**: `UserPromptQueue`
 
 **Error (1)**: `Error`
+
+`FileChanged` is the one session-carrying variant a sessionless publisher may
+emit, because a workspace document save and a project-init publish have no
+session to name. It therefore carries `workspace_id: Option<String>`
+(`#[serde(default)]`, additive): the workspace whose checkout the change
+landed in, as the daemon resolved it. Two gates enforce the scope. The raw
+filter (`src/core/event_log.rs::event_matches_raw_filter`, shared by the
+daemon socket and `/core`) admits a sessionless `FileChanged` only when that
+field is `Some`, so an identity-less change is refused rather than broadcast.
+The frontend applier
+(`crates/codegg-tui/src/runtime/app_events.rs::record_file_changed_in_workspace`)
+refuses the event unless the identity equals the active tab's workspace. The
+event's `path` is not an authority: two registered workspaces may nest.
+
+The daemon bridge (`src/core/daemon_bootstrap.rs::workspace_id_for_file_changed_path`)
+resolves a tool-driven change against the daemon's registered workspaces and
+leaves the identity unset when the changed path is not under one, so an
+unregistered change is refused rather than broadcast.
 
 ### TuiMessage (`tui.rs:19`)
 

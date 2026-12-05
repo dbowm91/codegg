@@ -448,6 +448,7 @@ pub struct Config {
     pub tools: Option<HashMap<String, bool>>,
     pub formatter: Option<FormatterConfig>,
     pub lsp: Option<LspConfig>,
+    pub browser: Option<BrowserConfig>,
     pub lsp_process_admission: Option<LspProcessAdmissionConfig>,
     pub lsp_semantic_cache: Option<LspSemanticCacheConfig>,
     pub watcher: Option<WatcherConfig>,
@@ -494,8 +495,8 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
-    /// The footer's element selection.
     pub statusline: Option<StatusLineConfig>,
+    pub session_panel: Option<SessionPanelConfig>,
     pub search: Option<SearchConfig>,
     /// Per-domain tool backend selection (Phase 3 of the native tool
     /// crates plan). Each entry is a generic selector that the
@@ -1734,11 +1735,21 @@ impl Default for ProviderTimeout {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelCapabilitiesConfig {
+    pub image: Option<bool>,
+    pub audio: Option<bool>,
+    pub video: Option<bool>,
+    pub document: Option<bool>,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct ModelConfig {
     pub name: Option<String>,
     pub variants: Option<HashMap<String, ModelVariant>>,
+    pub capabilities: Option<ModelCapabilitiesConfig>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -4713,12 +4724,48 @@ pub struct ThemeConfig {
     pub fallback: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct BrowserConfig {
+    pub egress: Option<BrowserEgressConfig>,
+    pub allow_hosts: Option<Vec<String>>,
+    pub executable: Option<String>,
+    pub headless: Option<String>,
+    pub idle_timeout_secs: Option<u64>,
+    pub viewport: Option<String>,
+    pub review: Option<BrowserReviewConfig>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct BrowserReviewConfig {
+    pub viewports: Option<Vec<String>>,
+    pub overflow_tolerance_px: Option<f64>,
+    pub max_viewports: Option<u8>,
+    pub max_offenders: Option<u8>,
+    pub console_sample_limit: Option<u8>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEgressConfig {
+    Public,
+    LocalOnly,
+}
+
 /// User-facing status line configuration.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct StatusLineConfig {
     /// The ordered ids of the footer's segments. Absent means the defaults.
     pub segments: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct SessionPanelConfig {
+    /// Ordered section ids; absent keeps the built-in selection.
+    pub sections: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -6064,5 +6111,96 @@ mod tests {
 
         let text = std::fs::read_to_string(path.as_path()).expect("read");
         serde_json::from_str::<Config>(&text).expect("one parseable document");
+    }
+}
+
+#[cfg(test)]
+mod media_capability_config_tests {
+    use super::*;
+
+    #[test]
+    fn model_capability_override_preserves_absent_and_false_axes() {
+        let config: Config = serde_json::from_str(
+            r#"{"provider":{"openai":{"models":{"gpt-4o":{"capabilities":{"image":false,"audio":true}}}}}}"#,
+        )
+        .expect("media capability config parses");
+        let capabilities = config
+            .provider
+            .as_ref()
+            .and_then(|providers| providers.get("openai"))
+            .and_then(|provider| provider.models.as_ref())
+            .and_then(|models| models.get("gpt-4o"))
+            .and_then(|model| model.capabilities.as_ref())
+            .expect("model override is present");
+        assert_eq!(capabilities.image, Some(false));
+        assert_eq!(capabilities.audio, Some(true));
+        assert_eq!(capabilities.video, None);
+        assert_eq!(capabilities.document, None);
+    }
+
+    #[test]
+    fn older_model_schema_ignores_the_additive_capabilities_field() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderConfig {
+            provider: HashMap<String, OlderProviderConfig>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderProviderConfig {
+            models: HashMap<String, OlderModelConfig>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderModelConfig {
+            name: Option<String>,
+            variants: Option<HashMap<String, serde_json::Value>>,
+        }
+
+        let older: OlderConfig = serde_json::from_str(
+            r#"{"provider":{"openai":{"models":{"gpt-4o":{"name":"GPT-4o","capabilities":{"image":true}}}}}}"#,
+        )
+        .expect("unknown additive field is ignored by the older shape");
+        let model = &older.provider["openai"].models["gpt-4o"];
+        assert_eq!(model.name.as_deref(), Some("GPT-4o"));
+        assert_eq!(model.variants, None);
+    }
+}
+
+#[cfg(test)]
+mod session_panel_config_tests {
+    use super::*;
+
+    #[test]
+    fn session_panel_config_is_optional_and_preserves_order() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.session_panel.is_none());
+
+        let config: Config =
+            serde_json::from_str(r#"{"session_panel":{"sections":["vitals","session","todos"]}}"#)
+                .expect("session panel config parses");
+        assert_eq!(
+            config.session_panel.and_then(|panel| panel.sections),
+            Some(vec![
+                "vitals".to_string(),
+                "session".to_string(),
+                "todos".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn older_top_level_config_shape_ignores_session_panel() {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct OlderConfig {
+            version: Option<String>,
+        }
+
+        let older: OlderConfig = serde_json::from_str(
+            r#"{"version":"1","session_panel":{"sections":["vitals","todos"]}}"#,
+        )
+        .expect("older defaulting config shape accepts the unknown top-level key");
+        assert_eq!(older.version.as_deref(), Some("1"));
     }
 }

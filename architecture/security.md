@@ -1255,6 +1255,28 @@ fallback_to_native = true  # only for mcp backend
 | `ff00::/8` | IPv6 multicast |
 | `::ffff:x.x.x.x` | IPv4-mapped IPv6 |
 
+## Browser egress
+
+`EgressPolicy::check` in `src/browser/policy.rs` is the browser's egress gate. It
+validates the initial HTTP(S) URL, refuses metadata-address literals, and
+applies the public or local-only host policy.
+
+It is **not a network firewall**. It inspects the URL the browser is asked to
+open, not the traffic that URL produces: the module doc records that DNS
+answers and subresources are not filtered, and the check runs on the initial
+URL only, so a host that resolves to a blocked address is not caught by this
+check, and neither is a redirect target. Any claim that the browser cannot
+reach an internal address must rest on a check that exists, not on this one.
+
+`PINNED_SHELL` in `src/browser/provision.rs` pins Chrome for Testing
+`158.0.8127.107` for `mac-arm64` at SHA-256
+`9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7`.
+`install` downloads the pinned archive, verifies that digest before extraction
+and retains the archive for resolution-time verification; it refuses on any
+other platform and never downloads an unverified binary. The pin bounds which
+binary runs. It is not an egress control: the check above still does not cover
+DNS answers, redirects or subresources.
+
 ## Invariants & Gotchas
 
 1. **Sandbox is child-process-only.** `SandboxConfig::enforce()`
@@ -1484,3 +1506,10 @@ Verified 2026-10-23 against `src/security/` (all of it), `src/bin/codegg-sandbox
   both permits the rename
   (`https://github.com/landlock-lsm/linux/issues/67`). The Bubblewrap route
   still calls `apply_process_scopes()` with no prior filesystem layer.
+
+Verified 2026-12-04 for the browser egress gate against `EgressPolicy::check`
+and the module doc in `src/browser/policy.rs`, `PINNED_SHELL` and `install` in
+`src/browser/provision.rs`, `get_session`, `BrowserSession::start` and
+`egress_policy` in `src/browser/session.rs`, and the `open` arm of
+`BrowserTool::run` in `src/browser/tools.rs`, where the check runs on the
+initial URL and the navigation follows it.

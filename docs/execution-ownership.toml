@@ -127,7 +127,12 @@ reason = "scheduler subsystem definition; executor entries are scheduler-owned"
 [[site]]
 path = "src/managed_process.rs"
 owner = "definition_or_adapter"
-reason = "ManagedProcessService is invoked only by ManagedArgvExecutor"
+reason = "ManagedProcessService owns finite local process execution and persistent-child start/terminate/reap; finite launches enter through ManagedArgvExecutor and browser sessions request persistent children through this service."
+
+[[site]]
+path = "src/browser/session.rs"
+owner = "definition_or_adapter"
+reason = "BrowserSession owns CDP state and requests ProcessKind::ManagedProcess through ManagedProcessService; explicit close and the idle reaper terminate the child through the returned managed handle."
 
 [[site]]
 path = "src/test_runner/runner.rs"
@@ -408,3 +413,8 @@ reason = "Daemon-owned corpus lifecycle invokes Git for repository initializatio
 path = "src/remote/launcher.rs"
 owner = "standalone_compat"
 reason = "Local administrative remote probe/trust commands launch the system OpenSSH client with fixed read-only probe input or an explicitly confirmed host-key trust operation; no job or remote CodeGG process is started"
+
+[[site]]
+path = "src/browser/provision.rs"
+owner = "standalone_compat"
+reason = "User-invoked browser installer: `codegg browser install` downloads the pinned Chrome for Testing archive with `curl` and extracts it with `ditto` into the managed browser root after verifying the pinned SHA-256. A bounded, user-initiated installation step outside the daemon singleton guarantee; it never spawns per-turn and the model cannot reach it."

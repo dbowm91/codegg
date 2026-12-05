@@ -477,6 +477,8 @@ pub struct App {
     /// inside `run_event_loop`, so anything enqueued beforehand — the
     /// manifest restore, the project catalog refresh — was dropped silently.
     pub tui_cmd_rx: Option<mpsc::Receiver<TuiCommand>>,
+    tui_cmd_channel_ready: bool,
+    pending_startup_work: bool,
     pub remote_event_rx: Option<mpsc::Receiver<serde_json::Value>>,
     pub remote_send_tx: Option<mpsc::Sender<RemoteTuiMessage>>,
     /// Daemon event stream in socket mode.
@@ -1287,6 +1289,8 @@ impl App {
             event_rx: None,
             tui_cmd_tx: None,
             tui_cmd_rx: None,
+            tui_cmd_channel_ready: false,
+            pending_startup_work: false,
             remote_event_rx: None,
             remote_send_tx: None,
             core_event_rx: None,
@@ -1391,6 +1395,10 @@ impl App {
             file_tree_state: crate::app::state::file_tree::FileTreeState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
         };
+        crate::commands::appearance::seed_session_panel_sections(
+            &mut app,
+            cfg.and_then(|config| config.session_panel.as_ref()),
+        );
         let problems = app.editor_state.keymap.problems.clone();
         for problem in &problems {
             app.messages_state.toasts.error(problem);
@@ -1867,6 +1875,8 @@ impl App {
             event_rx: None,
             tui_cmd_tx: None,
             tui_cmd_rx: None,
+            tui_cmd_channel_ready: false,
+            pending_startup_work: false,
             remote_event_rx: None,
             remote_send_tx: None,
             core_event_rx: None,
@@ -2682,6 +2692,19 @@ impl App {
                 self.apply_user_prompt_queue_loaded(session_id, entries, None);
                 true
             }
+            // The daemon names the workspace it resolved; a change from any
+            // other workspace is refused before it records a row.
+            E::FileChanged {
+                path,
+                action,
+                workspace_id,
+            } => crate::runtime::app_events::record_file_changed_in_workspace(
+                self,
+                path,
+                action,
+                None,
+                workspace_id.as_deref(),
+            ),
             _ => false,
         }
     }
@@ -2771,6 +2794,25 @@ impl App {
 
     pub fn set_core_client(&mut self, client: Arc<dyn CoreClient>) {
         self.core_client = Some(client);
+        if self.tui_cmd_channel_ready {
+            crate::commands::snippet::start_list(
+                self,
+                crate::commands::snippet::SnippetListPurpose::PanelSection,
+            );
+        }
+    }
+
+    pub(crate) fn mark_tui_cmd_channel_ready(&mut self) {
+        if self.tui_cmd_channel_ready {
+            return;
+        }
+        self.tui_cmd_channel_ready = true;
+        if self.core_client.is_some() {
+            crate::commands::snippet::start_list(
+                self,
+                crate::commands::snippet::SnippetListPurpose::PanelSection,
+            );
+        }
     }
 
     /// Create the frontend command channel if it does not exist yet.
@@ -2791,8 +2833,29 @@ impl App {
             if let Some(session_id) = self.active_session_id().map(str::to_owned) {
                 self.load_human_shell_promotions(session_id);
             }
-            crate::commands::git_sidebar::start_refresh_git_sidebar(self);
         }
+        self.arm_startup_work();
+    }
+
+    /// Arm the startup work that needs the frontend command channel.
+    fn arm_startup_work(&mut self) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            self.pending_startup_work = true;
+            return;
+        }
+        // The active tab supplies the root before a session exists.
+        crate::commands::git_sidebar::start_refresh_git_sidebar(self);
+        self.mark_tui_cmd_channel_ready();
+    }
+
+    /// Reissue startup work armed before a runtime existed.
+    pub(crate) fn reissue_pending_startup_work(&mut self) {
+        if !self.pending_startup_work {
+            return;
+        }
+        self.pending_startup_work = false;
+        crate::commands::git_sidebar::start_refresh_git_sidebar(self);
+        self.mark_tui_cmd_channel_ready();
     }
 
     /// Attach the core client together with its event stream.
@@ -3045,6 +3108,7 @@ impl App {
         }
         // Status line: the same synchronous read as the theme's, before the first frame.
         crate::commands::appearance::restore_status_line(self);
+        crate::commands::appearance::restore_session_panel_sections(self);
         if let Some(saved) = self.read_persisted_model_id() {
             if self.agent_state.models.iter().any(|m| m == &saved) {
                 self.agent_state.current_model = saved.clone();
@@ -3532,6 +3596,15 @@ impl App {
                             image_url: codegg::provider::ImageUrl {
                                 url: data_uri.clone().into(),
                             },
+                        });
+                    }
+                    MsgPart::Media { media } => {
+                        content.push(codegg::provider::ContentPart::Text {
+                            text: crate::components::media_placeholder::MediaPlaceholder::new(
+                                media,
+                            )
+                            .text()
+                            .into(),
                         });
                     }
                     // Shell cells are a human-only display surface. Their
@@ -4693,6 +4766,15 @@ impl App {
                 return;
             }
         }
+        if key.code == crossterm::event::KeyCode::Esc
+            && self.focus_manager.top().is_some_and(|component| {
+                component.dialog_esc_disposition()
+                    == crate::components::component::DialogEscDisposition::CloseInNormal
+            })
+        {
+            self.process_msg(TuiMsg::CloseDialog);
+            return;
+        }
         match self.focus_manager.active_dialog_type() {
             DialogType::ProjectPicker => {
                 self.handle_project_picker_key(key);
@@ -4708,6 +4790,18 @@ impl App {
             }
             DialogType::Keybind => {
                 self.handle_keybind_key(key);
+                if let Some(mode) = self
+                    .dialog_state
+                    .keybind_dialog
+                    .as_ref()
+                    .map(|dialog| dialog.mode.clone())
+                {
+                    self.focus_manager
+                        .with_dialog_mut::<crate::components::dialogs::keybind::KeybindDialog, _>(
+                            DialogType::Keybind,
+                            |mounted| mounted.mode = mode,
+                        );
+                }
                 return;
             }
             DialogType::Terminal => {
@@ -5221,7 +5315,7 @@ impl App {
             edit_history, editor, exit_control, file_tree, goals, help, interactive_terminal, lsp,
             memory, observe, panels, plugin_management, policy, presence, project_init, promotion,
             provider_connections, queue, reasoning, research, revert, security, session_report,
-            session_selection, sessions, shell, skills, subagent_steer, tasks, team, test,
+            session_selection, sessions, shell, skills, snippet, subagent_steer, tasks, team, test,
             transcript, turn_control, work_orders, workspace_dashboard,
         };
         match action {
@@ -5267,6 +5361,7 @@ impl App {
             B::Usage => session_report::dispatch_usage(self),
             B::Themes => appearance::dispatch_themes(self, argument),
             B::StatusLine => appearance::dispatch_statusline(self),
+            B::Snippet => snippet::dispatch_snippet(self, argument),
             B::Tui => appearance::dispatch_tui(self),
             B::TuiStats => appearance::dispatch_tui_stats(self),
             B::Tts => appearance::dispatch_tts(self),
@@ -5894,6 +5989,11 @@ impl App {
                     }
                     crate::components::sidebar::SidebarActivation::InspectJob(job_id) => {
                         self.process_msg(TuiMsg::OpenJobDetail { job_id });
+                    }
+                    crate::components::sidebar::SidebarActivation::InsertSnippet(title) => {
+                        self.process_msg(TuiMsg::Snippet(
+                            crate::commands::snippet::SnippetIntent::InsertTitle { title },
+                        ));
                     }
                     crate::components::sidebar::SidebarActivation::None => {}
                 }
@@ -8435,10 +8535,12 @@ impl App {
                 // Slash completion uses one renderer in every mode, including command mode.
                 self.prompt_state.show_completions = true;
                 debug_log!("update_completions: slash completion - show_completions=true");
-                // A declared argument source is a list the frontend has to
-                // read before it can show rows, and `/worktree ` is where
-                // it is first wanted — before any box is open.
-                crate::commands::worktree_picker::ensure_source_rows(self);
+                if self.slash_level().current.is_some_and(|node| {
+                    node.argument_source
+                        == Some(codegg_core::command_catalog::ArgumentSource::WorktreeNames)
+                }) {
+                    crate::commands::worktree_picker::ensure_source_rows(self);
+                }
                 self.prompt_state.completion_sel = 0;
                 return;
             }
@@ -8596,12 +8698,14 @@ impl App {
         let text = self.prompt_state.prompt.text();
         let cursor = self.prompt_state.prompt.cursor_pos().min(text.len());
         let before_cursor = &text[..cursor];
-        let Some(slash_pos) = before_cursor.rfind('/').filter(|pos| {
-            *pos == 0
-                || before_cursor[..*pos]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace)
+        let Some(slash_pos) = before_cursor.char_indices().rev().find_map(|(pos, ch)| {
+            (ch == '/'
+                && (pos == 0
+                    || before_cursor[..pos]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)))
+            .then_some(pos)
         }) else {
             return SlashCompletionLevel {
                 current: None,
@@ -8755,12 +8859,18 @@ impl App {
 
     /// The values a declared source offers at this level, one row each.
     ///
-    /// These are the daemon's own rows, read once for the box and reused
-    /// here rather than fetched a second time: one read, two renderings.
+    /// Worktree rows use the picker snapshot. Unsupported or not-yet-loaded
+    /// sources return no rows, leaving typed arguments available.
     fn argument_source_rows(&self) -> Vec<crate::components::completion_overlay::CompletionItem> {
         use crate::components::completion_overlay::CompletionItem;
-        if !self.slash_level_declares_argument_source() {
+        let Some(node) = self.slash_level().current else {
             return Vec::new();
+        };
+        match node.argument_source {
+            Some(codegg_core::command_catalog::ArgumentSource::WorktreeNames) => {}
+            Some(codegg_core::command_catalog::ArgumentSource::SnippetTitles) | None => {
+                return Vec::new();
+            }
         }
         let Some(picker) = self.dialog_state.worktree_picker.as_ref() else {
             return Vec::new();
@@ -8904,6 +9014,13 @@ impl App {
     fn handle_slash_enter(&mut self) {
         let level = self.slash_level();
         if level.unresolved {
+            let query = self.prompt_state.prompt.get_text();
+            if matches!(
+                codegg_core::command_tree::resolve(&query),
+                codegg_core::command_tree::Resolution::Exact { .. }
+            ) {
+                self.finish_slash_resolution(&query);
+            }
             return;
         }
         let candidates = self.slash_candidate_nodes();
@@ -8919,6 +9036,15 @@ impl App {
                 self.run_sourced_argument(&name);
                 return;
             }
+        }
+        let query = self.prompt_state.prompt.get_text();
+        if matches!(
+            codegg_core::command_tree::resolve(&query),
+            codegg_core::command_tree::Resolution::Exact { ref argument, .. }
+                if !argument.trim().is_empty()
+        ) {
+            self.finish_slash_resolution(&query);
+            return;
         }
         // An exact spelling is that command, even when a second identity
         // shares its prefix. Selecting the node is all this arm does: the
@@ -10659,44 +10785,6 @@ impl App {
             ))),
             Err(e) => Err(AppError::Tui(format!(
                 "core session list request failed: {}",
-                e
-            ))),
-        }
-    }
-
-    pub async fn load_messages_via_core(
-        &mut self,
-        session_id: &str,
-    ) -> Result<Vec<codegg::session::message::Message>, AppError> {
-        let core_client = self
-            .core_client
-            .clone()
-            .ok_or_else(|| AppError::Tui("core client unavailable for message load".to_string()))?;
-        let request = codegg::core::new_request(
-            uuid::Uuid::new_v4().to_string(),
-            CoreRequest::SessionMessagesLoad {
-                session_id: session_id.to_string(),
-            },
-        );
-        match core_client.request(request).await {
-            Ok(codegg::protocol::core::CoreResponse::SessionMessages { messages, .. }) => {
-                codegg::protocol_conversions::dtos_to_messages(messages).map_err(|e| {
-                    tracing::error!(error = %e, "dtos_to_messages conversion failed");
-                    AppError::Tui(format!("session messages conversion failed: {}", e))
-                })
-            }
-            Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
-                Err(AppError::Tui(format!(
-                    "core session messages load failed ({}): {}",
-                    code, message
-                )))
-            }
-            Ok(other) => Err(AppError::Tui(format!(
-                "unexpected core response for session messages load: {:?}",
-                other
-            ))),
-            Err(e) => Err(AppError::Tui(format!(
-                "core session messages load request failed: {}",
                 e
             ))),
         }
@@ -12845,6 +12933,7 @@ impl App {
                             String::new()
                         }
                         Some(MsgPart::Image { .. })
+                        | Some(MsgPart::Media { .. })
                         | Some(MsgPart::ShellCell { .. })
                         | Some(MsgPart::RunCell { .. }) => String::new(),
                         None => String::new(),
@@ -12903,6 +12992,7 @@ impl App {
                         Some(MsgPart::Reasoning { .. }) => "reasoning...".to_string(),
                         Some(MsgPart::ToolCall { name, .. }) => format!("[{}]", name),
                         Some(MsgPart::Image { .. })
+                        | Some(MsgPart::Media { .. })
                         | Some(MsgPart::ShellCell { .. })
                         | Some(MsgPart::RunCell { .. }) => String::new(),
                         None => String::new(),
@@ -13892,6 +13982,44 @@ mod theme_integration_tests {
         assert_eq!(
             app.agent_state.current_model,
             "opencode_zen/nemotron-3-super-free"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_stored_session_panel_selection_survives_a_restart() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        use std::time::Duration;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        codegg::session::schema::migrate(&pool).await.unwrap();
+
+        let prefs = codegg::storage::UserPreferences::new(pool.clone());
+        prefs
+            .set(
+                codegg::storage::KEY_SESSION_PANEL_SECTIONS,
+                "vitals,todos,git",
+            )
+            .await
+            .unwrap();
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.set_preferences(prefs);
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| {
+            handle.block_on(async {
+                app.apply_persisted_preferences();
+            });
+        });
+
+        assert_eq!(
+            app.sidebar.sections().stored(),
+            "vitals,todos,git",
+            "the stored selection must survive the restart in its stored order"
         );
     }
 }
@@ -16323,37 +16451,44 @@ mod reasoning_strip_warning_tests {
         }
     }
 
+    /// A provider that strips reasoning on the wire but publishes no
+    /// effort axis offers no effort level to select, so the cycle reaches
+    /// the disable instead of an invented effort — and nothing is warned
+    /// about, because no effort was chosen.
     #[test]
-    fn selecting_an_effort_on_a_stripping_provider_warns() {
+    fn an_absent_capability_does_not_offer_effort_on_a_stripping_provider() {
         let mut app = app_with_model("azure/gpt-5");
-        // Cycle from Inherit onto the effort ladder.
         app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
 
-        assert!(
-            app.ui_state.reasoning_mode.requests_reasoning(),
-            "expected a reasoning-requesting mode, got {:?}",
-            app.ui_state.reasoning_mode
-        );
-        let toasts = toast_messages(&app);
-        assert!(
-            toasts.iter().any(|t| t.contains("drops this setting")),
-            "expected a wire-stripping warning, got {toasts:?}"
-        );
-    }
-
-    #[test]
-    fn a_passthrough_provider_selection_is_visible_without_a_toast() {
-        let mut app = app_with_model("openai/gpt-5");
-        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
-
-        assert!(
-            app.ui_state.reasoning_mode.requests_reasoning(),
-            "the selected reasoning mode is visible in the buffer"
+        assert_eq!(
+            app.ui_state.reasoning_mode,
+            codegg::protocol::core::ReasoningMode::Off,
+            "without a declared effort axis, the next available option is Off"
         );
         let toasts = toast_messages(&app);
         assert!(
             toasts.is_empty(),
-            "a pass-through provider needs no warning, and a direct selection must not toast: {toasts:?}"
+            "no effort was selected, so no wire-stripping warning applies: {toasts:?}"
+        );
+    }
+
+    /// A provider that passes reasoning through still offers no effort
+    /// without a declared axis, so the mode lands on the disable and the
+    /// selection produces no toast.
+    #[test]
+    fn a_passthrough_provider_without_capability_offers_no_effort() {
+        let mut app = app_with_model("openai/gpt-5");
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+
+        assert_eq!(
+            app.ui_state.reasoning_mode,
+            codegg::protocol::core::ReasoningMode::Off,
+            "a pass-through provider cannot offer effort without a declared axis"
+        );
+        let toasts = toast_messages(&app);
+        assert!(
+            toasts.is_empty(),
+            "no effort selection was made, so no warning is needed: {toasts:?}"
         );
     }
 
@@ -17160,13 +17295,19 @@ mod keybind_export_dispatch_tests {
 
         let mut app = App::new_for_testing("/tmp".into());
         app.open_dialog(Dialog::Keybind);
-        let dialog = app
-            .dialog_state
-            .keybind_dialog
-            .as_mut()
-            .expect("opening /keybinds must mount the dialog");
-        dialog.start_export();
-        assert_eq!(dialog.mode, KeybindMode::Export, "the fixture must export");
+        app.on_key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('e'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        assert_eq!(
+            app.dialog_state
+                .keybind_dialog
+                .as_ref()
+                .expect("opening /keybinds must mount the dialog")
+                .mode,
+            KeybindMode::Export,
+            "the app-owned key path must enter Export"
+        );
 
         app.on_key(KeyEvent::from(crossterm::event::KeyCode::Esc));
 
@@ -17377,5 +17518,131 @@ mod catalog_frontend_command_dispatch_tests {
                 "{name} inserts a draft and does not submit a turn"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod core_event_file_changed_tests {
+    use super::App;
+    use crate::app::state::session::DiffStatsState;
+    use crate::file_tree_coordinator::FILE_CHANGED_REFRESH_DEBOUNCE;
+    use codegg::protocol::core::CoreEvent;
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn app_with_daemon_identities() -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.project_tabs.set_active_identities(
+            Some("project-c004".into()),
+            Some("workspace-c004".into()),
+            Some("session-c004".into()),
+        );
+        app
+    }
+
+    #[test]
+    fn a_daemon_file_changed_event_arms_the_debounced_files_tree_refresh() {
+        let mut app = app_with_daemon_identities();
+        let active_target = crate::runtime::app_events::active_file_tree_refresh_target(&app)
+            .expect("the active tab resolves a refresh target");
+
+        assert!(app.apply_core_event(CoreEvent::FileChanged {
+            path: "src/lib.rs".into(),
+            action: "Modified".into(),
+            workspace_id: None,
+        }));
+
+        assert_eq!(
+            app.file_tree_coordinator
+                .take_due_file_change_refresh(Instant::now() + FILE_CHANGED_REFRESH_DEBOUNCE),
+            Some(active_target),
+            "a daemon file change must arm the same debounced refresh the in-process path arms"
+        );
+    }
+
+    #[test]
+    fn a_daemon_file_changed_event_records_the_row_without_fabricating_diff_stats() {
+        let mut app = app_with_daemon_identities();
+
+        assert!(app.apply_core_event(CoreEvent::FileChanged {
+            path: "src/lib.rs".into(),
+            action: "Modified".into(),
+            workspace_id: None,
+        }));
+
+        let row = app
+            .session_state
+            .changed_files
+            .iter()
+            .find(|file| file.path == Path::new("src/lib.rs"))
+            .expect("the change is recorded in the session's changed files");
+        assert_eq!(row.action, "Modified");
+        assert_eq!(
+            row.diff_state,
+            DiffStatsState::Skipped {
+                generation: 0,
+                reason: "no prior content",
+            },
+            "no baseline crosses the daemon wire, so no additions/deletions are claimed"
+        );
+    }
+
+    #[test]
+    fn a_change_with_a_baseline_stays_pending_and_supersedes_its_earlier_generation() {
+        let mut app = app_with_daemon_identities();
+        let path = "src/lib.rs".to_string();
+
+        crate::runtime::app_events::record_file_changed(
+            &mut app,
+            path.clone(),
+            "Modified".into(),
+            Some("before\n".into()),
+        );
+        crate::runtime::app_events::record_file_changed(
+            &mut app,
+            path,
+            "Modified".into(),
+            Some("before again\n".into()),
+        );
+
+        let row = app
+            .session_state
+            .changed_files
+            .iter()
+            .find(|file| file.path == Path::new("src/lib.rs"))
+            .expect("the change is recorded in the session's changed files");
+        assert_eq!(
+            app.session_state.changed_files.len(),
+            1,
+            "one path is one row, so a second change supersedes rather than appends"
+        );
+        assert_eq!(
+            row.diff_state,
+            DiffStatsState::Pending { generation: 1 },
+            "a baseline-bearing change waits for the worker instead of being marked skipped"
+        );
+    }
+
+    #[test]
+    fn a_daemon_file_changed_event_without_a_workspace_identity_still_records_the_row() {
+        let mut app = App::new_for_testing("/tmp".into());
+
+        assert!(app.apply_core_event(CoreEvent::FileChanged {
+            path: "notes/todo.md".into(),
+            action: "Created".into(),
+            workspace_id: None,
+        }));
+
+        assert!(
+            app.file_tree_coordinator
+                .file_change_refresh_delay(Instant::now())
+                .is_none(),
+            "an unresolvable active target arms nothing rather than refreshing another workspace"
+        );
+        assert!(app
+            .session_state
+            .changed_files
+            .iter()
+            .any(|file| file.path == Path::new("notes/todo.md")));
     }
 }

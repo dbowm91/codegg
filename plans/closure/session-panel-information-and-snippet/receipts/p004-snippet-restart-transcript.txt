@@ -1,0 +1,43 @@
+P004 — isolated daemon-process restart transcript
+Date: 2026-12-04 (GMT)
+Binary: <worktree>/target/debug/codegg, built with `cargo build --locked -p codegg-cli` (exit 0)
+
+Lane: /tmp/p004-lane (removed and recreated for this run)
+  HOME=/tmp/p004-lane/home
+  XDG_CONFIG_HOME=/tmp/p004-lane/xdg-config
+  XDG_DATA_HOME=/tmp/p004-lane/xdg-data
+  TMPDIR=/tmp/p004-lane/tmp
+  CODEGG_DAEMON_HOME=/tmp/p004-lane/daemon
+  CODEGG_DATA_HOME=/tmp/p004-lane/data
+  CODEGG_TUI_CONFIG=/tmp/p004-lane/workspace/.codegg/codegg.jsonc
+  Store database: /tmp/p004-lane/data/codegg/codegg.db
+  Marker: /tmp/p004-lane/daemon/.isolated-daemon-marker contains 'p004 isolated lane'
+
+Step 1 — write through the box in TUI session p004 (150x45, get size returned {cols:150, rows:45})
+  /snippet add, title 'daily', Alt+Enter, body 'echo hello from <name=prod>', Enter
+  /snippet add, title 'weekly', Alt+Enter, body 'echo weekly <name=prod>', Enter
+  /snippet add, title 'release', Alt+Enter, body 'git tag release', Enter
+  sqlite3 select count(*) from user_snippets -> 3
+  rows: daily | echo hello from <name=prod> | revision 1
+        release | git tag release
+        weekly | echo weekly <name=prod>
+  Note: Tab does not switch editor fields (FocusManager owns Tab); Alt+Enter reaches the body.
+        The placeholder text is stored verbatim (invariant 6).
+
+Step 2 — stop the daemon process
+  $ codegg daemon stop          (same CODEGG_DAEMON_HOME/CODEGG_DATA_HOME)
+  exit 0; output: Sent SIGTERM to daemon (PID 73578, generation d5d8876a-66d2-4e7b-a33a-c912330a9649)
+  $ codegg daemon status
+  exit 0; output: Daemon is not running or unreachable: general error: local transport connection
+                  failed: No such file or directory (os error 2)
+  $ cat /tmp/p004-lane/daemon/core.pid -> No such file or directory
+  $ sqlite3 ... 'select count(*) from user_snippets' -> 3  (daily, release, weekly)
+
+Step 3 — start a new daemon process by relaunching the TUI (session p004b)
+  core.pid after relaunch -> 97468 (was 73578; a different process)
+  /snippet in p004b listed the same three records: weekly, release, daily
+  Session panel painted 'Snippets (3)' with the three rows
+  Receipts: p004-snippet-panel-150x45.png, p004-snippet-insert-150x45.png
+
+Result: the store survived a full daemon-process restart in an isolated daemon home.
+The restart does not depend on the TUI process: the TUI was closed before the stop.

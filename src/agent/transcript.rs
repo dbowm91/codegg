@@ -51,11 +51,22 @@ enum OpenKind {
 /// A tool call with no matching [`ChatEvent::ToolResult`] is stored as
 /// `Pending`. The run ended without an outcome, and inventing an error would
 /// claim something that did not happen.
+#[cfg(test)]
 pub(super) fn build_turn_transcript(
     session_id: &str,
     run_prefix: &str,
     user_prompt: &str,
     events: &[ChatEvent],
+) -> TurnTranscript {
+    build_turn_transcript_with_media(session_id, run_prefix, user_prompt, events, &[])
+}
+
+pub(super) fn build_turn_transcript_with_media(
+    session_id: &str,
+    run_prefix: &str,
+    user_prompt: &str,
+    events: &[ChatEvent],
+    media: &[(String, crate::protocol::core::MediaPartDto)],
 ) -> TurnTranscript {
     let mut entries = Vec::new();
 
@@ -78,7 +89,7 @@ pub(super) fn build_turn_transcript(
         });
     }
 
-    let parts = assistant_parts(events);
+    let parts = assistant_parts(events, media);
     if parts.is_empty() {
         return TurnTranscript { entries };
     }
@@ -118,8 +129,19 @@ fn message_data(
     }
 }
 
-fn assistant_parts(events: &[ChatEvent]) -> Vec<PartData> {
+fn assistant_parts(
+    events: &[ChatEvent],
+    media: &[(String, crate::protocol::core::MediaPartDto)],
+) -> Vec<PartData> {
     let mut parts: Vec<PartData> = Vec::new();
+    let mut media_by_call: HashMap<String, Vec<crate::protocol::core::MediaPartDto>> =
+        HashMap::new();
+    for (tool_call_id, part) in media {
+        media_by_call
+            .entry(tool_call_id.clone())
+            .or_default()
+            .push(part.clone());
+    }
     // Where a `ChatEvent::ToolResult` for a given tool call id landed in
     // `parts`, so its output and status land on the same part.
     let mut tool_parts: HashMap<String, usize> = HashMap::new();
@@ -137,6 +159,18 @@ fn assistant_parts(events: &[ChatEvent]) -> Vec<PartData> {
                 flush(&mut parts, &mut open);
                 tool_parts.insert(call.id.to_string(), parts.len());
                 parts.push(tool_call_part(call));
+                if let Some(media_parts) = media_by_call.remove(call.id.as_ref()) {
+                    for media in media_parts {
+                        parts.push(PartData::Media {
+                            media_type: media.media_type,
+                            handle: media.handle,
+                            size_bytes: media.size_bytes,
+                            name: media.name,
+                            width: media.width,
+                            height: media.height,
+                        });
+                    }
+                }
             }
             ChatEvent::ToolResult {
                 tool_call_id,
@@ -282,6 +316,60 @@ mod tests {
                 if *status == ToolStatus::Completed && output.as_deref() == Some("contents")
         ));
         assert!(matches!(&parts[2], PartData::Text { text } if text == "fixed"));
+    }
+
+    #[test]
+    fn accepted_media_is_adjacent_to_its_call_and_stays_handle_only() {
+        let media = crate::protocol::core::MediaPartDto {
+            media_type: "image/png".to_string(),
+            handle: "ctx://tool/sess/1/call_1_media_0".to_string(),
+            size_bytes: 3,
+            name: Some("photo.png".to_string()),
+            width: Some(12),
+            height: Some(8),
+        };
+        let transcript = build_turn_transcript_with_media(
+            "sess",
+            "run1",
+            "inspect this",
+            &[
+                ChatEvent::ToolCall(ToolCall {
+                    id: Arc::new("call_1".to_string()),
+                    name: Arc::new("read".to_string()),
+                    arguments: serde_json::json!({}),
+                }),
+                ChatEvent::ToolResult {
+                    tool_call_id: Arc::new("call_1".to_string()),
+                    content: Arc::new("image attached".to_string()),
+                },
+            ],
+            &[("call_1".to_string(), media)],
+        );
+
+        let assistant = transcript.entries.last().unwrap();
+        assert!(matches!(
+            &assistant.data.parts[0].data,
+            PartData::ToolCall { .. }
+        ));
+        assert!(matches!(
+            &assistant.data.parts[1].data,
+            PartData::Media { handle, size_bytes, .. }
+                if handle == "ctx://tool/sess/1/call_1_media_0" && *size_bytes == 3
+        ));
+        let serialized = serde_json::to_string(&assistant.data).unwrap();
+        assert!(serialized.contains("ctx://tool/sess/1/call_1_media_0"));
+        assert!(!serialized.contains("AQID"));
+        let value: serde_json::Value = serde_json::to_value(&assistant.data).unwrap();
+        let media = value["parts"][1]
+            .as_object()
+            .expect("the media part is a JSON object");
+        let keys: Vec<&str> = media.keys().map(String::as_str).collect();
+        assert!(
+            !keys
+                .iter()
+                .any(|key| matches!(*key, "data" | "bytes" | "content" | "payload" | "inline")),
+            "the media part must carry a handle and a size and no payload field: {keys:?}"
+        );
     }
 
     #[test]

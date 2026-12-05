@@ -400,6 +400,14 @@ impl ToolProvenance {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolAttachment {
+    pub kind: crate::provider::MediaKind,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+    pub name: Option<String>,
+}
+
 /// A structured tool result that pairs the legacy string output
 /// with provenance metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +418,8 @@ pub struct StructuredToolResult {
     pub success: bool,
     /// Optional structured value returned by the tool.
     pub value: Option<serde_json::Value>,
+    #[serde(skip)]
+    pub attachments: Vec<ToolAttachment>,
     /// Provenance. `None` for tools that don't supply structured
     /// metadata (e.g. legacy tools that only override `execute()`).
     pub provenance: Option<ToolProvenance>,
@@ -424,6 +434,7 @@ impl StructuredToolResult {
             output,
             success: true,
             value: None,
+            attachments: Vec::new(),
             provenance: Some(ToolProvenance::legacy(tool_name)),
         }
     }
@@ -434,6 +445,7 @@ impl StructuredToolResult {
             output,
             success,
             value: None,
+            attachments: Vec::new(),
             provenance: Some(provenance),
         }
     }
@@ -450,6 +462,7 @@ impl StructuredToolResult {
             output,
             value: Some(value),
             success,
+            attachments: Vec::new(),
             provenance,
         }
     }

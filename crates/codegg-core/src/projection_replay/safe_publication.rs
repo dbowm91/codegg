@@ -343,6 +343,7 @@ mod tests {
             CoreEvent::FileChanged {
                 path: "f".into(),
                 action: "modified".into(),
+                workspace_id: None,
             },
             CoreEvent::RunStarted {
                 session_id: "s".into(),

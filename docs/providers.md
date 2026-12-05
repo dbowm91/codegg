@@ -35,6 +35,51 @@ without a mapping are not selectable; CodeGG does not guess an endpoint from a
 model name. If an expected model is missing, the mapping needs an update. You
 do not need to configure the endpoint or authentication header.
 
+### Reasoning effort choices
+
+The model selector offers only effort labels declared by that model's
+capability record; it does not guess a common fallback ladder. If no effort
+axis is declared, it offers no effort levels and the model's default
+applies. If a saved effort choice is no longer declared by the model's
+record, CodeGG drops it for that turn and reports a notice; it does not
+rewrite the saved choice or reject the turn.
+
+### Per-model media capabilities
+
+Set optional axes under `provider.<id>.models.<model>.capabilities`. Each axis is a JSON boolean: `true` means `Supported`, `false` means `Unsupported`, and an omitted axis adds no override. The resolver uses an explicit config value first, then a reviewed model catalog, then a positive image-discovery fact when one is already available, and otherwise `Unknown`. Both `Unsupported` and `Unknown` withhold media; a legacy discovery value of `false` is not evidence of unsupported image input.
+
+For example:
+
+```jsonc
+{
+  "provider": {
+    "anthropic": {
+      "models": {
+        "claude-sonnet-4-20250514": {
+          "capabilities": { "image": true }
+        }
+      }
+    }
+  }
+}
+```
+
+The turn path carries the selected model's own discovery fact: `TurnRunInput.selected_model_info` is populated in `src/core/daemon_turns.rs` from the already-returned session selection, and `src/agent/turn_runtime.rs::assign_turn_media_capabilities` resolves the image axis from `ModelInfo::image_discovery`. No `Provider::models()` call is made, and an absent selection leaves the fact absent rather than fabricating it, so an axis with no established fact remains `Unknown` unless configured.
+
+### Provider media request encodings
+
+Provider adapters can encode these input kinds; this is not a claim that every model accepts them or that every input surface can supply an attachment. The selected model's resolved capability must also be `Supported`; `Unknown` and `Unsupported` withhold the part.
+
+| Provider request family | Image | Document | Audio | Video |
+|---|---|---|---|---|
+| Anthropic Messages | Image | PDF | — | — |
+| Bedrock Converse | Image | Document | — | — |
+| OpenAI Chat Completions | Image | — | WAV/MP3 input | — |
+| OpenAI Responses | Image | Document | WAV/MP3 input | — |
+| Gemini | Image | Document | Audio | `video/*` document |
+
+For the wire shapes, per-part limits, and refusal codes, see [Provider media encoding](../architecture/provider.md#provider-media-encoding).
+
 ## Checking what is actually available
 
 These commands reflect your configured providers and stored credentials:
@@ -257,6 +302,32 @@ codegg -m anthropic/<model-id>
 - `architecture/config.md`: the full configuration schema.
 
 ## Source verification
+
+Checked 2026-12-04 against `ModelCapabilitiesConfig` and `ModelConfig` in
+`crates/codegg-config/src/schema.rs`, `resolve` and `CATALOG` in
+`crates/codegg-providers/src/media_capability.rs`, and
+`assign_turn_media_capabilities`, `ModelInfo::image_discovery` and
+`ProviderWirePolicy` in their runtime/provider modules.
+
+Re-checked 2026-12-04 for the selected-model discovery fact: the turn-path
+sentence was corrected because the turn path now carries it.
+`src/core/daemon_turns.rs` populates `TurnRunInput.selected_model_info` from
+the already-returned session selection, and
+`src/agent/turn_runtime.rs::assign_turn_media_capabilities` resolves the image
+axis through `ModelInfo::image_discovery`; no `Provider::models()` call is
+made.
+
+Provider media encodings checked 2026-12-04 against `MEDIA_BOUNDS`,
+`effective_media_limit` and `validate_request_media` in
+`crates/codegg-providers/src/media_bounds.rs`, plus the family encoders in
+`crates/codegg-providers/src/wire.rs`, `crates/codegg-providers/src/bedrock.rs`,
+and `crates/codegg-providers/src/google.rs`.
+
+Checked 2026-12-04 against `reasoning_options` and `ReasoningOptionSet` in
+`crates/codegg-protocol/src/provider.rs`, `ModelDialog::ladder` in
+`crates/codegg-tui/src/components/dialogs/model.rs`, and
+`evaluate_reasoning_selection` in
+`crates/codegg-core/src/model_profile/capability.rs`.
 
 Checked 2026-11-23 against `crates/codegg-providers/src/provider_core.rs`, `crates/codegg-providers/src/auth_types.rs`, `crates/codegg-providers/src/setup_catalog.rs`, `crates/codegg-providers/src/discovery.rs`, `crates/codegg-config/src/encryption.rs`, `crates/codegg-cli/src/main.rs`, and `crates/codegg-tui/src/command.rs`.
 

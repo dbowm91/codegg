@@ -1,0 +1,7 @@
+{
+  "pid": 20672,
+  "ready": false,
+  "recording": "",
+  "session": "c004-daemon-attached-150-final",
+  "shell_pid": 20673
+}

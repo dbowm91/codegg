@@ -127,9 +127,9 @@ pub fn redact_evidence_text(text: &str) -> String {
 
 /// Extract visible text for evidence materialization.
 ///
-/// Persists `User`/`Assistant` visible `Text` only. Provider-private
-/// `Reasoning` and `Image` parts are never persisted. Tool-call argument
-/// JSON is never persisted as conversation evidence (callers must skip
+/// Persists visible `Text` plus Audio/Document markers; media bytes are omitted.
+/// Provider-private `Reasoning` and `Image` are never persisted. Tool-call
+/// argument JSON is never persisted as evidence (callers skip
 /// `EvidenceKind::ToolCall`).
 fn visible_text_for_materialization(
     messages: &[Message],
@@ -143,7 +143,9 @@ fn visible_text_for_materialization(
                 .iter()
                 .filter_map(|part| match part {
                     ContentPart::Text { text } => Some(text.as_str()),
-                    _ => None,
+                    ContentPart::Image { .. } | ContentPart::Reasoning { .. } => None,
+                    ContentPart::Audio { .. } => Some("[audio attachment]"),
+                    ContentPart::Document { .. } => Some("[document attachment]"),
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -155,7 +157,9 @@ fn visible_text_for_materialization(
                 .iter()
                 .filter_map(|part| match part {
                     ContentPart::Text { text } => Some(text.as_str()),
-                    _ => None,
+                    ContentPart::Image { .. } | ContentPart::Reasoning { .. } => None,
+                    ContentPart::Audio { .. } => Some("[audio attachment]"),
+                    ContentPart::Document { .. } => Some("[document attachment]"),
                 })
                 .collect::<Vec<_>>()
                 .join(" ");

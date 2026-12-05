@@ -9,6 +9,50 @@ use crate::provider::{ChatRequest, ProviderRequestContext, ResponseFormat};
 
 const MEMORY_PROMPT_BLOCK_LABEL: &str = "memory:user-and-current-project";
 
+fn assign_turn_media_capabilities(
+    wire_policy: &mut crate::provider::ProviderWirePolicy,
+    config: &Config,
+    provider_name: &str,
+    model_name: &str,
+    selected_model_info: Option<&crate::provider::ModelInfo>,
+) {
+    let override_caps = config
+        .provider
+        .as_ref()
+        .and_then(|providers| providers.get(provider_name))
+        .and_then(|provider| provider.models.as_ref())
+        .and_then(|models| models.get(model_name))
+        .and_then(|model| model.capabilities.as_ref())
+        .map(|capabilities| crate::provider::MediaCapabilities {
+            image: capabilities
+                .image
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            audio: capabilities
+                .audio
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            video: capabilities
+                .video
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+            document: capabilities
+                .document
+                .map(crate::provider::MediaSupport::from)
+                .unwrap_or_default(),
+        });
+    let discovered_image = match selected_model_info {
+        None => None,
+        Some(selected_model_info) => selected_model_info.image_discovery(),
+    };
+    wire_policy.media = crate::provider::media_capability::resolve(
+        provider_name,
+        model_name,
+        override_caps,
+        discovered_image,
+    );
+}
+
 fn build_memory_prompt_block(
     store: &codegg_core::memory::MemoryStore,
     scope: &codegg_core::memory::MemoryReadScope,
@@ -186,6 +230,7 @@ pub struct TurnRunInput {
     pub current_agent_idx: usize,
     /// Provider/model string, e.g. `"openai/gpt-4o"` or just `"gpt-4o"`.
     pub model: String,
+    pub selected_model_info: Option<crate::provider::ModelInfo>,
     /// Raw message DTOs from the protocol layer (provider messages).
     pub messages_dto: Vec<codegg_protocol::dto::ProviderMessage>,
     /// Whether plan-mode is active for this turn.
@@ -477,6 +522,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             agents_dto,
             current_agent_idx,
             model,
+            selected_model_info,
             messages_dto,
             plan_mode,
             reasoning_override,
@@ -674,6 +720,14 @@ impl TurnRuntime for DefaultTurnRuntime {
             max_parallel_tools: resolved_adapter.max_parallel_tools,
             ..Default::default()
         };
+        // Use only the selection record's discovery fact; never query models() here.
+        assign_turn_media_capabilities(
+            &mut wire_policy,
+            &config,
+            &provider_name,
+            &model_name,
+            selected_model_info.as_ref(),
+        );
         for transform in &resolved_adapter.transforms {
             match transform {
                 crate::model_profile::RequestTransform::SetRequestField { field, .. }
@@ -1424,7 +1478,9 @@ fn latest_user_question(messages: &[codegg_protocol::dto::ProviderMessage]) -> O
                     .iter()
                     .filter_map(|part| match part {
                         codegg_protocol::dto::ContentPart::Text { text } => Some(text.as_str()),
-                        codegg_protocol::dto::ContentPart::Image { .. } => None,
+                        codegg_protocol::dto::ContentPart::Image { .. }
+                        | codegg_protocol::dto::ContentPart::Audio { .. }
+                        | codegg_protocol::dto::ContentPart::Document { .. } => None,
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -2086,7 +2142,6 @@ mod tier_resolution_tests {
         };
         let rendered = egglsp::render_lsp_context_for_agent(&packet, &small_config);
 
-        // Truncation notes are visible.
         assert!(
             rendered.contains("references truncated"),
             "Small tier must keep truncation notes visible: {rendered}"
@@ -2198,6 +2253,110 @@ mod tier_resolution_tests {
         assert!(
             none.is_none(),
             "status-only path with no clients must return None, got {none:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod media_capability_turn_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_media_capability_is_carried_on_the_request_wire_policy() {
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "provider": {
+                "openai": {
+                    "models": {
+                        "gpt-4o": {
+                            "capabilities": {
+                                "image": false,
+                                "audio": true,
+                                "document": false
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("media override parses");
+        let mut wire_policy = crate::provider::ProviderWirePolicy::default();
+        assign_turn_media_capabilities(&mut wire_policy, &config, "openai", "gpt-4o", None);
+        let request = crate::provider::ChatRequest {
+            messages: Vec::new(),
+            model: "gpt-4o".to_string(),
+            tools: None,
+            system: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            response_format: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+            context: crate::provider::ProviderRequestContext {
+                wire_policy: Some(Arc::new(wire_policy)),
+                ..Default::default()
+            },
+        };
+        let media = &request
+            .context
+            .wire_policy
+            .as_ref()
+            .expect("wire policy is attached to the request")
+            .media;
+        assert_eq!(media.image, crate::provider::MediaSupport::Unsupported);
+        assert_eq!(media.audio, crate::provider::MediaSupport::Supported);
+        assert_eq!(media.video, crate::provider::MediaSupport::Unknown);
+        assert_eq!(media.document, crate::provider::MediaSupport::Unsupported);
+    }
+
+    fn selected_model_info(supports_vision: bool) -> crate::provider::ModelInfo {
+        crate::provider::ModelInfo {
+            id: "unlisted-model".to_string(),
+            name: "unlisted-model".to_string(),
+            provider: "unlisted-provider".to_string(),
+            context_window: 0,
+            max_output_tokens: None,
+            supports_tools: false,
+            supports_vision,
+            variants: Vec::new(),
+        }
+    }
+
+    fn resolved_image(
+        selected_model_info: Option<&crate::provider::ModelInfo>,
+    ) -> crate::provider::MediaSupport {
+        let mut wire_policy = crate::provider::ProviderWirePolicy::default();
+        assign_turn_media_capabilities(
+            &mut wire_policy,
+            &Config::default(),
+            "unlisted-provider",
+            "unlisted-model",
+            selected_model_info,
+        );
+        wire_policy.media.image
+    }
+
+    #[test]
+    fn positive_selected_model_fact_reaches_turn_resolver() {
+        let selected_model_info = selected_model_info(true);
+        assert_eq!(
+            resolved_image(Some(&selected_model_info)),
+            crate::provider::MediaSupport::Supported
+        );
+    }
+
+    #[test]
+    fn absent_selection_does_not_fabricate_image_support() {
+        assert_eq!(resolved_image(None), crate::provider::MediaSupport::Unknown);
+    }
+
+    #[test]
+    fn inaccessible_selected_model_fact_withholds_image() {
+        let selected_model_info = selected_model_info(false);
+        assert_eq!(selected_model_info.image_discovery(), None);
+        assert_eq!(
+            resolved_image(Some(&selected_model_info)),
+            crate::provider::MediaSupport::Unknown
         );
     }
 }

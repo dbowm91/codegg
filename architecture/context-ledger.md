@@ -18,6 +18,17 @@ tests. The stale claim that production artifacts are session-local /
 in-memory is corrected: `FileArtifactStore` is the current production
 store.
 
+## Media payload sidecars and projection
+
+`ContextArtifactStore::put_media_bytes` and `get_media_bytes` keep media payloads
+separate from textual artifact records; `MAX_MEDIA_ARTIFACT_BYTES` bounds each
+payload. `MediaPartDto` carries a handle and bounded metadata, not payload bytes,
+and `project_media_part` validates a tool-scoped handle and metadata before
+copying the DTO. This helper is not yet connected to the protocol projection
+adapters or durable session-part conversion: a persisted media part and
+handle-only transcript replay are not implemented. Do not infer replay support
+from the sidecar or validator alone.
+
 ## Where It Lives
 
 ### Application context module (`src/context/`)
@@ -310,6 +321,14 @@ cargo test --test tool_programs -- tool_program_context_artifacts
 - [context-ledger.md](context-ledger.md) — this document
 
 ## Source Verification
+
+Verified 2026-12-04 against `ContextArtifactStore::put_media_bytes`,
+`ContextArtifactStore::get_media_bytes` and `MAX_MEDIA_ARTIFACT_BYTES` in
+`src/context/artifact.rs`; `MediaPartDto` in
+`crates/codegg-protocol/src/core.rs`; `project_media_part` in
+`src/context/projection.rs`; and the current `PartData` variants in
+`crates/codegg-core/src/session/message.rs`. The sidecar and DTO validator exist,
+but their durable/projection replay wiring does not.
 
 Verified 2026-10-06 against source. Corrected: `FileArtifactStore`
 `artifact.rs:98` → `:129`, `ContextArtifact` `artifact.rs:22` → `:34`,

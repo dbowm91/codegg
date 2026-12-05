@@ -20,9 +20,13 @@ codegg -a <agent>
 
 The default TUI connects to or starts the local daemon. `--standalone` runs the core in the frontend process and does not use the daemon's global scheduler. See [docs/daemon.md](daemon.md).
 
+Closing the TUI window does not stop an accepted run. Reopen the same session to reattach to that run; it may have progressed or completed while the window was closed.
+
 ## Projects and sessions
 
 Use `Shift+F` in Normal mode to open the project picker (`Ctrl+\\` also works mid-prompt). `Ctrl+Alt+N` and `Ctrl+Alt+B` move between project tabs. A project tab supplies the workspace for its session.
+
+After a directory is opened and its daemon workspace/project binding is active, you can use sessionless project-scoped reads before creating or attaching a chat session.
 
 The TUI uses the daemon's project catalog. For the separate project-local legacy store used by CLI session commands, see [docs/cli.md](cli.md). For the daemon, see [docs/daemon.md](daemon.md).
 
@@ -46,6 +50,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/doctor` | Run TUI diagnostics |
 | `/toast` | Show this session's notifications without the daemon log tail |
 | `/logs` | Show the daemon log tail followed by the notifications |
+| `/snippet` | List, add, edit, delete, import and export daemon-owned snippets; `/snippet <title>` inserts the stored body into the composer at the caret, verbatim |
 
 Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
@@ -63,6 +68,10 @@ Keybindings depend on the focused surface and mode. These common bindings are av
 | `q` or `Ctrl+C`, twice within three seconds | Quit |
 
 Use the live help for the full keymap. Two-modifier shortcuts use `Ctrl+Alt`.
+
+Inside the searchable help box, `PageUp`/`PageDown` and `Ctrl+U`/`Ctrl+D` each page by the same ten-row step, including while filtering. The control chords do not add `u` or `d` to the query.
+
+Boxes and filters. In a box, Esc closes from Normal mode in one press, discarding its active filter. If the box is in Insert mode, the first Esc returns to Normal and keeps the filter; a later Esc closes the box. Press i to enter a filter where the box has one. A visible NOR/INS badge reflects that box's actual input mode. q may be an additional close alias, but is never required to close a box and remains ordinary text in text-entry states. Permission and question boxes use Esc for their explicit deny/decline outcomes rather than silent dismissal.
 
 ## Composer
 
@@ -131,7 +140,49 @@ Use `Shift+Arrow` or `Shift+H/J/K/L` in Normal mode to move between the composer
 
 Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
 
+A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
+
 The project picker and panel manager have their own key hints. Press `?` or `Space` to see the current bindings.
+
+A hosted panel without an adopted box reports its state: loading, empty within a named scope after a completed load, or failed/unavailable with the reason. It never infers an empty result from the absence of a box.
+
+The file tree follows the agent: a file the agent writes appears on its own, after a short quiet window, so a burst of writes produces one refresh rather than one per write. A refresh aimed at a workspace you have left is dropped instead of shown. The token and context numbers are turn-completion figures — they update when a turn reports them, not continuously.
+
+### Session panel vitals
+
+The Session panel starts with a read-only vitals block: status, recent-turn age, a shortened session ID, model/provider and thinking mode, context usage, cache read/hit counts, and whole-turn speed. `SPEED (turn)` is output tokens over the turn's wall-clock duration; it is not a decode-speed measurement. The context percentage is absent when no usable limit is known. Cache hit rate is absent unless input and cached-token counts are available and input is positive. A sparkline appears only with at least two valid completed-turn samples. The panel does not show a total turn count or a cache-write count because neither is measured by the available fields.
+
+The ordered `sections` list in `[session_panel]` chooses which panel blocks appear and in what order. `vitals` is required and remains first; unknown IDs are ignored. A configured list seeds the display preference when no saved preference exists.
+
+```toml
+[session_panel]
+sections = ["vitals", "session", "todos"]
+```
+
+The MCP servers section lists the daemon's server summaries and reported status. It
+shows the number of rows on screen, indicates when additional rows are omitted,
+and distinguishes an empty MCP table from an unavailable read. It is
+informational and does not connect, disconnect, or change servers.
+
+The Skills section lists the daemon's skill catalogue for the bound project and
+labels each source. It distinguishes an unavailable catalogue from an empty one,
+bounds the rows with an omitted-row note, and never reports a loaded-skill
+count.
+
+### Editing Session panel sections
+
+With the Session panel focused in Normal mode, press `e` to edit its visible
+sections. Space toggles the highlighted row; `vitals` is required and cannot be
+hidden, and the refusal is shown rather than silent. Uppercase `J`/`K` reorder
+the selected rows within the selected group — a row that is not selected
+cannot be reordered. `h`/`l` page the editor, `i` opens its filter, and
+Ctrl+U/Ctrl+D page any filterable list. Enter saves the selection; Esc cancels
+and restores the exact order shown when the editor opened. The panel behind
+the box reflects every toggle before you press Enter.
+
+`e` is a Normal-mode panel gesture. The Session panel does not claim
+Insert-mode keys, so `e` typed while the composer owns Insert stays composer
+text; when the editor's own filter is in Insert, `e` is filter text.
 
 ### The agents panel
 
@@ -218,6 +269,10 @@ and the active session is never included.
 
 Tool calls and reasoning details are collapsed by default. Select a row to expand it. Use `Ctrl+Alt+O` to expand or collapse all details.
 
+Opening a previous session reloads its saved messages from the daemon. The transcript is populated only from rows the daemon returns; if reading or decoding those rows fails, the TUI shows an error instead of presenting the failure as an empty conversation.
+
+A persisted media transcript part renders as a bounded placeholder naming its kind, the available dimensions or size, and its artifact handle. The payload itself is never rendered inline.
+
 `/advisor` is the advisor's control surface, and it acts on **this checkout**. The bare form opens the shared model picker in an advisor-target mode, where `Enter` writes the advisor's model and leaves the session's model alone; `/advisor on` enables it, `/advisor off` clears every advisor preference for the checkout, and `/advisor model <provider/model>` sets the model without enabling it. `/advisor status` reports whether consultation is off, resolved, or configured but unresolvable, names the scope it read, and —when configured —shows the resolved provider/model, the deadline, and that the entire conversation—including tool results—is forwarded. There is no per-turn limit on consultations. A checkout with no advisor preference follows the `[advisor]` configuration exactly; a preference can narrow what the configuration allows but never widen it. A running advisor row shows frontend-observed elapsed time; the call takes no arguments, so the row shows no target. `/stop` stops the turn. The row does not show the advisor model because `ToolStarted` and `ToolCompleted` do not publish it. Completed advice remains behind the ordinary collapsed tool-output disclosure.
 
 ## Notifications
@@ -247,6 +302,46 @@ never written to disk.
 
 Open `/queue` to manage prompts submitted while a turn is running. Use `j` and `k` to move, `a` to add, `e` to edit, `[` and `]` to reorder, `d` to delete, and `s` to send a selected prompt to the running turn when possible. If no turn is running, the prompt remains queued for the next turn.
 
+## Snippets
+
+`/snippet` opens a box over the daemon's own snippet store. `j` and `k` move one row, `h` and `l` jump to the first and last row, and `Ctrl+U`/`Ctrl+D` (or PageUp/PageDown) page. `a` opens an empty editor, `e` opens the highlighted record, and `d` asks once and then tombstones the record. `i` enters the shared filter; while the filter is in Insert mode, `h`, `j`, `k` and `l` are ordinary text.
+
+`Enter` in the editor writes through the revision compare-and-set. A conflict re-lists and says the record changed elsewhere; the box never retries the write on its own, and a refused write leaves the box open with its content. `Tab` moves between the title and the body, `Alt+Enter` (or `Ctrl+J`) inserts a newline in the body, and `Enter` saves. An empty title or an empty body is refused by name.
+
+`Enter` on a listed record inserts its body into the composer at the caret. The insertion is literal: nothing is expanded, nothing is executed, and no turn starts.
+
+Snippets live in the daemon's own store and survive a restart. A snippet's title is a label, not an identity: if two snippets share a title, `/snippet <title>` refuses and names every id rather than picking one. A failed read paints `snippets unavailable` — never an empty list.
+
+`/snippet import <path>` reads a snip-it library file and writes every record it accepts into the
+daemon's store. `/snippet export <path>` writes every stored record, tombstones included, as one
+snip-it library file.
+
+Both forms run through the daemon, because the daemon owns the store and the file. The box refuses
+an empty or relative path before sending anything, so the daemon never resolves a library path
+against its own working directory. A missing path is refused with a sentence. An export refuses a
+path inside a checkout and names the checkout. `export <path>` also refuses to replace an existing
+file and names it; `export <path> --overwrite` is the explicit confirmation that replaces it.
+
+An import commits the records it accepts and names every record it refused: the field (`id`,
+`command`, or the store's own bound) and the sentence that refused it. A refused record is absent,
+never half-written, and a failure to read the file commits nothing. The summary says how many
+records were imported, skipped and refused; the skipped count is an identical record the store
+already held. The daemon reports at most sixteen refusal rows and says how many more it did not
+list. The import report renders as its summary line plus one row per refused record naming the
+field and the sentence; a file-level refusal renders the sentence alone and leaves the box's list
+untouched, so a refused file is never painted as an empty library.
+
+What is refused: a file that mixes `[[Snippets]]` with `[[snippets]]` (`snp 1.3.2` fails on such a
+file silently, so this reader refuses it with a sentence instead of reporting an empty library); a
+file that is not valid TOML; a record with no id; a record that repeats an id an earlier record in
+the same file carries; a command over 16 KiB or carrying a NUL. A description longer than 256 bytes
+is stored, not refused — the box truncates it for display and never in storage. An unknown key
+is ignored.
+
+An imported id is stored verbatim, including a `legacy-` digest, and export re-imports to the same
+record set. The export is a snip-it library file, not this daemon's store. An export that cannot
+write reports the path it refused.
+
 ## Tasks and subagents
 
 Press `Ctrl+T` to see todos, active subagents, and live jobs. Center tabs use `Shift+N` and `Shift+P` to move between them and `Shift+X` to close the active one. The strip above the transcript carries the main conversation, every open subagent run and every open file, so a reader can move between a run and the file it is changing without leaving the center. Use the tab or task view to inspect work without treating its display name as a durable identifier.
@@ -272,6 +367,13 @@ Use `/approval` and `/sandbox` to choose these settings. The CLI equivalents are
 
 Selecting the Terminal panel loads and paints its shell but leaves the keyboard in
 NOR; press `i` to type into the process and `Esc` to read again.
+
+The terminal runs in the active workspace and does not require a chat session.
+Selecting the Terminal panel starts its shell through the local daemon; if a
+session is attached, its workspace binding takes precedence. A workspace without
+a canonical daemon binding is refused rather than redirected to the process's
+current directory. The empty panel does not ask you to press a key to start a
+shell because selecting it starts shell creation.
 
 
 Prefix a command with `!` to run it as a human shell command. A single bang keeps its output out of the model context. Double bang, `!!command`, stages bounded output for a later submitted turn. Use `/shell list`, `/shell show <id>`, `/shell expand <id> stdout|stderr [range]`, and `/shell kill <id>` to inspect recent runs. In a shell detail view, `i` includes output, `a` arms the composer to ask about that run (Enter submits; Esc cancels), `r` reruns, `k` kills, and `e` expands output; these panel actions replace the former `/shell-include` and `/shell-ask` wrappers. `/shell-rerun <id>` remains available.
@@ -1145,3 +1247,76 @@ Re-verified 2026-12-03 for the refusal paragraph: the messages were read from
 `crates/codegg-tui/src/app/mod.rs`. The paragraph names only preconditions those
 sites actually refuse on, and points at `/doctor` because that is the wording the
 daemon-unavailable message carries.
+
+Checked 2026-12-04 against `crates/codegg-tui/src/panels/hosted.rs`
+(`PanelBody`): a hosted panel without an adopted box reports loading, empty
+within a named scope after a completed load, or failed with the reason, and it
+never infers an empty result from the absence of a box.
+
+Checked 2026-12-04 against `crates/codegg-tui/src/command_route.rs`
+(`scope_for`) and `src/core/daemon_commands.rs`
+(`command_workspace_root`): the sessionless project-scoped reads are available
+once the daemon workspace/project binding is active, and the daemon refuses an
+unbound or unresolvable binding with a reason instead of falling back to the
+process working directory.
+
+Checked 2026-12-04 for the sessionless terminal wording against
+`crates/codegg-tui/src/commands/panels.rs::select_panel`,
+`crates/codegg-tui/src/commands/interactive_terminal.rs::resolve_terminal_workspace`,
+and the terminal panel's empty-state rendering: selecting the Terminal panel starts
+shell creation, so the empty panel advertises no start key.
+
+Checked 2026-12-04 for the session panel vitals against the same source symbols
+and `KEY_SESSION_PANEL_SECTIONS` / `parse_session_panel_sections` in
+`crates/codegg-core/src/storage/preferences.rs`. The config key, example, catalog,
+and merge behavior are verified, and `App::with_config` seeds the configured
+selection while `App::apply_persisted_preferences` restores the stored value.
+
+Checked 2026-12-04 for the accepted-run wording against the same C006 receipt and
+closure record. The sentence describes the tested graceful-close and same-session
+reopen path; it does not claim survival across a daemon restart.
+
+Checked 2026-12-04 for the boxes-and-filters wording against
+`crates/codegg-tui/src/components/component.rs::DialogEscDisposition`,
+`crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`, and the
+question and permission dialogs' `Esc` handlers. The live authorization receipts are
+outstanding; the wording describes the implemented contract.
+
+Checked 2026-12-04 for the MCP servers and Skills section wording against
+`crates/codegg-tui/src/commands/mcp_sidebar.rs::refresh_for_session` and
+`crates/codegg-tui/src/commands/skills_sidebar.rs::refresh_for_binding`,
+`crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers` and
+`set_skills_catalogue`, and the daemon handler
+`src/core/daemon_reads.rs::handle_skill_catalogue_request`. The Skills wording
+describes the daemon's skill catalogue, not the agent asset snapshot.
+
+Checked 2026-12-04 for the section editor wording against
+`crates/codegg-tui/src/components/dialogs/session_panel_sections.rs::SessionPanelSectionsDialog`
+(`handle_key`, `dialog_esc_disposition`, `move_highlighted`),
+`crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`,
+`crates/codegg-tui/src/components/session_sections.rs::SPECS`, and
+`crates/codegg-tui/src/panels/session.rs::SessionPanel::composer_hints`. The
+Insert-mode statement follows the Session panel's default non-claim of
+Insert-mode keys.
+
+Re-verified 2026-12-04 for the snippet milestone: the box's keys and states were read from `crates/codegg-tui/src/components/dialogs/snippet.rs` (`SnippetDialog`, `SnippetListState`), the gestures from `crates/codegg-tui/src/commands/snippet.rs` (`SnippetIntent`, `insert_body`), the literal insertion from `insert_body`'s single call to `PromptWidget::paste`, and the panel row from `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here.
+
+Checked 2026-12-04 for the media transcript placeholder against
+`crates/codegg-tui/src/commands/sessions.rs::transcript_part` and
+`crates/codegg-tui/src/components/media_placeholder.rs::MediaPlaceholder::text`:
+the placeholder names the media kind, the available dimensions or size, and the
+artifact handle, and the transcript row never carries the payload bytes.
+
+Checked 2026-12-04 for the snippet import and export forms against
+`crates/codegg-core/src/snippet_codec.rs` (`read_library`, `read_library_str`,
+`write_library`, `MAX_COMMAND_BYTES`, `RefusedField`, `RefusalReason`),
+`crates/codegg-core/src/snippets/interop.rs` (`import_library`, `export_library`,
+`refuse_inside_checkout`, `ReportField`, `MAX_REPORTED_REFUSALS`),
+`crates/codegg-core/src/snippets/mod.rs` (`SnippetStore::import_record`,
+`MAX_SNIPPETS`, `MAX_TOTAL_COMMAND_BYTES`, `MAX_DESCRIPTION_BYTES`),
+`crates/codegg-tui/src/commands/snippet.rs` (`library_path`, `split_overwrite`,
+`import_summary`, `describe_refusal_row`, `apply_library_finished`) and
+`crates/codegg-tui/src/components/dialogs/snippet.rs` (`SnippetDialog::paint_state`).
+The two forms are slash commands reachable only through the daemon:
+`crates/codegg-cli/src/` carries no snippet surface, so `docs/cli.md` is
+unchanged by this note.

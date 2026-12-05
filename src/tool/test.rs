@@ -268,6 +268,7 @@ impl Tool for TestTool {
                 output,
                 value: Some(value),
                 success: true,
+                attachments: Vec::new(),
                 provenance: Some(provenance),
             });
         }

@@ -361,6 +361,8 @@ fn visible_content(parts: &[ContentPart]) -> String {
         .map(|part| match part {
             ContentPart::Text { text } => text.to_string(),
             ContentPart::Image { .. } => "[image]".to_string(),
+            ContentPart::Audio { .. } => "[audio]".to_string(),
+            ContentPart::Document { .. } => "[document]".to_string(),
             ContentPart::Reasoning { .. } => "[private reasoning]".to_string(),
         })
         .collect::<Vec<_>>()

@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **100**
-- Migrations: **100**
-- Tables: **124**
-- Indexes: **225**
+- Layout version: **101**
+- Migrations: **101**
+- Tables: **125**
+- Indexes: **226**
 
 ## Migrations
 
@@ -122,6 +122,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v98 | 1 table |
 | v99 | none |
 | v100 | 1 table |
+| v101 | 1 table, 1 index |
 
 ## Tables
 
@@ -2898,6 +2899,35 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `updated_at_ms` | INTEGER | NOT NULL | 0 | - |
 
 - Indexes: none
+
+### `user_snippets`
+
+- Owner: `crates/codegg-core/src/snippets/mod.rs`
+- Introduced: v101
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `command` | TEXT | NOT NULL | 0 | - |
+| `created_at` | INTEGER | NOT NULL | 0 | - |
+| `deleted` | INTEGER | NOT NULL | 0 | - |
+| `description` | TEXT | NOT NULL | 0 | - |
+| `device_id` | TEXT | NOT NULL | 0 | - |
+| `favorite` | INTEGER | NOT NULL | 0 | - |
+| `folders` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 1 | - |
+| `origin_library` | TEXT | NOT NULL | 0 | - |
+| `output` | TEXT | NOT NULL | 0 | - |
+| `request_id` | TEXT | NULL | 0 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `tag` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `user_snippets_request_id_unique` | v101 |
 
 ### `work_item`
 

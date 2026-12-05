@@ -611,6 +611,48 @@ path_normalize, text_security_inspect.
 **Deferred (5):** text_inspect, config_preflight, identifier_inspect,
 structured_data_compare, text_fingerprint.
 
+### Browser tools
+
+`ToolRegistry::with_options` in `src/tool/mod.rs` registers `BrowserTool` and
+`BrowserActTool` with the loaded `BrowserConfig`. `BrowserTool::run` in
+`src/browser/tools.rs` implements the read-only inspection and screenshot
+actions; `BrowserActTool::run` implements the mutating page actions and the
+workspace-contained file upload. Both admit through `admit_tool_process`, and
+`src/tool/process_capability.rs` classifies `browser` and `browser_act` as
+`Spawns(ProcessKind::ManagedProcess)`.
+
+The browser process is **session-owned, not request-scoped**. `get_session` in
+`src/browser/session.rs` stores a `BrowserSession` in the session-keyed
+`SESSIONS` map; `BrowserSession::start` requests a persistent child from
+`ManagedProcessService`, and `shutdown` and `spawn_idle_reaper` terminate it.
+Each session's profile is a `session-`-prefixed `tempfile::TempDir` inside
+`browser-profiles` under the local data directory (`dirs::data_local_dir()`,
+falling back to `dirs::data_dir()`), outside any checkout.
+
+`EgressPolicy::check` in `src/browser/policy.rs` validates the initial
+HTTP(S) URL, refuses metadata-address literals, and applies the public or
+local-only host policy. It is not a network firewall: the module doc records
+that DNS answers and subresources are not filtered, and the check runs on the
+initial URL only, so a redirect target is never re-checked by `EgressPolicy`.
+
+`PINNED_SHELL` in `src/browser/provision.rs` pins Chrome for Testing
+`158.0.8127.107` for `mac-arm64` at SHA-256
+`9ab7c86e4bee7ad5d0d6ae4eb7f23ebf82392cb404ed1e92664095bd152265e7`.
+`install` downloads the pinned archive, verifies that digest before extraction
+and retains the archive for resolution-time verification; it refuses on any
+other platform and never downloads an unverified binary.
+
+### Browser review actions
+
+The browser review path separates measurement from deterministic classification.
+`classify_overflow` and `review_report` in `src/browser/review.rs` operate on
+recorded values without session access or I/O. `BrowserTool::review` in
+`src/browser/tools.rs` reads an already-open page and, for `audit`, returns
+screenshot attachments with the report. `ViewportReport.screenshot` contains
+the attachment name, not a durable artifact handle. The browser action leaves
+its per-viewport withholding field unset; shared-media withholding notices are
+handled separately.
+
 ## ToolRegistry
 
 Manages registration and lookup at `src/tool/mod.rs:342-361` (12 fields):
@@ -823,9 +865,14 @@ construction (`worker.rs`).
 `src/tool/mod.rs:1701-1733` is the central execution path for native
 tools. It calls `Tool::execute_structured()` internally, populates
 a fallback `ToolProvenance::legacy(...)` for tools that do not override
-it, and records provenance via `tracing::debug!`. The returned
-`StructuredToolResult` is collapsed to `structured.output` for the
-model — identical to the legacy `execute()` path.
+it, and records provenance via `tracing::debug!`. `StructuredToolResult.output`
+remains the tool text; typed `ToolAttachment` values are separate, and their
+payload field is skipped by serialization. `ReadTool::execute_structured`
+returns image/PDF attachments alongside concise text. The agent media-preparation
+path stores supported payloads by artifact handle and inserts provider-facing
+media after tool replies; `Unknown` and `Unsupported` capability values withhold
+the attachment and append a notice. Durable transcript/projection replay is not
+yet connected to these media handles.
 
 MCP tools (`mcp__server__tool`) dispatch through
 `McpService::call_tool` and are not funnelled through `execute_capture`.
@@ -1125,6 +1172,25 @@ reconciliation without replay, and cancellation during backoff.
 - [native_crates.md](native_crates.md) — Backend boundary and provenance
 
 ## Source Verification
+
+Verified 2026-12-04 for tool media against `ToolAttachment` and `StructuredToolResult`
+in `src/tool/backend.rs`, `ReadTool::execute_structured` in `src/tool/read.rs`,
+`prepare_tool_attachments`, `append_withheld_notice` and `media_user_message` in
+`src/agent/media.rs`, and the main/follow-up media insertion paths.
+
+Verified 2026-12-04 for the browser review actions against `classify_overflow`
+and `review_report` in `src/browser/review.rs`, `BrowserTool::run` and
+`BrowserTool::review` in `src/browser/tools.rs`, `ViewportReport::screenshot` in
+`src/browser/review.rs`, and `prepare_tool_attachments` in `src/agent/media.rs`.
+
+Verified 2026-12-04 for the browser tool, session, egress and pin contract against
+`ToolRegistry::with_options` in `src/tool/mod.rs`, `BrowserTool::run`,
+`BrowserActTool::run` and `MAX_SCREENSHOT_BYTES` in `src/browser/tools.rs`,
+`get_session`, `BrowserSession::start`, `shutdown`, `spawn_idle_reaper`,
+`browser_profile_dir` and `egress_policy` in `src/browser/session.rs`,
+`EgressPolicy::check` and the module doc in `src/browser/policy.rs`,
+`PINNED_SHELL` in `src/browser/provision.rs`, and the `browser` / `browser_act`
+classification in `src/tool/process_capability.rs`.
 
 Verified 2026-10-23 against source. The registration counts in this document
 were re-derived from `src/tool/mod.rs` and reconciled with the

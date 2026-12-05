@@ -957,6 +957,13 @@ fn unicode_width_char(ch: char) -> usize {
 }
 
 impl Component for QueueDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.is_text_step() {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
     /// A plain viewer box: no composer, no filter buffer, no mode of its own.
     ///
     /// `App::dock_target` has no queue arm, so the panel docking gesture is

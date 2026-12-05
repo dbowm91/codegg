@@ -326,12 +326,9 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
         }
     }
 
-    // Gate later restore replay once this plan has opened a tab. The tab list
-    // is the visible surface, so a success toast would only repeat it.
-    let restored_count = plan.entries.iter().filter(|e| e.opens_tab()).count();
-    if restored_count > 0 && !app.manifest_restore_announced {
-        app.manifest_restore_announced = true;
-    }
+    // This nonempty plan has now been applied. Suppress a later catalog-driven
+    // replay even when every entry was skipped; detail completions refine it.
+    app.manifest_restore_announced = true;
 }
 
 /// Apply a `ManifestRestoreProjectGetLoaded` completion. Updates
@@ -400,4 +397,119 @@ pub(crate) fn apply_manifest_project_get_loaded(
 
     let plan = build_daemon_snapshot(app).build_restore_plan(&manifest);
     apply_plan(app, plan);
+}
+
+#[cfg(test)]
+mod launch_override_tests {
+    use super::*;
+    use crate::app::state::manifest::{PersistedProjectTab, TuiWorkspaceManifest};
+    use crate::app::state::project_tabs::{ProjectTabId, ProjectTabState};
+
+    fn launch_override_plan() -> RestorePlan {
+        let mut snapshot = DaemonLookupSnapshot::default();
+        snapshot.catalog.push(CatalogEntry {
+            project_id: "restored-project".into(),
+            archived: false,
+        });
+        let mut manifest = TuiWorkspaceManifest::default();
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("restored-project".into()),
+            workspace_id: None,
+            session_id: None,
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        snapshot.build_restore_plan(&manifest)
+    }
+
+    fn non_opening_plan() -> RestorePlan {
+        let mut manifest = TuiWorkspaceManifest::default();
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("missing-project".into()),
+            workspace_id: None,
+            session_id: None,
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        DaemonLookupSnapshot::default().build_restore_plan(&manifest)
+    }
+
+    #[test]
+    fn an_applied_plan_gates_catalog_replay_even_when_no_entry_opens() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".into());
+        launch.project_id = Some("launch-project".into());
+        launch.workspace_root = Some(std::path::PathBuf::from("/launch"));
+        app.project_tabs.add_and_activate(launch);
+
+        let plan = non_opening_plan();
+        assert!(plan.entries.iter().all(|entry| !entry.opens_tab()));
+        apply_plan(&mut app, plan);
+
+        assert!(app.manifest_restore_announced);
+    }
+
+    #[test]
+    fn replaying_one_plan_keeps_one_live_warning_and_both_diagnostics() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".into());
+        launch.project_id = Some("launch-project".into());
+        launch.workspace_root = Some(std::path::PathBuf::from("/launch"));
+        app.project_tabs.add_and_activate(launch);
+
+        let plan = launch_override_plan();
+        apply_plan(&mut app, plan.clone());
+        apply_plan(&mut app, plan);
+
+        assert_eq!(
+            app.ui_state.diagnostics.recent_restore_diagnostics.len(),
+            2,
+            "both restore passes remain visible in diagnostics"
+        );
+        assert_eq!(
+            app.messages_state.toasts.len(),
+            1,
+            "the same launch override has one live toast across plan replays"
+        );
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            2,
+            "toast history retains both replay records"
+        );
+
+        for width in [150u16, 240] {
+            app.ui_state.theme = std::sync::Arc::new(crate::theme::Theme::dark());
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 45))
+                    .expect("test terminal");
+            terminal
+                .draw(|frame| app.render(frame))
+                .expect("render restored warning");
+
+            let toast = app
+                .frame_plan
+                .toast
+                .expect("the restored warning has a planned toast region");
+            let prompt = app.frame_plan.prompt;
+            assert!(
+                toast.y + toast.height <= prompt.y || prompt.y + prompt.height <= toast.y,
+                "{width}x45: the restored warning must not overlap the prompt"
+            );
+            let buffer = terminal.backend().buffer();
+            let warning_visible = (toast.y..toast.y + toast.height).any(|y| {
+                (toast.x..toast.x + toast.width)
+                    .map(|x| buffer[(x, y)].symbol().chars().next().unwrap_or(' '))
+                    .collect::<String>()
+                    .contains("restored tabs did not include")
+            });
+            assert!(
+                warning_visible,
+                "{width}x45: the owner's one restored warning must be painted in its toast region"
+            );
+        }
+    }
 }

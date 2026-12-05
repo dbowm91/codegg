@@ -1,10 +1,59 @@
-use crate::context::artifact::ArtifactKind;
+use crate::context::artifact::{ArtifactKind, MAX_MEDIA_ARTIFACT_BYTES};
+use crate::context::handle::ContextHandle;
+use crate::protocol::core::MediaPartDto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionStatus {
     Success,
     Failure,
     Unknown,
+}
+
+const MAX_PROJECTED_MEDIA_HANDLE_BYTES: usize = 256;
+const MAX_PROJECTED_MEDIA_TYPE_BYTES: usize = 128;
+const MAX_PROJECTED_MEDIA_NAME_BYTES: usize = 256;
+
+/// Validate and copy only handle-backed media metadata into a projection DTO.
+/// The DTO has no payload field, so media bytes cannot cross this seam.
+pub fn project_media_part(media: &MediaPartDto) -> Result<MediaPartDto, &'static str> {
+    if media.handle.len() > MAX_PROJECTED_MEDIA_HANDLE_BYTES {
+        return Err("media artifact handle exceeds the projection bound");
+    }
+    let handle =
+        ContextHandle::parse(&media.handle).map_err(|_| "media artifact handle is invalid")?;
+    if !handle.kind.is_tool() {
+        return Err("media artifact handle must be tool-scoped");
+    }
+    if media.size_bytes > MAX_MEDIA_ARTIFACT_BYTES as u64 {
+        return Err("media artifact exceeds the per-attachment byte limit");
+    }
+    if !valid_projected_media_type(&media.media_type)
+        || media.media_type.len() > MAX_PROJECTED_MEDIA_TYPE_BYTES
+    {
+        return Err("media type is invalid or exceeds the projection bound");
+    }
+    if media.name.as_ref().is_some_and(|name| {
+        name.len() > MAX_PROJECTED_MEDIA_NAME_BYTES || name.chars().any(char::is_control)
+    }) {
+        return Err("media name is invalid or exceeds the projection bound");
+    }
+    if media.width == Some(0) || media.height == Some(0) {
+        return Err("media dimensions must be positive when present");
+    }
+    Ok(media.clone())
+}
+
+fn valid_projected_media_type(media_type: &str) -> bool {
+    let mut components = media_type.split('/');
+    let (Some(major), Some(minor)) = (components.next(), components.next()) else {
+        return false;
+    };
+    !major.is_empty()
+        && !minor.is_empty()
+        && components.next().is_none()
+        && media_type
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/.-+".contains(&byte))
 }
 
 #[derive(Debug, Clone)]
@@ -846,6 +895,41 @@ mod tests {
         let output = "Traceback (most recent call last):\n  File \"app.py\", line 10\n    foo()\nAssertionError: x != y";
         let proj = project_tool_output("python", None, output, false, "ctx://t", &config);
         assert!(!proj.unresolved_errors.is_empty());
+    }
+
+    #[test]
+    fn media_projection_preserves_checked_handle_and_bounded_metadata_only() {
+        let media = MediaPartDto {
+            media_type: "image/png".to_owned(),
+            handle: "ctx://tool/s1/2/read_media_0".to_owned(),
+            size_bytes: 86_016,
+            name: Some("diagram.png".to_owned()),
+            width: Some(1440),
+            height: Some(900),
+        };
+
+        let projected = project_media_part(&media).expect("valid media metadata projects");
+        assert_eq!(projected, media);
+        let encoded = serde_json::to_value(projected).expect("metadata serializes");
+        assert!(encoded.get("bytes").is_none());
+    }
+
+    #[test]
+    fn media_projection_refuses_invalid_or_oversized_metadata() {
+        let mut media = MediaPartDto {
+            media_type: "image/png".to_owned(),
+            handle: "ctx://tool/s1/2/read_media_0".to_owned(),
+            size_bytes: 86_016,
+            name: None,
+            width: None,
+            height: None,
+        };
+        media.handle.push_str("/payload");
+        assert!(project_media_part(&media).is_err());
+
+        media.handle = "ctx://tool/s1/2/read_media_0".to_owned();
+        media.size_bytes = MAX_MEDIA_ARTIFACT_BYTES as u64 + 1;
+        assert!(project_media_part(&media).is_err());
     }
 
     #[test]

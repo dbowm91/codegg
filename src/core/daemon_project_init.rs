@@ -256,16 +256,28 @@ impl CoreDaemon {
             Ok(written) => written,
             Err(error) => return Ok(init_error("project_init_publish_failed", error)),
         };
+        let changed_path = root.join("AGENTS.md").display().to_string();
+        let changed_action = if old_content.is_some() {
+            "Modified"
+        } else {
+            "Created"
+        };
         crate::bus::global::GlobalEventBus::publish(crate::bus::events::AppEvent::FileChanged {
-            path: root.join("AGENTS.md").display().to_string(),
-            action: if old_content.is_some() {
-                "Modified"
-            } else {
-                "Created"
-            }
-            .into(),
+            path: changed_path.clone(),
+            action: changed_action.to_string(),
             old_content,
         });
+        self.event_log
+            .publish(
+                None,
+                None,
+                crate::protocol::core::CoreEvent::FileChanged {
+                    path: changed_path,
+                    action: changed_action.to_string(),
+                    workspace_id: Some(workspace.to_string()),
+                },
+            )
+            .await;
         Ok(CoreResponse::ProjectInitPublished {
             project_id: project.to_string(),
             workspace_id: workspace.to_string(),

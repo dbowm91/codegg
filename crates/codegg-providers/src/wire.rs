@@ -228,13 +228,163 @@ pub fn encode(
     Ok(value)
 }
 
+#[derive(Debug)]
+struct AudioInputMarker {
+    marker: String,
+    data: String,
+    media_type: String,
+}
+
+fn prepare_audio_request(
+    request: &ChatRequest,
+    family: crate::media_bounds::ProviderMediaFamily,
+) -> Result<(ChatRequest, Vec<AudioInputMarker>), ProviderError> {
+    let mut kernel_request = request.clone();
+    let mut audio_inputs = Vec::new();
+    for (message_index, message) in kernel_request.messages.iter_mut().enumerate() {
+        let content = match message {
+            Message::User { content } => content,
+            Message::Assistant { content, .. } => {
+                if content
+                    .iter()
+                    .any(|part| matches!(part, ContentPart::Audio { .. }))
+                {
+                    return Err(ProviderError::api(
+                        "media_capability_mismatch",
+                        format!(
+                            "media_capability_mismatch kind=audio model={} family={} role=assistant",
+                            request.model,
+                            family.as_str()
+                        ),
+                    ));
+                }
+                continue;
+            }
+            Message::System { .. } | Message::Tool { .. } => continue,
+        };
+        for (part_index, part) in content.iter_mut().enumerate() {
+            let ContentPart::Audio { data, media_type } = part else {
+                continue;
+            };
+            let mut marker = format!("__codegg_audio_{message_index}_{part_index}__");
+            while request.messages.iter().any(|message| match message {
+                Message::User { content } | Message::Assistant { content, .. } => content
+                    .iter()
+                    .any(|part| matches!(part, ContentPart::Text { text } if text.as_str() == marker)),
+                Message::System { content } => content.as_str() == marker,
+                Message::Tool { content, .. } => content.as_str() == marker,
+            }) {
+                marker.push('_');
+            }
+            audio_inputs.push(AudioInputMarker {
+                marker: marker.clone(),
+                data: data.to_string(),
+                media_type: media_type.to_string(),
+            });
+            *part = ContentPart::Text {
+                text: marker.into(),
+            };
+        }
+    }
+    Ok((kernel_request, audio_inputs))
+}
+
+fn inject_audio_inputs<F>(
+    body: &mut Value,
+    audio_inputs: Vec<AudioInputMarker>,
+    messages_key: &str,
+    parts_key: &str,
+    surface: &str,
+    encode_part: F,
+) -> Result<(), ProviderError>
+where
+    F: Fn(&AudioInputMarker) -> Result<Value, ProviderError>,
+{
+    for audio in audio_inputs {
+        let audio_part = encode_part(&audio)?;
+        let mut matches = 0;
+        if let Some(messages) = body.get_mut(messages_key).and_then(Value::as_array_mut) {
+            for message in messages
+                .iter_mut()
+                .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                if let Some(content) = message.get_mut(parts_key) {
+                    match content {
+                        Value::String(text) if text == &audio.marker => {
+                            *content = Value::Array(vec![audio_part.clone()]);
+                            matches += 1;
+                        }
+                        Value::Array(parts) => {
+                            for part in parts {
+                                if part.as_str() == Some(audio.marker.as_str())
+                                    || part.get("text").and_then(Value::as_str)
+                                        == Some(audio.marker.as_str())
+                                {
+                                    *part = audio_part.clone();
+                                    matches += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if matches != 1 {
+            return Err(ProviderError::api(
+                "wire_encode",
+                format!("shared {surface} encoding did not preserve one audio input marker"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn openai_audio_format(media_type: &str) -> Option<&'static str> {
+    match media_type.to_ascii_lowercase().as_str() {
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        _ => None,
+    }
+}
+
+fn openai_audio_part(
+    audio: &AudioInputMarker,
+    request: &ChatRequest,
+    family: crate::media_bounds::ProviderMediaFamily,
+) -> Result<Value, ProviderError> {
+    let format = openai_audio_format(&audio.media_type).ok_or_else(|| {
+        ProviderError::api(
+            "media_capability_mismatch",
+            format!(
+                "media_capability_mismatch kind=audio model={} family={} media_type={}",
+                request.model,
+                family.as_str(),
+                audio.media_type
+            ),
+        )
+    })?;
+    Ok(serde_json::json!({
+        "type": "input_audio",
+        "input_audio": {"data": audio.data, "format": format}
+    }))
+}
+
 /// Encode the common OpenAI Chat request grammar through the shared kernel.
 pub fn encode_openai_chat(
     request: &ChatRequest,
     tool_choice: Option<&ToolChoice>,
     include_stream_usage: bool,
 ) -> Result<Value, ProviderError> {
-    let mut canonical = canonical_request(request, tool_choice);
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+    )?;
+    let (kernel_request, audio_inputs) = prepare_audio_request(
+        request,
+        crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+    )?;
+    let mut canonical = canonical_request(&kernel_request, tool_choice);
     if request.tools.is_none() {
         // The shared codec validates that a selected tool choice has a tool
         // collection. Existing CodeGG providers omitted tool choice entirely
@@ -283,6 +433,20 @@ pub fn encode_openai_chat(
             message["content"] = Value::String(text);
         }
     }
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "messages",
+        "content",
+        "OpenAI Chat",
+        |audio| {
+            openai_audio_part(
+                audio,
+                request,
+                crate::media_bounds::ProviderMediaFamily::OpenAiChatCompletions,
+            )
+        },
+    )?;
     Ok(body)
 }
 
@@ -313,7 +477,15 @@ pub fn encode_openai_responses(
     request: &ChatRequest,
     include_stream_usage: bool,
 ) -> Result<Value, ProviderError> {
-    let mut canonical = canonical_request(request, None);
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+    )?;
+    let (kernel_request, audio_inputs) = prepare_audio_request(
+        request,
+        crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+    )?;
+    let mut canonical = canonical_request(&kernel_request, None);
     if request.tools.is_none() {
         // The shared codec validates that a selected tool choice has a tool
         // collection; without a tools field there is nothing to select from.
@@ -329,11 +501,26 @@ pub fn encode_openai_responses(
     {
         canonical.tool_choice = None;
     }
-    encode(
+    let mut body = encode(
         &canonical,
         WireSurface::OpenaiResponses,
         include_stream_usage,
-    )
+    )?;
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "input",
+        "content",
+        "OpenAI Responses",
+        |audio| {
+            openai_audio_part(
+                audio,
+                request,
+                crate::media_bounds::ProviderMediaFamily::ResponsesApi,
+            )
+        },
+    )?;
+    Ok(body)
 }
 
 /// Adapt a direct stateless Responses SSE byte stream through the shared
@@ -358,6 +545,38 @@ where
     )
 }
 
+pub(crate) fn encode_gemini(request: &ChatRequest) -> Result<Value, ProviderError> {
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::Gemini,
+    )?;
+    let (kernel_request, audio_inputs) =
+        prepare_audio_request(request, crate::media_bounds::ProviderMediaFamily::Gemini)?;
+    let mut canonical = canonical_request(&kernel_request, None);
+    if let Some(system) = request.system.as_deref().filter(|_| {
+        !canonical
+            .messages
+            .iter()
+            .any(|message| message.role == CanonicalRole::System)
+    }) {
+        canonical.messages.insert(0, system_message(system));
+    }
+    let mut body = encode(&canonical, WireSurface::GeminiGenerateContent, false)?;
+    inject_audio_inputs(
+        &mut body,
+        audio_inputs,
+        "contents",
+        "parts",
+        "Gemini",
+        |audio| {
+            Ok(serde_json::json!({
+                "inline_data": {"mime_type": audio.media_type, "data": audio.data}
+            }))
+        },
+    )?;
+    Ok(body)
+}
+
 /// Encode the Anthropic Messages request grammar for a **direct** provider.
 ///
 /// This is a shared codec helper, deliberately not a provider identity. A
@@ -366,6 +585,10 @@ where
 /// provider's base-URL or `anthropic-version` assumptions; those are transport
 /// concerns the caller owns.
 pub fn encode_anthropic_messages(request: &ChatRequest) -> Result<Value, ProviderError> {
+    crate::media_bounds::validate_request_media(
+        request,
+        crate::media_bounds::ProviderMediaFamily::Anthropic,
+    )?;
     let mut canonical = canonical_request(request, None);
     if let Some(system) = request.system.as_deref().filter(|_| {
         !canonical
@@ -1122,6 +1345,50 @@ fn content_block(part: &ContentPart) -> CanonicalContentBlock {
                 prompt_cache_breakpoint: None,
             }
         }
+        ContentPart::Audio { data, media_type } => CanonicalContentBlock {
+            kind: CanonicalBlockKind::Audio,
+            text: None,
+            media: Some(MediaSource {
+                media_type: Some(media_type.to_string()),
+                data: Some(data.to_string()),
+                uri: None,
+                detail: None,
+                file_id: None,
+            }),
+            call_id: None,
+            name: None,
+            arguments: None,
+            tool_input: None,
+            tool_kind: eggpool_wire::ir::CanonicalToolKind::Function,
+            is_error: false,
+            signature: None,
+            cache_control: None,
+            prompt_cache_breakpoint: None,
+        },
+        ContentPart::Document {
+            data,
+            media_type,
+            name,
+        } => CanonicalContentBlock {
+            kind: CanonicalBlockKind::Document,
+            text: None,
+            media: Some(MediaSource {
+                media_type: Some(media_type.to_string()),
+                data: Some(data.to_string()),
+                uri: None,
+                detail: None,
+                file_id: None,
+            }),
+            call_id: None,
+            name: name.as_deref().map(ToString::to_string),
+            arguments: None,
+            tool_input: None,
+            tool_kind: eggpool_wire::ir::CanonicalToolKind::Function,
+            is_error: false,
+            signature: None,
+            cache_control: None,
+            prompt_cache_breakpoint: None,
+        },
         ContentPart::Reasoning { .. } => CanonicalContentBlock::text(""),
     }
 }

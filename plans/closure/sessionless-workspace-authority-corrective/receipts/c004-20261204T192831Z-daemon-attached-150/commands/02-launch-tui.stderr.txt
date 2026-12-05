@@ -1,0 +1,1 @@
+daemon logging to $HOME/.tui-test/c004-daemon-attached-150.log

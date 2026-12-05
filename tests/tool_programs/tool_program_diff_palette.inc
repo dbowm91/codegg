@@ -819,6 +819,7 @@ fn programmatic_outcome_mapping_is_truthful_for_diff() {
     use codegg::tool::contract::ToolValue;
     let ok = codegg::tool::BrokerResult {
         value: ToolValue::success("--- a/f".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("diff", json!({})),
         invocation_id: "m001".to_string(),
         elapsed_ms: 1,
@@ -827,6 +828,7 @@ fn programmatic_outcome_mapping_is_truthful_for_diff() {
 
     let denied = codegg::tool::BrokerResult {
         value: ToolValue::denied("outside allowed directory".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("diff", json!({})),
         invocation_id: "m001".to_string(),
         elapsed_ms: 1,

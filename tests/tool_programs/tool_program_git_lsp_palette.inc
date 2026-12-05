@@ -1290,6 +1290,7 @@ fn programmatic_outcome_mapping_is_truthful_for_adapters() {
     use codegg::tool::contract::ToolValue;
     let ok = codegg::tool::BrokerResult {
         value: ToolValue::success("Branch: main".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("git_read", json!({})),
         invocation_id: "m003".to_string(),
         elapsed_ms: 1,
@@ -1298,6 +1299,7 @@ fn programmatic_outcome_mapping_is_truthful_for_adapters() {
 
     let infra = codegg::tool::BrokerResult {
         value: ToolValue::infrastructure_error("LSP server not available".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("lsp_read", json!({})),
         invocation_id: "m003".to_string(),
         elapsed_ms: 1,

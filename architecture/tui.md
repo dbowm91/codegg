@@ -88,6 +88,15 @@ failure exist **only** on this stream.
 | `PermissionPending` / `QuestionPending` | open the matching dialog |
 | `SessionUpdated` | apply the carried title directly; id-only events fall back to a bounded single-session metadata refresh |
 
+One applier serves both transports, and it is where workspace scope is
+enforced. `record_file_changed_in_workspace` refuses an event whose
+`workspace_id` does not equal the active tab's workspace before it records a
+`ChangedFile` row, republishes sidebar rows or arms the debounced Files-tree
+refresh. The in-process `AppEvent::FileChanged` entry
+(`record_file_changed`) passes `None`, because the global bus is process-local
+and carries no identity; a daemon-attached frontend therefore cannot add
+another workspace's path to its own changed files.
+
 Usage reaches the footer on `TurnCompleted`, not on
 `AppEvent::AgentFinished`: that bus event is intentionally not mapped across
 the daemon boundary (see `core::map_app_event_to_core_event`), so it is never
@@ -127,6 +136,8 @@ cannot break an older TUI. `TurnFailed` is the load-bearing arm: the TUI sets
 `SessionStatus::Working` optimistically at submit time, so without a terminal
 event a failed turn looks like an eternal "working" with no error anywhere.
 There is no polling fallback — `SessionMessagesLoad` is user-triggered.
+
+On session activation, `App::apply_session_activated` queues `TuiCommand::LoadSessionMessages`. The registered `start_load_session_messages` task sends `CoreRequest::SessionMessagesLoad`; `apply_session_messages_loaded` accepts the completion only for the current request and still-active session. Returned daemon rows populate the transcript: a nonempty result replaces the local view, while a core or DTO-conversion error is surfaced rather than treated as an empty success. A successful empty result does not fabricate rows or erase unsynced local rows.
 
 `remote_event_rx` (`handle_remote_event`, `RemoteTuiMessage`) is the separate
 **server/WS** path and is `None` in local socket mode.
@@ -170,6 +181,13 @@ use `session_state.project_dir` or process `current_dir()` to choose a
 project, and must never change process cwd. The launch directory is used only
 once by the CLI/bootstrap composition path to create the initial compatibility
 tab.
+
+Daemon-effect commands use the active tab's daemon-assigned project and
+workspace identities when no session is attached. With an attached session, its
+durable binding and session ID take precedence; a mismatch with the active tab
+is logged. The daemon validates this scope by lookup and refuses unbound or
+unresolvable bindings with a reason rather than registering a path or falling
+back to process cwd.
 
 The local project picker flow (`WorkspaceRegister` -> `ProjectRegister`)
 runs under the implicit/proven LocalOwner principal and continues to work
@@ -420,7 +438,7 @@ holds `root`, `branch`, `dirty`, `staged_count`, `unstaged_count`,
    `apply_refresh_error(...)`. Both return `false` for stale generations.
 
 **Triggers**: `SelectSession`, `App::set_session`, session reload, and
-`ensure_tui_cmd_channel` when a session was already bound.
+`ensure_tui_cmd_channel`.
 
 **The channel must exist before the first trigger.** `set_session` ends with
 `start_refresh_git_sidebar`, and `spawn_registered_tui_task` returns `None`
@@ -428,8 +446,21 @@ when `tui_cmd_tx` is `None` — the probe is dropped with no diagnostic. `main`
 used to call `set_session` first and `ensure_tui_cmd_channel` afterwards, so
 the startup probe never ran, `branch` stayed `None` for the life of the
 process, and the sidebar read "not a git repo" inside a real repository.
-`ensure_tui_cmd_channel` now re-issues the probe when it finds a session
-already bound, making the ordering mistake self-correcting.
+`ensure_tui_cmd_channel` now re-issues the probe, making the ordering mistake
+self-correcting.
+
+**A sessionless launch probes too.** The trigger is unconditional:
+`App::active_workspace_root` resolves the active tab's root, so a launch that
+has not created a chat session still gets a git status. The probe is
+*deferred*, never dropped, when the channel is created outside a Tokio
+runtime. `App::arm_startup_work` records `pending_startup_work` instead of
+spawning, and `run_event_loop` calls `App::reissue_pending_startup_work` from
+inside the runtime. A refused spawn would be lost for good, because
+`ensure_tui_cmd_channel` returns early once the channel exists.
+
+**The command channel is shared.** The git probe, the sidebar snippet list and
+the frontend's own commands all post on `tui_cmd_tx`, so a receiver looks for
+the command it is waiting for instead of assuming it is the first one.
 
 **Three distinct sidebar states, not two.** The widget renders
 `checking git…` while `loading`, the actual probe failure when `error` is
@@ -1476,6 +1507,12 @@ Two properties the push depends on:
   prompt into the durable projection store behind a check the
   `UserPromptQueueList` descriptor never ran.
 
+### The `/snippet` box
+
+`/snippet` (`components/dialogs/snippet.rs`, `SnippetDialog`) is a FocusManager-owned box over a corpus the daemon owns. It holds `SnippetListState::{Reading, Ready, Unavailable}`; `Reading` and `Unavailable` never paint a count, and `Ready(vec![])` is the only state that renders `No snippets`. One `SnippetIntent` enum (`commands/snippet.rs`) carries every gesture, and one function (`insert_body`) is the only path from a stored body to the composer: it calls `PromptWidget::paste` and nothing else, so an insertion cannot submit, expand a placeholder, or start a run.
+
+The Session panel's `snippets` section (`SectionId::SNIPPETS`, registered in `components/session_sections.rs`) paints one row per listed title with the count in its header. A row's `Enter` returns `SidebarActivation::InsertSnippet(title)`, which the panel turns into the same `SnippetIntent::InsertTitle` the command form uses — the panel owns no composer, so it names the insertion and the app performs it. A failed read replaces the rows with `snippets unavailable`; the section never renders `Snippets (0)` for an answer nobody has.
+
 ### The `/queue` box (M004)
 
 M003 made the projection exist. M004 is the first milestone a user can
@@ -2114,6 +2151,14 @@ added.**
 `ToastLevel` values (`Info`, `Success`, `Warning`, `Error`), at most ten live, three painted, and a
 50-record retained history that `tick` never shrinks.
 
+Live notifications are identified by message and emitting callsite. A repeated
+message from the same callsite replaces its live toast and restarts its display
+duration; each occurrence remains in the bounded notification history.
+`TuiLayout::plan_frame` allocates the toast strip inside the composer band,
+above and disjoint from the input prompt, and `App::render` paints the manager
+only into `FramePlan::toast`. The strip cannot extend into the prompt or
+transcript.
+
 What may become a toast is recorded, not remembered. `docs/toast-disposition.toml` carries one
 entry per `path` + `symbol` + constructor with its disposition — `alert`, `result`, `echo`,
 `duplicate`, `repeated`, `test`, `unclassified`, or a `removed` tombstone — and
@@ -2152,6 +2197,15 @@ TUI owns no PTY/process state: `App::interactive_terminals`
 handles/output, and `crates/codegg-tui/src/commands/interactive_terminal.rs` issues
 every mutation as a daemon `CoreRequest::InteractiveProcess*` operation
 through the TUI `CoreClient`.
+
+Workspace routing is canonical: an attached session's workspace binding remains
+authoritative; without a session, a new terminal uses the active project tab's
+daemon-assigned workspace ID. The TUI refuses when neither supplies a canonical
+identity and never derives one from a path or process cwd. The existing
+`InteractiveProcessCreateRequest.workspace_id` carries that identity, which the
+daemon resolves against registered workspaces before creating the PTY. The PTY is
+workspace-owned, the daemon remains the execution owner, and no chat session is
+created to obtain it.
 
 **The transport boundary: interactive terminals are delivered on the
 socket-daemon frontend, and refused by name everywhere else.** Every
@@ -5594,6 +5648,23 @@ structured rows; filtering is inert there and scrolling still works.
 
 ### Keyboard sidebar and agent-tree inspection (M009)
 
+### Session panel vitals and ordered sections (P001)
+
+`App::build_session_vitals` prepares display-only facts from cached session, projection, and agent state. `SessionVitals::paint` turns those facts into lines; `SidebarWidget::content_lines` adds them to the existing panel content model. The panel continues to use its one paragraph, scroll clamp, and scrollbar.
+
+| Readout | Source and rule |
+|---|---|
+| Status | `App::build_status_summary().status`, using the existing status vocabulary. |
+| Last turn | The newest completed `TurnProjection.updated_at`; absent without a positive timestamp. |
+| Session | `Session.id`, shortened to its first eight characters. |
+| Model / provider | `agent_state.current_model`, split at `/`; empty components are absent. |
+| Thinking | The selected reasoning mode's existing detail label. |
+| Context | Session context tokens plus live output tokens; the limit comes from the active turn, falling back to the session limit. No meter or percentage without a resolved positive limit. |
+| Cache | The active or most recent projection turn's input and cached-token fields. Show only with both values and positive input; new tokens are saturating `input - cached`, and hit percentage is bounded to 100. No cache-write count is available. |
+| Speed | Output tokens divided by the completed turn's positive `updated_at - started_at` span. It is whole-turn wall-clock throughput, labelled `SPEED (turn)`, not provider decode speed. The sparkline uses recent completed turns (up to 24 valid samples) and needs at least two samples. |
+
+`recent_turns` is a bounded window, not a total-turn count; do not present its length as a session total. `context_percentage` is the single arithmetic site shared with the footer, whose rendered row remains unchanged. The default vitals block is bounded by `SESSION_VITALS_ROW_BUDGET` (20 rows), required, and placed before selectable sections. `SessionPanelSelection` preserves configured order, requires `vitals`, and drops unknown IDs; selection controls the order of the remaining blocks.
+
 `SidebarWidget` is a bounded projection/index, not an owner of run, job, or
 worktree state. Its `SidebarFocusTarget` identities are logical rows (section,
 task, run, tool-program, or convergence IDs), so keyboard navigation and mouse
@@ -5678,6 +5749,91 @@ Routing is the ordinary panel path — `SidebarActivation::InspectSubagent` →
 panel never calls `process_msg` itself; only `App::on_mouse`'s
 `ClickTarget::Sidebar` arm does, which is what keeps the click and Enter routes
 identical (`a_clicked_subagent_row_opens_the_same_tab_as_enter`).
+
+### Session panel section editor (P003)
+
+The focused Session panel owns plain `e` in Normal mode and opens the section
+editor over the panel. The editor has its own dialog identity —
+`Dialog::SessionPanelSections` and `DialogType::SessionPanelSections` — so it
+is not the status-line box, is not a double-click confirm, and never docks as
+a panel. `SessionPanelSectionsDialog` holds a copy of the selection it opened
+with; the preference itself stays owned by `commands/appearance.rs`.
+
+| Gesture | Effect |
+|---|---|
+| `Space` | Toggles the highlighted section in the live selection. The required `vitals` section refuses with a visible notice and the live selection is unchanged. |
+| `J` / `K` | Moves the highlighted **selected** section one position inside the selected group. A section that is not selected refuses with a visible notice. |
+| `h` / `l` | Pages the list. Read only in Normal mode; in the filter's Insert mode they are text. |
+| `Ctrl+U` / `Ctrl+D` | Page outcomes of the shared `ListFilter`, so every list box that consumes the filter pages. |
+| `Enter` | The only writer: it routes the live ids to `commit_session_panel_sections` and closes the box. |
+| `Esc` | Leaves the filter's Insert mode first; in Normal mode it restores the ids and the order captured on open. |
+
+A row's **block** is its **selected group**. The selected sections form one
+ordered, reorderable group, and a move never crosses that group's boundary.
+Unselected sections follow in registry order and cannot be reordered — the
+editor refuses rather than moving a row out of the group.
+
+The **live preview** is the one deliberate divergence from `/statusline`.
+`/statusline` previews a composed footer row; a panel's section set has no
+composed artefact, so the preview is the panel itself: a toggle writes the
+live selection immediately through `TuiMsg::SessionPanelSectionsPreview`, and
+the panel behind the box repaints before `Enter`. `Enter` remains the only
+writer, as it is for `/statusline`, and a failed write leaves the live
+selection changed and toasts — a rollback would contradict what the user can
+see. `Esc` restores the ids it opened with, including their order.
+
+The editor declares `DialogEscDisposition::PreserveInsert`, so the modal host
+does not close the box out from under a filter that is still in Insert mode.
+`e` is a Normal-mode panel gesture: the Session panel does not claim
+Insert-mode keys, so `e` typed while the composer owns Insert stays composer
+text, and `e` typed into the editor's own filter is filter text.
+
+### MCP server summary section (P002)
+
+The Session panel obtains its MCP summary through `CoreRequest::McpServersGet` at
+active-session binding, not while rendering. An unchanged binding is
+deduplicated; reconnect forces a fresh read. The TUI accepts a completion only
+when both its session and request identity still match, so a late result cannot
+restore rows from a previous session.
+
+The section renders the daemon-provided name, origin, state, error text when
+applicable, and tool count. The daemon and sidebar each bound rows to 64
+(`MAX_MCP_SERVER_SUMMARIES`, `MAX_SIDEBAR_MCP_ROWS`); `total_count` remains the
+full table size. The header counts painted rows, and a remainder line states how
+many rows were omitted. An authoritative empty table says "No MCP servers"; a
+missing service, refusal, unexpected response or transport failure says "MCP
+servers unavailable". Neither state is represented as a zero count. The section
+is read-only and adds no activation behavior.
+
+### Skills catalogue section (P002)
+
+The Session panel reads Skills from the **daemon's skill catalogue**, not from
+the agent asset snapshot. `crates/codegg-tui/src/commands/skills_sidebar.rs::refresh_for_binding`
+issues `CoreRequest::SkillCatalogueList` with a `SkillCatalogueRequestDto` naming the
+bound project and the row bound; the daemon answers `CoreResponse::SkillCatalogueList`
+carrying a `SkillCatalogueDto`. The read is issued at binding and deduplicated
+against the current binding; a late completion is applied only when the
+session, project and request identity still match, so a previous session's
+catalogue cannot restore rows.
+
+The daemon handler `src/core/daemon_reads.rs::handle_skill_catalogue_request`
+resolves the project's workspace root from its durable bindings and builds the
+catalogue with `build_skill_catalogue`, which discovers through
+`crate::skills::AssetRegistry`. A client may narrow the entry bound but never
+widen it: the daemon clamps `max_entries` to `MAX_SKILL_CATALOGUE_ENTRIES`.
+`total` is the full registry size; the rows carry name, description, source and
+content digest. The source label distinguishes project, global, configured,
+plugin and native kinds.
+
+The operation is authorized as `skill_catalogue_list` with `ScopeKind::DirectProject`
+and `Capability::ProjectRead` — project-scoped inert metadata, never a body or
+a path.
+
+The section renders a bounded row per skill. A missing catalogue (absent
+daemon, refusal, unexpected response, or a catalogue for another project) says
+"Skills unavailable"; an authoritative empty catalogue says "No skills";
+otherwise the header counts the rows shown and a remainder line states how many
+were omitted. The section never reports a loaded-skill count.
 
 ### UiState (`crates/codegg-tui/src/app/state/ui.rs:41`)
 
@@ -7702,6 +7858,16 @@ single shared walk, `crates/codegg-tui/src/file_tree.rs` the presentation node m
 (delegating to the shared walk), `crates/codegg-tui/src/app/state/file_tree.rs` the view
 state, and `crates/codegg-tui/src/components/file_tree.rs` the widget.
 
+**The tree follows the agent.** A `FileChanged` event does not rebuild inline.
+`FileTreeScanCoordinator::schedule_file_change_refresh` records the active tab's
+canonical scope and a 100 ms quiet deadline, and the event loop's quiet-time
+pump issues the rebuild once the stream has been quiet. A burst therefore
+produces one rebuild, and a refresh whose captured scope no longer matches the
+active tab is discarded instead of being written into another workspace's tree.
+The token and context readouts are **turn-completion data**: they are assigned
+from turn events (`ContextUpdated`, and the turn-completion path in
+`app/mod.rs`) and reset on a session switch, not sampled continuously.
+
 **The tree is a navigator, not a content path.** It enumerates directory
 *entries* and never reads file bytes. Opening an entry calls the existing
 `open_editor` verbatim, so the tree inherits that command's lexical
@@ -8672,6 +8838,8 @@ action.
   direction selects a pane** (`→` takes the keyboard into the column, `←`
   returns it to the main buffer, `↑`/`↓` cycle which panel type is loaded).
   The key says *which way*; the surface underneath says *what is there*.
+
+The same handoff applies to command-opened views. `/toast` opens Notifications in a Logs-targeted box, and placing it adopts that same view into Logs. When `/chat` is invoked from Workspace, it opens a Chat box for the selected project; while the box owns keyboard input, Workspace retains Chat as its destination intent without claiming the panel has focus. Placing the box adopts that same Chat view into the Chat panel.
   Resolving this once is what keeps a box and its panel from implementing the
   same rule twice and drifting — and it is why `ChatDialog`, `HelpDialog` and
   the terminal view can all be dockable without any of them knowing what
@@ -8744,12 +8912,15 @@ action.
   showing a frame earlier. A panel with nothing adopted that cannot be
   materialized (no pending plan confirmation, no security receipt) still
   renders a placeholder — an empty bordered box is indistinguishable from a
-  rendering bug — but the placeholder describes **state**, never instructions:
-  nothing loaded, a load in flight, or the reason it cannot act. It used to
-  read "Run `<cmd>` to open it, then Shift+← to move it here", which described
-  a workflow the surface does not have: the panel is already in place, so there
-  is nothing to move into it, and `Shift+←` names a different edge on every
-  placement.
+  rendering bug — but the placeholder describes **state**, never instructions.
+  **Hosted panel bodies have exactly three states.** `panels::hosted::PanelBody`
+  is Loading, Empty with a named scope, or Failed with a reason. Empty is only
+  produced after a completed load; a missing adopted box is not evidence of
+  emptiness. The manager's `PlaceholderState::Cannot(reason)` is presented as
+  Failed with that reason. It used to read "Run `<cmd>` to open it, then
+  Shift+← to move it here", which described a workflow the surface does not
+  have: the panel is already in place, so there is nothing to move into it, and
+  `Shift+←` names a different edge on every placement.
 - **Selecting a hosted panel loads it: one step, not two.**
   `commands::panels::select_panel` materializes an empty hosted panel before
   selecting it, through the same seams as its `/` command
@@ -8865,6 +9036,26 @@ action.
   background, so an accent and the selection fill can share a luminance —
   resolving against the popup background renders the highlighted row as an
   unreadable block.
+- **An accepted run belongs to the daemon, not the TUI process.** Closing the
+  TUI detaches the frontend; it does not cancel the accepted turn. The turn
+  may continue and complete while no TUI is attached. Reopening the same
+  session reattaches to that turn.
+- **One Escape key closes a box.** The modal host consults
+  `Component::dialog_esc_disposition` before ordinary dialog key dispatch.
+  `CloseInNormal` closes immediately; `PreserveInsert` lets the active
+  input/filter state consume `Esc` to leave Insert while retaining its text,
+  after which Normal-mode `Esc` closes; `AuthorizationAnswer` routes `Esc`
+  through the component's explicit authorization outcome.
+- **A filterable box enters its filter with `i`** from Normal mode (an
+  existing `a` alias may remain). Its mode badge derives from the same state
+  used by filter dispatch; do not maintain a second badge-only mode.
+- **`q` is never the only exit.** It may remain only as a non-required alias
+  outside text-entry states, and a printable `q` remains data while an input
+  owns the keyboard. `Shift+Q` panel exit is unchanged.
+- **Permission and question boxes answer `Esc`.** Permission `Esc` means
+  `DenyOnce`, except that it cancels a pending persistent-grant confirmation.
+  Question `Esc` submits the explicit decline payload `{"declined":true}`.
+  Neither is a silent dismissal.
 
 ## Testing
 
@@ -9609,3 +9800,85 @@ authority), and `crates/codegg-tui/src/app/mod.rs` (`dock_target`): banner
 placement, transcript floor, width limits, and queue docking match the contract.
 Hint-row fitting was checked against `crates/codegg-tui/src/app/mod.rs`
 (`hint_line::fit_parts`).
+
+Re-verified 2026-12-04 against `crates/codegg-tui/src/panels/hosted.rs`
+(`PanelBody`, `PlaceholderState::Cannot`), `crates/codegg-tui/src/components/toast.rs`
+(`ToastManager::add`, `ToastOrigin::caller`), `crates/codegg-tui/src/layout.rs`
+(`TuiLayout::plan_frame`, `FramePlan::toast`) and `crates/codegg-tui/src/app/render.rs`
+(the `plan.toast` painting): the hosted panel body states, the toast identity rule
+and the toast-strip placement match the code.
+
+Checked 2026-12-04 against `crates/codegg-tui/src/command_route.rs`
+(`scope_for`) and `src/core/daemon_commands.rs` (`command_workspace_root`,
+`CommandWorkspaceRoot`, `workspace_binding_refusal`,
+`REFUSAL_WORKSPACE_UNRESOLVED`): the sessionless command scope, the attached
+session's precedence, the logged tab mismatch and the daemon's refusal of an
+unbound or unresolvable workspace match the code.
+
+Checked 2026-12-04 for the workspace-owned terminal routing against
+`crates/codegg-tui/src/commands/interactive_terminal.rs::resolve_terminal_workspace`,
+`crates/codegg-tui/src/app/project_session.rs::App::project_execution_context`,
+`crates/codegg-protocol/src/interactive_process.rs::InteractiveProcessCreateRequest`,
+and `src/core/daemon.rs::interactive_execution_context`: an attached session's
+workspace binding stays authoritative, the active project tab's daemon-assigned
+workspace ID is used when no session is attached, and a missing canonical identity
+is refused rather than derived from a path or process cwd.
+
+Checked 2026-12-04 for the session panel vitals and ordered sections against
+`App::build_status_summary` and `App::build_session_vitals` in
+`crates/codegg-tui/src/app/render.rs`; `context_percentage`,
+`SessionVitals::paint`, and `SESSION_VITALS_ROW_BUDGET` in
+`crates/codegg-tui/src/components/session_vitals.rs`; `SPECS` and
+`SessionPanelSelection` in `crates/codegg-tui/src/components/session_sections.rs`;
+and `SidebarWidget::content_lines` / `render_with_title` in
+`crates/codegg-tui/src/components/sidebar.rs`. The startup seam is in
+`App::with_config` and `App::apply_persisted_preferences` in
+`crates/codegg-tui/src/app/mod.rs`.
+
+Verified 2026-12-04 for the accepted-run-survives-the-TUI wording against the
+final C006 receipt at
+`plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T151715Z-8869/`
+and its closure record `plans/closure/sessionless-workspace-authority-corrective/006-status.md`.
+The receipt records the same turn accepted before the close, completing while no
+TUI was attached, and completing after the reopen, with a durable transcript row
+persisted during the closed interval.
+
+Checked 2026-12-04 for the one-close-key contract against
+`crates/codegg-tui/src/components/component.rs::DialogEscDisposition`,
+`crates/codegg-tui/src/app/mod.rs::App::handle_dialog_key`,
+`crates/codegg-tui/src/components/dialogs/question.rs::QuestionDialog::handle_key`
+(with `escape_submits_the_explicit_decline_outcome`),
+`crates/codegg-tui/src/components/dialogs/permission.rs::PermissionDialog::handle_key`,
+and `crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`. The two live
+authorization receipts at 150x45 and 240x45 are still outstanding and are recorded as open
+in `plans/closure/tui-absence-and-box-behaviour-corrective/002-status.md`.
+
+Verified 2026-12-04 for the P002 Session panel sections against
+`crates/codegg-tui/src/commands/mcp_sidebar.rs::refresh_for_session` and
+`crates/codegg-tui/src/commands/skills_sidebar.rs::refresh_for_binding`,
+`catalogue_from_response` and `apply_skills_catalogue_loaded`,
+`crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers`,
+`set_skills_catalogue`, `skills_catalogue_read_is_for_binding`,
+`begin_skills_catalogue_read` and `apply_skills_catalogue_read`, the
+`MAX_SIDEBAR_MCP_ROWS` and `MAX_SIDEBAR_SKILL_ROWS` bounds, the daemon handler
+`src/core/daemon_reads.rs::handle_skill_catalogue_request` with
+`build_skill_catalogue`, and the `skill_catalogue_list` and
+`mcp_servers_get` descriptors in
+`crates/codegg-core/src/authorization/policy.rs`. The Skills section reads the
+daemon's skill catalogue; the agent asset snapshot is not its source.
+
+Checked 2026-12-04 for the section editor wording against
+`crates/codegg-tui/src/components/dialogs/session_panel_sections.rs::SessionPanelSectionsDialog`
+(`handle_key`, `dialog_esc_disposition`, `toggle_highlighted`,
+`move_highlighted`), the `Dialog::SessionPanelSections` and
+`DialogType::SessionPanelSections` variants in
+`crates/codegg-tui/src/app/types.rs` and
+`crates/codegg-tui/src/components/component.rs`,
+`crates/codegg-tui/src/components/list_filter.rs::ListFilter::handle_key`,
+`crates/codegg-tui/src/components/session_sections.rs::SPECS`, and
+`crates/codegg-tui/src/panels/session.rs::SessionPanel::composer_hints`.
+`App::dock_target` has no arm for the editor, so it is a modal box.
+
+Re-verified 2026-12-04 for the snippet milestone: checked `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog` and `SnippetListState`, `crates/codegg-tui/src/commands/snippet.rs::SnippetIntent` and `insert_body`, `crates/codegg-tui/src/components/session_sections.rs::SectionId` and `SPECS`, `crates/codegg-tui/src/components/sidebar.rs::set_sections` and `set_snippets_unavailable`, and `crates/codegg-tui/src/panels/session.rs::PanelKey::Intent`. The daemon-side request and response variants for the snippet corpus are still in flight and are not described here.
+
+Re-verified 2026-12-05 for the sessionless git-probe trigger: read `crates/codegg-tui/src/app/mod.rs::ensure_tui_cmd_channel`, `App::arm_startup_work`, `App::reissue_pending_startup_work` and the `pending_startup_work` field, `crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop`, `crates/codegg-tui/src/commands/git_sidebar.rs::start_refresh_git_sidebar`, `crates/codegg-tui/src/app/project_session.rs::active_workspace_root`, and the shared-channel readers `crates/codegg-tui/src/commands/snippet.rs::apply_sidebar_list` and `crates/codegg-tui/src/commands/project_init.rs::recv_matching`.

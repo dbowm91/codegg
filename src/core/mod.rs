@@ -4,7 +4,9 @@ use tokio::sync::mpsc;
 
 use crate::error::AppError;
 use crate::protocol::core::{
-    CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope, PROTOCOL_VERSION,
+    CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope, SnippetDeleteDto,
+    SnippetDto, SnippetErrorDto, SnippetExportDto, SnippetExportReportDto, SnippetImportDto,
+    SnippetImportReportDto, SnippetUpsertDto, PROTOCOL_VERSION,
 };
 
 pub mod checkout_mediation;
@@ -72,6 +74,71 @@ pub mod writer_permit;
 
 const CORE_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetClientResult<T> {
+    Success(T),
+    Refused(SnippetErrorDto),
+    Unavailable { code: String, message: String },
+}
+
+fn snippet_failure_result<T>(error: SnippetErrorDto) -> SnippetClientResult<T> {
+    if let SnippetErrorDto::Unavailable { message } = &error {
+        return SnippetClientResult::Unavailable {
+            code: "snippet_unavailable".to_string(),
+            message: message.clone(),
+        };
+    }
+    SnippetClientResult::Refused(error)
+}
+
+fn unexpected_snippet_response<T>(
+    response: &CoreResponse,
+    message: &str,
+) -> SnippetClientResult<T> {
+    if let CoreResponse::SnippetFailure { error } = response {
+        return snippet_failure_result(error.clone());
+    }
+    if let CoreResponse::Error { code, message } = response {
+        return SnippetClientResult::Unavailable {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    SnippetClientResult::Unavailable {
+        code: "unexpected_response".to_string(),
+        message: message.to_string(),
+    }
+}
+
+/// The answer to a library import or export. A refused file is a failure,
+/// never an empty report, so a frontend cannot paint it as an empty corpus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetLibraryClientResult<T> {
+    Success(T),
+    Failed { code: String, message: String },
+}
+
+fn unexpected_snippet_library_response<T>(
+    response: &CoreResponse,
+    message: &str,
+) -> SnippetLibraryClientResult<T> {
+    if let CoreResponse::SnippetLibraryFailure { code, message } = response {
+        return SnippetLibraryClientResult::Failed {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    if let CoreResponse::Error { code, message } = response {
+        return SnippetLibraryClientResult::Failed {
+            code: code.clone(),
+            message: message.clone(),
+        };
+    }
+    SnippetLibraryClientResult::Failed {
+        code: "unexpected_response".to_string(),
+        message: message.to_string(),
+    }
+}
 pub(crate) fn load_config_or_default() -> crate::config::schema::Config {
     crate::config::schema::Config::load().unwrap_or_else(|error| {
         tracing::warn!(error = %error, "failed to load config; using defaults");
@@ -89,6 +156,100 @@ pub trait CoreClient: Send + Sync {
         &self,
         request: RequestEnvelope<CoreRequest>,
     ) -> Result<CoreResponse, AppError>;
+    async fn list_snippets(
+        &self,
+        request_id: String,
+    ) -> Result<SnippetClientResult<Vec<SnippetDto>>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetList,
+            ))
+            .await?;
+        if let CoreResponse::SnippetList { snippets } = &response {
+            return Ok(SnippetClientResult::Success(snippets.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet list",
+        ))
+    }
+    async fn upsert_snippet(
+        &self,
+        request_id: String,
+        request: SnippetUpsertDto,
+    ) -> Result<SnippetClientResult<SnippetDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetUpsert { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetUpsert { snippet } = &response {
+            return Ok(SnippetClientResult::Success(snippet.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet write result",
+        ))
+    }
+    async fn delete_snippet(
+        &self,
+        request_id: String,
+        request: SnippetDeleteDto,
+    ) -> Result<SnippetClientResult<SnippetDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetDelete { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetDelete { snippet } = &response {
+            return Ok(SnippetClientResult::Success(snippet.clone()));
+        }
+        Ok(unexpected_snippet_response(
+            &response,
+            "daemon did not return a snippet delete result",
+        ))
+    }
+    async fn import_snippet_library(
+        &self,
+        request_id: String,
+        request: SnippetImportDto,
+    ) -> Result<SnippetLibraryClientResult<SnippetImportReportDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetImport { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetImport { report } = &response {
+            return Ok(SnippetLibraryClientResult::Success(report.clone()));
+        }
+        Ok(unexpected_snippet_library_response(
+            &response,
+            "daemon did not return a snippet import report",
+        ))
+    }
+    async fn export_snippet_library(
+        &self,
+        request_id: String,
+        request: SnippetExportDto,
+    ) -> Result<SnippetLibraryClientResult<SnippetExportReportDto>, AppError> {
+        let response = self
+            .request(crate::core::new_request(
+                request_id,
+                CoreRequest::SnippetExport { request },
+            ))
+            .await?;
+        if let CoreResponse::SnippetExport { report } = &response {
+            return Ok(SnippetLibraryClientResult::Success(report.clone()));
+        }
+        Ok(unexpected_snippet_library_response(
+            &response,
+            "daemon did not return a snippet export report",
+        ))
+    }
     fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>>;
     /// Loss-aware event stream for clients that can surface transport gaps.
     /// Adapters without transport gap reporting inherit the ordinary stream.
@@ -770,10 +931,8 @@ pub(crate) fn map_app_event_to_core_event(
             Some(CoreEvent::AgentRunGroupUpserted { session_id, group })
         }
         crate::bus::events::AppEvent::WorkstreamClaimUpdated { .. } => None,
-        // The coarse job status is an in-process, same-group
-        // subscription. It is not a client protocol event: the group
-        // projection learns the job's authoritative kind and terminal
-        // state from the durable job record, not from this hint.
+        // In-process, same-group only: the group projection learns the
+        // job's authoritative state from the durable record, not a hint.
         crate::bus::events::AppEvent::JobStatusObserved { .. } => None,
         crate::bus::events::AppEvent::AgentRunEvidenceObserved { .. } => None,
         crate::bus::events::AppEvent::ConvergenceUpdated {
@@ -843,7 +1002,11 @@ pub(crate) fn map_app_event_to_core_event(
             summary: None,
         }),
         crate::bus::events::AppEvent::FileChanged { path, action, .. } => {
-            Some(CoreEvent::FileChanged { path, action })
+            Some(CoreEvent::FileChanged {
+                path,
+                action,
+                workspace_id: None,
+            })
         }
         crate::bus::events::AppEvent::TestRunStarted {
             session_id,

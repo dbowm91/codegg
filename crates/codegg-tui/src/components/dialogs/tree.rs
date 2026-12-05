@@ -270,6 +270,9 @@ impl Default for TreeDialog {
 }
 
 impl Component for TreeDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.

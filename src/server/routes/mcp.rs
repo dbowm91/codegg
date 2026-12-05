@@ -30,6 +30,7 @@ pub async fn list_mcp_servers(
         .iter()
         .map(|(name, status)| {
             let (status_str, status_error) = match status {
+                crate::mcp::McpServerStatus::Disabled => ("disabled".to_string(), None),
                 crate::mcp::McpServerStatus::Disconnected => ("disconnected".to_string(), None),
                 crate::mcp::McpServerStatus::Connecting => ("connecting".to_string(), None),
                 crate::mcp::McpServerStatus::Connected => ("connected".to_string(), None),

@@ -1,0 +1,1 @@
+no active session; run `tui-test open` (or `tui-test run <program>`) first

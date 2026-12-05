@@ -1345,11 +1345,15 @@ pub(crate) fn show_chat(app: &mut App) {
             .info("No active project — open a project tab first");
         return;
     };
-    if app.chat.needs_refresh(&project_id) {
-        start_chat_history(app, project_id.clone());
+    show_chat_for_project(app, &project_id);
+}
+
+pub(crate) fn show_chat_for_project(app: &mut App, project_id: &str) {
+    if app.chat.needs_refresh(project_id) {
+        start_chat_history(app, project_id.to_string());
     }
-    app.chat_panel_project = Some(project_id.clone());
-    open_chat_window(app, &project_id);
+    app.chat_panel_project = Some(project_id.to_string());
+    open_chat_window(app, project_id);
 }
 
 /// Mount (or refresh) the interactive chat window for `project_id`.

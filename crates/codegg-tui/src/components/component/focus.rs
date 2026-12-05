@@ -163,6 +163,11 @@ impl FocusManager {
 
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         if key.code == crossterm::event::KeyCode::Tab {
+            if let Some(top) = self.stack.back_mut() {
+                if top.dialog_type() == DialogType::Snippets {
+                    return top.handle_key(key);
+                }
+            }
             return self.handle_tab(
                 key.modifiers
                     .contains(crossterm::event::KeyModifiers::SHIFT),
@@ -241,6 +246,10 @@ mod tests {
     }
 
     impl Component for StubComponent {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
         fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
             None
         }

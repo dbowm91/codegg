@@ -105,6 +105,10 @@ pub fn host_chrome_intact(frame: &CapturedFrame, label: &str) -> Result<(), Stri
 struct DockedWithoutSeam(MarkedFrame);
 
 impl Component for DockedWithoutSeam {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         self.0.handle_key(key)
     }
@@ -204,6 +208,10 @@ fn ring_cells(frame: &CapturedFrame) -> Vec<(u16, u16, String)> {
 struct MarkedFrame;
 
 impl Component for MarkedFrame {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }

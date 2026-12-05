@@ -910,6 +910,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // and mutates nothing. Denial *is* audited upstream by
     // `authorize_request`.
     "skill_catalogue_list",
+    "mcp_servers_get",
     // The command catalog read discloses which commands
     // exist and how each is classified. It is inert metadata and mutates
     // nothing, so it carries no audit action.
@@ -965,6 +966,11 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "memory_list",
     "memory_remember",
     "memory_search",
+    "snippet_delete",
+    "snippet_export",
+    "snippet_import",
+    "snippet_list",
+    "snippet_upsert",
     "models_refresh",
     "notification_speak",
     "notification_stop",
@@ -2377,6 +2383,22 @@ mod tests {
                 "unclassified canonical operation: {op}"
             );
         }
+        for operation in [
+            "snippet_list",
+            "snippet_upsert",
+            "snippet_delete",
+            "snippet_import",
+            "snippet_export",
+        ] {
+            assert!(
+                uninstrumented.contains(operation),
+                "{operation} is user content"
+            );
+            assert!(
+                !instrumented.contains(operation),
+                "{operation} has no audit action"
+            );
+        }
     }
 
     /// The Phase 3 reads are classified, and classified as *uninstrumented*
@@ -2396,6 +2418,7 @@ mod tests {
         for operation in [
             "git_read",
             "skill_catalogue_list",
+            "mcp_servers_get",
             "lsp_cache_status_get",
             "lsp_workflow_execute",
         ] {

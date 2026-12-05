@@ -951,10 +951,7 @@ fn clicking_a_thinking_message_expands_it() {
 
 #[test]
 fn sidebar_distinguishes_loading_failure_and_absence() {
-    // `App::render_sidebar` recomputes the git state from
-    // `session_state.git_sidebar` on every frame, so driving the widget
-    // directly is the only way to assert each of the three states without a
-    // full probe running underneath.
+    // One phase per sentence; the last phase drives the real probe.
     let theme = Arc::new(test_app().ui_state.theme.as_ref().clone());
     let mut sidebar = codegg_tui::components::sidebar::SidebarWidget::new(theme);
 
@@ -995,8 +992,170 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
     sidebar.set_git_status(false, None);
     let text = render(&sidebar);
     assert!(
-        text.contains("not a git repo"),
-        "only a clean probe with no repository may say so:\n{text}"
+        text.contains("git: not checked"),
+        "a probe that has reported nothing must say it has not checked:\n{text}"
+    );
+    assert!(
+        !text.contains("not a git repo"),
+        "no state may claim the repository is absent:\n{text}"
+    );
+
+    sidebar.set_git_repository_absent(true);
+    let text = render(&sidebar);
+    assert!(text.contains("git: not a git repo"), "{text}");
+
+    // Phase 4 drives the probe and reads the painted frame: only it fails if
+    // `populate_session_panel` stops supplying the state (architecture/tui.md).
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime");
+    let (in_flight, repo_dir, after_probe, absent_probe_frame) = runtime.block_on(async {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        let init = std::process::Command::new("git")
+            .args(["init", "--initial-branch=codegg-c002-probe"])
+            .arg(repo.path())
+            .output()
+            .expect("git init must run");
+        assert!(
+            init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let canonical_repo = repo
+            .path()
+            .canonicalize()
+            .expect("repository path must canonicalize");
+        let canonical_repo_display = canonical_repo.to_string_lossy().into_owned();
+
+        let mut app = App::new_for_testing(repo.path().display().to_string());
+        app.ensure_tui_cmd_channel();
+        assert!(app.session_state.session.is_none());
+        assert_eq!(
+            app.active_workspace_root().as_deref(),
+            Some(canonical_repo.as_path()),
+            "a sessionless probe must use the active tab workspace root"
+        );
+        assert!(
+            app.session_state.git_sidebar.loading,
+            "a sessionless launch must arm the git probe"
+        );
+        let in_flight = buffer_text(&render_to_buffer(&mut app, 120, 40));
+
+        let mut rx = app.tui_cmd_rx.take().expect("the command channel");
+        // The channel is shared; skip completions that are not the probe's.
+        let (root, branch, error, generation) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match rx.recv().await {
+                        Some(codegg_tui::app::TuiCommand::GitSidebarRefreshFinished {
+                            root,
+                            branch,
+                            error,
+                            generation,
+                            ..
+                        }) => break (root, branch, error, generation),
+                        Some(_) => continue,
+                        None => panic!("the command channel closed before the probe finished"),
+                    }
+                }
+            })
+            .await
+            .expect("the git probe must complete");
+        assert!(
+            error.is_none(),
+            "a probe in a real repository must not report a failure: {error:?}"
+        );
+        assert_eq!(
+            generation, app.session_state.git_sidebar.generation,
+            "the completion must be the generation the sidebar is waiting for"
+        );
+        assert_eq!(
+            root.as_deref(),
+            Some(canonical_repo_display.as_str()),
+            "the probe must find the repository it was pointed at"
+        );
+        let applied = app.session_state.git_sidebar.apply_refresh(
+            generation,
+            GitSidebarInfo {
+                root,
+                branch,
+                ..Default::default()
+            },
+        );
+        assert!(applied, "a current completion must apply to the cache");
+        let after_probe = buffer_text(&render_to_buffer(&mut app, 120, 40));
+
+        let absent_dir = tempfile::tempdir().expect("a non-repository directory");
+        let mut absent_app = App::new_for_testing(absent_dir.path().display().to_string());
+        absent_app.ensure_tui_cmd_channel();
+        assert!(absent_app.session_state.session.is_none());
+        assert!(
+            absent_app.session_state.git_sidebar.loading,
+            "the sessionless launch must probe the non-repository workspace"
+        );
+        let mut absent_rx = absent_app.tui_cmd_rx.take().expect("the command channel");
+        let (absent_root, absent_branch, absent_error, absent_generation) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match absent_rx.recv().await {
+                        Some(codegg_tui::app::TuiCommand::GitSidebarRefreshFinished {
+                            root,
+                            branch,
+                            error,
+                            generation,
+                            ..
+                        }) => break (root, branch, error, generation),
+                        Some(_) => continue,
+                        None => panic!("the command channel closed before the probe finished"),
+                    }
+                }
+            })
+            .await
+            .expect("the absent-repository probe must complete");
+        assert!(absent_root.is_none(), "absence has no repository root");
+        assert!(absent_error.is_none(), "absence is not a probe failure");
+        assert_eq!(
+            absent_generation, absent_app.session_state.git_sidebar.generation,
+            "the absence completion must be current"
+        );
+        let applied = absent_app.session_state.git_sidebar.apply_refresh(
+            absent_generation,
+            GitSidebarInfo {
+                root: absent_root,
+                branch: absent_branch,
+                ..Default::default()
+            },
+        );
+        assert!(
+            applied,
+            "a current absence completion must apply to the cache"
+        );
+        absent_app.sidebar.set_git_repository_absent(true);
+        let absent_probe_frame = buffer_text(&render_to_buffer(&mut absent_app, 120, 40));
+        (in_flight, repo, after_probe, absent_probe_frame)
+    });
+    let repo_path = repo_dir.path().to_string_lossy().into_owned();
+    assert!(
+        in_flight.contains("checking git"),
+        "the populator must carry the in-flight probe to the panel:\n{in_flight}"
+    );
+    assert!(
+        !in_flight.contains("not a git repo"),
+        "an in-flight probe must not be painted as an absent repository:\n{in_flight}"
+    );
+    assert!(
+        after_probe.contains("branch: "),
+        "the populator must carry the probed result for {repo_path} to the panel; \
+         an unpopulated panel falls back to 'git: not checked':\n{after_probe}"
+    );
+    assert!(
+        !after_probe.contains("not a git repo"),
+        "a probed repository must never render as an absent one:\n{after_probe}"
+    );
+    assert!(
+        absent_probe_frame.contains("git: not a git repo"),
+        "a successful no-repository probe must render its distinct negative result:\n{absent_probe_frame}"
     );
 }
 
@@ -1026,7 +1185,7 @@ async fn a_session_bound_before_the_command_channel_still_refreshes_git() {
         app.session_state.git_sidebar.loading,
         "installing the command channel must re-issue the git probe that was \
          dropped while no sender existed; otherwise the sidebar is stuck at its \
-         default and renders 'not a git repo'"
+         default and renders 'git: not checked'"
     );
     assert!(
         app.session_state.git_sidebar.error.is_none(),

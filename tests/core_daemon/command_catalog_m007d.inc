@@ -11,9 +11,6 @@
 //!   catalog version is stale, or the argument is over its bound;
 //! * a daemon-effect execution is audited as a canonical `Run`.
 //!
-//! The TUI half — that the TUI's commands keep their identity, their labels
-//! and their keys — is covered by the TUI's own regression tests.
-
 use super::common;
 
 use std::sync::Arc;
@@ -25,6 +22,7 @@ use codegg_protocol::core::{
     CommandCatalogScopeDto, CommandExecuteRequestDto, CoreRequest, CoreResponse, RequestEnvelope,
     PROTOCOL_VERSION,
 };
+use codegg_protocol::dto::ProjectRegisterRequestDto;
 
 const LOCAL_CLIENT: &str = "local-client";
 
@@ -63,6 +61,91 @@ async fn migrated_pool() -> sqlx::SqlitePool {
     pool
 }
 
+async fn daemon_call(daemon: &CoreDaemon, payload: CoreRequest) -> CoreResponse {
+    Box::pin(daemon.handle_request_for_client(
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            payload,
+        },
+        LOCAL_CLIENT,
+    ))
+    .await
+    .expect("the daemon must answer")
+}
+
+/// Register a fresh directory as a workspace and project, as launch bootstrap does.
+async fn register_project_binding(
+    daemon: &CoreDaemon,
+    root: &std::path::Path,
+    display_name: &str,
+) -> (String, String) {
+    let workspace_id = match daemon_call(
+        daemon,
+        CoreRequest::WorkspaceRegister {
+            root: root.to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    {
+        CoreResponse::WorkspaceSnapshot { workspace } => workspace.workspace_id,
+        other => panic!("workspace registration failed: {other:?}"),
+    };
+    let project_id = match daemon_call(
+        daemon,
+        CoreRequest::ProjectRegister {
+            request: ProjectRegisterRequestDto {
+                workspace_id: workspace_id.clone(),
+                display_name: display_name.to_string(),
+                description: None,
+                tags: Vec::new(),
+                repository_id: None,
+                source: "tui-launch".to_string(),
+            },
+        },
+    )
+    .await
+    {
+        CoreResponse::ProjectRegistered { project } => project.project_id,
+        other => panic!("project registration failed: {other:?}"),
+    };
+    (project_id, workspace_id)
+}
+
+async fn create_bound_session(
+    daemon: &CoreDaemon,
+    root: &std::path::Path,
+    project_id: &str,
+    workspace_id: &str,
+) -> String {
+    match daemon_call(
+        daemon,
+        CoreRequest::SessionCreate {
+            directory: root.to_string_lossy().into_owned(),
+            title: Some("command scope test".to_string()),
+            project_id: Some(project_id.to_string()),
+            workspace_id: Some(workspace_id.to_string()),
+        },
+    )
+    .await
+    {
+        CoreResponse::Session { session } => session.id,
+        other => panic!("session creation failed: {other:?}"),
+    }
+}
+
+fn scope_for_binding(
+    project_id: String,
+    workspace_id: String,
+    session_id: Option<String>,
+) -> CommandCatalogScopeDto {
+    CommandCatalogScopeDto {
+        project_id,
+        workspace_id,
+        session_id,
+    }
+}
+
 fn scope() -> CommandCatalogScopeDto {
     CommandCatalogScopeDto {
         project_id: "test-proj".to_string(),
@@ -97,16 +180,26 @@ async fn read_catalog(daemon: &CoreDaemon) -> codegg_protocol::core::CommandCata
     }
 }
 
-fn execute_request(command_id: &str, form: &str, argument: &str, version: u64) -> CoreRequest {
+fn execute_request_with_scope(
+    scope: CommandCatalogScopeDto,
+    command_id: &str,
+    form: &str,
+    argument: &str,
+    version: u64,
+) -> CoreRequest {
     CoreRequest::CommandExecute {
         request: CommandExecuteRequestDto {
-            scope: scope(),
+            scope,
             command_id: command_id.to_string(),
             form: form.to_string(),
             argument: argument.to_string(),
             catalog_version: version,
         },
     }
+}
+
+fn execute_request(command_id: &str, form: &str, argument: &str, version: u64) -> CoreRequest {
+    execute_request_with_scope(scope(), command_id, form, argument, version)
 }
 
 async fn execute(
@@ -123,6 +216,30 @@ async fn execute(
             protocol_version: PROTOCOL_VERSION,
             request_id: uuid::Uuid::new_v4().to_string(),
             payload: execute_request(command_id, form, argument, version),
+        },
+        LOCAL_CLIENT,
+    ))
+    .await
+    .expect("the daemon must answer");
+    match response {
+        CoreResponse::CommandExecute { result } => result,
+        other => panic!("expected a command execution result, got {other:?}"),
+    }
+}
+
+async fn execute_with_scope(
+    daemon: &CoreDaemon,
+    scope: CommandCatalogScopeDto,
+    command_id: &str,
+    form: &str,
+    argument: &str,
+    version: u64,
+) -> codegg_protocol::core::CommandExecuteResultDto {
+    let response = Box::pin(daemon.handle_request_for_client(
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            payload: execute_request_with_scope(scope, command_id, form, argument, version),
         },
         LOCAL_CLIENT,
     ))
@@ -159,7 +276,7 @@ async fn command_catalog_serves_the_daemon_catalog() {
     }
 }
 
-/// Reviewed classification: 82 commands, 152 forms, 88 daemon-effect and 64
+/// Reviewed classification: 83 commands, 158 forms, 88 daemon-effect and 70
 /// frontend-effect forms.
 #[tokio::test]
 async fn command_catalog_carries_the_reviewed_classification() {
@@ -183,29 +300,29 @@ async fn command_catalog_carries_the_reviewed_classification() {
 
     assert_eq!(
         catalog.commands.len(),
-        // 134 before `diff`, `security_review_show` and
-        // `security_review_cancel` became forms of `review` and `security_review`;
-        // 88: the fold put twenty leaf commands into their eight parent families;
-        // 90: the reconciliation restored `/advisor` and `/toast`, which the
-        // fold could not see because they landed on this branch after the fork;
-        // 82: the consolidation retired ten identities and added two parents.
-        82,
-        "the catalog holds 82 commands"
+        // 134 before `diff`, `security_review_show` and `security_review_cancel`
+        // became forms of `review` and `security_review`; 88: the fold put
+        // twenty leaf commands into their eight parent families; 90: the
+        // reconciliation restored `/advisor` and `/toast`; 82: the consolidation
+        // retired ten identities and added two parents; 83: `/snippet` added one.
+        83,
+        "the catalog holds 83 commands"
     );
     assert_eq!(
         daemon_effect + frontend_effect,
         // 156 until fused `diff`/`review` and added `review files`;
         // 149: the reconciliation adds one form each for `/advisor` and `/toast`;
         // 148: the consolidation folded the retired spellings; `/statusline` added one;
-        // 152: `/advisor` carries the `on`, `off`, `model` and `status` forms.
-        152,
-        "the catalog holds 152 command forms"
+        // 152: `/advisor` carries the `on`, `off`, `model` and `status` forms;
+        // 158: `/snippet` added six frontend-effect forms.
+        158,
+        "the catalog holds 158 command forms"
     );
     // 85/63: the consolidation folded the retired spellings; `/statusline` added one;
-    // 88/64: `/advisor`'s bare form is served by the frontend, leaving three
-    // daemon forms (`on`, `off`, `model`) plus the `status` read.
+    // 88/64: `/advisor`'s bare form is served by the frontend, leaving three daemon
+    // forms (`on`, `off`, `model`) plus the `status` read; 88/70: `/snippet` added six.
     assert_eq!(daemon_effect, 88, "88 forms are daemon effects");
-    assert_eq!(frontend_effect, 64, "64 forms are frontend effects");
+    assert_eq!(frontend_effect, 70, "70 forms are frontend effects");
 }
 
 /// An unknown command identity is refused, with a reason and no run.
@@ -319,10 +436,15 @@ async fn command_execute_refuses_an_over_long_argument() {
 #[tokio::test]
 async fn command_execute_audits_a_daemon_effect_as_a_run() {
     let pool = migrated_pool().await;
-    let run_root = std::env::temp_dir().join("m007d-run");
+    let root = tempfile::tempdir().expect("tempdir");
+    let run_root = root.path().join("runs");
     let daemon = daemon_with_run_store(pool, run_root.clone());
+    let (project_id, workspace_id) =
+        register_project_binding(&daemon, root.path(), "audit-run").await;
+    let session_id = create_bound_session(&daemon, root.path(), &project_id, &workspace_id).await;
+    let command_scope = scope_for_binding(project_id, workspace_id, Some(session_id));
     let version = codegg_core::command_catalog::catalog_version();
-    let result = execute(&daemon, "reload", "", "", version).await;
+    let result = execute_with_scope(&daemon, command_scope, "reload", "", "", version).await;
 
     assert!(
         !result.run_id.is_empty(),
@@ -430,14 +552,20 @@ async fn command_catalog_names_a_family_for_every_command() {
 #[tokio::test]
 async fn command_catalog_serves_every_form_it_marks_served() {
     let pool = migrated_pool().await;
-    let daemon = daemon_with_run_store(pool, std::env::temp_dir().join("m007d-served"));
+    let root = tempfile::tempdir().expect("tempdir");
+    let daemon = daemon_with_run_store(pool, root.path().join("runs"));
+    let (project_id, workspace_id) =
+        register_project_binding(&daemon, root.path(), "served-forms").await;
+    let session_id = create_bound_session(&daemon, root.path(), &project_id, &workspace_id).await;
+    let command_scope = scope_for_binding(project_id, workspace_id, Some(session_id));
     let version = codegg_core::command_catalog::catalog_version();
 
     let mut checked = 0usize;
     for family in FAMILIES {
         for (command_id, form, daemon_served) in family_forms(&daemon, family).await {
-            let result = execute(
+            let result = execute_with_scope(
                 &daemon,
+                command_scope.clone(),
                 &command_id,
                 &form,
                 probe_argument(&command_id),
@@ -491,6 +619,92 @@ async fn command_catalog_serves_every_form_it_marks_served() {
     assert!(checked > 0, "the served set must not be empty");
 }
 
+/// A launch-registered tab can read the effective policy before it has a session.
+#[tokio::test]
+async fn command_execute_reads_policy_from_a_first_launch_scope_without_a_session() {
+    let pool = migrated_pool().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    let daemon = daemon_with_run_store(pool, root.path().join("runs"));
+    let (project_id, workspace_id) =
+        register_project_binding(&daemon, root.path(), "first-launch-policy").await;
+    let command_scope = scope_for_binding(project_id, workspace_id, None);
+    let version = codegg_core::command_catalog::catalog_version();
+
+    let result = execute_with_scope(&daemon, command_scope, "policy", "", "", version).await;
+
+    assert_eq!(
+        result.status,
+        codegg_protocol::core::CommandOutcomeStatusDto::Completed,
+        "the policy read must execute from a bound sessionless launch scope: {result:?}"
+    );
+    assert!(
+        !result.run_id.is_empty(),
+        "the policy read must be audited as a run"
+    );
+    assert!(
+        result.response.is_some(),
+        "the policy read must return its inner response"
+    );
+}
+
+/// An absent binding is distinct from an identity the resolver cannot resolve.
+#[tokio::test]
+async fn command_execute_refuses_an_unbound_scope_with_a_reason() {
+    let pool = migrated_pool().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    let daemon = daemon_with_run_store(pool, root.path().join("runs"));
+    let command_scope = scope_for_binding(String::new(), String::new(), None);
+    let version = codegg_core::command_catalog::catalog_version();
+
+    let result = execute_with_scope(&daemon, command_scope, "policy", "", "", version).await;
+
+    assert_eq!(
+        result.status,
+        codegg_protocol::core::CommandOutcomeStatusDto::Refused,
+        "an unbound command scope must be refused"
+    );
+    assert!(result.run_id.is_empty(), "a refusal must not open a run");
+    assert!(
+        result
+            .lines
+            .iter()
+            .any(|line| { line.contains("run_store_unavailable") && line.contains("is unbound") }),
+        "the refusal must distinguish an unbound scope and explain it: {:?}",
+        result.lines
+    );
+}
+
+/// A failed lookup is refused with the context resolver's reason.
+#[tokio::test]
+async fn command_execute_refuses_an_unresolvable_scope_with_the_resolver_reason() {
+    let pool = migrated_pool().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    let daemon = daemon_with_run_store(pool, root.path().join("runs"));
+    let command_scope = scope_for_binding(
+        "missing-project".to_string(),
+        "missing-workspace".to_string(),
+        None,
+    );
+    let version = codegg_core::command_catalog::catalog_version();
+
+    let result = execute_with_scope(&daemon, command_scope, "policy", "", "", version).await;
+
+    assert_eq!(
+        result.status,
+        codegg_protocol::core::CommandOutcomeStatusDto::Refused,
+        "an unresolvable command scope must be refused"
+    );
+    assert!(result.run_id.is_empty(), "a refusal must not open a run");
+    assert!(
+        result.lines.iter().any(|line| {
+            line.contains("run_store_unavailable")
+                && line.contains("could not be resolved by the daemon: project was not found")
+        }),
+        "the refusal must retain the resolver reason: {:?}",
+        result.lines
+    );
+}
+
 /// A command that acts on a session refuses when the request names no
 /// session, with a reason distinct from "not served".
 #[tokio::test]
@@ -542,9 +756,6 @@ async fn command_execute_refuses_a_session_command_without_a_session() {
     assert!(result.run_id.is_empty(), "a refusal must not open a run");
 }
 
-/// The catalog publishes the daemon's own serve-ability, so a frontend can
-/// show a command the daemon does not serve as unavailable instead of
-/// dispatching into a refusal.
 #[tokio::test]
 async fn command_catalog_publishes_the_daemons_serve_ability() {
     let pool = migrated_pool().await;
@@ -569,9 +780,9 @@ async fn command_catalog_publishes_the_daemons_serve_ability() {
             }
         }
     }
-    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
-    // 64: `/advisor`'s bare form is served by the frontend.
-    assert_eq!(frontend, 64, "64 forms are frontend effects");
+    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects; 64:
+    // `/advisor`'s bare form is served by the frontend; 70: `/snippet` added six.
+    assert_eq!(frontend, 70, "70 forms are frontend effects");
     assert!(served > 0, "the daemon must publish the forms it serves");
 }
 
@@ -619,7 +830,7 @@ async fn command_catalog_publishes_the_action_of_every_frontend_effect() {
             }
         }
     }
-    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects;
-    // 64: `/advisor`'s bare form is served by the frontend.
-    assert_eq!(frontend, 64, "64 forms are frontend effects");
+    // 63: main's 61 plus `/toast` and `/statusline`, the frontend effects; 64:
+    // `/advisor`'s bare form is served by the frontend; 70: `/snippet` added six.
+    assert_eq!(frontend, 70, "70 forms are frontend effects");
 }

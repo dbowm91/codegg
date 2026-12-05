@@ -85,6 +85,14 @@ pub(crate) fn sync_derived_from_projection(app: &mut App) {
 
 pub(crate) fn bind_active_session(app: &mut App) {
     let active_session_id = app.active_session_id().map(str::to_owned);
+    let active_project_id = app.active_project_id().map(str::to_owned);
+    crate::commands::mcp_sidebar::refresh_for_session(app, active_session_id.clone(), false);
+    crate::commands::skills_sidebar::refresh_for_binding(
+        app,
+        active_session_id.clone(),
+        active_project_id,
+        false,
+    );
     if app.projection_client.primary_session_id() != active_session_id.as_deref() {
         // Rows are session-scoped. A missing new snapshot during a session
         // switch must not leave the previous session's children visible or

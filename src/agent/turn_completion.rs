@@ -724,8 +724,13 @@ impl AgentLoop {
         };
 
         let prefix = format!("msg_{}", uuid::Uuid::new_v4().simple());
-        let transcript =
-            super::transcript::build_turn_transcript(&self.session_id, &prefix, prompt, events);
+        let transcript = super::transcript::build_turn_transcript_with_media(
+            &self.session_id,
+            &prefix,
+            prompt,
+            events,
+            &self.media_budget.transcript_media,
+        );
         if transcript.entries.is_empty() {
             return;
         }

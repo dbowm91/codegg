@@ -209,6 +209,26 @@ fn extract_message_text(message: &crate::dto::Message) -> String {
                 }
                 out.push_str(url);
             }
+            crate::dto::PartData::Media {
+                media_type,
+                handle,
+                size_bytes,
+                name,
+                width,
+                height,
+            } => {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&projected_media_text(
+                    media_type,
+                    handle,
+                    *size_bytes,
+                    name.as_deref(),
+                    *width,
+                    *height,
+                ));
+            }
             crate::dto::PartData::File { path, .. } => {
                 if !out.is_empty() {
                     out.push('\n');
@@ -218,6 +238,53 @@ fn extract_message_text(message: &crate::dto::Message) -> String {
         }
     }
     truncate_str(&out, MAX_PROJECTION_STRING_BYTES).into_owned()
+}
+
+fn projected_media_text(
+    media_type: &str,
+    handle: &str,
+    size_bytes: u64,
+    name: Option<&str>,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> String {
+    const MAX_HANDLE_BYTES: usize = 256;
+    const MAX_MEDIA_TYPE_BYTES: usize = 128;
+    const MAX_NAME_BYTES: usize = 256;
+    const MAX_MEDIA_BYTES: u64 = 16_777_216;
+    let mut media_type_parts = media_type.split('/');
+    let media_type_valid = matches!((media_type_parts.next(), media_type_parts.next()), (Some(major), Some(minor))
+        if !major.is_empty()
+            && !minor.is_empty()
+            && media_type_parts.next().is_none()
+            && media_type.len() <= MAX_MEDIA_TYPE_BYTES
+            && media_type.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"/.-+".contains(&byte)));
+    let handle_valid = handle.starts_with("ctx://tool/")
+        && handle.len() <= MAX_HANDLE_BYTES
+        && handle
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_./:-".contains(&byte));
+    let name_valid =
+        name.is_none_or(|name| name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control));
+    let dimensions_valid = width != Some(0) && height != Some(0);
+    if !media_type_valid
+        || !handle_valid
+        || size_bytes > MAX_MEDIA_BYTES
+        || !name_valid
+        || !dimensions_valid
+    {
+        return "[media unavailable]".to_string();
+    }
+    let kind = media_type_parts_before_slash(media_type);
+    let dimensions = match (width, height) {
+        (Some(width), Some(height)) => format!(" {width}x{height}"),
+        _ => String::new(),
+    };
+    format!("[{kind}{dimensions} {size_bytes} bytes {handle}]")
+}
+
+fn media_type_parts_before_slash(media_type: &str) -> &str {
+    media_type.split('/').next().unwrap_or("media")
 }
 
 /// Map a [`CoreResponse::SnapshotDaemon`] payload to a single
@@ -638,7 +705,7 @@ pub fn projection_events_from_core(env: &EventEnvelope<CoreEvent>) -> Vec<Projec
             convergence.normalise();
             events.push(ProjectionEvent::ConvergenceUpserted { convergence });
         }
-        CoreEvent::FileChanged { path, action } => {
+        CoreEvent::FileChanged { path, action, .. } => {
             let change = match action.as_str() {
                 "created" | "create" => FileChangeProjection::Created { path: path.clone() },
                 "deleted" | "delete" => FileChangeProjection::Deleted { path: path.clone() },
@@ -1118,6 +1185,42 @@ mod tests {
             turn_id: Some("t1".into()),
             payload: event,
         }
+    }
+
+    #[test]
+    fn replayed_media_projects_as_bounded_metadata_only_text() {
+        let handle = "ctx://tool/session-1/3/call-1";
+        let message = crate::dto::Message {
+            id: "assistant-1".into(),
+            session_id: "session-1".into(),
+            time_created: 0,
+            time_updated: 0,
+            data: crate::dto::MessageData {
+                id: "assistant-1".into(),
+                session_id: "session-1".into(),
+                message_id: "assistant-1".into(),
+                parts: vec![crate::dto::PartInfo {
+                    id: "assistant-1-0".into(),
+                    session_id: "session-1".into(),
+                    message_id: "assistant-1".into(),
+                    data: crate::dto::PartData::Media {
+                        media_type: "image/png".into(),
+                        handle: handle.into(),
+                        size_bytes: 4,
+                        name: Some("private.png".into()),
+                        width: Some(12),
+                        height: Some(8),
+                    },
+                }],
+                role: Some(crate::dto::MessageRole::Assistant),
+            },
+        };
+
+        let projection = extract_message_text(&message);
+        assert!(projection.contains("image 12x8 4 bytes"));
+        assert!(projection.contains(handle));
+        assert!(!projection.contains("private.png"));
+        assert!(!projection.contains("AQIDBA=="));
     }
 
     #[test]

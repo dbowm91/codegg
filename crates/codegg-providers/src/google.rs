@@ -26,22 +26,7 @@ impl GoogleProvider {
     }
 
     fn try_build_body(&self, req: &ChatRequest) -> Result<serde_json::Value, ProviderError> {
-        let mut canonical = crate::wire::canonical_request(req, None);
-        if let Some(system) = req.system.as_deref().filter(|_| {
-            !canonical
-                .messages
-                .iter()
-                .any(|message| message.role == eggpool_wire::ir::CanonicalRole::System)
-        }) {
-            canonical
-                .messages
-                .insert(0, crate::wire::system_message(system));
-        }
-        crate::wire::encode(
-            &canonical,
-            eggpool_wire::profile::WireSurface::GeminiGenerateContent,
-            false,
-        )
+        crate::wire::encode_gemini(req)
     }
 }
 

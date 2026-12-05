@@ -35,21 +35,27 @@ use codegg::protocol::interactive_process::{
     InteractiveResync,
 };
 
-/// Resolve the canonical workspace for a new terminal from the active
-/// session's binding.
+/// Resolve the canonical workspace for a new terminal.
 ///
-/// Multi-project routing primitive: each project's session drives its
-/// own terminals. There is deliberately no `current_dir` fallback — a
-/// terminal without a canonical workspace binding is refused with an
-/// actionable error rather than attached to an ambient directory.
+/// Existing session-backed terminals keep their session binding. When no
+/// session exists, the active tab supplies the daemon-assigned workspace ID.
+/// There is deliberately no `current_dir` fallback: a terminal without a
+/// canonical workspace identity is refused rather than attached to an ambient
+/// directory.
 pub(crate) fn resolve_terminal_workspace(app: &App) -> Result<String, String> {
-    let session = app.session_state.session.as_ref().ok_or_else(|| {
-        "No active session; open a project session before creating a terminal".to_string()
-    })?;
-    session.workspace_id.clone().ok_or_else(|| {
-        "The current session has no canonical workspace binding; cannot create a terminal"
-            .to_string()
-    })
+    if let Some(session) = app.session_state.session.as_ref() {
+        return session.workspace_id.clone().ok_or_else(|| {
+            "The current session has no canonical workspace binding; cannot create a terminal"
+                .to_string()
+        });
+    }
+
+    app.project_execution_context()?
+        .workspace_id
+        .ok_or_else(|| {
+            "The active project has no canonical workspace binding; cannot create a terminal"
+                .to_string()
+        })
 }
 
 /// Currently viewed terminal handle for dialog-scoped actions.
@@ -2888,11 +2894,51 @@ mod tests {
     }
 
     #[test]
-    fn terminal_workspace_requires_a_bound_session() {
-        let app = test_app();
-        // The fixture has no session, so workspace resolution must fail
-        // with an actionable error rather than falling back to ambient cwd.
-        assert!(resolve_terminal_workspace(&app).is_err());
+    fn terminal_workspace_uses_active_tab_without_a_session() {
+        let mut app = test_app();
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active tab");
+        tab.workspace_id = Some("workspace-tab".to_string());
+
+        assert_eq!(
+            resolve_terminal_workspace(&app).expect("tab supplies workspace identity"),
+            "workspace-tab"
+        );
+    }
+
+    #[test]
+    fn terminal_workspace_without_identity_refuses_instead_of_using_its_path() {
+        let mut app = test_app();
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active tab");
+        tab.workspace_root = Some(std::path::PathBuf::from("/registered/workspace"));
+        tab.workspace_id = None;
+
+        let error = resolve_terminal_workspace(&app).expect_err("workspace ID is required");
+        assert!(error.contains("canonical workspace binding"), "{error}");
+    }
+
+    #[test]
+    fn terminal_workspace_keeps_a_bound_sessions_workspace() {
+        let mut app = test_app();
+        app.project_tabs
+            .active_mut()
+            .expect("test app has an active tab")
+            .workspace_id = Some("workspace-tab".to_string());
+        bind_workspace_session(
+            &mut app,
+            "workspace-session",
+            std::path::Path::new("/session/workspace"),
+        );
+
+        assert_eq!(
+            resolve_terminal_workspace(&app).expect("session binding remains authoritative"),
+            "workspace-session"
+        );
     }
 
     #[test]
@@ -3742,7 +3788,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("workspace");
         let mut app = pull_test_app(dir.path(), marker_shell()).await;
 
-        drain_tui_commands(&mut app).await;
+        let handle = await_terminal_create(&mut app).await;
+        await_live_attachment(&mut app, &handle).await;
+        assert!(
+            app.terminal_box_owns_keyboard(),
+            "the premise is a live box holding the keyboard: the box is mounted \
+             by the attach completion, so one drain can return with no surface \
+             at all, and Esc would then prove nothing about the badge"
+        );
+
         app.on_key(key(crossterm::event::KeyCode::Esc));
 
         // The composer's private mode was never touched by the box, so it still
@@ -3752,6 +3806,10 @@ mod tests {
             app.ui_state.input_mode,
             crate::input::InputMode::Insert,
             "the box never writes the composer's mode, so this stale field is the trap"
+        );
+        assert!(
+            app.terminal_box_has_keyboard(),
+            "Esc leaves the box open on its reader; a closed box would answer for no surface"
         );
         assert_eq!(
             app.composer_input_mode(),

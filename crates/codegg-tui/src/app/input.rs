@@ -80,6 +80,22 @@ impl App {
                 crate::commands::appearance::revert_status_line(self, &segments);
                 self.close_dialog();
             }
+            TuiMsg::OpenSessionPanelSections => {
+                crate::commands::appearance::dispatch_session_panel_sections(self);
+            }
+            TuiMsg::SessionPanelSectionsPreview { sections } => {
+                self.sidebar.set_sections(
+                    crate::components::session_sections::SessionPanelSelection::from_ids(&sections),
+                );
+            }
+            TuiMsg::SessionPanelSectionsCommit { sections } => {
+                crate::commands::appearance::commit_session_panel_sections(self, &sections);
+                self.close_dialog();
+            }
+            TuiMsg::SessionPanelSectionsRevert { sections } => {
+                crate::commands::appearance::revert_session_panel_sections(self, &sections);
+                self.close_dialog();
+            }
             TuiMsg::OpenShareDialog => {
                 if let Some(ref session) = self.session_state.session {
                     let session_id = session.id.clone();
@@ -1051,6 +1067,9 @@ impl App {
             TuiMsg::FilesAscend { path } => {
                 // The authority resolves "one level up" against the unfiltered rows.
                 crate::commands::file_tree::ascend_one_level(self, &path);
+            }
+            TuiMsg::Snippet(intent) => {
+                crate::commands::snippet::handle_intent(self, intent);
             }
             TuiMsg::FilesSelect { path } => {
                 // The surface names the row; the authority records it.

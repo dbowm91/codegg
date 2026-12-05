@@ -15,7 +15,7 @@
 //! movement. That is what lets the picker wrap while the panel list keeps its
 //! registry clamp.
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 use std::sync::Arc;
 
@@ -94,15 +94,20 @@ impl ListFilter {
         self.query.pop();
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.query.clear();
-    }
-
     /// True when every whitespace-separated term matches at least one of
     /// `terms` — the AND rule: typing "cyber red" narrows, it does not widen.
     ///
     /// An empty query matches everything, which is what makes `filtering()` and
     /// this predicate agree about the unfiltered list.
+    /// Reset the query.
+    ///
+    /// Test-only: the production gesture ladder has no clear, so the method
+    /// exists for a test that starts a second filter phase.
+    #[cfg(test)]
+    pub(crate) fn clear(&mut self) {
+        self.query.clear();
+    }
+
     pub(crate) fn matches(&self, terms: &[&str]) -> bool {
         let query = self.query.trim().to_lowercase();
         if query.is_empty() {
@@ -124,9 +129,31 @@ impl ListFilter {
         theme: &Arc<Theme>,
         subject: &'static str,
     ) -> Vec<Span<'s>> {
-        let mut spans = if self.filtering() {
+        let mut spans = self.filter_text(theme, subject);
+        spans.extend(self.mode_badge(theme));
+        spans
+    }
+
+    pub(crate) fn filter_row_with_badge_foreground<'s>(
+        &self,
+        theme: &Arc<Theme>,
+        subject: &'static str,
+        badge_foreground: Color,
+    ) -> Vec<Span<'s>> {
+        let mut spans = self.filter_text(theme, subject);
+        spans.extend(self.mode_badge_with_foreground(theme, badge_foreground));
+        spans
+    }
+
+    fn filter_text<'s>(&self, theme: &Arc<Theme>, subject: &'static str) -> Vec<Span<'s>> {
+        let muted = if theme.muted == theme.background {
+            theme.foreground
+        } else {
+            theme.muted
+        };
+        if self.filtering() {
             vec![
-                Span::styled("search ", Style::default().fg(theme.muted)),
+                Span::styled("search ", Style::default().fg(muted)),
                 Span::styled(
                     format!("{}_", self.query()),
                     Style::default().fg(theme.primary),
@@ -134,17 +161,15 @@ impl ListFilter {
             ]
         } else if self.mode == InputMode::Normal {
             vec![
-                Span::styled("i to filter", Style::default().fg(theme.muted)),
+                Span::styled("i to filter", Style::default().fg(muted)),
                 Span::styled(format!(" {subject}"), Style::default().fg(theme.border)),
             ]
         } else {
             vec![Span::styled(
                 format!("type to filter {subject}…"),
-                Style::default().fg(theme.muted),
+                Style::default().fg(muted),
             )]
-        };
-        spans.extend(self.mode_badge(theme));
-        spans
+        }
     }
 
     /// Inverse-video `INS`/`NOR` badge, matching every other dockable box.
@@ -153,6 +178,14 @@ impl ListFilter {
     /// opens in Normal, and a user who presses `j` expecting to scroll and gets
     /// nothing typed has no other way to find out why.
     pub(crate) fn mode_badge<'s>(&self, theme: &Arc<Theme>) -> Vec<Span<'s>> {
+        self.mode_badge_with_foreground(theme, theme.background)
+    }
+
+    fn mode_badge_with_foreground<'s>(
+        &self,
+        theme: &Arc<Theme>,
+        foreground: Color,
+    ) -> Vec<Span<'s>> {
         let (label, colour) = match self.mode {
             InputMode::Normal => ("NOR", theme.muted),
             InputMode::Insert => ("INS", theme.primary),
@@ -162,7 +195,7 @@ impl ListFilter {
             Span::styled(
                 format!(" {label} "),
                 Style::default()
-                    .fg(theme.background)
+                    .fg(foreground)
                     .bg(colour)
                     .add_modifier(Modifier::BOLD),
             ),
@@ -172,10 +205,8 @@ impl ListFilter {
     /// Handle the keys every one of these boxes shares: Esc, the arrows,
     /// PageUp/PageDown, j/k, i/a, and Insert-mode text.
     ///
-    /// The Esc ladder is ordered and never skips a rung: Insert to Normal with
-    /// the query kept, then Normal with a query clears it, and only then
-    /// `KeyOutcome::Exit`. A user who typed a filter must not lose the preview on
-    /// the keystroke that only meant "stop typing".
+    /// Esc is a mode step only while Insert is active. In Normal, it exits
+    /// immediately; the owning dialog closes and discards any active query.
     ///
     /// Arrows and paging are not text, so they keep their meaning in both modes.
     pub(crate) fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> KeyOutcome {
@@ -185,11 +216,15 @@ impl ListFilter {
             KeyCode::Esc => {
                 if self.mode == InputMode::Insert {
                     self.mode = InputMode::Normal;
-                } else if self.query.is_empty() {
-                    return KeyOutcome::Exit;
                 } else {
-                    self.clear();
+                    return KeyOutcome::Exit;
                 }
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                return KeyOutcome::Page(-1);
+            }
+            KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
+                return KeyOutcome::Page(1);
             }
             KeyCode::Up => return KeyOutcome::Step(-1),
             KeyCode::Down => return KeyOutcome::Step(1),
@@ -264,11 +299,9 @@ mod tests {
     }
 
     #[test]
-    fn the_esc_ladder_keeps_the_query_before_it_clears_anything() {
-        // Insert to Normal keeps the text; Normal with text clears it; only the
-        // third press asks the caller what closing means. A ladder that
-        // collapsed the first two rungs would discard a filter on the keystroke
-        // that meant "stop typing".
+    fn insert_escape_keeps_the_query_and_normal_escape_exits_immediately() {
+        // Insert to Normal keeps the text; the next Esc asks the owner to close,
+        // discarding the query with the dialog instead of requiring a clear rung.
         let (mut filter, outcomes) = typed("red");
         assert_eq!(filter.query(), "red");
         assert!(
@@ -282,13 +315,15 @@ mod tests {
         assert_eq!(filter.mode(), InputMode::Normal);
         assert_eq!(filter.query(), "red", "the first Esc only leaves Insert");
 
-        assert_eq!(filter.handle_key(key(KeyCode::Esc)), KeyOutcome::Handled);
-        assert_eq!(filter.query(), "", "the second Esc clears the query");
-
         assert_eq!(
             filter.handle_key(key(KeyCode::Esc)),
             KeyOutcome::Exit,
-            "only the third Esc asks the caller what closing means"
+            "the first Normal-mode Esc exits and closes the query with the dialog"
+        );
+        assert_eq!(
+            filter.query(),
+            "red",
+            "the component does not clear the query first"
         );
     }
 
@@ -365,6 +400,25 @@ mod tests {
             KeyOutcome::Page(-1)
         );
         assert_eq!(filter.query(), "", "a movement key is not text");
+    }
+
+    #[test]
+    fn control_u_and_control_d_report_page_outcomes_without_becoming_text() {
+        let mut filter = ListFilter::new();
+        assert_eq!(
+            filter.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL,)),
+            KeyOutcome::Page(-1)
+        );
+        assert_eq!(
+            filter.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL,)),
+            KeyOutcome::Page(1)
+        );
+        filter.handle_key(key(KeyCode::Char('i')));
+        assert_eq!(
+            filter.handle_key(key(KeyCode::Char('d'))),
+            KeyOutcome::Handled
+        );
+        assert_eq!(filter.query(), "d", "unmodified d remains filter text");
     }
 
     #[test]

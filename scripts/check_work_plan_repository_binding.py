@@ -198,6 +198,13 @@ def _self_test() -> int:
             lambda text: text + '\neggplan-repo = "0.1"\n',
         )
 
+    def eggplan_dependency_in_build_output(tree: Path) -> None:
+        write(
+            tree,
+            "target/scratch-baseline/Cargo.toml",
+            '[workspace]\nmembers = ["."]\n\neggplan-repo = "0.1"\n',
+        )
+
     def arbiter_stops_refusing_bound_plans(tree: Path) -> None:
         edit(
             tree,
@@ -255,6 +262,12 @@ def _self_test() -> int:
         "Eggplan crate dependency must stay in the root manifest",
     )
     case(
+        "Eggplan dependency in build output under target/",
+        eggplan_dependency_in_build_output,
+        0,
+        _CLEAN_RESULT,
+    )
+    case(
         "arbiter stops refusing a bound plan",
         arbiter_stops_refusing_bound_plans,
         1,
@@ -295,7 +308,11 @@ def _self_test() -> int:
             "anti-vacuity: the src/ and crates/ walks find no Rust files, so the "
             "ownership rules would check nothing"
         )
-    manifests = [path for path in real_root.rglob("Cargo.toml") if path.name == "Cargo.toml"]
+    manifests = [
+        path
+        for path in real_root.rglob("Cargo.toml")
+        if path.name == "Cargo.toml" and "target" not in path.relative_to(real_root).parts
+    ]
     if len(manifests) < 2:
         failures.append(
             "anti-vacuity: fewer than two manifests are reachable, so the member "
@@ -306,7 +323,7 @@ def _self_test() -> int:
         for failure in failures:
             print(f"work-plan-repository-binding self-test failed: {failure}")
         return 1
-    print(f"work-plan-repository-binding self-test ok (9 cases, {walked} sources)")
+    print(f"work-plan-repository-binding self-test ok (10 cases, {walked} sources)")
     return 0
 
 
@@ -341,6 +358,14 @@ def main() -> int:
     for manifest in sorted(ROOT.rglob("Cargo.toml")):
         name = rel(manifest)
         if name == "Cargo.toml":
+            continue
+        # Build output is not a workspace member. A scratch tree extracted
+        # under `target/` carries a copy of an older manifest, and reading it
+        # as one of this repository's members would report a violation that no
+        # shipped manifest carries. The test is on the repository-relative
+        # parts, so an ancestor directory named `target` cannot switch the
+        # rule off.
+        if "target" in name.split("/"):
             continue
         text = manifest.read_text(encoding="utf-8")
         if re.search(r"^\s*eggplan-(repo|core|codegg-compat)\b", text, re.MULTILINE):

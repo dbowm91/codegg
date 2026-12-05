@@ -260,6 +260,9 @@ fn truncate_to_width(text: &str, width: usize) -> String {
 }
 
 impl Component for TaskScheduleDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         // Ctrl+Enter confirms from any field.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Enter {

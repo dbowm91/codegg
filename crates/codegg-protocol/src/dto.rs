@@ -1057,6 +1057,17 @@ pub enum PartData {
     Image {
         url: String,
     },
+    Media {
+        media_type: String,
+        handle: String,
+        size_bytes: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+    },
     File {
         path: String,
         content: String,
@@ -1152,8 +1163,21 @@ impl Default for ProviderMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ContentPart {
-    Text { text: String },
-    Image { image_url: ImageUrl },
+    Text {
+        text: String,
+    },
+    Image {
+        image_url: ImageUrl,
+    },
+    Audio {
+        data: String,
+        media_type: String,
+    },
+    Document {
+        data: String,
+        media_type: String,
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

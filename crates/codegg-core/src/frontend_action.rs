@@ -59,6 +59,7 @@ pub enum FrontendAction {
     ShowToolBackends,
     FocusTerminal,
     ShowSkills,
+    ShowSnippets,
     ShowStatus,
     /// Open the footer's element picker (`/statusline`).
     ///
@@ -139,6 +140,7 @@ impl FrontendAction {
             Self::ShowToolBackends => "show_tool_backends",
             Self::FocusTerminal => "focus_terminal",
             Self::ShowSkills => "show_skills",
+            Self::ShowSnippets => "show_snippets",
             Self::ShowStatus => "show_status",
             Self::ShowStatusLine => "show_status_line",
             Self::ShowToolContracts => "show_tool_contracts",
@@ -201,6 +203,7 @@ impl FrontendAction {
         FrontendAction::ShowToolBackends,
         FrontendAction::FocusTerminal,
         FrontendAction::ShowSkills,
+        FrontendAction::ShowSnippets,
         FrontendAction::ShowStatus,
         FrontendAction::ShowStatusLine,
         FrontendAction::ShowToolContracts,
@@ -559,6 +562,18 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::InsertCommandTemplate,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("pr", ""), ("issue", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowSnippets,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[
+            ("snippet", ""),
+            ("snippet", "add"),
+            ("snippet", "delete"),
+            ("snippet", "edit"),
+            ("snippet", "export"),
+            ("snippet", "import"),
+        ],
     },
     FrontendActionDeclaration {
         action: FrontendAction::OpenAdvisorPicker,

@@ -162,6 +162,9 @@ pub enum ImportSource {
 const IMPORT_BODY_ROWS: u16 = 9;
 
 impl Component for ImportDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn preferred_area(&self, available: Rect) -> Rect {
         crate::components::dialog_size::preferred_rows(
             available,

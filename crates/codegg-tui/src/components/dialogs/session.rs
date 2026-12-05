@@ -1047,6 +1047,9 @@ impl SessionDialog {
 }
 
 impl Component for SessionDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         // The panel docking gesture, under the same "filter is empty"
         // guard that keeps `j`/`k` as navigation below. While a query is

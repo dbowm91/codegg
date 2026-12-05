@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
 
 use crate::error::McpError;
 use crate::mcp::{
     protocol, McpPrompt, McpPromptMessage, McpPromptResult, McpResource, McpResourceContent,
-    McpTool, McpToolCallResult, PromptArgument, MAX_RESOURCE_ENTRIES,
+    McpTool, McpToolCallResult, PromptArgument, MAX_MCP_RESPONSE_BYTES, MAX_RESOURCE_ENTRIES,
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,6 +42,48 @@ fn format_rpc_error(error: &JsonRpcError) -> String {
     match &error.data {
         Some(data) => format!("{} (code {}; data: {})", error.message, error.code, data),
         None => format!("{} (code {})", error.message, error.code),
+    }
+}
+
+async fn read_mcp_line<R>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, McpError>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let (consumed, ends_line) = {
+            let available = reader
+                .fill_buf()
+                .await
+                .map_err(|_| McpError::Connection("MCP response read failed".into()))?;
+            if available.is_empty() {
+                return if line.is_empty() {
+                    Ok(None)
+                } else {
+                    String::from_utf8(line).map(Some).map_err(|_| {
+                        McpError::Connection("MCP response line is not valid UTF-8".into())
+                    })
+                };
+            }
+            let consumed = available
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(available.len(), |index| index + 1);
+            if consumed > max_bytes.saturating_sub(line.len()) {
+                return Err(McpError::Connection(format!(
+                    "MCP response line exceeds {max_bytes} bytes"
+                )));
+            }
+            let ends_line = available.get(consumed - 1) == Some(&b'\n');
+            line.extend_from_slice(&available[..consumed]);
+            (consumed, ends_line)
+        };
+        reader.consume(consumed);
+        if ends_line {
+            return String::from_utf8(line)
+                .map(Some)
+                .map_err(|_| McpError::Connection("MCP response line is not valid UTF-8".into()));
+        }
     }
 }
 
@@ -264,58 +306,7 @@ impl LocalClient {
         });
 
         let result = self.send_request("tools/call", params).await?;
-        let content = result
-            .get("content")
-            .and_then(|c| c.as_array())
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-
-        let text_parts: Vec<String> = content
-            .iter()
-            .filter_map(|c| {
-                c.get("type")
-                    .and_then(|t| t.as_str())
-                    .filter(|t| *t == "text")
-                    .and_then(|_| c.get("text").and_then(|t| t.as_str()))
-                    .map(String::from)
-            })
-            .collect();
-        let structured = result.get("structuredContent").cloned().or_else(|| {
-            content.iter().find_map(|c| {
-                (c.get("type").and_then(|t| t.as_str()) == Some("json"))
-                    .then(|| c.get("json").cloned())
-                    .flatten()
-            })
-        });
-        if content.is_empty() && structured.is_none() {
-            return Err(McpError::ToolCall("invalid tool result".into()));
-        }
-        let text = text_parts.join("\n");
-        let text = if text.is_empty() {
-            structured
-                .as_ref()
-                .map(serde_json::Value::to_string)
-                .unwrap_or_default()
-        } else {
-            text
-        };
-
-        Ok(McpToolCallResult {
-            text,
-            structured,
-            is_error: result
-                .get("isError")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            result_type: result
-                .get("resultType")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned),
-            metadata: protocol::bounded_optional_value(
-                result.get("_meta"),
-                protocol::MAX_MCP_METADATA_BYTES,
-            ),
-        })
+        protocol::parse_tool_call_result(&result)
     }
 
     pub async fn list_prompts(&mut self) -> Result<Vec<McpPrompt>, McpError> {
@@ -475,33 +466,11 @@ impl LocalClient {
             .get("contents")
             .and_then(|c| c.as_array())
             .ok_or_else(|| McpError::Server("invalid resource response".into()))?;
-        Ok(contents
-            .iter()
-            .take(MAX_RESOURCE_ENTRIES)
-            .map(|content| {
-                let uri = content
-                    .get("uri")
-                    .and_then(|u| u.as_str())
-                    .unwrap_or(uri)
-                    .to_string();
-                let mime_type = content
-                    .get("mimeType")
-                    .and_then(|m| m.as_str())
-                    .map(|value| protocol::bounded_string(value, 256));
-                let text = content.get("text").and_then(|t| t.as_str()).map(|value| {
-                    protocol::bounded_string(value, crate::mcp::MAX_RESOURCE_TEXT_BYTES)
-                });
-                let blob = content.get("blob").and_then(|b| b.as_str()).map(|value| {
-                    protocol::bounded_string(value, crate::mcp::MAX_RESOURCE_TEXT_BYTES)
-                });
-                McpResourceContent {
-                    uri,
-                    mime_type,
-                    text,
-                    blob,
-                }
-            })
-            .collect())
+        Ok(protocol::parse_resource_contents(
+            contents,
+            uri,
+            protocol::DEFAULT_MEDIA_CAPS,
+        ))
     }
 
     pub async fn shutdown(&mut self) -> Result<(), McpError> {
@@ -652,24 +621,26 @@ impl LocalClient {
         shutdown: Arc<Notify>,
     ) {
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
         loop {
-            line.clear();
             let read_result = tokio::select! {
                 biased;
                 _ = shutdown.notified() => break,
-                result = reader.read_line(&mut line) => result,
+                result = read_mcp_line(&mut reader, MAX_MCP_RESPONSE_BYTES) => result,
             };
 
-            let bytes = match read_result {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(_) => break,
+            let line = match read_result {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(error) => {
+                    let message = format!("MCP response framing failed: {error}");
+                    tracing::warn!(message = %message, "closing MCP stdio reader");
+                    let mut pending_lock = pending.lock().await;
+                    for (_, tx) in pending_lock.drain() {
+                        let _ = tx.send(Err(McpError::Connection(message.clone())));
+                    }
+                    break;
+                }
             };
-
-            if bytes == 0 {
-                break;
-            }
 
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -733,6 +704,48 @@ impl Drop for LocalClient {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_response_line_at_limit_is_returned_without_truncation() {
+        let (mut writer, reader) = tokio::io::duplex(16);
+        writer
+            .write_all(b"123\n")
+            .await
+            .expect("write fixture line");
+        drop(writer);
+        let mut reader = BufReader::new(reader);
+
+        assert_eq!(
+            read_mcp_line(&mut reader, 4)
+                .await
+                .expect("line at the configured limit is valid")
+                .as_deref(),
+            Some("123\n")
+        );
+        assert_eq!(
+            read_mcp_line(&mut reader, 4)
+                .await
+                .expect("clean EOF is not an error"),
+            None
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn oversized_mcp_response_line_is_rejected_at_the_limit() {
+        let (mut writer, reader) = tokio::io::duplex(16);
+        writer
+            .write_all(b"12345\n")
+            .await
+            .expect("write fixture line");
+        drop(writer);
+        let mut reader = BufReader::new(reader);
+
+        let error = read_mcp_line(&mut reader, 4)
+            .await
+            .expect_err("line above the configured limit is rejected");
+        assert!(matches!(error, McpError::Connection(message)
+            if message == "MCP response line exceeds 4 bytes" && message.len() <= 64));
+    }
+
     fn modern_fixture() -> &'static str {
         r#"
             while IFS= read -r line; do
@@ -743,6 +756,38 @@ mod tests {
                 esac
             done
         "#
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn image_only_mcp_result_is_not_empty() {
+        let script = r#"
+            while IFS= read -r line; do
+                case "$line" in
+                    *server/discover*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}' ;;
+                    *tools/call*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}}' ;;
+                esac
+            done
+        "#;
+        let mut client = LocalClient::new(
+            "sh",
+            vec!["-c".to_string(), script.to_string()],
+            HashMap::new(),
+            2_000,
+        );
+        client
+            .initialize()
+            .await
+            .expect("fixture handshake succeeds");
+        let result = client
+            .call_tool_structured("image", json!({}))
+            .await
+            .expect("image-only tool call succeeds");
+        assert!(result.text.is_empty());
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].media_type, "image/png");
+        assert_eq!(result.attachments[0].bytes, b"hello");
+        assert!(!result.is_error);
+        client.shutdown().await.expect("fixture shutdown succeeds");
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -28,6 +28,7 @@ pub(crate) mod advisor;
 pub mod agent;
 pub mod auth;
 pub mod background_task_migration;
+pub mod browser;
 pub mod command;
 pub mod command_intent;
 pub mod command_outcome;

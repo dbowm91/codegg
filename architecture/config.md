@@ -64,10 +64,14 @@ compatibility.
 `merge_configs` combines each section with one of five shapes:
 
 - **whole-value** — the later layer's value replaces the section. This covers
-  the `merge_option!` overrides, `theme`, and the sections whose every field is
-  non-`Option` (`provider_connections`, `deterministic_tools`): serde has
-  already baked the default into the parsed value there, so field-by-field
-  combination cannot distinguish "unset" from "set to the default".
+  the `merge_option!` overrides, `theme`, and `[session_panel]`, plus sections
+  whose every field is non-`Option` (`provider_connections`,
+  `deterministic_tools`): serde has baked the default into those values, so
+  field-by-field combination cannot distinguish "unset" from "set to default".
+  A later layer containing `[session_panel]` replaces its complete ordered
+  selection; the list is neither extended nor inherited from a lower layer.
+  Provenance assigns every nested key to that last containing layer
+  (`last-containing`, combine depth 0).
 - **field-by-field** — the section's own fields combine; a nested block still
   replaces wholesale. `server`, `search`, `watcher`, `discovery`, `eggwork` and
   the eleven optional sections `approval_reviewer`, `command_intent`, `daemon`,
@@ -340,6 +344,7 @@ pub struct Config {
     pub tools: Option<HashMap<String, bool>>,
     pub formatter: Option<FormatterConfig>,
     pub lsp: Option<LspConfig>,
+    pub browser: Option<BrowserConfig>,
     pub lsp_semantic_cache: Option<LspSemanticCacheConfig>,
     pub watcher: Option<WatcherConfig>,
     pub snapshot: Option<bool>,
@@ -366,6 +371,7 @@ pub struct Config {
     pub security: Option<SecurityConfig>,
     pub research: Option<ResearchConfig>,
     pub theme: Option<ThemeConfig>,
+    pub session_panel: Option<SessionPanelConfig>,
     pub search: Option<SearchConfig>,
     pub tool_backends: Option<ToolBackendConfigSchema>,
     pub context: Option<ContextConfig>,
@@ -380,6 +386,21 @@ pub struct Config {
     pub eggwork: Option<EggworkConfig>,
 }
 ```
+
+### Browser review configuration (`BrowserConfig`, `BrowserReviewConfig`)
+
+`Config::browser` is optional and serde-defaulted. Its nested `review` block
+accepts optional viewport presets, overflow tolerance, viewport-count and report
+sample limits. Existing configs need no migration. The runtime defaults are
+owned by `ReviewSettings::resolve` in `src/browser/tools.rs`: desktop and
+mobile, 1.0 px tolerance, 20 offenders, and 5 console samples. Presets are
+`desktop` (1280×800), `tablet` (768×1024), and `mobile` (375×812).
+
+The limits are refusals, not silent clamps: `max_viewports` is 1–4,
+`overflow_tolerance_px` is finite and 0–50 px, `max_offenders` is 1–100,
+and `console_sample_limit` is 0–20. Unknown viewport names are refused by
+name. An `audit` can select up to the configured viewport limit; `layout`
+accepts a bounded per-call `tolerance`. See `docs/browser.md` for the review loop and user-facing example.
 
 ### ProviderConfig (`schema.rs:1612`)
 
@@ -616,6 +637,8 @@ guidance.
 - `deterministic_tools` / `preflight` — eggsact-backed tools
 - `command_intent` — command classification and routing
 - `daemon` / `scheduler` — daemon and scheduler settings
+- `session_panel.sections` — optional ordered Session panel section IDs; absent
+  keeps the built-in selection. See the whole-value merge rule above.
 - `scratch` — the daemon-owned scratch retention policy (M007). `enabled`
   (default `true`) turns the sweep on or off; `retention_days` (default `14`,
   floor `1`) is the age past which an **idle** session's scratch tree is
@@ -773,8 +796,13 @@ cargo test -p codegg-config -- validation   # validation tests
 - `architecture/search_backend.md` — search backend dispatch
 - `architecture/lsp.md` — LSP semantic cache config
 - `architecture/agent.md` — agent config usage
+- `docs/browser.md` — browser review settings and the review loop
 
-## Source Verification
+## Source verification
+
+Re-verified 2026-12-04 against `Config::session_panel` and `SessionPanelConfig` in `crates/codegg-config/src/schema.rs`, `merge_configs` and `test_merge_configs_replaces_session_panel_sections_whole` in `crates/codegg-config/src/paths.rs`, and `STRATEGY_TABLE` / `scalar` in `crates/codegg-config/src/provenance.rs`; the generated config catalog and example were also checked.
+
+Verified 2026-12-04 for the browser review contract against `Config::browser`, `BrowserConfig`, and `BrowserReviewConfig` in `crates/codegg-config/src/schema.rs`; the existing `scalar("browser")` strategy in `crates/codegg-config/src/provenance.rs`; `ReviewSettings::resolve` in `src/browser/tools.rs`; the `sentinel_config` catalog source; and `codegg.example.jsonc`.
 
 Verified 2026-10-06 against `crates/codegg-config/{schema.rs,paths.rs,watcher.rs}`.
 - Corrected 10 stale `file.rs:line` refs. `SearchConfig` had drifted the

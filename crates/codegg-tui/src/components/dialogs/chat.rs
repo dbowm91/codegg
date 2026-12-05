@@ -523,6 +523,14 @@ impl ChatDialog {
 }
 
 impl Component for ChatDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.mode == ChatMode::Normal {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        } else {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        }
+    }
+
     /// Answers the docking gesture itself, under its own mode check — in
     /// Insert, `Shift+L` is the letter `L` and must reach the composer. The
     /// host's central gate must therefore leave this dialog alone.

@@ -87,6 +87,10 @@ mod tests {
     struct NoPreference;
 
     impl Component for NoPreference {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
         fn handle_key(&mut self, _key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
             None
         }
@@ -105,6 +109,10 @@ mod tests {
     struct ClaimsTheWholeFrame;
 
     impl Component for ClaimsTheWholeFrame {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+
         fn handle_key(&mut self, _key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
             None
         }

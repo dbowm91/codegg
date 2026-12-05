@@ -1,0 +1,30 @@
+{
+  "captured_at": "2026-12-04T10:15:19.551641+00:00",
+  "detach_path": "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop -> crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown -> src/core/transport/daemon_socket.rs::handle_client -> src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+  "failures": [
+    "launch-first exited 4",
+    "expect-before-close: expected visible text 'C006_BEFORE_CLOSE'",
+    "before-close: screenshot capture failed",
+    "before-close: text frame capture failed",
+    "no durable turn admission receipt at before close",
+    "first TUI did not exit after the graceful two-press q sequence",
+    "provider event not observed: stream_chunk/C006_DURING_CLOSE",
+    "no durable turn admission receipt at while TUI closed",
+    "no durable transcript progress captured while the TUI was closed",
+    "cannot reattach because no session ID was recorded"
+  ],
+  "follow_up": null,
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T100957Z-67978/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T100957Z-67978/data",
+    "provider": "loopback-only OpenAI-compatible deterministic stream",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T100957Z-67978/workspace"
+  },
+  "milestone": "C006",
+  "result": {
+    "before_visible": false,
+    "during_chunk": false,
+    "reattached": false
+  },
+  "verdict": "proof inconclusive"
+}

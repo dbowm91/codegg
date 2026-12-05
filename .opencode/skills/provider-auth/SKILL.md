@@ -28,6 +28,7 @@ to violate.
 | Crypto | `crates/codegg-providers/src/crypto.rs`, `codegg_config::encryption` | AES-256-GCM + Argon2id; master key via `get_master_key()` (`CODEGG_MASTER_KEY`) |
 | Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog** — `models.rs`/`catalog.rs` were removed; see `architecture/provider.md` "Model discovery authority" |
 | Streaming | `wire.rs`, `responses_api.rs`, `text_tool_parser.rs` | Shared `eggpool-wire` kernel bridge (canonical request encode + stream decode), Responses API adapter, bounded textual tool-call repair |
+| Media encoding | `crates/codegg-providers/src/media_bounds.rs`, `wire.rs`, `bedrock.rs`, `google.rs` | Family media bounds and validation, canonical request mapping, provider-family media codecs |
 | Connection qualification | `crates/codegg-providers/src/qualification.rs`, `src/core/provider_qualification.rs`, `src/agent/provider_qualification.rs` | `CatalogOutcome` (transport/catalog axis) vs `CredentialVerification` (credential axis); `SetupProbeStrategy::credential_evidence()`; revision-scoped inference-feedback writer |
 
 ## Hard Rules
@@ -220,6 +221,11 @@ to violate.
     dimension is the defect this contract exists to remove. The kernel's
     neutral capability type is status-only: it never validates a label, so
     the accepted-label set stays in CodeGG's record.
+13. **Media encoding is not model capability.** `media_bounds::validate_request_media`
+    checks resolved `ProviderWirePolicy.media` and family limits before serialization;
+    per-part limits are min(P002 cap, family cap). Video remains a `video/*` document.
+    Unsupported kinds return typed errors, never silent drops. The matrix and limits
+    live in `architecture/provider.md` under *Provider media encoding*.
 
 ## Static Guards
 
@@ -270,4 +276,4 @@ env-reachable endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-04 against `media_bounds::MEDIA_BOUNDS`, `effective_media_limit` and `validate_request_media` in `crates/codegg-providers/src/media_bounds.rs`, and `encode_openai_chat`, `encode_openai_responses`, `encode_gemini` and `prepare_audio_request` in `crates/codegg-providers/src/wire.rs`, alongside the existing provider/auth symbols named above.

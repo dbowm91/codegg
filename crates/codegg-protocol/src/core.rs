@@ -32,6 +32,20 @@ pub const PROJECT_CATALOG_CAPABILITY: &str = "project_catalog.v1";
 pub const PROJECT_INIT_CAPABILITY: &str = "project_init.publish.v1";
 pub const MAX_PROJECT_INIT_DRAFT_BYTES: usize = 128 * 1024;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MediaPartDto {
+    pub media_type: String,
+    pub handle: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectInitOperationDto {
@@ -80,6 +94,122 @@ pub struct RequestEnvelope<T> {
     /// submission identity. A retry after an uncertain response must reuse it.
     pub request_id: String,
     pub payload: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetDto {
+    pub id: String,
+    pub description: String,
+    pub command: String,
+    pub tag: Vec<String>,
+    pub output: String,
+    pub folders: Vec<String>,
+    pub favorite: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub device_id: String,
+    pub deleted: bool,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetUpsertDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub description: String,
+    pub command: String,
+    pub tag: Vec<String>,
+    pub output: String,
+    pub folders: Vec<String>,
+    pub favorite: bool,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetDeleteDto {
+    pub id: String,
+    pub expected_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportDto {
+    pub path: String,
+    pub origin_library: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetExportDto {
+    pub path: String,
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportRefusalDto {
+    pub name: String,
+    pub field: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetImportReportDto {
+    pub path: String,
+    pub imported: u32,
+    pub skipped: u32,
+    pub refused: u32,
+    pub refusals: Vec<SnippetImportRefusalDto>,
+    pub omitted_refusals: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetExportReportDto {
+    pub path: String,
+    pub records: u32,
+    pub folders: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SnippetErrorDto {
+    DescriptionBound {
+        max_bytes: usize,
+    },
+    CommandBound {
+        max_bytes: usize,
+    },
+    TagCountBound {
+        max_tags: usize,
+    },
+    TagBound {
+        max_bytes: usize,
+    },
+    RecordCountBound {
+        max_records: usize,
+    },
+    TotalCommandBytesBound {
+        max_bytes: usize,
+    },
+    RevisionConflict {
+        id: String,
+        expected: Option<u64>,
+        current: Option<u64>,
+    },
+    CreateWithRevision,
+    RevisionOutOfRange,
+    RevisionExhausted,
+    NotFound {
+        id: String,
+    },
+    AlreadyDeleted {
+        id: String,
+    },
+    AmbiguousDescription {
+        description: String,
+        ids: Vec<String>,
+    },
+    Unavailable {
+        message: String,
+    },
 }
 
 /// Bounded project/workspace runtime-asset refresh protocol surface. Asset
@@ -1418,6 +1548,42 @@ impl DocumentLspSync {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerDto {
+    pub name: String,
+    pub origin: McpServerOriginDto,
+    pub status: McpServerStatusDto,
+    pub tool_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpServerOriginDto {
+    Configured,
+    Plugin {
+        plugin_id: String,
+        plugin_version: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "message", rename_all = "snake_case")]
+pub enum McpServerStatusDto {
+    Disabled,
+    Disconnected,
+    Connecting,
+    Connected,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct McpServerListDto {
+    #[serde(default)]
+    pub servers: Vec<McpServerDto>,
+    #[serde(default)]
+    pub total_count: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 // Snapshot variants carry bounded session/message payloads by design;
@@ -2333,6 +2499,32 @@ pub enum CoreResponse {
     /// rest of the runtime preference.
     ReasoningPreference {
         preference: RuntimePreferenceDto,
+    },
+    McpServers {
+        #[serde(default)]
+        snapshot: McpServerListDto,
+    },
+    SnippetList {
+        snippets: Vec<SnippetDto>,
+    },
+    SnippetUpsert {
+        snippet: SnippetDto,
+    },
+    SnippetDelete {
+        snippet: SnippetDto,
+    },
+    SnippetFailure {
+        error: SnippetErrorDto,
+    },
+    SnippetImport {
+        report: SnippetImportReportDto,
+    },
+    SnippetExport {
+        report: SnippetExportReportDto,
+    },
+    SnippetLibraryFailure {
+        code: String,
+        message: String,
     },
     // The result of a model selection that also carried a thinking
     // level. The preference is the authoritative row after the single
@@ -4223,6 +4415,20 @@ pub enum CoreRequest {
     // Yolo/Automatic requires normal authenticated authority; the mode
     // change cannot exceed project/admin policy and never overrides an
     // explicit deny. Older clients ignore these variants.
+    McpServersGet,
+    SnippetList,
+    SnippetUpsert {
+        request: SnippetUpsertDto,
+    },
+    SnippetDelete {
+        request: SnippetDeleteDto,
+    },
+    SnippetImport {
+        request: SnippetImportDto,
+    },
+    SnippetExport {
+        request: SnippetExportDto,
+    },
     /// Read the caller's durable approval/sandbox preference.
     ApprovalPreferenceGet,
     /// Persist the caller's approval mode. CAS via `expected_revision`:
@@ -5037,6 +5243,8 @@ pub enum CoreEvent {
     FileChanged {
         path: String,
         action: String,
+        #[serde(default)]
+        workspace_id: Option<String>,
     },
     SubagentStarted {
         session_id: String,
@@ -6049,6 +6257,237 @@ mod tests {
     }
 
     #[test]
+    fn mcp_server_read_request_and_response_round_trip() {
+        let request = CoreRequest::McpServersGet;
+        let request_json = serde_json::to_value(&request).expect("request serializes");
+        assert_eq!(request_json["type"], "mcp_servers_get");
+        let decoded_request: CoreRequest =
+            serde_json::from_value(request_json).expect("request decodes");
+        assert!(matches!(decoded_request, CoreRequest::McpServersGet));
+
+        let response = CoreResponse::McpServers {
+            snapshot: McpServerListDto {
+                servers: vec![
+                    McpServerDto {
+                        name: "plugged".into(),
+                        origin: McpServerOriginDto::Plugin {
+                            plugin_id: "sample".into(),
+                            plugin_version: "1.2.3".into(),
+                        },
+                        status: McpServerStatusDto::Error("timeout".into()),
+                        tool_count: 3,
+                    },
+                    McpServerDto {
+                        name: "disabled".into(),
+                        origin: McpServerOriginDto::Configured,
+                        status: McpServerStatusDto::Disabled,
+                        tool_count: 0,
+                    },
+                ],
+                total_count: 2,
+            },
+        };
+        let response_json = serde_json::to_value(&response).expect("response serializes");
+        assert_eq!(response_json["type"], "mcp_servers");
+        assert_eq!(
+            response_json["snapshot"]["servers"][0]["status"]["message"],
+            "timeout"
+        );
+        assert_eq!(
+            response_json["snapshot"]["servers"][1]["status"]["state"],
+            "disabled"
+        );
+        let decoded_response: CoreResponse =
+            serde_json::from_value(response_json).expect("response decodes");
+        let CoreResponse::McpServers { snapshot } = response else {
+            panic!("expected MCP server response, got {response:?}");
+        };
+        let CoreResponse::McpServers {
+            snapshot: decoded_snapshot,
+        } = decoded_response
+        else {
+            panic!("expected MCP server response, got {decoded_response:?}");
+        };
+        assert_eq!(decoded_snapshot.total_count, 2);
+        assert_eq!(decoded_snapshot, snapshot);
+    }
+
+    #[test]
+    fn snippet_wire_round_trips_all_fields_and_typed_refusals() {
+        let snippet = SnippetDto {
+            id: "legacy-0123456789abcdef".to_string(),
+            description: "daily".to_string(),
+            command: "echo <name=default>\n".to_string(),
+            tag: vec!["build".to_string(), "local".to_string()],
+            output: "unused-as-data".to_string(),
+            folders: vec!["dev".to_string()],
+            favorite: true,
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_123,
+            device_id: "device-a".to_string(),
+            deleted: false,
+            revision: 9,
+        };
+        let encoded_snippet = serde_json::to_value(&snippet).expect("snippet serializes");
+        let decoded_snippet: SnippetDto =
+            serde_json::from_value(encoded_snippet).expect("snippet decodes");
+        assert_eq!(decoded_snippet, snippet);
+
+        let create = CoreRequest::SnippetUpsert {
+            request: SnippetUpsertDto {
+                id: None,
+                description: "daily".to_string(),
+                command: "echo <name=default>\n".to_string(),
+                tag: vec!["build".to_string()],
+                output: String::new(),
+                folders: Vec::new(),
+                favorite: false,
+                expected_revision: None,
+            },
+        };
+        let envelope = RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: "snippet-create-1".to_string(),
+            payload: create,
+        };
+        let encoded_envelope = serde_json::to_value(&envelope).expect("create serializes");
+        assert_eq!(encoded_envelope["request_id"], "snippet-create-1");
+        assert_eq!(encoded_envelope["payload"]["type"], "snippet_upsert");
+        assert!(encoded_envelope["payload"]["request"]["id"].is_null());
+        let decoded_envelope: RequestEnvelope<CoreRequest> =
+            serde_json::from_value(encoded_envelope).expect("create decodes");
+        assert!(matches!(
+            decoded_envelope.payload,
+            CoreRequest::SnippetUpsert { request } if request.id.is_none() && request.expected_revision.is_none()
+        ));
+
+        let response = CoreResponse::SnippetList {
+            snippets: vec![snippet.clone()],
+        };
+        let encoded_response = serde_json::to_value(response).expect("list response serializes");
+        assert_eq!(encoded_response["type"], "snippet_list");
+        let decoded_response: CoreResponse =
+            serde_json::from_value(encoded_response).expect("list response decodes");
+        match decoded_response {
+            CoreResponse::SnippetList { snippets } => assert_eq!(snippets, vec![snippet]),
+            other => panic!("expected snippet list response, got {other:?}"),
+        }
+
+        let conflict = SnippetErrorDto::RevisionConflict {
+            id: "s-1".to_string(),
+            expected: Some(2),
+            current: Some(3),
+        };
+        let absent = SnippetErrorDto::NotFound {
+            id: "missing".to_string(),
+        };
+        let tombstoned = SnippetErrorDto::AlreadyDeleted {
+            id: "deleted".to_string(),
+        };
+        let conflict_json = serde_json::to_value(conflict).expect("conflict serializes");
+        let absent_json = serde_json::to_value(absent).expect("not-found serializes");
+        let deleted_json = serde_json::to_value(tombstoned).expect("tombstone serializes");
+        assert_eq!(conflict_json["kind"], "revision_conflict");
+        assert_eq!(absent_json["kind"], "not_found");
+        assert_eq!(deleted_json["kind"], "already_deleted");
+    }
+
+    #[test]
+    fn snippet_library_wire_round_trips_import_and_export() {
+        let import = CoreRequest::SnippetImport {
+            request: SnippetImportDto {
+                path: "/tmp/library.toml".to_string(),
+                origin_library: "snp".to_string(),
+            },
+        };
+        let encoded_import = serde_json::to_value(&import).expect("import serializes");
+        assert_eq!(encoded_import["type"], "snippet_import");
+        assert_eq!(encoded_import["request"]["path"], "/tmp/library.toml");
+        assert_eq!(encoded_import["request"]["origin_library"], "snp");
+        let decoded_import: CoreRequest =
+            serde_json::from_value(encoded_import).expect("import decodes");
+        match decoded_import {
+            CoreRequest::SnippetImport { request } => {
+                assert_eq!(request.path, "/tmp/library.toml");
+                assert_eq!(request.origin_library, "snp");
+            }
+            other => panic!("expected an import request, got {other:?}"),
+        }
+
+        let export = CoreRequest::SnippetExport {
+            request: SnippetExportDto {
+                path: "/tmp/export.toml".to_string(),
+                overwrite: true,
+            },
+        };
+        let encoded_export = serde_json::to_value(&export).expect("export serializes");
+        assert_eq!(encoded_export["type"], "snippet_export");
+        assert_eq!(encoded_export["request"]["overwrite"], true);
+        let decoded_export: CoreRequest =
+            serde_json::from_value(encoded_export).expect("export decodes");
+        match decoded_export {
+            CoreRequest::SnippetExport { request } => {
+                assert_eq!(request.path, "/tmp/export.toml");
+                assert!(request.overwrite);
+            }
+            other => panic!("expected an export request, got {other:?}"),
+        }
+
+        let report = SnippetImportReportDto {
+            path: "/tmp/library.toml".to_string(),
+            imported: 2,
+            skipped: 1,
+            refused: 1,
+            refusals: vec![SnippetImportRefusalDto {
+                name: "huge".to_string(),
+                field: "command".to_string(),
+                message: "over the bound".to_string(),
+            }],
+            omitted_refusals: 0,
+        };
+        let response = CoreResponse::SnippetImport {
+            report: report.clone(),
+        };
+        let encoded_response = serde_json::to_value(&response).expect("report serializes");
+        assert_eq!(encoded_response["type"], "snippet_import");
+        let decoded_response: CoreResponse =
+            serde_json::from_value(encoded_response).expect("report decodes");
+        match decoded_response {
+            CoreResponse::SnippetImport { report: decoded } => assert_eq!(decoded, report),
+            other => panic!("expected a snippet import report, got {other:?}"),
+        }
+
+        let export_report = CoreResponse::SnippetExport {
+            report: SnippetExportReportDto {
+                path: "/tmp/export.toml".to_string(),
+                records: 3,
+                folders: 1,
+            },
+        };
+        let encoded_export_report =
+            serde_json::to_value(&export_report).expect("export report serializes");
+        assert_eq!(encoded_export_report["type"], "snippet_export");
+        assert_eq!(encoded_export_report["report"]["records"], 3);
+
+        let failure = CoreResponse::SnippetLibraryFailure {
+            code: "overwrite_refused".to_string(),
+            message: "already exists".to_string(),
+        };
+        let encoded_failure = serde_json::to_value(&failure).expect("failure serializes");
+        assert_eq!(encoded_failure["type"], "snippet_library_failure");
+        assert_eq!(encoded_failure["code"], "overwrite_refused");
+        let decoded_failure: CoreResponse =
+            serde_json::from_value(encoded_failure).expect("failure decodes");
+        match decoded_failure {
+            CoreResponse::SnippetLibraryFailure { code, message } => {
+                assert_eq!(code, "overwrite_refused");
+                assert_eq!(message, "already exists");
+            }
+            other => panic!("expected a library failure, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn request_envelope_serializes() {
         let req = RequestEnvelope {
             protocol_version: 1,
@@ -6830,6 +7269,24 @@ mod tests {
         let (state, degraded) = decode_snapshot(value);
         assert_eq!(state, DocumentLspSync::Pending);
         assert!(!degraded);
+    }
+
+    #[test]
+    fn media_part_metadata_round_trips_without_inline_payload_bytes() {
+        let part = MediaPartDto {
+            media_type: "image/png".to_owned(),
+            handle: "ctx://tool/s1/2/c3/media-0".to_owned(),
+            size_bytes: 86_016,
+            name: Some("diagram.png".to_owned()),
+            width: Some(1440),
+            height: Some(900),
+        };
+        let encoded = serde_json::to_value(&part).expect("media metadata serializes");
+        assert_eq!(encoded["handle"], part.handle);
+        assert!(encoded.get("bytes").is_none());
+        let decoded: MediaPartDto =
+            serde_json::from_value(encoded).expect("media metadata deserializes");
+        assert_eq!(decoded, part);
     }
 
     #[test]

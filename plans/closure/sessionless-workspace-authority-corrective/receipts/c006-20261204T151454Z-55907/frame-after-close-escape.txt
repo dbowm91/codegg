@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+││ Reply only with the stream I send you.                                                 │VITALS                      │
+│C006_BEFORE_CLOSE                                                                        │STATUS               working│
+│⠹ writing 0s                                                                             │SESSION             b83ae65f│
+│                                                                                         │────────────────────────────│
+│                                                                                         │MODEL                       │
+│                                                                                         │MODEL            gpt-4o-mini│
+│                                                                                         │PROVIDER              openai│
+│                                                                                         │THINKING             default│
+│                                                                                         │────────────────────────────│
+│                                                                                         │                            │
+│                                                                                         │Untitled                    │
+│                                                                                         │id: b83ae65f                │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │branch: feat/auto-2026112…  │
+│                                                                                         │status: 175 unstaged, 28 unt│
+│                                                                                         │sync: ↑37 ↓0                │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │[-]  Todos (0)              │
+│                                                                                         │  No todos                  │
+│                                                                                         │                            │
+│                                                                                         │[-]  Subagents (0)          │
+│ ▌ Ctrl+Alt+X stop agent (press twice) · /stop · i type                                  │  No subagents              │
+│                             ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                             │Restored runtime policy: approval=interactive             ││[-]  Jobs (0)               │
+│                             │sandbox=workspace_write (revision 0). workspace_write     ││  No jobs                   │
+│                             │requested; filesystem enforced (landlock); network        ││                            │
+│                             │unrestricted (no OS isolation) No last-used model         ││ MCP Servers                │
+│                             └──────────────────────────────────────────────────────────┘│  MCP servers unavailable   │
+│[NOR] [build][LLM]  ●                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ working   workspace  build  default  interactive · workspace-write               ↓0 ↑~4 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

@@ -1,26 +1,18 @@
 //! Single-flight admission for file-tree blocking scans.
 //!
-//! The older `rebuild` aborted the outer Tokio waiter with
-//! `cancel_kind(FileTree)` and immediately spawned a new waiter plus a new
-//! `spawn_blocking` scan. Repeated rebuilds could therefore pile up
-//! concurrent blocking scans while
-//! `a_hundred_rapid_rebuilds_keep_one_live_task` still reported one registry
-//! task. The registry counts waiters, not workers.
+//! `rebuild` admits one blocking scan at a time. The test
+//! `a_hundred_rapid_rebuilds_keep_one_live_task` pins that bound, because the
+//! registry counts waiters, not workers.
 //!
-//! This coordinator makes the stronger claim true: at most **one** blocking
-//! scan executes at a time (global single-flight),
-//! with at most one coalesced latest-only pending intent. The admission
-//! permit is held from the event-loop `try_admit` until the blocking work's
-//! completion arrives; aborting a waiter never frees capacity early. A
-//! superseded scan continues only as one accounted, non-authoritative,
-//! finite-budget prior operation; there is no unbounded pileup.
+//! At most one blocking scan runs, with one latest-only pending intent. The
+//! event-loop `try_admit` permit stays held until completion; aborting a waiter
+//! cannot free it early. Superseded work remains one accounted, finite-budget
+//! operation, so no unbounded pileup.
 //!
-//! Why single-flight (cap 1) rather than a small semaphore: tree scans are
-//! infrequent, user-initiated, and latency-tolerant. Overlapping walks would
-//! contend on the same disk, complicate generation fencing, and buy no
-//! responsiveness: the newest request is already coalesced as pending and
-//! runs immediately after the in-flight scan exits. One worker keeps the
-//! reasoning (and the tests) exact.
+//! Single-flight (cap 1) beats a semaphore: scans are infrequent and latency-
+//! tolerant. Overlap contends on disk and complicates generation fencing; the
+//! pending latest request already runs after the active scan, keeping reasoning
+//! and tests exact.
 //!
 //! A slow or hung kernel filesystem syscall cannot be preempted by aborting
 //! a Tokio waiter. Cooperative cancellation still exits within one
@@ -36,6 +28,19 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Quiet period after the latest `FileChanged` event before rebuilding the tree.
+pub const FILE_CHANGED_REFRESH_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Active canonical scope captured when a file-change refresh is scheduled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTreeRefreshTarget {
+    pub root: PathBuf,
+    pub tab_id: Option<String>,
+    pub project_id: String,
+    pub workspace_id: String,
+}
 
 /// One scan intent, captured immutably at request time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +80,7 @@ pub enum Admit {
 struct Inner {
     active: Option<ScanRequest>,
     pending: Option<ScanRequest>,
+    file_change_refresh: Option<(Instant, FileTreeRefreshTarget)>,
     superseded_count: u64,
     completed_scans: u64,
     /// Actual blocking workers currently inside the scan closure.
@@ -97,6 +103,39 @@ impl FileTreeScanCoordinator {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner::default())),
+        }
+    }
+
+    /// Reset the quiet deadline for a file-change-driven tree refresh.
+    /// Repeated events replace the target and coalesce into one rebuild after
+    /// the event stream has been quiet for [`FILE_CHANGED_REFRESH_DEBOUNCE`].
+    pub fn schedule_file_change_refresh(&self, target: FileTreeRefreshTarget, now: Instant) {
+        let mut inner = self.inner.lock().expect("file-tree coordinator lock");
+        inner.file_change_refresh = Some((now + FILE_CHANGED_REFRESH_DEBOUNCE, target));
+    }
+
+    /// Remaining quiet-window delay for the event-loop pump, if one is armed.
+    pub fn file_change_refresh_delay(&self, now: Instant) -> Option<Duration> {
+        self.inner
+            .lock()
+            .expect("file-tree coordinator lock")
+            .file_change_refresh
+            .as_ref()
+            .map(|(deadline, _)| deadline.saturating_duration_since(now))
+    }
+
+    /// Consume one due file-change refresh. A burst produces one target, and
+    /// a second pump pass cannot issue it again.
+    pub fn take_due_file_change_refresh(&self, now: Instant) -> Option<FileTreeRefreshTarget> {
+        let mut inner = self.inner.lock().expect("file-tree coordinator lock");
+        if inner
+            .file_change_refresh
+            .as_ref()
+            .is_some_and(|(deadline, _)| *deadline <= now)
+        {
+            inner.file_change_refresh.take().map(|(_, target)| target)
+        } else {
+            None
         }
     }
 
@@ -189,10 +228,9 @@ impl FileTreeScanCoordinator {
     /// and shutdown: the active scan (if any) still drains as a stale,
     /// bounded prior operation, but nothing new will launch after it.
     pub fn clear_pending(&self) {
-        self.inner
-            .lock()
-            .expect("file-tree coordinator lock")
-            .pending = None;
+        let mut inner = self.inner.lock().expect("file-tree coordinator lock");
+        inner.pending = None;
+        inner.file_change_refresh = None;
     }
 
     /// Force-clear both active and pending. Shutdown only: the event loop is
@@ -205,6 +243,7 @@ impl FileTreeScanCoordinator {
         let mut inner = self.inner.lock().expect("file-tree coordinator lock");
         inner.active = None;
         inner.pending = None;
+        inner.file_change_refresh = None;
     }
 
     /// Number of blocking workers currently inside the scan closure (0 or 1
@@ -330,6 +369,64 @@ mod tests {
             project_id: "project-test".to_string(),
             workspace_id: "workspace-test".to_string(),
         }
+    }
+
+    #[test]
+    fn a_file_change_burst_resets_one_quiet_deadline_and_is_consumed_once() {
+        let coord = FileTreeScanCoordinator::new();
+        let start = Instant::now();
+        let first = FileTreeRefreshTarget {
+            root: PathBuf::from("/workspace/a"),
+            tab_id: Some("tab-a".to_string()),
+            project_id: "project-a".to_string(),
+            workspace_id: "workspace-a".to_string(),
+        };
+        let latest = FileTreeRefreshTarget {
+            root: PathBuf::from("/workspace/b"),
+            tab_id: Some("tab-b".to_string()),
+            project_id: "project-b".to_string(),
+            workspace_id: "workspace-b".to_string(),
+        };
+
+        coord.schedule_file_change_refresh(first, start);
+        coord.schedule_file_change_refresh(latest.clone(), start + Duration::from_millis(60));
+
+        assert_eq!(
+            coord.file_change_refresh_delay(start + Duration::from_millis(60)),
+            Some(FILE_CHANGED_REFRESH_DEBOUNCE)
+        );
+        assert!(coord
+            .take_due_file_change_refresh(start + Duration::from_millis(159))
+            .is_none());
+        assert_eq!(
+            coord.take_due_file_change_refresh(start + Duration::from_millis(160)),
+            Some(latest)
+        );
+        assert!(coord
+            .take_due_file_change_refresh(start + Duration::from_millis(200))
+            .is_none());
+    }
+
+    #[test]
+    fn clear_pending_cancels_a_debounced_file_change_refresh() {
+        let coord = FileTreeScanCoordinator::new();
+        let now = Instant::now();
+        coord.schedule_file_change_refresh(
+            FileTreeRefreshTarget {
+                root: PathBuf::from("/workspace/a"),
+                tab_id: Some("tab-a".to_string()),
+                project_id: "project-a".to_string(),
+                workspace_id: "workspace-a".to_string(),
+            },
+            now,
+        );
+
+        coord.clear_pending();
+
+        assert_eq!(coord.file_change_refresh_delay(now), None);
+        assert!(coord
+            .take_due_file_change_refresh(now + FILE_CHANGED_REFRESH_DEBOUNCE)
+            .is_none());
     }
 
     #[test]

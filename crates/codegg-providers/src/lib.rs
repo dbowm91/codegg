@@ -23,6 +23,8 @@ pub mod fallback;
 pub mod gitlab;
 pub mod google;
 pub mod inline;
+pub mod media_bounds;
+pub mod media_capability;
 pub mod openai;
 pub mod openai_compatible;
 pub mod opencode_go;
@@ -64,6 +66,9 @@ pub use error::{
 pub use inline::{
     register_inline_provider, InlineCredential, InlineModel, InlineProviderDescriptor,
     InlineProviderError, ProviderHeader, ProviderHeaders,
+};
+pub use media_capability::{
+    CatalogEntry, MediaCapabilities, MediaKind, MediaSupport, CATALOG, MEDIA_WITHHELD_NOTICE,
 };
 pub use opencode_go::{qualify_models, unresolved_models, OpenCodeGoProvider};
 // Capture seam. Only compiled under `cfg(test)` or the opt-in

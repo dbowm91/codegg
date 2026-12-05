@@ -30,6 +30,9 @@ impl WorktreePickerDialog {
 }
 
 impl Component for WorktreePickerDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::PreserveInsert
+    }
     /// Every key is the App's: the selection, the switch and the close all act
     /// on App-owned state, so this marker never answers one itself.
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {

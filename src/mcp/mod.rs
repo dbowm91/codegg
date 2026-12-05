@@ -64,12 +64,20 @@ pub struct McpResourceContent {
     pub mime_type: Option<String>,
     pub text: Option<String>,
     pub blob: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<McpAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 pub const MAX_RESOURCE_RESULTS: usize = 10;
 pub const MAX_RESOURCE_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_RESOURCE_DESCRIPTOR_BYTES: usize = 2048;
 pub const MAX_RESOURCE_ENTRIES: usize = 8;
+pub const MAX_MCP_MEDIA_BYTES: usize = 16_777_216;
+pub const MAX_MCP_MEDIA_COUNT: usize = 4;
+pub const MAX_MCP_RESPONSE_BYTES: usize =
+    MAX_MCP_MEDIA_COUNT * (MAX_MCP_MEDIA_BYTES.div_ceil(3) * 4) + 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct McpTool {
@@ -87,14 +95,23 @@ pub struct McpTool {
     pub metadata: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAttachment {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+    pub name: Option<String>,
+}
+
 /// The lossless portion of an MCP `tools/call` response needed by
 /// CodeGG-managed integrations. `text` remains the compatibility projection
 /// used by existing callers; `structured` retains `content[type=json]` or
 /// the protocol-level `structuredContent` value when a server provides it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct McpToolCallResult {
     pub text: String,
     pub structured: Option<serde_json::Value>,
+    pub attachments: Vec<McpAttachment>,
+    pub warnings: Vec<String>,
     pub is_error: bool,
     pub result_type: Option<String>,
     pub metadata: Option<serde_json::Value>,
@@ -102,6 +119,7 @@ pub struct McpToolCallResult {
 
 #[derive(Debug, Clone, Default)]
 pub enum McpServerStatus {
+    Disabled,
     #[default]
     Disconnected,
     Connecting,
@@ -119,6 +137,16 @@ pub struct McpServer {
     pub discovery_metadata: Option<serde_json::Value>,
     pub client: McpClientType,
 }
+
+#[derive(Debug, Clone)]
+pub struct McpServerSummary {
+    pub name: String,
+    pub origin: McpServerOrigin,
+    pub status: McpServerStatus,
+    pub tool_count: usize,
+}
+
+pub const MAX_MCP_SERVER_SUMMARIES: usize = 64;
 
 /// Ownership metadata for an MCP server. Plugin names are internal and
 /// namespaced; configured servers remain authoritative and cannot be replaced
@@ -142,6 +170,7 @@ pub struct McpPluginReconcileReport {
 
 #[derive(Clone)]
 pub enum McpClientType {
+    Disabled,
     Local(Arc<RwLock<LocalClient>>),
     Remote(Arc<RwLock<McpConnectionManager>>),
     /// In-process mock used by integration tests. Production code never
@@ -214,8 +243,7 @@ impl McpExposurePolicy {
 
 /// Parse `mcp__<server>__<tool>` and return the server name.
 ///
-/// Returns `None` if the input doesn't follow the MCP naming
-/// convention.
+/// Returns `None` when the input does not follow the MCP naming convention.
 pub fn parse_mcp_tool_server(tool_name: &str) -> Option<String> {
     let rest = tool_name.strip_prefix("mcp__")?;
     let (server, _tool) = rest.split_once("__")?;
@@ -232,6 +260,22 @@ impl McpService {
             host_scope_tokens: HashMap::new(),
             oauth: OAuthManager::new(),
         }
+    }
+
+    /// Retain a configured server that the user explicitly disabled.
+    pub fn register_disabled_configured_server(&mut self, name: &str) {
+        self.servers
+            .entry(name.to_string())
+            .or_insert_with(|| McpServer {
+                name: name.to_string(),
+                origin: McpServerOrigin::Configured,
+                status: McpServerStatus::Disabled,
+                tools: Vec::new(),
+                server_version: None,
+                protocol_version: None,
+                discovery_metadata: None,
+                client: McpClientType::Disabled,
+            });
     }
 
     /// Create a workspace/turn-scoped view containing only configured
@@ -379,6 +423,7 @@ impl McpService {
             McpClientType::Mock(_) => {
                 // Nothing to do; mock has no real connection.
             }
+            McpClientType::Disabled => return Ok(()),
         }
         server.status = McpServerStatus::Disconnected;
         server.tools.clear();
@@ -594,6 +639,9 @@ impl McpService {
                     ..Default::default()
                 })
             }
+            McpClientType::Disabled => Err(McpError::Server(
+                "server is disabled by configuration".into(),
+            )),
         }
     }
 
@@ -691,6 +739,37 @@ impl McpService {
             .collect()
     }
 
+    pub fn server_summaries(&self) -> (Vec<McpServerSummary>, usize) {
+        let total_count = self.servers.len();
+        let mut servers: Vec<_> = self.servers.values().collect();
+        servers.sort_by(|left, right| left.name.cmp(&right.name));
+        let summaries = servers
+            .into_iter()
+            .take(MAX_MCP_SERVER_SUMMARIES)
+            .map(|server| McpServerSummary {
+                name: server.name.chars().take(256).collect(),
+                origin: match &server.origin {
+                    McpServerOrigin::Configured => McpServerOrigin::Configured,
+                    McpServerOrigin::Plugin {
+                        plugin_id,
+                        plugin_version,
+                    } => McpServerOrigin::Plugin {
+                        plugin_id: plugin_id.chars().take(128).collect(),
+                        plugin_version: plugin_version.chars().take(128).collect(),
+                    },
+                },
+                status: match &server.status {
+                    McpServerStatus::Error(message) => {
+                        McpServerStatus::Error(message.chars().take(512).collect())
+                    }
+                    status => status.clone(),
+                },
+                tool_count: server.tools.len(),
+            })
+            .collect();
+        (summaries, total_count)
+    }
+
     pub async fn handle_tool_list_changed(
         &mut self,
         server: &str,
@@ -707,6 +786,11 @@ impl McpService {
                 McpClientType::Mock(_) => {
                     return Err(McpError::Server(
                         "handle_tool_list_changed is not supported on mock servers".into(),
+                    ));
+                }
+                McpClientType::Disabled => {
+                    return Err(McpError::Server(
+                        "server is disabled by configuration".into(),
                     ));
                 }
             };
@@ -855,6 +939,9 @@ impl McpService {
             McpClientType::Local(client) => client.write().await.list_prompts().await,
             McpClientType::Remote(client) => client.write().await.list_prompts().await,
             McpClientType::Mock(_) => Ok(Vec::new()),
+            McpClientType::Disabled => Err(McpError::Server(
+                "server is disabled by configuration".into(),
+            )),
         }
     }
 
@@ -901,6 +988,9 @@ impl McpService {
             }
             McpClientType::Mock(_) => Err(McpError::Server(
                 "get_prompt is not supported on mock servers".into(),
+            )),
+            McpClientType::Disabled => Err(McpError::Server(
+                "server is disabled by configuration".into(),
             )),
         }
     }
@@ -956,6 +1046,9 @@ impl McpService {
             McpClientType::Local(client) => client.write().await.list_resources().await,
             McpClientType::Remote(client) => client.write().await.list_resources().await,
             McpClientType::Mock(_) => Ok(Vec::new()),
+            McpClientType::Disabled => Err(McpError::Server(
+                "server is disabled by configuration".into(),
+            )),
         }
     }
 
@@ -985,6 +1078,9 @@ impl McpService {
             McpClientType::Remote(client) => client.write().await.read_resource_contents(uri).await,
             McpClientType::Mock(_) => Err(McpError::Server(
                 "read_resource is not supported on mock servers".into(),
+            )),
+            McpClientType::Disabled => Err(McpError::Server(
+                "server is disabled by configuration".into(),
             )),
         }
     }

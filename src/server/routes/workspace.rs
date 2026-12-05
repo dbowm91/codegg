@@ -68,19 +68,16 @@ pub async fn list_workspaces(
     State(state): State<ServerState>,
     Query(scope): Query<ScopeQuery>,
 ) -> Result<Json<WorkspaceListResponse>, AxumAppError> {
-    let project_id = if scope.project_id.is_some() {
-        require_explicit_project(&scope)
+    let project = if scope.project_id.is_some() {
+        require_explicit_project(&state.pool, &scope)
+            .await
             .map_err(|_| authz::denial_not_found())?
-            .to_string()
     } else {
         resolve_context(&state.pool, &scope, None)
             .await
             .map_err(|_| authz::denial_not_found())?
             .project_id
-            .to_string()
     };
-    let project = codegg_core::identity::ProjectId::parse(&project_id)
-        .map_err(|_| authz::denial_not_found())?;
     authz::authorize_project(
         &state.pool,
         &principal,

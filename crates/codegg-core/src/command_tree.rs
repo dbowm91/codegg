@@ -459,14 +459,13 @@ mod tests {
             .map(|command| command.name)
             .collect::<Vec<_>>();
         assert_eq!(candidate_names, catalog_names);
-        // 88 in main's hierarchy plus the two commands that line added
-        // (`/advisor`, `/toast`), less the `/models-refresh` identity folded
-        // into `/models refresh` (90 before the fold); the catalog then retired
-        // ten command identities (sixteen spellings) and added the two parents
-        // `/edit` and `/tool`, and later added `/statusline` (89 - 10 + 3); the
-        // count is the catalog's, so it moves with the catalog rather than
-        // being a second source of truth.
-        assert_eq!(top_level().len(), 82);
+        assert!(
+            candidates
+                .iter()
+                .any(|node| node.command_id == "snippet" && node.segment == "/snippet"),
+            "the level-zero tree includes the catalog's /snippet command"
+        );
+        assert_eq!(top_level().len(), catalog_names.len());
 
         for command in the_catalog().commands {
             assert_eq!(
@@ -477,6 +476,27 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn a_titled_argument_reaches_the_form_that_declares_its_source() {
+        // A snippet title is not a catalog path segment, so the resolver has
+        // to hand the rest of the line to the form that declares a source.
+        let Resolution::Exact {
+            command_id,
+            argument,
+            argument_source,
+            ..
+        } = resolve("/snippet weekly report")
+        else {
+            panic!("a titled snippet argument resolves exactly");
+        };
+        assert_eq!(command_id, "snippet");
+        assert_eq!(argument, "weekly report");
+        assert_eq!(
+            argument_source,
+            Some(crate::command_catalog::ArgumentSource::SnippetTitles)
+        );
     }
 
     #[test]

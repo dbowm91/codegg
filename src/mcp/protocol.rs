@@ -1,9 +1,14 @@
 //! Shared MCP protocol negotiation and bounded metadata helpers.
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::error::McpError;
-use crate::mcp::McpTool;
+use crate::mcp::{
+    McpAttachment, McpResourceContent, McpTool, MAX_MCP_MEDIA_BYTES, MAX_MCP_MEDIA_COUNT,
+    MAX_RESOURCE_ENTRIES, MAX_RESOURCE_TEXT_BYTES,
+};
 use crate::provider::ToolDefinition;
 
 pub const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -252,9 +257,442 @@ pub fn to_tool_definition(tool: &McpTool, server: &str) -> ToolDefinition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaCaps {
+    pub max_media_bytes: usize,
+    pub max_media_count: usize,
+}
+
+pub const DEFAULT_MEDIA_CAPS: MediaCaps = MediaCaps {
+    max_media_bytes: MAX_MCP_MEDIA_BYTES,
+    max_media_count: MAX_MCP_MEDIA_COUNT,
+};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParsedContent {
+    pub text: String,
+    pub structured: Option<Value>,
+    pub attachments: Vec<McpAttachment>,
+    pub warnings: Vec<String>,
+}
+
+pub fn parse_content(response: &Value, caps: MediaCaps) -> ParsedContent {
+    let content = response
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let structured = response.get("structuredContent").cloned().or_else(|| {
+        content.iter().find_map(|block| {
+            (block.get("type").and_then(Value::as_str) == Some("json"))
+                .then(|| block.get("json").cloned())
+                .flatten()
+        })
+    });
+    let mut parsed = ParsedContent {
+        structured,
+        ..ParsedContent::default()
+    };
+    let mut text_parts = Vec::new();
+    let mut warning_overflow = false;
+    let mut count_warning = false;
+
+    for (index, block) in content.iter().enumerate() {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    text_parts.push(text.to_owned());
+                }
+                continue;
+            }
+            Some("json") => continue,
+            Some("image") | Some("audio") => {}
+            Some("embeddedResource") => {
+                if block
+                    .get("resource")
+                    .and_then(|resource| resource.get("blob"))
+                    .and_then(Value::as_str)
+                    .is_none()
+                {
+                    continue;
+                }
+            }
+            _ => continue,
+        }
+
+        if parsed.attachments.len() >= caps.max_media_count {
+            if !count_warning {
+                push_media_warning(
+                    &mut parsed.warnings,
+                    format!(
+                        "MCP media attachment count exceeds the limit of {}",
+                        caps.max_media_count
+                    ),
+                    &mut warning_overflow,
+                );
+                count_warning = true;
+            }
+            continue;
+        }
+
+        let (mime, data, name) =
+            if block.get("type").and_then(Value::as_str) == Some("embeddedResource") {
+                let resource = block.get("resource");
+                (
+                    resource
+                        .and_then(|value| value.get("mimeType"))
+                        .and_then(Value::as_str),
+                    resource
+                        .and_then(|value| value.get("blob"))
+                        .and_then(Value::as_str),
+                    resource
+                        .and_then(|value| value.get("name"))
+                        .and_then(Value::as_str)
+                        .or_else(|| block.get("name").and_then(Value::as_str)),
+                )
+            } else {
+                (
+                    block.get("mimeType").and_then(Value::as_str),
+                    block.get("data").and_then(Value::as_str),
+                    block.get("name").and_then(Value::as_str),
+                )
+            };
+        match decode_media_attachment(mime, data, name, caps.max_media_bytes) {
+            Ok(attachment) => parsed.attachments.push(attachment),
+            Err(message) => push_media_warning(
+                &mut parsed.warnings,
+                format!("MCP media block {index} dropped: {message}"),
+                &mut warning_overflow,
+            ),
+        }
+    }
+
+    parsed.text = text_parts.join("\n");
+    if parsed.text.is_empty() {
+        parsed.text = parsed
+            .structured
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or_default();
+    }
+    parsed
+}
+
+pub fn parse_tool_call_result(response: &Value) -> Result<crate::mcp::McpToolCallResult, McpError> {
+    let parsed = parse_content(response, DEFAULT_MEDIA_CAPS);
+    let has_content = response
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| !content.is_empty());
+    if !has_content && parsed.structured.is_none() {
+        return Err(McpError::ToolCall("invalid tool result".into()));
+    }
+    Ok(crate::mcp::McpToolCallResult {
+        text: parsed.text,
+        structured: parsed.structured,
+        attachments: parsed.attachments,
+        warnings: parsed.warnings,
+        is_error: response
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        result_type: response
+            .get("resultType")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        metadata: bounded_optional_value(response.get("_meta"), MAX_MCP_METADATA_BYTES),
+    })
+}
+
+fn push_media_warning(warnings: &mut Vec<String>, warning: String, overflowed: &mut bool) {
+    if warnings.len() < MAX_MCP_MEDIA_COUNT {
+        warnings.push(bounded_string(&warning, 256));
+    } else if !*overflowed {
+        warnings.push("Additional MCP media blocks were dropped".to_owned());
+        *overflowed = true;
+    }
+}
+
+fn normalize_media_type(value: &str) -> Option<String> {
+    if value.len() > 128 {
+        return None;
+    }
+    let normalized = value.to_ascii_lowercase();
+    let (major, subtype) = normalized.split_once('/')?;
+    if subtype.is_empty()
+        || !subtype
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&byte))
+    {
+        return None;
+    }
+    match major {
+        "image" | "audio" => Some(normalized),
+        "application" if subtype == "pdf" => Some(normalized),
+        _ => None,
+    }
+}
+
+fn is_supported_media_type(value: &str) -> bool {
+    normalize_media_type(value).is_some()
+}
+
+fn base64_decoded_size(value: &str) -> Option<usize> {
+    if !value.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = value
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'=')
+        .count();
+    if padding > 2 {
+        return None;
+    }
+    (value.len() / 4).checked_mul(3)?.checked_sub(padding)
+}
+
+fn decode_media_attachment(
+    mime_type: Option<&str>,
+    encoded: Option<&str>,
+    name: Option<&str>,
+    max_bytes: usize,
+) -> Result<McpAttachment, String> {
+    let media_type = mime_type
+        .and_then(normalize_media_type)
+        .ok_or_else(|| "missing or unsupported MIME type".to_owned())?;
+    let encoded = encoded
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "missing base64 data".to_owned())?;
+    let max_encoded = (max_bytes.saturating_add(2) / 3).saturating_mul(4);
+    if encoded.len() > max_encoded {
+        let size = base64_decoded_size(encoded).unwrap_or(encoded.len());
+        return Err(format!(
+            "payload is {size} bytes; limit is {max_bytes} bytes"
+        ));
+    }
+    if let Some(size) = base64_decoded_size(encoded) {
+        if size > max_bytes {
+            return Err(format!(
+                "payload is {size} bytes; limit is {max_bytes} bytes"
+            ));
+        }
+    }
+    let bytes = STANDARD
+        .decode(encoded)
+        .map_err(|_| "invalid base64 data".to_owned())?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "payload is {} bytes; limit is {max_bytes} bytes",
+            bytes.len()
+        ));
+    }
+    let name = name
+        .map(|value| {
+            value
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(256)
+                .collect::<String>()
+        })
+        .filter(|value| !value.is_empty());
+    Ok(McpAttachment {
+        media_type,
+        bytes,
+        name,
+    })
+}
+
+pub fn parse_resource_contents(
+    contents: &[Value],
+    default_uri: &str,
+    caps: MediaCaps,
+) -> Vec<McpResourceContent> {
+    let mut attachment_count = 0;
+    contents
+        .iter()
+        .take(MAX_RESOURCE_ENTRIES)
+        .map(|content| {
+            let uri = content
+                .get("uri")
+                .and_then(Value::as_str)
+                .unwrap_or(default_uri)
+                .to_owned();
+            let mime_type = content
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .map(|value| bounded_string(value, 256));
+            let text = content
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|value| bounded_string(value, MAX_RESOURCE_TEXT_BYTES));
+            let mut blob = None;
+            let mut attachments = Vec::new();
+            let mut warnings = Vec::new();
+            if let Some(encoded) = content.get("blob").and_then(Value::as_str) {
+                if mime_type.as_deref().is_some_and(is_supported_media_type) {
+                    if attachment_count >= caps.max_media_count {
+                        warnings.push(format!(
+                            "MCP resource media attachment count exceeds the limit of {}",
+                            caps.max_media_count
+                        ));
+                    } else {
+                        match decode_media_attachment(
+                            mime_type.as_deref(),
+                            Some(encoded),
+                            None,
+                            caps.max_media_bytes,
+                        ) {
+                            Ok(attachment) => {
+                                attachment_count += 1;
+                                attachments.push(attachment);
+                            }
+                            Err(message) => {
+                                warnings.push(bounded_string(
+                                    &format!("MCP resource media dropped: {message}"),
+                                    256,
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    blob = Some(bounded_string(encoded, MAX_RESOURCE_TEXT_BYTES));
+                }
+            }
+            McpResourceContent {
+                uri,
+                mime_type,
+                text,
+                blob,
+                attachments,
+                warnings,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_content_parser_preserves_text_and_bounds_media() {
+        let text = parse_content(
+            &json!({"content":[
+                {"type":"text","text":"first"},
+                {"type":"text","text":"second"}
+            ]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert_eq!(text.text, "first\nsecond");
+        assert!(text.attachments.is_empty());
+        assert!(text.warnings.is_empty());
+
+        let text_and_image = parse_content(
+            &json!({"content":[
+                {"type":"text","text":"before"},
+                {"type":"image","mimeType":"image/png","data":"aGVsbG8=","name":"sample.png"},
+                {"type":"text","text":"after"}
+            ]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert_eq!(text_and_image.text, "before\nafter");
+        assert_eq!(text_and_image.attachments.len(), 1);
+        assert_eq!(text_and_image.attachments[0].bytes, b"hello");
+        assert_eq!(
+            text_and_image.attachments[0].name.as_deref(),
+            Some("sample.png")
+        );
+
+        let image_only = parse_content(
+            &json!({"content":[{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert!(image_only.text.is_empty());
+        assert_eq!(image_only.attachments.len(), 1);
+
+        let two_images = parse_content(
+            &json!({"content":[
+                {"type":"image","mimeType":"image/png","data":"aGVsbG8="},
+                {"type":"image","mimeType":"image/jpeg","data":"d29ybGQ="}
+            ]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert_eq!(two_images.attachments.len(), 2);
+
+        let audio = parse_content(
+            &json!({"content":[{"type":"audio","mimeType":"audio/wav","data":"YXVkaW8="}]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert_eq!(audio.attachments[0].media_type, "audio/wav");
+
+        let small_caps = MediaCaps {
+            max_media_bytes: 4,
+            max_media_count: 2,
+        };
+        let oversized = parse_content(
+            &json!({"content":[{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}),
+            small_caps,
+        );
+        assert!(oversized.attachments.is_empty());
+        assert_eq!(oversized.warnings.len(), 1);
+        assert!(oversized.warnings[0].contains("5 bytes"));
+        assert!(oversized.warnings[0].contains("4 bytes"));
+
+        let invalid = parse_content(
+            &json!({"content":[{"type":"image","mimeType":"image/png","data":"not base64!"}]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert!(invalid.attachments.is_empty());
+        assert!(invalid.warnings[0].contains("invalid base64"));
+
+        let unknown = parse_content(
+            &json!({"content":[{"type":"futureBlock","payload":"ignored"}]}),
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert!(unknown.text.is_empty());
+        assert!(unknown.attachments.is_empty());
+        assert!(unknown.warnings.is_empty());
+    }
+
+    #[test]
+    fn resource_media_blobs_become_attachments_while_text_is_unchanged() {
+        let resources = parse_resource_contents(
+            &[
+                json!({"uri":"file://text","mimeType":"text/plain","text":"plain text"}),
+                json!({"uri":"file://guide","mimeType":"application/pdf","blob":"cGRm"}),
+            ],
+            "file://default",
+            DEFAULT_MEDIA_CAPS,
+        );
+        assert_eq!(resources[0].text.as_deref(), Some("plain text"));
+        assert!(resources[0].attachments.is_empty());
+        assert_eq!(resources[1].attachments.len(), 1);
+        assert_eq!(resources[1].attachments[0].media_type, "application/pdf");
+        assert_eq!(resources[1].attachments[0].bytes, b"pdf");
+        assert!(resources[1].blob.is_none());
+        assert!(resources[1].warnings.is_empty());
+    }
+
+    #[test]
+    fn local_and_remote_response_fixtures_share_identical_result_parsing() {
+        let local_fixture = json!({
+            "content":[
+                {"type":"text","text":"status"},
+                {"type":"image","mimeType":"image/png","data":"aGVsbG8="}
+            ],
+            "structuredContent":{"ok":true},
+            "isError":false,
+            "resultType":"complete",
+            "_meta":{"source":"fixture"}
+        });
+        let remote_fixture = local_fixture.clone();
+        assert_eq!(
+            parse_tool_call_result(&local_fixture).expect("local result parses"),
+            parse_tool_call_result(&remote_fixture).expect("remote result parses")
+        );
+    }
 
     #[test]
     fn modern_params_preserves_private_request_metadata_and_owns_protocol_fields() {

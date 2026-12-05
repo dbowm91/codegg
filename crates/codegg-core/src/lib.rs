@@ -46,6 +46,7 @@ pub mod session_control;
 pub mod session_launch;
 pub mod shared_checkout;
 pub mod snapshot;
+pub mod snippet_codec;
 pub mod storage;
 pub mod task_state;
 pub mod team;

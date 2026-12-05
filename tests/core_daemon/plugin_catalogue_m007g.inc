@@ -20,6 +20,7 @@ use codegg_protocol::core::{
     CommandCatalogScopeDto, CommandExecuteRequestDto, CoreRequest, CoreResponse, RequestEnvelope,
     PROTOCOL_VERSION,
 };
+use codegg_protocol::dto::ProjectRegisterRequestDto;
 use codegg_protocol::plugin_catalogue::{PluginManageActionDto, PluginManageRequestDto};
 
 const LOCAL_CLIENT: &str = "local-client";
@@ -62,16 +63,84 @@ async fn migrated_pool() -> sqlx::SqlitePool {
     pool
 }
 
-fn scope() -> CommandCatalogScopeDto {
+async fn register_project_binding(
+    daemon: &CoreDaemon,
+    root: &std::path::Path,
+) -> (String, String, String) {
+    let workspace_response = Box::pin(daemon.handle_request_for_client(
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            payload: CoreRequest::WorkspaceRegister {
+                root: root.to_string_lossy().into_owned(),
+            },
+        },
+        LOCAL_CLIENT,
+    ))
+    .await
+    .expect("the daemon must register the workspace");
+    let workspace_id = match workspace_response {
+        CoreResponse::WorkspaceSnapshot { workspace } => workspace.workspace_id,
+        other => panic!("workspace registration failed: {other:?}"),
+    };
+
+    let project_response = Box::pin(daemon.handle_request_for_client(
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            payload: CoreRequest::ProjectRegister {
+                request: ProjectRegisterRequestDto {
+                    workspace_id: workspace_id.clone(),
+                    display_name: "plugin catalogue test".to_string(),
+                    description: None,
+                    tags: Vec::new(),
+                    repository_id: None,
+                    source: "tui-launch".to_string(),
+                },
+            },
+        },
+        LOCAL_CLIENT,
+    ))
+    .await
+    .expect("the daemon must register the project");
+    let project_id = match project_response {
+        CoreResponse::ProjectRegistered { project } => project.project_id,
+        other => panic!("project registration failed: {other:?}"),
+    };
+
+    let session_response = Box::pin(daemon.handle_request_for_client(
+        RequestEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            payload: CoreRequest::SessionCreate {
+                directory: root.to_string_lossy().into_owned(),
+                title: Some("plugin catalogue test".to_string()),
+                project_id: Some(project_id.clone()),
+                workspace_id: Some(workspace_id.clone()),
+            },
+        },
+        LOCAL_CLIENT,
+    ))
+    .await
+    .expect("the daemon must create the session");
+    let session_id = match session_response {
+        CoreResponse::Session { session } => session.id,
+        other => panic!("session creation failed: {other:?}"),
+    };
+    (project_id, workspace_id, session_id)
+}
+
+fn scope(project_id: String, workspace_id: String, session_id: String) -> CommandCatalogScopeDto {
     CommandCatalogScopeDto {
-        project_id: "test-proj".to_string(),
-        workspace_id: "test-workspace".to_string(),
-        session_id: Some("test-session".to_string()),
+        project_id,
+        workspace_id,
+        session_id: Some(session_id),
     }
 }
 
 async fn execute(
     daemon: &CoreDaemon,
+    scope: CommandCatalogScopeDto,
     command_id: &str,
     form: &str,
     argument: &str,
@@ -83,7 +152,7 @@ async fn execute(
             request_id: uuid::Uuid::new_v4().to_string(),
             payload: CoreRequest::CommandExecute {
                 request: CommandExecuteRequestDto {
-                    scope: scope(),
+                    scope,
                     command_id: command_id.to_string(),
                     form: form.to_string(),
                     argument: argument.to_string(),
@@ -110,11 +179,15 @@ async fn the_four_mutating_plugin_forms_are_served_and_audited_as_runs() {
     let pool = migrated_pool().await;
     let run_root = std::env::temp_dir().join("m007g-plugin-run");
     let daemon = daemon_with_plugin_run_store(pool, run_root.clone());
+    let workspace_root = tempfile::tempdir().expect("workspace root");
+    let (project_id, workspace_id, session_id) =
+        register_project_binding(&daemon, workspace_root.path()).await;
+    let scope = scope(project_id, workspace_id, session_id);
 
     // The four forms live under the `/plugin` identity, so the pair is
     // (`plugin`, form): sending the retired `plugin_enable` id is `unknown_command`.
     for form in ["enable", "disable", "remove", "install"] {
-        let result = execute(&daemon, "plugin", form, "probe-plugin").await;
+        let result = execute(&daemon, scope.clone(), "plugin", form, "probe-plugin").await;
         assert!(
             !result.run_id.is_empty(),
             "plugin {form} must be served and audited as a run, got {result:?}"

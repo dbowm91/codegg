@@ -471,6 +471,9 @@ impl AgentsDialog {
 }
 
 impl Component for AgentsDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     /// A plain list box: no composer, no filter of its own, so the panel host
     /// may resolve `Shift+←/→/↑/↓` as the docking gesture before this widget
     /// sees the key. That is what makes `Shift+L` move the box into the column.

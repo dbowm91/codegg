@@ -221,9 +221,9 @@ impl TaskViewDialog {
     }
 
     /// The hint follows the view's active mode and lists only a subset of
-    /// the handled keys. In Normal mode, `q` also closes and `↑`/`↓` also
-    /// move; a hosted column uses `Shift+Q` for exit. `Esc` is the mode
-    /// switch and is absent because modal and column semantics differ.
+    /// the handled keys. In Normal mode, `Esc` closes and `q` is an alias;
+    /// in Insert, `Esc` returns to Normal while retaining the filter. `↑`/`↓`
+    /// also move, and a hosted column uses `Shift+Q` for exit.
     ///
     /// Bare uppercase `H`/`J`/`K`/`L` are panel directions claimed by
     /// `insert_panel_direction_bindings` before this widget is consulted
@@ -251,6 +251,14 @@ impl TaskViewDialog {
 }
 
 impl Component for TaskViewDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     /// A plain viewer box: no composer, no live filter, no mode of its own,
     /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
     /// before this dialog sees the key.
@@ -267,11 +275,7 @@ impl Component for TaskViewDialog {
         if self.insert {
             return match key.code {
                 KeyCode::Esc => {
-                    if self.filter.is_empty() {
-                        self.insert = false;
-                    } else {
-                        self.filter.clear();
-                    }
+                    self.insert = false;
                     None
                 }
                 KeyCode::Char('u') if key.modifiers == crossterm::event::KeyModifiers::CONTROL => {
@@ -662,6 +666,37 @@ mod tests {
         assert_eq!(
             dialog.handle_key(key(KeyCode::Char('e'))),
             Some(TuiMsg::TaskTriggerRefresh)
+        );
+    }
+
+    #[test]
+    fn insert_escape_returns_to_normal_and_preserves_the_filter() {
+        let mut dialog = TaskViewDialog::new("project-1".to_string());
+        let key = |code: KeyCode| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('i'))),
+            None,
+            "i enters filter mode"
+        );
+        assert!(dialog.insert);
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('q'))),
+            None,
+            "q is filter text while in Insert"
+        );
+        assert_eq!(dialog.filter, "q");
+        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), None);
+        assert!(!dialog.insert, "Insert Esc returns to Normal");
+        assert_eq!(dialog.filter, "q", "Insert Esc retains the query");
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        );
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::CloseDialog),
+            "Normal Esc closes without a clear-query step"
         );
     }
 

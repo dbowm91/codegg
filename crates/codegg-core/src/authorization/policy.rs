@@ -691,6 +691,20 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::WorkspaceServicesSnapshot => {
             OperationDescriptor::new("workspace_services_snapshot", ScopeKind::Global, None)
         }
+        R::McpServersGet => OperationDescriptor::new("mcp_servers_get", ScopeKind::Global, None),
+        R::SnippetList => OperationDescriptor::new("snippet_list", ScopeKind::Global, None),
+        R::SnippetUpsert { .. } => {
+            OperationDescriptor::new("snippet_upsert", ScopeKind::Global, None)
+        }
+        R::SnippetDelete { .. } => {
+            OperationDescriptor::new("snippet_delete", ScopeKind::Global, None)
+        }
+        R::SnippetImport { .. } => {
+            OperationDescriptor::new("snippet_import", ScopeKind::Global, None)
+        }
+        R::SnippetExport { .. } => {
+            OperationDescriptor::new("snippet_export", ScopeKind::Global, None)
+        }
         R::WorkspaceConfigReload { .. } => OperationDescriptor::new(
             "workspace_config_reload",
             ScopeKind::Opaque,
@@ -1993,6 +2007,38 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             workspace_id: String::new(),
         },
         R::WorkspaceServicesSnapshot,
+        R::McpServersGet,
+        R::SnippetList,
+        R::SnippetUpsert {
+            request: codegg_protocol::core::SnippetUpsertDto {
+                id: None,
+                description: String::new(),
+                command: String::new(),
+                tag: Vec::new(),
+                output: String::new(),
+                folders: Vec::new(),
+                favorite: false,
+                expected_revision: None,
+            },
+        },
+        R::SnippetDelete {
+            request: codegg_protocol::core::SnippetDeleteDto {
+                id: String::new(),
+                expected_revision: 0,
+            },
+        },
+        R::SnippetImport {
+            request: codegg_protocol::core::SnippetImportDto {
+                path: String::new(),
+                origin_library: String::new(),
+            },
+        },
+        R::SnippetExport {
+            request: codegg_protocol::core::SnippetExportDto {
+                path: String::new(),
+                overwrite: false,
+            },
+        },
         R::WorkspaceConfigReload {
             workspace_id: String::new(),
         },
@@ -3075,6 +3121,14 @@ mod tests {
         assert_eq!(descriptor.operation, "git_read");
         assert_eq!(descriptor.scope_kind, ScopeKind::DirectProject);
         assert_eq!(descriptor.capability_name(), "git.read");
+    }
+
+    #[test]
+    fn mcp_servers_get_is_a_global_read_without_capability() {
+        let descriptor = operation_descriptor(&CoreRequest::McpServersGet);
+        assert_eq!(descriptor.operation, "mcp_servers_get");
+        assert_eq!(descriptor.scope_kind, ScopeKind::Global);
+        assert_eq!(descriptor.capability_name(), "none");
     }
 
     /// The Phase 3 skill catalogue is project-scoped inert metadata, so it

@@ -74,6 +74,10 @@ impl UiNodeDialog {
 }
 
 impl Component for UiNodeDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn dialog_type(&self) -> DialogType {
         DialogType::Stats
     }

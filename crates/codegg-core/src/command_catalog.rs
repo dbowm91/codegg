@@ -53,17 +53,17 @@ impl CommandKind {
 /// What kind of value a form's argument takes, when the catalog can name
 /// the kind but not the values themselves.
 ///
-/// The catalog is a compile-time table, so it cannot hold a worktree name
-/// that the daemon mints at runtime. It can say *that a form takes one*,
-/// and a frontend that knows how to list the values renders them beside the
-/// form (ADR-0077). A frontend that does not implement the source renders
-/// the form as it renders any other argument form, and the daemon stays the
-/// authority for whether a supplied value exists.
+/// The catalog is compile-time: it declares a source, never runtime values.
+/// A frontend that lists a source offers its values; otherwise it accepts
+/// typed input, and the daemon remains authoritative for validating whether
+/// the supplied value exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArgumentSource {
     /// The names of the current project's managed worktrees.
     WorktreeNames,
+    /// The titles of the daemon-owned snippets.
+    SnippetTitles,
 }
 
 impl ArgumentSource {
@@ -71,6 +71,7 @@ impl ArgumentSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::WorktreeNames => "worktree_names",
+            Self::SnippetTitles => "snippet_titles",
         }
     }
 }
@@ -300,16 +301,9 @@ impl std::error::Error for CatalogBoundError {}
 
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
-    // Versions 3–11 captured earlier catalog compatibility breaks; version 12
-    // completed the two-level family migration, version 13 records the
-    // regrouping of the LSP forms into nested paths, version 14 records the
-    // reconciliation that restored `/advisor` and `/toast` onto that catalog,
-    // version 15 folds `/models-refresh` into `/models refresh`, version 16
-    // renames `/workspace` to `/projects`, version 17 declares `/worktree`'s
-    // argument source (ADR-0077), version 18 adds its `new` form, version 19
-    // consolidates `/edit` and `/tool`, version 20 adds `/statusline`, and
-    // version 21 makes `/advisor` a checkout control (ADR-0079).
-    version: 21,
+    // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
+    // version 23 adds `/snippet import` and `/snippet export`.
+    version: 23,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -573,6 +567,72 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
+                },
+            ],
+        },
+        CommandDescriptor {
+            command_id: "snippet",
+            name: "/snippet",
+            aliases: &[],
+            description: "Manage and insert daemon-owned snippets",
+            category: CommandCategory::Session,
+            domain: CommandDomain::Session,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<title>",
+                    argument_required: false,
+                    summary: "Open snippets or insert a titled snippet",
+                    capability: None,
+                    argument_source: Some(ArgumentSource::SnippetTitles),
+                },
+                CommandForm {
+                    form: "add",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Add a snippet",
+                    capability: None,
+                    argument_source: None,
+                },
+                CommandForm {
+                    form: "edit",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<title>",
+                    argument_required: false,
+                    summary: "Edit a snippet",
+                    capability: None,
+                    argument_source: Some(ArgumentSource::SnippetTitles),
+                },
+                CommandForm {
+                    form: "delete",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<title>",
+                    argument_required: false,
+                    summary: "Delete a snippet",
+                    capability: None,
+                    argument_source: Some(ArgumentSource::SnippetTitles),
+                },
+                CommandForm {
+                    form: "import",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Import a snip-it library file",
+                    capability: None,
+                    argument_source: None,
+                },
+                CommandForm {
+                    form: "export",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Export every snippet to a snip-it library file",
+                    capability: None,
+                    argument_source: None,
                 },
             ],
         },
@@ -3045,18 +3105,9 @@ mod tests {
         assert!(check_catalog_bounds(bounds_test_catalog(FORMS)).is_ok());
     }
 
-    /// Version 13 regrouped the LSP paths; version 14 is the reconciliation that
-    /// restored `/advisor` and `/toast` onto the two-level catalog, so a client
-    /// built against either parent's version is refused.
     #[test]
-    fn the_catalog_version_includes_the_two_level_family_migration() {
-        // 14 was the `/advisor` + `/toast` reconciliation; 15 is the
-        // `/models-refresh` fold into `/models refresh`; 16 is the
-        // `/workspace` rename to `/projects`; 17 declares `/worktree`'s
-        // argument source (ADR-0077); 18 adds `/worktree new`; 19 is the
-        // `/edit` + `/tool` consolidation; 20 adds `/statusline`; 21 makes
-        // `/advisor` a checkout control (ADR-0079).
-        assert_eq!(catalog_version(), 21);
+    fn the_catalog_version_includes_snippets() {
+        assert_eq!(catalog_version(), 23);
     }
 
     #[test]
@@ -3151,11 +3202,77 @@ mod tests {
         assert_eq!(create.kind, CommandKind::FrontendEffect);
 
         // And the declaration is the only one: no other form names a source,
-        // so an accidental copy is caught here rather than by a reader.
-        let declaring: Vec<(&str, &str)> = catalog_forms()
+        // so an accidental copy is caught here rather than by a reader. The
+        // snippet title forms declare one; add, import and export declare none.
+        let mut declaring: Vec<(&str, &str)> = catalog_forms()
             .filter(|(_, form)| form.argument_source.is_some())
             .map(|(command, form)| (command.command_id, form.form))
             .collect();
-        assert_eq!(declaring, vec![("worktree", "")]);
+        declaring.sort_unstable();
+        assert_eq!(
+            declaring,
+            vec![
+                ("snippet", ""),
+                ("snippet", "delete"),
+                ("snippet", "edit"),
+                ("worktree", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn snippet_catalog_declares_optional_title_sources() {
+        let snippet = find_by_command_id("snippet").expect("/snippet is catalogued");
+        assert_eq!(snippet.kind, CommandKind::FrontendEffect);
+        assert_eq!(
+            snippet
+                .forms
+                .iter()
+                .map(|form| form.form)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["", "add", "delete", "edit", "export", "import"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        for path in ["", "edit", "delete"] {
+            let form = snippet
+                .forms
+                .iter()
+                .find(|form| form.form == path)
+                .expect("title-taking form");
+            assert_eq!(form.argument_source, Some(ArgumentSource::SnippetTitles));
+            assert_eq!(form.argument_hint, "<title>");
+            assert!(!form.argument_required);
+        }
+        let add = snippet
+            .forms
+            .iter()
+            .find(|form| form.form == "add")
+            .expect("add form");
+        assert_eq!(add.argument_source, None);
+        assert_eq!(ArgumentSource::SnippetTitles.as_str(), "snippet_titles");
+    }
+
+    #[test]
+    fn snippet_catalog_declares_import_and_export_paths() {
+        let snippet = find_by_command_id("snippet").expect("/snippet is catalogued");
+        for path in ["import", "export"] {
+            let form = snippet
+                .forms
+                .iter()
+                .find(|form| form.form == path)
+                .unwrap_or_else(|| panic!("/snippet {path} is catalogued"));
+            assert_eq!(form.kind, CommandKind::FrontendEffect);
+            assert_eq!(form.argument_hint, "<path>");
+            assert!(
+                form.argument_required,
+                "/snippet {path} is never invoked without a path, because it reads no default library"
+            );
+            assert_eq!(form.argument_source, None);
+            assert!(
+                !form.summary.is_empty(),
+                "/snippet {path} carries a one-line hint"
+            );
+        }
     }
 }

@@ -35,7 +35,25 @@ impl BedrockProvider {
         self
     }
 
-    fn build_body(&self, req: &ChatRequest) -> serde_json::Value {
+    pub(crate) fn build_body(&self, req: &ChatRequest) -> Result<serde_json::Value, ProviderError> {
+        crate::media_bounds::validate_request_media(
+            req,
+            crate::media_bounds::ProviderMediaFamily::BedrockConverse,
+        )?;
+        for message in &req.messages {
+            if let Message::Assistant { content, .. } = message {
+                if let Some(part) = content.iter().find(|part| {
+                    matches!(
+                        part,
+                        ContentPart::Image { .. }
+                            | ContentPart::Audio { .. }
+                            | ContentPart::Document { .. }
+                    )
+                }) {
+                    return Err(bedrock_media_mismatch(part, req));
+                }
+            }
+        }
         let mut messages: Vec<serde_json::Value> = Vec::new();
 
         for msg in project_tool_call_history(&req.messages).iter() {
@@ -44,22 +62,39 @@ impl BedrockProvider {
                 Message::User { content } => {
                     let parts: Vec<serde_json::Value> = content
                         .iter()
-                        .map(|p| match p {
-                            ContentPart::Text { text } => {
-                                json!({"text": text})
+                        .map(|part| -> Result<serde_json::Value, ProviderError> {
+                            match part {
+                                ContentPart::Text { text } => Ok(json!({"text": text})),
+                                ContentPart::Image { image_url } => {
+                                    let (format, bytes) = parse_image_for_bedrock(&image_url.url);
+                                    Ok(json!({
+                                        "image": {
+                                            "format": format,
+                                            "source": {"bytes": bytes}
+                                        }
+                                    }))
+                                }
+                                ContentPart::Document {
+                                    data,
+                                    media_type,
+                                    name,
+                                } => {
+                                    let format = bedrock_document_format(media_type)
+                                        .ok_or_else(|| bedrock_media_mismatch(part, req))?;
+                                    let name = name.as_deref().map_or("document", String::as_str);
+                                    Ok(json!({
+                                        "document": {
+                                            "format": format,
+                                            "name": name,
+                                            "source": {"bytes": data}
+                                        }
+                                    }))
+                                }
+                                ContentPart::Audio { .. } => Err(bedrock_media_mismatch(part, req)),
+                                ContentPart::Reasoning { .. } => Ok(json!("")),
                             }
-                            ContentPart::Image { image_url } => {
-                                let (format, bytes) = parse_image_for_bedrock(&image_url.url);
-                                json!({
-                                    "image": {
-                                        "format": format,
-                                        "source": {"bytes": bytes}
-                                    }
-                                })
-                            }
-                            ContentPart::Reasoning { .. } => json!(""),
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>, _>>()?;
                     messages.push(json!({"role": "user", "content": parts}));
                 }
                 Message::Assistant {
@@ -155,12 +190,44 @@ impl BedrockProvider {
             body["inferenceConfig"] = json!(inference_config);
         }
 
-        body
+        Ok(body)
     }
 
     fn endpoint(&self) -> String {
         format!("https://bedrock-runtime.{}.amazonaws.com", self.region)
     }
+}
+
+fn bedrock_document_format(media_type: &str) -> Option<&'static str> {
+    match media_type {
+        "application/pdf" => Some("pdf"),
+        "text/csv" => Some("csv"),
+        "text/plain" => Some("txt"),
+        "text/markdown" => Some("md"),
+        "text/html" => Some("html"),
+        "application/msword" => Some("doc"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.ms-excel" => Some("xls"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+        _ => None,
+    }
+}
+
+fn bedrock_media_mismatch(part: &ContentPart, req: &ChatRequest) -> ProviderError {
+    let kind = match part {
+        ContentPart::Image { .. } => "image",
+        ContentPart::Audio { .. } => "audio",
+        ContentPart::Document { media_type, .. } if media_type.starts_with("video/") => "video",
+        ContentPart::Document { .. } => "document",
+        ContentPart::Text { .. } | ContentPart::Reasoning { .. } => "unknown",
+    };
+    ProviderError::api(
+        "media_capability_mismatch",
+        format!(
+            "media_capability_mismatch kind={kind} model={} family=Bedrock Converse",
+            req.model
+        ),
+    )
 }
 
 fn parse_image_for_bedrock(url: &str) -> (String, String) {
@@ -190,7 +257,7 @@ impl Provider for BedrockProvider {
     }
 
     async fn stream(&self, req: &ChatRequest) -> Result<EventStream, ProviderError> {
-        let body = self.build_body(req);
+        let body = self.build_body(req)?;
         let body_bytes =
             serde_json::to_vec(&body).map_err(|e| ProviderError::from(e.to_string()))?;
         let model = req.model.clone();

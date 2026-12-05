@@ -5248,6 +5248,7 @@ mod tests {
         let disallowed = global_event(CoreEvent::FileChanged {
             path: "secret.txt".into(),
             action: "changed".into(),
+            workspace_id: Some("workspace-a".into()),
         });
         assert!(tui_raw_event_matches(&allowed, Some("session-a")));
         assert!(!tui_raw_event_matches(&disallowed, Some("session-a")));

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CodeGG browser review fixture</title>
+  <style>
+    html, body { margin: 0; padding: 0; }
+    #contained { width: 200px; height: 40px; background: #eee; }
+    #overflow { width: 375px; height: 100px; margin-left: 8px; background: #ddd; }
+  </style>
+</head>
+<body>
+  <h1>Browser review fixture</h1>
+  <div id="contained">A block that fits every configured viewport.</div>
+  <div id="overflow">This block is 375px wide and starts 8px from the left edge, so its right edge is 383px.</div>
+  <script>
+    console.error('browser-review fixture console error');
+    fetch('./missing-asset.json').catch(function () {});
+  </script>
+</body>
+</html>

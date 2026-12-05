@@ -347,6 +347,7 @@ impl Tool for ToolProgramTool {
             output,
             value: Some(value),
             success,
+            attachments: Vec::new(),
             provenance: Some(ToolProvenance {
                 backend: "native".to_string(),
                 implementation: "codegg/tool_program".to_string(),

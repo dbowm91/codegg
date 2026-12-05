@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         │ Session                    │
+│                                         codegg                                          │no session                  │
+│                                                                                         │                            │
+│                                 Type a prompt to begin                                  │ Git                        │
+│                                                                                         │not a git repo              │
+│                   /new new session · Ctrl+L change model · /help help                   │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│ ▌ Esc normal · type                                                                     │                            │
+│[INS] [build][LLM]  ❯                                                                    │                            │
+│Reply only with the stream I send you.                                                   │                            │
+│                                                                                         │                            │
+│ idle   workspace  build  default  interactive · workspace-write                   ↓0 ↑0 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

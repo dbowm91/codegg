@@ -190,6 +190,9 @@ pub mod tui_side_panels;
 #[path = "tui_theme_source_of_truth.inc"]
 pub mod tui_theme_source_of_truth;
 
+#[path = "tui_terminal_absence.inc"]
+pub mod tui_terminal_absence;
+
 #[path = "tui_usability_fixes.inc"]
 pub mod tui_usability_fixes;
 
@@ -201,6 +204,19 @@ pub mod workspace_m005_selected_project_chat;
 
 #[path = "workspace_postclosure_m002_task_cancellation.inc"]
 pub mod workspace_postclosure_m002_task_cancellation;
+
+#[path = "media_placeholder.inc"]
+pub mod media_placeholder;
+
+#[path = "media_attachments.inc"]
+pub mod media_attachments;
+#[path = "session_panel.inc"]
+pub mod session_panel;
+#[path = "session_panel_sections.inc"]
+pub mod session_panel_sections;
+
+#[path = "tui_empty_sections.inc"]
+pub mod tui_empty_sections;
 
 #[path = "invariants/mod.rs"]
 pub mod invariants;

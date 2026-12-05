@@ -2550,6 +2550,10 @@ mod tests {
         /// overlay behind it, so every interior cell must come from the bridge.
         struct Blank;
         impl Component for Blank {
+            fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+                crate::components::component::DialogEscDisposition::CloseInNormal
+            }
+
             fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
                 None
             }
@@ -2654,6 +2658,9 @@ mod tests {
     /// answered [`Component::keymap_hint`].
     struct Keyless;
     impl crate::components::component::Component for Keyless {
+        fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
         fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
             None
         }

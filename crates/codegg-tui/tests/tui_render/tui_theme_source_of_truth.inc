@@ -468,6 +468,11 @@ fn the_theme_picker_paints_no_candidate_themes_own_colours() {
 fn this_check_can_detect_a_widget_that_reads_a_stale_theme() {
     struct PaintsTheOldPrimary;
     impl Component for PaintsTheOldPrimary {
+        fn dialog_esc_disposition(
+            &self,
+        ) -> codegg_tui::components::component::DialogEscDisposition {
+            codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+        }
         fn handle_key(
             &mut self,
             _key: crossterm::event::KeyEvent,

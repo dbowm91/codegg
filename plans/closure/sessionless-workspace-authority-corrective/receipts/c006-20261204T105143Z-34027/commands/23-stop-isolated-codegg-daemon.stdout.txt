@@ -1,0 +1,1 @@
+Sent SIGTERM to daemon (PID 35058, generation 8836a5ad-6b81-4c01-ad22-503d8fb4270e)

@@ -1,0 +1,6 @@
+# The capitalised container spelling on its own: one container spelling per
+# file, so this file carries no lowercase [[snippets]] table.
+[[Snippets]]
+id = "capitalised-container"
+description = "capitalised container"
+command = "echo container"

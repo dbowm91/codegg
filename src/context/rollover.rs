@@ -276,6 +276,27 @@ fn append_identity_content_parts(
                 output.push(b'i');
                 append_identity_field(output, image_url.url.as_bytes())?;
             }
+            codegg_protocol::dto::ContentPart::Audio { data, media_type } => {
+                output.push(b'o');
+                append_identity_field(output, media_type.as_bytes())?;
+                append_identity_field(output, data.as_bytes())?;
+            }
+            codegg_protocol::dto::ContentPart::Document {
+                data,
+                media_type,
+                name,
+            } => {
+                output.push(b'd');
+                append_identity_field(output, media_type.as_bytes())?;
+                match name {
+                    Some(name) => {
+                        output.push(1);
+                        append_identity_field(output, name.as_bytes())?;
+                    }
+                    None => output.push(0),
+                }
+                append_identity_field(output, data.as_bytes())?;
+            }
         }
     }
     Some(())
@@ -445,6 +466,9 @@ fn provider_content_to_dto(
                     url: image_url.url.to_string(),
                 },
             }),
+            // No handle-backed media DTO exists, so refuse instead of sending bytes.
+            crate::provider::ContentPart::Audio { .. } => None,
+            crate::provider::ContentPart::Document { .. } => None,
             crate::provider::ContentPart::Reasoning { text, .. } => Some(DtoPart::Text {
                 text: format!("[Reasoning]\\n{text}"),
             }),
@@ -951,7 +975,6 @@ pub fn render_installed_projection(
     if let Some(prev) = checkpoint.previous_installed_id.as_deref() {
         text.push_str(&format!("\n- Supersedes: {prev}"));
     }
-    // Reuse the single frame cap.
     if text.len() > crate::context::continuation::MAX_FRAME_TEXT_BYTES {
         let mut end = crate::context::continuation::MAX_FRAME_TEXT_BYTES;
         while end > 0 && !text.is_char_boundary(end) {

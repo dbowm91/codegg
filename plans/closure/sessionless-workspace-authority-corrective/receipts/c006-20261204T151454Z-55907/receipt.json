@@ -1,0 +1,50 @@
+{
+  "captured_at": "2026-12-04T15:15:28.844946+00:00",
+  "detach_path": "crates/codegg-tui/src/runtime/event_loop.rs::run_event_loop -> crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown -> src/core/transport/daemon_socket.rs::handle_client -> src/core/daemon.rs::CoreDaemon::note_client_disconnected",
+  "failures": [],
+  "follow_up": "closed-phase progress was not visible immediately on reattach; assess transcript replay separately",
+  "harness_change": {
+    "cause": "A codegg app argument --session <turn UUID> collided with tui-test's global --session option; the previous launch used the UUID as the tui-test terminal name, leaving the requested second terminal inactive.",
+    "change_type": "test harness only; no production behavior or keep-alive changed",
+    "closed_phase_capture": "The deterministic response now completes after the verified close and before the second TUI launch, allowing its durable message row to be captured while closed; completion during close is an allowed proof outcome when the same turn identity is retained.",
+    "fix": "_run_tui now inserts an explicit -- argument boundary before codegg app arguments and checks the launched tui-test terminal name."
+  },
+  "isolation": {
+    "daemon_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T151454Z-55907/daemon",
+    "data_home": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T151454Z-55907/data",
+    "provider": "loopback-only OpenAI-compatible deterministic stream",
+    "workspace": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c006-20261204T151454Z-55907/workspace"
+  },
+  "milestone": "C006",
+  "result": {
+    "after_reopen_visible": true,
+    "before_visible": true,
+    "closed_progress_durable_while_closed": true,
+    "closed_progress_visible_on_reattach": false,
+    "complete_visible": true,
+    "during_chunk": true,
+    "final_status": "completed",
+    "graceful_close": true,
+    "reattach_frame_captured": true,
+    "reattached": true,
+    "same_turn_id": true
+  },
+  "tui_test_launches": {
+    "launch-first": {
+      "pid": 2965,
+      "ready": false,
+      "recording": "",
+      "session": "c006-first-55907",
+      "shell_pid": 3158
+    },
+    "launch-second": {
+      "pid": 7484,
+      "ready": false,
+      "recording": "",
+      "session": "c006-second-55907",
+      "shell_pid": 7485
+    }
+  },
+  "tui_test_ready_semantics": "run returns as soon as the program is spawned by default; ready:false is not a readiness timeout or process-exit signal. The driver separately probes the app composer with expect text Ask anything; exit code 3 means no active terminal session.",
+  "verdict": "the run survived"
+}

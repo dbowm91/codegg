@@ -89,6 +89,20 @@ resolves a `session_id` to a `SessionRuntime` through `SessionStore` +
 sessions whose `workspace_id` is `NULL` until rebound via
 `CoreRequest::WorkspaceRegister`.
 
+### Daemon command scopes
+
+`crates/codegg-tui/src/command_route.rs::scope_for` uses the active tab's
+daemon-assigned project and workspace identities when no session is attached.
+With a session attached, its durable project/workspace binding and session ID
+take precedence; a mismatch with the active tab is logged.
+`CoreDaemon::command_workspace_root` (`src/core/daemon_commands.rs`) resolves
+that scope through `ProjectContextResolver::resolve`, including the optional
+session ID. This is lookup-only: an omitted identity is **unbound**, while a
+malformed or stale identity is **unresolvable** with the resolver's reason;
+neither registers a directory nor falls back to daemon process cwd. The refusal
+retains that distinction and reason (`run_store_unavailable`, or
+`workspace_unresolved` for research).
+
 ## Storage
 
 Schema migration v22 (`crates/codegg-core/src/session/schema.rs`, `migrate_v22`)
@@ -297,6 +311,14 @@ directory. Directory compatibility is delegated to the canonical context
 resolver and succeeds only for an existing unique project/workspace binding.
 
 ## Source verification
+
+Verified 2026-12-04 for the command-scope contract against
+`crates/codegg-tui/src/command_route.rs::scope_for`,
+`crates/codegg-tui/src/app/state/project_tabs.rs::ProjectTabs::set_active_identities`,
+`src/core/daemon_commands.rs::CoreDaemon::command_workspace_root` and
+`workspace_binding_refusal`, and
+`crates/codegg-core/src/context.rs::ProjectContextRequest::from_raw` and
+`ProjectContextResolver::resolve`.
 
 Verified 2026-10-23 against `crates/codegg-core/src/workspace.rs`,
 `crates/codegg-core/src/session/schema.rs`,

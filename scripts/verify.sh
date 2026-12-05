@@ -628,6 +628,11 @@ run_guards() {
     echo "==> python3 scripts/check_reasoning_intent_fidelity.py"
     (cd "$REPO_ROOT" && python3 scripts/check_reasoning_intent_fidelity.py)
 
+    echo "==> python3 scripts/check_reasoning_offer_provenance.py --self-test"
+    (cd "$REPO_ROOT" && python3 scripts/check_reasoning_offer_provenance.py --self-test)
+    echo "==> python3 scripts/check_reasoning_offer_provenance.py"
+    (cd "$REPO_ROOT" && python3 scripts/check_reasoning_offer_provenance.py)
+
     echo "==> python3 scripts/check_reasoning_vocabulary_open.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_reasoning_vocabulary_open.py --self-test)
     echo "==> python3 scripts/check_reasoning_vocabulary_open.py"
@@ -637,6 +642,9 @@ run_guards() {
     (cd "$REPO_ROOT" && python3 scripts/check_model_profile_capability_mirror.py --self-test)
     echo "==> python3 scripts/check_model_profile_capability_mirror.py"
     (cd "$REPO_ROOT" && python3 scripts/check_model_profile_capability_mirror.py)
+
+    echo "==> python3 scripts/capture_model_adapters.py --check"
+    (cd "$REPO_ROOT" && python3 scripts/capture_model_adapters.py --check)
 
     echo "==> python3 scripts/check_tui_reasoning_surface.py --self-test"
     (cd "$REPO_ROOT" && python3 scripts/check_tui_reasoning_surface.py --self-test)

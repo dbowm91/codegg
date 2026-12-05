@@ -239,11 +239,7 @@ impl ProjectPickerState {
             KeyCode::Esc if self.input_mode == InputMode::Insert => {
                 self.input_mode = InputMode::Normal;
             }
-            KeyCode::Esc if self.query.is_empty() => return PickerCatalogAction::Close,
-            KeyCode::Esc => {
-                self.query.clear();
-                self.selected_row = 0;
-            }
+            KeyCode::Esc => return PickerCatalogAction::Close,
             KeyCode::Up | KeyCode::Char('k')
                 if key.code == KeyCode::Up || self.input_mode == InputMode::Normal =>
             {
@@ -481,11 +477,13 @@ mod tests {
         );
         assert_eq!(picker.input_mode, InputMode::Normal);
         assert_eq!(picker.query, "j");
-        picker.handle_catalog_key(key(KeyCode::Esc), 4);
-        assert!(picker.query.is_empty());
         assert_eq!(
             picker.handle_catalog_key(key(KeyCode::Esc), 4),
             PickerCatalogAction::Close
+        );
+        assert_eq!(
+            picker.query, "j",
+            "Normal Esc closes without clearing the query"
         );
         assert_eq!(
             picker.handle_catalog_key(key(KeyCode::Enter), 4),
@@ -555,7 +553,6 @@ mod tests {
     #[test]
     fn registration_draft_tag_char_bounds() {
         let mut draft = RegistrationDraft::default();
-        // Each tag is ~20 chars, so 10 tags = 200 chars > 128
         for i in 0..10 {
             draft.push_tag(format!("tag-{:04}-extra", i));
         }
@@ -586,7 +583,6 @@ mod tests {
         let label = format!("{}extra", "a".repeat(MAX_TAB_LABEL_LEN));
         let result = truncate_tab_label(&label);
         assert!(result.len() <= MAX_TAB_LABEL_LEN);
-        // Should not be empty
         assert!(!result.is_empty());
     }
 

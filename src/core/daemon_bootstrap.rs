@@ -177,6 +177,20 @@ impl CoreDaemon {
         self.event_log.subscribe()
     }
 
+    async fn workspace_id_for_file_changed_path(&self, path: &str) -> Option<String> {
+        let path = std::path::Path::new(path);
+        if !path.is_absolute() {
+            return None;
+        }
+        let canonical_path = tokio::fs::canonicalize(path).await.ok()?;
+        for candidate in canonical_path.ancestors() {
+            if let Some(workspace) = self.workspaces.resolve_root(candidate).await {
+                return Some(workspace.id.as_str().to_owned());
+            }
+        }
+        None
+    }
+
     /// Apply the bridge fallback to a single `AppEvent` and return the
     /// resulting `(session_id, turn_id, core_event)` triple, or `None` if
     /// the event has no corresponding `CoreEvent`. If the bridged event
@@ -192,6 +206,12 @@ impl CoreDaemon {
     )> {
         let app_event_session_id = super::app_event_session_scope(&app_event);
         let mut core_event = super::map_app_event_to_core_event(app_event)?;
+        if let crate::protocol::core::CoreEvent::FileChanged {
+            path, workspace_id, ..
+        } = &mut core_event
+        {
+            *workspace_id = self.workspace_id_for_file_changed_path(path).await;
+        }
         let (session_id, mut turn_id) = super::core_event_metadata(&core_event);
         let session_id = session_id.or(app_event_session_id);
         // A session update publishes the session's own summary, so a
@@ -1062,6 +1082,78 @@ mod tests {
             super::completion_notification("completed"),
             (NotificationKind::TurnCompleted, NotificationPriority::Low)
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn file_changed_bridge_resolves_registered_workspace_and_fails_closed() {
+        let workspace_root = tempfile::tempdir().expect("workspace root");
+        let changed_path = workspace_root.path().join("written.txt");
+        std::fs::write(&changed_path, "written\n").expect("write fixture");
+        let outside_root = tempfile::tempdir().expect("unregistered root");
+        let outside_path = outside_root.path().join("outside.txt");
+        std::fs::write(&outside_path, "outside\n").expect("write outside fixture");
+        let daemon = CoreDaemon::new(None, None, None);
+        let registered = daemon
+            .workspaces
+            .get_or_register(workspace_root.path())
+            .await
+            .expect("register workspace");
+
+        let (_, _, scoped) = daemon
+            .bridge_app_event(crate::bus::events::AppEvent::FileChanged {
+                path: changed_path.display().to_string(),
+                action: "Modified".to_string(),
+                old_content: None,
+            })
+            .await
+            .expect("file change maps");
+        let scoped_envelope = crate::protocol::core::EventEnvelope {
+            protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+            event_seq: 1,
+            timestamp_ms: 0,
+            session_id: None,
+            turn_id: None,
+            payload: scoped,
+        };
+        assert!(matches!(
+            &scoped_envelope.payload,
+            crate::protocol::core::CoreEvent::FileChanged {
+                workspace_id: Some(id),
+                ..
+            } if id == registered.id.as_str()
+        ));
+        assert!(crate::core::event_log::event_matches_raw_filter(
+            &crate::core::event_log::EventFilter::default(),
+            &scoped_envelope,
+        ));
+
+        let (_, _, unresolved) = daemon
+            .bridge_app_event(crate::bus::events::AppEvent::FileChanged {
+                path: outside_path.display().to_string(),
+                action: "Modified".to_string(),
+                old_content: None,
+            })
+            .await
+            .expect("unregistered file change still maps");
+        let unresolved_envelope = crate::protocol::core::EventEnvelope {
+            protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+            event_seq: 2,
+            timestamp_ms: 0,
+            session_id: None,
+            turn_id: None,
+            payload: unresolved,
+        };
+        assert!(matches!(
+            unresolved_envelope.payload,
+            crate::protocol::core::CoreEvent::FileChanged {
+                workspace_id: None,
+                ..
+            }
+        ));
+        assert!(!crate::core::event_log::event_matches_raw_filter(
+            &crate::core::event_log::EventFilter::default(),
+            &unresolved_envelope,
+        ));
     }
 
     #[test]

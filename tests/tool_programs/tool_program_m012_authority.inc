@@ -67,6 +67,7 @@ fn make_broker_result(status: ToolTerminalStatus, display: &str) -> BrokerResult
             terminal_status: status,
             truncated: false,
         },
+        attachments: Vec::new(),
         contract: codegg::tool::contract::ToolContract {
             name: "test".into(),
             caller_policy: codegg::tool::contract::ToolCallerPolicy::DirectOnly,

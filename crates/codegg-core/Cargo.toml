@@ -21,6 +21,7 @@ eggpool-model-routing = { git = "https://github.com/eggstack/eggpool", rev = "d7
 egggit.workspace = true
 egglsp.workspace = true
 eggsentry.workspace = true
+snip-format = { git = "https://github.com/eggstack/snip-it.git", rev = "0e44178188be61984a288298ecc092bbc94bbdde" }
 
 anyhow.workspace = true
 base64.workspace = true

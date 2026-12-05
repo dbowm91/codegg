@@ -1152,6 +1152,7 @@ fn programmatic_outcome_mapping_is_truthful_for_search() {
     use codegg::tool::contract::ToolValue;
     let ok = codegg::tool::BrokerResult {
         value: ToolValue::success("results".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("repo_search", json!({})),
         invocation_id: "m002".to_string(),
         elapsed_ms: 1,
@@ -1160,6 +1161,7 @@ fn programmatic_outcome_mapping_is_truthful_for_search() {
 
     let infra = codegg::tool::BrokerResult {
         value: ToolValue::infrastructure_error("eggsearch unavailable".to_string()),
+        attachments: Vec::new(),
         contract: ToolContract::legacy("repo_search", json!({})),
         invocation_id: "m002".to_string(),
         elapsed_ms: 1,

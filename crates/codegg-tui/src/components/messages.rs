@@ -1,5 +1,6 @@
 use crate::render_cost;
 use codegg::lsp::language::extension_to_language_id;
+use codegg::protocol::core::MediaPartDto;
 use codegg::session::message::ToolStatus;
 use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{parse_document, Arena, Options};
@@ -109,6 +110,9 @@ fn searchable_part_text(part: &MsgPart) -> Cow<'_, str> {
         }
         MsgPart::ToolCall { name, output, .. } => Cow::Owned(format!("{}{}", name, output)),
         MsgPart::Image { alt_text, .. } => Cow::Owned(format!("[Image: {}]", alt_text)),
+        MsgPart::Media { media } => {
+            Cow::Owned(crate::components::media_placeholder::MediaPlaceholder::new(media).text())
+        }
         MsgPart::ShellCell {
             command,
             stdout_preview,
@@ -199,6 +203,9 @@ pub enum MsgPart {
         width: u32,
         height: u32,
     },
+    Media {
+        media: MediaPartDto,
+    },
     ShellCell {
         id: u64,
         command: String,
@@ -282,6 +289,14 @@ impl UIMessage {
                         text.push(' ');
                     }
                     text.push_str(&format!("[Image: {}]", alt_text));
+                }
+                MsgPart::Media { media } => {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(
+                        &crate::components::media_placeholder::MediaPlaceholder::new(media).text(),
+                    );
                 }
                 MsgPart::ShellCell {
                     command,
@@ -1742,6 +1757,15 @@ impl MessagesWidget {
                             }
                             content.push_str(&format!("[Image: {}]", alt_text));
                         }
+                        MsgPart::Media { media } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(
+                                &crate::components::media_placeholder::MediaPlaceholder::new(media)
+                                    .text(),
+                            );
+                        }
                         MsgPart::ShellCell {
                             command,
                             stdout_preview,
@@ -2780,6 +2804,16 @@ impl MessagesWidget {
                         img_text,
                         Style::default().fg(self.theme.muted),
                     )]));
+                }
+                MsgPart::Media { media } => {
+                    let text =
+                        crate::components::media_placeholder::MediaPlaceholder::new(media).text();
+                    for row in crate::wrap::wrap_to_strings(&text, self.width.max(1)) {
+                        lines.push(Line::from(Span::styled(
+                            row,
+                            Style::default().fg(self.theme.muted),
+                        )));
+                    }
                 }
                 MsgPart::ShellCell {
                     id,
@@ -4812,6 +4846,15 @@ mod tests {
                             }
                             content.push_str(&format!("[Image: {}]", alt_text));
                         }
+                        MsgPart::Media { media } => {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(
+                                &crate::components::media_placeholder::MediaPlaceholder::new(media)
+                                    .text(),
+                            );
+                        }
                         MsgPart::ShellCell {
                             command,
                             stdout_preview,
@@ -4854,6 +4897,45 @@ mod tests {
         widget.messages.push(msg);
         widget.invalidate_layout_cache();
         widget.total_lines()
+    }
+
+    #[test]
+    fn transcript_media_part_renders_bounded_metadata_in_message_rows() {
+        let mut widget = MessagesWidget::default();
+        widget.set_width(100);
+        widget.messages.push(UIMessage {
+            role: MessageRole::Assistant,
+            parts: vec![MsgPart::Media {
+                media: MediaPartDto {
+                    media_type: "image/png".to_string(),
+                    handle: "ctx://tool/s1/2/read_media_0".to_string(),
+                    size_bytes: 86_016,
+                    name: Some("chart.png".to_string()),
+                    width: Some(640),
+                    height: Some(480),
+                },
+            }],
+            timestamp: None,
+            is_plan_mode: None,
+        });
+
+        let (rows, _, _) = widget.build_message_rows(0);
+        let rendered = rows
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for required in ["image", "640x480", "84 KB", "ctx://tool/s1/2/read_media_0"] {
+            assert!(
+                rendered.contains(required),
+                "transcript row should include {required:?}: {rendered}"
+            );
+        }
     }
 
     #[test]

@@ -7,14 +7,12 @@
 //! unfocused one, because a `●` was enough to satisfy it. **I3b** asks that the
 //! difference be a **border-style or title-style** change, uniformly, wherever
 //! chrome is drawn — the invariant a glyph-only marker cannot satisfy. The two
-//! halves are separate because they become true at different times: I3a held at
-//! the baseline, I3b could not hold until every panel painted its edge
-//! through `PanelChrome`.
+//! halves became true at different times: I3a held at the baseline, I3b only
+//! once every panel painted its edge through `PanelChrome`.
 //!
 //! The sweep reads the production panel path (`SidePanelHost::render_at`) and
-//! compares two renders of the same surface cell by cell, symbol and style. A
-//! cell on the panel's edge that keeps its symbol and changes its style is the
-//! evidence; a surface that changed only glyphs, or only its body, fails.
+//! compares two renders of the same surface cell by cell, symbol and style. An
+//! edge cell that keeps its symbol and changes its style is the evidence.
 //!
 //! ## Why below the chrome threshold is not asserted
 //!
@@ -26,10 +24,11 @@
 //!
 //! ## The control case
 //!
-//! Chat and Terminal already implemented this policy by hand. Their frames at
-//! 80×24 and 120×40, focused and unfocused, are therefore recorded as digests
-//! measured at the pre-adoption baseline (`7642b9e38`) and compared on every
-//! run: if adoption moved either panel, the primitive is wrong, not the panel.
+//! Chat and Terminal already implemented this policy by hand, so their frames
+//! at 80×24 and 120×40, focused and unfocused, are recorded as digests and
+//! compared on every run: if a digest moves, the panel body moved. The Chat
+//! digests are the pre-adoption baseline (`7642b9e38`); the Terminal digests
+//! were re-measured on 2026-12-04 after the terminal body changed.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -182,18 +181,19 @@ fn the_i3b_check_rejects_the_pre_adoption_agents_panel() {
 
 #[test]
 fn chat_and_terminal_corpora_stay_byte_identical_to_the_pre_adoption_baseline() {
-    // Measured at `7642b9e38`, before `PanelChrome` was adopted. These are the
-    // control case: both panels already implemented the policy, so a changed
-    // digest means the shared primitive reproduced something else.
+    // The Chat digests are the pre-adoption baseline (`7642b9e38`); the
+    // Terminal digests were re-measured on 2026-12-04, because the
+    // terminal panel body deliberately changed. A moved digest still means
+    // a moved panel body, which is what this control case is for.
     let expected: &[(SidePanelId, u16, u16, bool, u64)] = &[
         (SidePanelId::Chat, 80, 24, true, 3167304810658960557),
         (SidePanelId::Chat, 80, 24, false, 783957252602921977),
         (SidePanelId::Chat, 120, 40, true, 3754238857442777879),
         (SidePanelId::Chat, 120, 40, false, 6330799720704254993),
-        (SidePanelId::Terminal, 80, 24, true, 15220833477778996678),
-        (SidePanelId::Terminal, 80, 24, false, 10344610211801457318),
-        (SidePanelId::Terminal, 120, 40, true, 4788885108008190873),
-        (SidePanelId::Terminal, 120, 40, false, 15950482605221617052),
+        (SidePanelId::Terminal, 80, 24, true, 14981452377170079169),
+        (SidePanelId::Terminal, 80, 24, false, 12206553601563957102),
+        (SidePanelId::Terminal, 120, 40, true, 13361506652051417917),
+        (SidePanelId::Terminal, 120, 40, false, 11055974471201460903),
     ];
     let theme = theme();
     let mut panels = super::focus::ready_panels(&theme);

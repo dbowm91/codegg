@@ -61,6 +61,9 @@ impl JobDetailDialog {
 }
 
 impl Component for JobDetailDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => Some(TuiMsg::CloseDialog),

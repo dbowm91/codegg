@@ -1114,13 +1114,25 @@ impl CoreDaemon {
                                 new_hash.clone(),
                             )
                             .await;
+                        let changed_path = save.path.display().to_string();
                         crate::bus::global::GlobalEventBus::publish(
                             crate::bus::events::AppEvent::FileChanged {
-                                path: save.path.display().to_string(),
+                                path: changed_path.clone(),
                                 action: "Modified".to_string(),
                                 old_content: None,
                             },
                         );
+                        self.event_log
+                            .publish(
+                                None,
+                                None,
+                                crate::protocol::core::CoreEvent::FileChanged {
+                                    path: changed_path,
+                                    action: "Modified".to_string(),
+                                    workspace_id: Some(workspace_id.as_str().to_owned()),
+                                },
+                            )
+                            .await;
                         let lsp_degraded = if let Some(service) = &self.deps.lsp_service {
                             if service
                                 .set_managed_document(&save.path, &save.text, false)

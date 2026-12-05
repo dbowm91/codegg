@@ -63,6 +63,13 @@ pub const REFUSAL_ARGUMENT_UNREADABLE: &str = "argument_unreadable";
 /// The daemon could not resolve a command's workspace binding.
 pub const REFUSAL_WORKSPACE_UNRESOLVED: &str = "workspace_unresolved";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CommandWorkspaceRoot {
+    Bound(std::path::PathBuf),
+    Unbound,
+    Unresolvable(String),
+}
+
 /// The daemon-side context a command's effect is built from: the project,
 /// the workspace, and the session the caller named.
 pub struct CommandContext<'a> {
@@ -1209,17 +1216,19 @@ pub fn build_inner_request(
     json_request(shape).map(|request| CommandEffect::Ready(Box::new(request)))
 }
 
-fn compose_start_turn_messages(
+async fn compose_start_turn_messages(
     history: &[codegg_core::session::message::Message],
     draft: Vec<crate::protocol::dto::ProviderMessage>,
+    artifact_store: &dyn crate::context::ContextArtifactStore,
 ) -> Vec<crate::protocol::dto::ProviderMessage> {
-    let mut messages = persisted_provider_messages(history);
+    let mut messages = persisted_provider_messages(history, artifact_store).await;
     messages.extend(draft);
     messages
 }
 
-fn persisted_provider_messages(
+async fn persisted_provider_messages(
     history: &[codegg_core::session::message::Message],
+    artifact_store: &dyn crate::context::ContextArtifactStore,
 ) -> Vec<crate::protocol::dto::ProviderMessage> {
     use crate::protocol::dto::{ContentPart, ImageUrl, ProviderMessage, ToolCall};
     use codegg_core::session::message::{MessageRole, PartData};
@@ -1238,6 +1247,7 @@ fn persisted_provider_messages(
         };
         let role = message.data.role.unwrap_or(inferred_role);
         let mut content = Vec::new();
+        let mut replay_media = Vec::new();
         let mut tool_calls = Vec::new();
         let mut tool_results = Vec::new();
         for part in &message.data.parts {
@@ -1266,6 +1276,29 @@ fn persisted_provider_messages(
                 PartData::Image { url } => content.push(ContentPart::Image {
                     image_url: ImageUrl { url: url.clone() },
                 }),
+                PartData::Media {
+                    media_type,
+                    handle,
+                    size_bytes,
+                    name,
+                    width,
+                    height,
+                } => {
+                    let media = crate::protocol::core::MediaPartDto {
+                        media_type: media_type.clone(),
+                        handle: handle.clone(),
+                        size_bytes: *size_bytes,
+                        name: name.clone(),
+                        width: *width,
+                        height: *height,
+                    };
+                    let resolved =
+                        replay_media_content(&media, &message.session_id, artifact_store).await;
+                    match role {
+                        MessageRole::User => content.extend(resolved),
+                        MessageRole::Assistant => replay_media.extend(resolved),
+                    }
+                }
                 PartData::File {
                     path,
                     content: file_content,
@@ -1290,10 +1323,70 @@ fn persisted_provider_messages(
                     });
                 }
                 messages.extend(tool_results);
+                if !replay_media.is_empty() {
+                    messages.push(ProviderMessage::User {
+                        content: replay_media,
+                    });
+                }
             }
         }
     }
     messages
+}
+
+async fn replay_media_content(
+    media: &crate::protocol::core::MediaPartDto,
+    expected_session_id: &str,
+    artifact_store: &dyn crate::context::ContextArtifactStore,
+) -> Vec<crate::protocol::dto::ContentPart> {
+    use crate::protocol::dto::ContentPart;
+
+    let Ok(media) = crate::context::projection::project_media_part(media) else {
+        return vec![ContentPart::Text {
+            text: "[Media unavailable: invalid metadata]".to_string(),
+        }];
+    };
+    let Ok(handle) = crate::context::handle::ContextHandle::parse(&media.handle) else {
+        return vec![ContentPart::Text {
+            text: "[Media unavailable: invalid metadata]".to_string(),
+        }];
+    };
+    if handle.session_id != expected_session_id {
+        return vec![ContentPart::Text {
+            text: "[Media unavailable: invalid metadata]".to_string(),
+        }];
+    }
+    let bytes = match artifact_store.get_media_bytes(&media.handle).await {
+        Ok(Some(bytes)) if bytes.len() as u64 == media.size_bytes => bytes,
+        _ => {
+            return vec![ContentPart::Text {
+                text: format!("[Media unavailable: {}]", media.handle),
+            }];
+        }
+    };
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+    let kind = media.media_type.split('/').next().unwrap_or("document");
+    let caption = format!(
+        "[{kind} {} {} bytes {}]",
+        media.media_type, media.size_bytes, media.handle
+    );
+    let payload = match kind {
+        "image" => ContentPart::Image {
+            image_url: crate::protocol::dto::ImageUrl {
+                url: format!("data:{};base64,{encoded}", media.media_type),
+            },
+        },
+        "audio" => ContentPart::Audio {
+            data: encoded,
+            media_type: media.media_type,
+        },
+        _ => ContentPart::Document {
+            data: encoded,
+            media_type: media.media_type,
+            name: media.name,
+        },
+    };
+    vec![ContentPart::Text { text: caption }, payload]
 }
 
 /// Extract bounded chat mentions using the slash/composer token convention.
@@ -2255,32 +2348,31 @@ impl CoreDaemon {
         // The daemon audits every daemon-effect command as a
         // canonical `Run` (ADR-0052), and the run lands in the
         // **workspace's own** run store — `<workspace_root>/.codegg/runs`.
-        //
-        // Fail closed: without a store the execution would be unaudited,
-        // and an unaudited daemon effect is not permitted.
-        let workspace_root = self.command_workspace_root(&request.scope).await;
-        if request.command_id == "research" && workspace_root.as_os_str().is_empty() {
-            return Ok(refusal(
-                &request.command_id,
-                REFUSAL_WORKSPACE_UNRESOLVED,
-                "the research workspace could not be resolved by the daemon".to_string(),
-                started_at_ms,
-            ));
-        }
+        // An absent identity is unbound; malformed or stale identities keep
+        // the resolver's reason. Neither may fall back to daemon cwd or a
+        // daemon-global run store.
+        let workspace_root = match self.command_workspace_root(&request.scope).await {
+            CommandWorkspaceRoot::Bound(root) => root,
+            CommandWorkspaceRoot::Unbound => {
+                return Ok(workspace_binding_refusal(
+                    &request.command_id,
+                    "is unbound because the scope omitted its project or workspace identity"
+                        .to_string(),
+                    started_at_ms,
+                ));
+            }
+            CommandWorkspaceRoot::Unresolvable(reason) => {
+                return Ok(workspace_binding_refusal(
+                    &request.command_id,
+                    format!("could not be resolved by the daemon: {reason}"),
+                    started_at_ms,
+                ));
+            }
+        };
         let workspace_store;
         let store: &dyn RunStore = match self.run_store.as_ref() {
             Some(store) => store.as_ref(),
             None => {
-                if workspace_root.as_os_str().is_empty() {
-                    return Ok(refusal(
-                        &request.command_id,
-                        REFUSAL_RUN_STORE_UNAVAILABLE,
-                        "the command's workspace could not be resolved, so its run cannot be \
-                         recorded"
-                            .to_string(),
-                        started_at_ms,
-                    ));
-                }
                 workspace_store = codegg_core::run_store::FsRunStore::new(
                     crate::work_plan_repository_binding::run_store_root(&workspace_root),
                 );
@@ -2302,7 +2394,7 @@ impl CoreDaemon {
             session_id: None,
             parent_run_id: None,
             workspace_root: workspace_root.clone(),
-            cwd: workspace_root,
+            cwd: workspace_root.clone(),
             backend: BackendRecord {
                 family: "command".to_string(),
                 detail: Some(command.command_id.to_string()),
@@ -2387,6 +2479,7 @@ impl CoreDaemon {
                 self.dispatch_command_effect(
                     command.command_id,
                     form.form,
+                    &workspace_root,
                     &ctx,
                     request_id,
                     trusted_client_id,
@@ -2467,39 +2560,39 @@ impl CoreDaemon {
         })
     }
 
-    /// Resolve the workspace root the command ran in.
-    ///
-    /// The daemon resolves the root from its own durable binding. When it
-    /// cannot, the run records an empty root rather than guessing: the
-    /// daemon never consults the process working directory.
+    /// Missing identity is distinct from an identity the resolver cannot
+    /// validate. Lookup is catalog-only: it never registers a path or consults
+    /// the daemon process working directory. An attached session is included
+    /// in the resolver request so its durable binding is checked as well.
     async fn command_workspace_root(
         &self,
         scope: &crate::protocol::core::CommandCatalogScopeDto,
-    ) -> std::path::PathBuf {
+    ) -> CommandWorkspaceRoot {
+        if scope.project_id.is_empty() || scope.workspace_id.is_empty() {
+            return CommandWorkspaceRoot::Unbound;
+        }
+        let request = match codegg_core::context::ProjectContextRequest::from_raw(
+            &scope.project_id,
+            &scope.workspace_id,
+            scope.session_id.as_deref(),
+        ) {
+            Ok(request) => request,
+            Err(error) => return CommandWorkspaceRoot::Unresolvable(error.to_string()),
+        };
         let Some(resolver) = self.context_resolver.as_ref() else {
-            return std::path::PathBuf::new();
+            return CommandWorkspaceRoot::Unresolvable(
+                "the project context resolver is unavailable".to_string(),
+            );
         };
-        let Ok(project_id) = codegg_core::identity::ProjectId::parse(&scope.project_id) else {
-            return std::path::PathBuf::new();
-        };
-        let Ok(workspace_id) = codegg_core::workspace::WorkspaceId::parse(&scope.workspace_id)
-        else {
-            return std::path::PathBuf::new();
-        };
-        match resolver
-            .resolve(codegg_core::context::ProjectContextRequest::new(
-                project_id,
-                workspace_id,
-            ))
-            .await
-        {
-            Ok(context) => context.workspace_root,
-            Err(_) => std::path::PathBuf::new(),
+        match resolver.resolve(request).await {
+            Ok(context) => CommandWorkspaceRoot::Bound(context.workspace_root),
+            Err(error) => CommandWorkspaceRoot::Unresolvable(error.to_string()),
         }
     }
 
     async fn dispatch_start_turn_effect(
         &self,
+        workspace_root: &std::path::Path,
         ctx: &CommandContext<'_>,
         request_id: &str,
         trusted_client_id: &str,
@@ -2541,7 +2634,8 @@ impl CoreDaemon {
                 return (summarize(&response), Some(response));
             }
         };
-        let messages = compose_start_turn_messages(&history, draft_messages);
+        let artifact_store = crate::context::artifact::FileArtifactStore::new(workspace_root);
+        let messages = compose_start_turn_messages(&history, draft_messages, &artifact_store).await;
         let inner = CoreRequest::TurnSubmit {
             session_id: session_id.to_string(),
             text: ctx.argument.to_string(),
@@ -2620,18 +2714,12 @@ impl CoreDaemon {
 
     async fn dispatch_research_effect(
         &self,
-        ctx: &CommandContext<'_>,
+        workspace_root: std::path::PathBuf,
         question: String,
         mode: crate::research::types::ResearchMode,
         depth: crate::research::types::ResearchDepth,
     ) -> (CommandOutcome, Option<CoreResponse>) {
-        let scope = crate::protocol::core::CommandCatalogScopeDto {
-            project_id: ctx.project_id.to_string(),
-            workspace_id: ctx.workspace_id.to_string(),
-            session_id: ctx.session_id.map(str::to_string),
-        };
-        let root = self.command_workspace_root(&scope).await;
-        let service = crate::research::service::ResearchService::new(root);
+        let service = crate::research::service::ResearchService::new(workspace_root);
         let service = match self.deps.search_runtime.as_ref() {
             Some(runtime) => service.with_search_runtime(runtime.clone()),
             None => service,
@@ -2962,6 +3050,7 @@ impl CoreDaemon {
         &self,
         command_id: &str,
         form: &str,
+        workspace_root: &std::path::Path,
         ctx: &CommandContext<'_>,
         request_id: &str,
         trusted_client_id: &str,
@@ -2971,7 +3060,7 @@ impl CoreDaemon {
             Some(CommandEffect::Ready(inner)) => *inner,
             Some(CommandEffect::StartTurn) => {
                 return self
-                    .dispatch_start_turn_effect(ctx, request_id, trusted_client_id)
+                    .dispatch_start_turn_effect(workspace_root, ctx, request_id, trusted_client_id)
                     .await;
             }
             Some(CommandEffect::ChatSend) => {
@@ -2985,7 +3074,7 @@ impl CoreDaemon {
                 depth,
             }) => {
                 return self
-                    .dispatch_research_effect(ctx, question, mode, depth)
+                    .dispatch_research_effect(workspace_root.to_path_buf(), question, mode, depth)
                     .await;
             }
             _ => {
@@ -3214,6 +3303,29 @@ fn refusal(
         completed_at_ms: started_at_ms,
         response: None,
     }
+}
+
+fn workspace_binding_refusal(
+    command_id: &str,
+    detail: String,
+    started_at_ms: i64,
+) -> CommandExecuteResultDto {
+    let code = if command_id == "research" {
+        REFUSAL_WORKSPACE_UNRESOLVED
+    } else {
+        REFUSAL_RUN_STORE_UNAVAILABLE
+    };
+    let subject = if command_id == "research" {
+        "research workspace"
+    } else {
+        "command workspace"
+    };
+    refusal(
+        command_id,
+        code,
+        format!("the {subject} {detail}; the command requires a resolved workspace"),
+        started_at_ms,
+    )
 }
 
 /// Map the domain kind onto the wire kind.
@@ -3519,8 +3631,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn start_turn_composes_persisted_history_before_the_draft() {
+    #[tokio::test]
+    async fn start_turn_composes_persisted_history_before_the_draft() {
+        use crate::context::artifact::{ContextArtifactStore, InMemoryArtifactStore};
         use crate::protocol::dto::{ContentPart, ProviderMessage};
         use codegg_core::session::message::{
             Message, MessageData, MessageRole, PartData, PartInfo, ToolStatus,
@@ -3549,6 +3662,14 @@ mod tests {
                 },
             }
         }
+
+        let media_handle = "ctx://tool/session-1/3/call-1";
+        let media_bytes = [0_u8, 1, 2, 254, 255];
+        let artifact_store = InMemoryArtifactStore::new();
+        artifact_store
+            .put_media_bytes(media_handle, &media_bytes)
+            .await
+            .expect("store provider replay bytes");
 
         let history = vec![
             message(
@@ -3584,17 +3705,55 @@ mod tests {
                             status: ToolStatus::Completed,
                         },
                     ),
+                    part(
+                        "assistant-1-part-3",
+                        "assistant-1",
+                        PartData::Media {
+                            media_type: "image/png".to_string(),
+                            handle: media_handle.to_string(),
+                            size_bytes: media_bytes.len() as u64,
+                            name: Some("replay.png".to_string()),
+                            width: Some(1),
+                            height: Some(1),
+                        },
+                    ),
                 ],
             ),
         ];
+        let durable_row = serde_json::to_string(&history).expect("serialize durable history");
+        let encoded =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, media_bytes);
+        assert!(durable_row.contains(media_handle));
+        assert!(
+            !durable_row.contains(&encoded),
+            "durable history keeps only the handle"
+        );
+
+        let projected_media =
+            crate::context::projection::project_media_part(&crate::protocol::core::MediaPartDto {
+                media_type: "image/png".to_string(),
+                handle: media_handle.to_string(),
+                size_bytes: media_bytes.len() as u64,
+                name: Some("replay.png".to_string()),
+                width: Some(1),
+                height: Some(1),
+            })
+            .expect("media metadata projects");
+        let projected_row = serde_json::to_string(&projected_media).expect("serialize projection");
+        assert!(projected_row.contains(media_handle));
+        assert!(
+            !projected_row.contains(&encoded),
+            "projections keep only the handle"
+        );
+
         let draft = vec![ProviderMessage::User {
             content: vec![ContentPart::Text {
                 text: "continue the work".to_string(),
             }],
         }];
-        let messages = compose_start_turn_messages(&history, draft);
+        let messages = compose_start_turn_messages(&history, draft, &artifact_store).await;
 
-        assert_eq!(messages.len(), 4);
+        assert_eq!(messages.len(), 5);
         assert!(matches!(
             &messages[0],
             ProviderMessage::User { content }
@@ -3613,11 +3772,489 @@ mod tests {
             ProviderMessage::Tool { tool_call_id, content }
                 if tool_call_id == "call-1" && content == "file contents"
         ));
+        match &messages[3] {
+            ProviderMessage::User { content } => {
+                assert!(matches!(
+                    &content[0],
+                    ContentPart::Text { text } if text.contains(media_handle)
+                ));
+                assert!(matches!(
+                    &content[1],
+                    ContentPart::Image { image_url }
+                        if image_url.url == format!("data:image/png;base64,{encoded}")
+                ));
+            }
+            other => panic!("expected replayed media provider message, got {other:?}"),
+        }
         assert!(matches!(
-            &messages[3],
+            &messages[4],
             ProviderMessage::User { content }
                 if matches!(&content[0], ContentPart::Text { text } if text == "continue the work")
         ));
+        let provider_request =
+            serde_json::to_string(&messages).expect("serialize provider request");
+        assert!(
+            provider_request.contains(&encoded),
+            "bytes materialize only in provider request"
+        );
+    }
+
+    async fn isolated_pool() -> sqlx::SqlitePool {
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+
+        let url = format!(
+            "file:media_replay_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4().simple()
+        );
+        let options = SqliteConnectOptions::from_str(&url)
+            .expect("valid isolated sqlite options")
+            .create_if_missing(true)
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect isolated sqlite pool");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrate isolated pool");
+
+        let now = chrono::Utc::now().timestamp_millis();
+        sqlx::query(
+            "INSERT INTO project(id, worktree, sandboxes, time_created, time_updated) VALUES ('p', '/tmp', '[]', ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert project");
+        sqlx::query(
+            "INSERT INTO session(id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('session-1', 'p', 'media-replay', '/tmp', 'media replay', '1', ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("insert session");
+        pool
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn real_read_png_persists_and_replays_provider_history() {
+        use crate::agent::media::{prepare_tool_attachments, MediaBudget};
+        use crate::context::artifact::{ContextArtifactStore, FileArtifactStore};
+        use crate::protocol::dto::{ContentPart, ProviderMessage};
+        use crate::provider::{
+            ContentPart as PreparedContentPart, MediaCapabilities, MediaKind, MediaSupport,
+        };
+        use crate::tool::{Tool, ToolBackendKind, ToolExecutionContext};
+        use codegg_core::session::message::{
+            MessageData, MessageRole, PartData, PartInfo, ToolStatus,
+        };
+        use codegg_core::session::MessageStore;
+        use image::ImageEncoder;
+
+        let root = tempfile::tempdir().expect("read fixture");
+        let png_path = root.path().join("small.png");
+        let mut png_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png_bytes)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ColorType::Rgba8.into())
+            .expect("encode PNG");
+        std::fs::write(&png_path, &png_bytes).expect("write PNG");
+
+        let session_id = "session-1";
+        let turn_index = 7;
+        let tool_call_id = "read-real-png-call";
+        let tool_input = serde_json::json!({"path": "small.png"});
+        let mut execution = ToolExecutionContext::with_backend(ToolBackendKind::Native);
+        execution.cwd = root.path().to_path_buf();
+        execution.session_id = Some(session_id.to_owned());
+        execution.turn_id = Some("read-real-png-turn".to_owned());
+        execution.invocation_key = Some(tool_call_id.to_owned());
+        let result = crate::tool::read::ReadTool::new()
+            .with_allowed_root(root.path().to_path_buf())
+            .execute_structured(tool_input.clone(), Some(execution))
+            .await
+            .expect("invoke actual read tool");
+
+        assert_eq!(
+            result
+                .provenance
+                .as_ref()
+                .map(|provenance| provenance.implementation.as_str()),
+            Some("read")
+        );
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].kind, MediaKind::Image);
+        assert_eq!(result.attachments[0].media_type, "image/png");
+        assert_eq!(result.attachments[0].bytes, png_bytes);
+        assert!(result.output.contains("1x1"));
+        assert!(!result.output.to_ascii_lowercase().contains("base64"));
+        let tool_output = result.output.clone();
+
+        let artifact_dir = tempfile::tempdir().expect("artifact directory");
+        let artifact_store = FileArtifactStore::new(artifact_dir.path());
+        let mut budget = MediaBudget::default();
+        let capabilities = MediaCapabilities {
+            image: MediaSupport::Supported,
+            ..MediaCapabilities::default()
+        };
+        let (prepared_parts, withheld) = prepare_tool_attachments(
+            result.attachments,
+            capabilities,
+            &mut budget,
+            &artifact_store,
+            true,
+            crate::agent::media::AttachmentOrigin {
+                session_id,
+                turn_index,
+                tool_call_id,
+                tool_name: "read",
+            },
+        )
+        .await;
+        assert!(withheld.is_empty(), "unexpected withholding: {withheld:?}");
+        assert!(prepared_parts
+            .iter()
+            .any(|part| matches!(part, PreparedContentPart::Image { .. })));
+        assert_eq!(budget.transcript_media.len(), 1);
+        let (attributed_call_id, media) =
+            budget.transcript_media.pop().expect("media message part");
+        assert_eq!(attributed_call_id, tool_call_id);
+        assert_eq!(media.media_type, "image/png");
+        assert_eq!(media.name.as_deref(), Some("small.png"));
+        assert_eq!(media.width, Some(1));
+        assert_eq!(media.height, Some(1));
+        let expected_handle = crate::context::ContextHandle::build_tool(
+            session_id,
+            turn_index,
+            &format!("{tool_call_id}_media_0"),
+        )
+        .expect("build expected artifact handle")
+        .to_string();
+        assert_eq!(media.handle, expected_handle);
+
+        let stored_artifact = artifact_store
+            .get(&media.handle)
+            .await
+            .expect("read artifact metadata")
+            .expect("artifact metadata exists");
+        assert_eq!(stored_artifact.kind, crate::context::ArtifactKind::Image);
+        assert_eq!(stored_artifact.tool_name.as_deref(), Some("read"));
+        assert_eq!(stored_artifact.tool_call_id.as_deref(), Some(tool_call_id));
+        let stored_bytes = artifact_store
+            .get_media_bytes(&media.handle)
+            .await
+            .expect("resolve persisted image bytes")
+            .expect("image bytes exist");
+        assert_eq!(stored_bytes, png_bytes);
+        let encoded_bytes =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &stored_bytes);
+
+        let pool = isolated_pool().await;
+        let message_store = MessageStore::new(pool.clone());
+        let tool_message_id = "read-tool-message";
+        let tool_message = MessageData {
+            id: tool_message_id.to_owned(),
+            session_id: session_id.to_owned(),
+            message_id: tool_message_id.to_owned(),
+            parts: vec![PartInfo {
+                id: "read-tool-call-part".to_owned(),
+                session_id: session_id.to_owned(),
+                message_id: tool_message_id.to_owned(),
+                data: PartData::ToolCall {
+                    id: tool_call_id.to_owned(),
+                    name: "read".to_owned(),
+                    input: tool_input,
+                    output: Some(tool_output.clone()),
+                    status: ToolStatus::Completed,
+                },
+            }],
+            role: Some(MessageRole::Assistant),
+        };
+        message_store
+            .create_with_id(
+                tool_message_id,
+                session_id,
+                serde_json::to_value(tool_message).expect("serialize real read result message"),
+            )
+            .await
+            .expect("persist tool result message");
+
+        let media_message_id = "read-media-message";
+        let media_message = MessageData {
+            id: media_message_id.to_owned(),
+            session_id: session_id.to_owned(),
+            message_id: media_message_id.to_owned(),
+            parts: vec![PartInfo {
+                id: "read-media-part".to_owned(),
+                session_id: session_id.to_owned(),
+                message_id: media_message_id.to_owned(),
+                data: PartData::Media {
+                    media_type: media.media_type,
+                    handle: media.handle.clone(),
+                    size_bytes: media.size_bytes,
+                    name: media.name,
+                    width: media.width,
+                    height: media.height,
+                },
+            }],
+            role: Some(MessageRole::User),
+        };
+        message_store
+            .create_with_id(
+                media_message_id,
+                session_id,
+                serde_json::to_value(media_message).expect("serialize media message part"),
+            )
+            .await
+            .expect("persist media message");
+        drop(message_store);
+
+        let history = MessageStore::new(pool)
+            .list(session_id)
+            .await
+            .expect("reload persisted read and media messages");
+        assert_eq!(history.len(), 2);
+        let provider_messages =
+            compose_start_turn_messages(&history, Vec::new(), &artifact_store).await;
+        assert!(
+            provider_messages.iter().any(|message| matches!(
+                message,
+                ProviderMessage::Assistant { tool_calls, .. }
+                    if tool_calls.iter().any(|call| {
+                        call.id == tool_call_id
+                            && call.name == "read"
+                            && call.arguments == serde_json::json!({"path": "small.png"})
+                    })
+            )),
+            "provider history must contain the actual read invocation"
+        );
+        assert!(
+            provider_messages.iter().any(|message| matches!(
+                message,
+                ProviderMessage::Tool { tool_call_id: id, content }
+                    if id == tool_call_id && content == &tool_output
+            )),
+            "provider history must contain the actual read result"
+        );
+        let expected_image_url = format!("data:image/png;base64,{encoded_bytes}");
+        assert!(
+            provider_messages.iter().any(|message| matches!(
+                message,
+                ProviderMessage::User { content }
+                    if content.iter().any(|part| matches!(
+                        part,
+                        ContentPart::Image { image_url }
+                            if image_url.url.as_str() == expected_image_url
+                    ))
+            )),
+            "provider history must contain the persisted PNG bytes, not only its handle"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn production_store_round_trips_persisted_media_and_replays_bytes() {
+        use crate::context::artifact::{
+            ArtifactKind, ContextArtifact, ContextArtifactStore, FileArtifactStore,
+        };
+        use crate::protocol::dto::{ContentPart, ProviderMessage};
+        use codegg_core::session::message::{MessageData, MessageRole, PartData, PartInfo};
+        use codegg_core::session::MessageStore;
+
+        let session_id = "session-1";
+        let handle = "ctx://tool/session-1/7/call-7_media_0";
+        let bytes = b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n";
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+        let artifact_dir = tempfile::tempdir().expect("artifact directory");
+        {
+            let store = FileArtifactStore::new(artifact_dir.path());
+            store
+                .put(ContextArtifact {
+                    handle: handle.to_string(),
+                    session_id: session_id.to_string(),
+                    turn_index: 7,
+                    tool_call_id: Some("call-7".to_string()),
+                    tool_name: Some("read".to_string()),
+                    kind: ArtifactKind::Document,
+                    created_at_ms: 1,
+                    content_hash: crate::context::artifact::stable_hash_hex(bytes),
+                    redacted_content: format!("[document application/pdf {} bytes]", bytes.len()),
+                    raw_bytes_len: bytes.len(),
+                    estimated_tokens: 0,
+                })
+                .await
+                .expect("persist artifact metadata");
+            store
+                .put_media_bytes(handle, bytes)
+                .await
+                .expect("persist artifact bytes");
+        }
+        let artifact_store = FileArtifactStore::new(artifact_dir.path());
+        let stored_artifact = artifact_store
+            .get(handle)
+            .await
+            .expect("read persisted artifact metadata")
+            .expect("artifact metadata exists");
+        assert_eq!(stored_artifact.kind, ArtifactKind::Document);
+        assert_eq!(stored_artifact.raw_bytes_len, bytes.len());
+        assert_eq!(
+            artifact_store
+                .get_media_bytes(handle)
+                .await
+                .expect("resolve persisted artifact bytes"),
+            Some(bytes.to_vec())
+        );
+
+        let pool = isolated_pool().await;
+        let message_store = MessageStore::new(pool.clone());
+        let message_data = MessageData {
+            id: "media-message".to_string(),
+            session_id: session_id.to_string(),
+            message_id: "media-message".to_string(),
+            parts: vec![PartInfo {
+                id: "media-part".to_string(),
+                session_id: session_id.to_string(),
+                message_id: "media-message".to_string(),
+                data: PartData::Media {
+                    media_type: "application/pdf".to_string(),
+                    handle: handle.to_string(),
+                    size_bytes: bytes.len() as u64,
+                    name: Some("replay.pdf".to_string()),
+                    width: None,
+                    height: None,
+                },
+            }],
+            role: Some(MessageRole::User),
+        };
+        message_store
+            .create_with_id(
+                "media-message",
+                session_id,
+                serde_json::to_value(message_data).expect("serialize durable media message"),
+            )
+            .await
+            .expect("persist durable media message");
+        drop(message_store);
+        let history = MessageStore::new(pool.clone())
+            .list(session_id)
+            .await
+            .expect("reload durable message");
+        assert_eq!(history.len(), 1);
+        let durable_json = serde_json::to_string(&history).expect("serialize reloaded message");
+        let stored_data: String =
+            sqlx::query_scalar("SELECT data FROM message WHERE session_id = ? AND id = ?")
+                .bind(session_id)
+                .bind("media-message")
+                .fetch_one(&pool)
+                .await
+                .expect("read persisted message JSON");
+        assert!(durable_json.contains(handle));
+        assert!(stored_data.contains(handle));
+        assert!(!durable_json.contains(&encoded));
+        assert!(!stored_data.contains(&encoded));
+
+        let projected =
+            crate::context::projection::project_media_part(&crate::protocol::core::MediaPartDto {
+                media_type: "application/pdf".to_string(),
+                handle: handle.to_string(),
+                size_bytes: bytes.len() as u64,
+                name: Some("replay.pdf".to_string()),
+                width: None,
+                height: None,
+            })
+            .expect("project handle-only media metadata");
+        let projected_json = serde_json::to_string(&projected).expect("serialize projection");
+        assert!(projected_json.contains(handle));
+        assert!(!projected_json.contains(&encoded));
+
+        let provider_messages =
+            compose_start_turn_messages(&history, Vec::new(), &artifact_store).await;
+        assert_eq!(provider_messages.len(), 1);
+        assert!(matches!(
+            &provider_messages[0],
+            ProviderMessage::User { content }
+                if matches!(&content[1], ContentPart::Document { data, media_type, name }
+                    if data == &encoded && media_type == "application/pdf" && name.as_deref() == Some("replay.pdf"))
+        ));
+        let provider_json =
+            serde_json::to_string(&provider_messages).expect("serialize provider request");
+        assert!(provider_json.contains(&encoded));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn downgraded_artifact_reader_refuses_new_document_kind() {
+        use crate::context::artifact::{
+            ArtifactKind, ContextArtifact, ContextArtifactStore, FileArtifactStore,
+        };
+        use serde::Deserialize;
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum PreMediaArtifactKind {
+            ToolResult,
+            CommandOutput,
+            ReadResult,
+            Diff,
+            TestOutput,
+            WebFetch,
+            Image,
+            ContinuationEvidence,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct PreMediaArtifactRecord {
+            #[serde(rename = "kind")]
+            _kind: PreMediaArtifactKind,
+        }
+
+        let handle = "ctx://tool/legacy-session/2/call-2_media_0";
+        let bytes = b"%PDF-1.4\n%%EOF\n";
+        let dir = tempfile::tempdir().expect("artifact directory");
+        let store = FileArtifactStore::new(dir.path());
+        store
+            .put(ContextArtifact {
+                handle: handle.to_string(),
+                session_id: "legacy-session".to_string(),
+                turn_index: 2,
+                tool_call_id: Some("call-2".to_string()),
+                tool_name: Some("read".to_string()),
+                kind: ArtifactKind::Document,
+                created_at_ms: 1,
+                content_hash: crate::context::artifact::stable_hash_hex(bytes),
+                redacted_content: "[document application/pdf]".to_string(),
+                raw_bytes_len: bytes.len(),
+                estimated_tokens: 0,
+            })
+            .await
+            .expect("persist new-kind artifact metadata");
+        store
+            .put_media_bytes(handle, bytes)
+            .await
+            .expect("persist artifact bytes");
+        let metadata_path = dir
+            .path()
+            .join(".codegg")
+            .join("context_artifacts")
+            .join(format!(
+                "{}.json",
+                crate::context::artifact::stable_hash_hex(handle)
+            ));
+        let metadata = tokio::fs::read(metadata_path)
+            .await
+            .expect("read persisted production artifact metadata");
+        let value: serde_json::Value =
+            serde_json::from_slice(&metadata).expect("decode persisted metadata object");
+        assert_eq!(
+            value.get("kind").expect("persisted artifact kind"),
+            "document"
+        );
+        let error = serde_json::from_slice::<PreMediaArtifactRecord>(&metadata)
+            .expect_err("pre-media daemon cannot decode the new artifact record");
+        assert!(error.to_string().contains("unknown variant"));
+        assert!(error.to_string().contains("document"));
     }
 
     #[test]

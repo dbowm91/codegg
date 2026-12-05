@@ -1,0 +1,3 @@
+{
+  "path": "$RECEIPT/frame-150x45.svg"
+}

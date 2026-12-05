@@ -86,6 +86,7 @@ pub enum ToolExecutionStatus {
 pub struct ToolExecutionOutcome {
     pub status: ToolExecutionStatus,
     pub model_text: String,
+    pub attachments: Vec<crate::tool::backend::ToolAttachment>,
 }
 
 impl ToolExecutionOutcome {
@@ -93,6 +94,7 @@ impl ToolExecutionOutcome {
         Self {
             status: ToolExecutionStatus::Success,
             model_text: model_text.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -135,6 +137,7 @@ impl ToolExecutionOutcome {
         Self {
             status,
             model_text: format!("Error: {error}"),
+            attachments: Vec::new(),
         }
     }
 }
@@ -820,6 +823,7 @@ mod tests {
             let outcome = ToolExecutionOutcome {
                 status,
                 model_text: "permission denied timeout cancelled".into(),
+                attachments: Vec::new(),
             };
             c.observe_tool_result(&outcome, observation.clone());
             let decision = c.observe_tool_result(&outcome, observation);

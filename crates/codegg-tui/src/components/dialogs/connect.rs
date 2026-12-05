@@ -809,6 +809,14 @@ impl ConnectDialog {
 }
 
 impl Component for ConnectDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.is_text_input_step() {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         if self.loading && !matches!(key.code, crossterm::event::KeyCode::Esc) {
             return None;

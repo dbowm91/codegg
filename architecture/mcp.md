@@ -56,8 +56,39 @@ It lives in `crates/codegg-core/src/error.rs`.
 
 3. **Tool calls**: `McpService::call_tool_structured()` looks up the
    target server, acquires a write lock on the client, and dispatches
-   `tools/call`. The response is returned as `McpToolCallResult` with
-   both text and optional structured JSON.
+   `tools/call`. The reply becomes `McpToolCallResult`: ordered text,
+   optional structured JSON, typed media attachments, bounded warnings,
+   and the server's own `isError` status. `LocalClient::call_tool_structured`
+   and `RemoteClient::call_tool_structured` both project that reply through
+   `protocol::parse_tool_call_result`, which delegates to the single
+   `protocol::parse_content`; neither client collects content itself.
+
+`protocol::parse_content` accepts `image/*`, `audio/*`, and
+`application/pdf` blocks. It checks the encoded length before decoding and
+enforces `MAX_MCP_MEDIA_BYTES` per attachment and `MAX_MCP_MEDIA_COUNT` per
+result (both in `src/mcp/mod.rs`). Media bytes never enter the text
+projection. An invalid, unsupported, oversized, or over-count block is
+dropped with a bounded warning that names no payload; the call itself still
+succeeds. Text ordering is preserved: the surviving text blocks are joined
+in content order around the dropped media.
+
+`src/agent/tool_batch.rs::mcp_tool_outcome` is the model-facing adapter.
+It maps each supported attachment to a canonical `ToolAttachment`
+(`image/*` → `MediaKind::Image`, `audio/*` → `MediaKind::Audio`,
+`application/pdf` → `MediaKind::Document`), appends one
+`[<kind> <mime> <n> bytes]` summary line per attachment to the model text,
+and appends each warning as a bounded `MCP warning:` line. An attachment
+whose type it cannot map is dropped with a bounded omission warning. When
+the server reported `isError`, it returns
+`ToolExecutionOutcome { status: ToolError, attachments: vec![] }` — an
+errored tool result never delivers media.
+
+Capability gating is not the parser's or the adapter's decision. Bytes and
+their caption reach the model only through
+`src/agent/media.rs::prepare_tool_attachments`, which writes them to the
+session artifact store, consults `MediaCapabilities::support`, and emits a
+`Media withheld:` notice instead of a `ContentPart` when the resolved
+capability is unknown or unsupported.
 
 4. **Shutdown**: `McpService::shutdown_all()` disconnects every server
    in order. Local clients kill the child process; remote clients send
@@ -166,9 +197,20 @@ Resource and prompt projections
 The turn-scoped `mcp_resource_search` and `mcp_resource_read` wrappers project
 only bounded descriptors and exact, previously admitted resource handles. The
 wrappers use the resolved `McpService` view, retain configured/plugin origin
-provenance, and never accept an arbitrary server/URI pair. Text is truncated
-at the host byte ceiling; blob content is returned as metadata rather than
-unbounded base64.
+provenance, and never accept an arbitrary server/URI pair. Text resources
+keep their bounded text projection, truncated at the host byte ceiling.
+
+A blob whose MIME type is a supported media type is decoded by
+`protocol::parse_resource_contents` under the same
+`MAX_MCP_MEDIA_BYTES`/`MAX_MCP_MEDIA_COUNT` caps and returned as content
+attachments; `McpResourceReadTool::execute_structured` surfaces those bytes
+on `StructuredToolResult.attachments` and adds one bounded
+`media_attachment` entry per attachment naming the MIME type and byte length,
+plus bounded warnings. Blob bytes are never copied into the text projection,
+and `McpResourceReadTool::execute` remains the string projection of the same
+`McpResourceReadTool::execute_result` value. Every other blob type stays
+metadata-only (`kind: "binary_metadata"`, `base64_projected: false`), and
+resource links are not fetched.
 
 The ceilings live in `src/mcp/mod.rs` and are the only knob the wrappers
 read:
@@ -190,6 +232,18 @@ and required arguments before calling `prompts/get`. Returned role labels remain
 untrusted source metadata and must be inserted through the ordinary next-turn
 context compiler; they never become provider system or assistant authority.
 There is no model-facing prompt invocation tool.
+
+### Server summary read (daemon)
+
+`CoreRequest::McpServersGet` is a read-only, argument-free query over the daemon's
+live MCP service. The daemon sorts server summaries by name, returns at most 64
+rows (`MAX_MCP_SERVER_SUMMARIES` in `src/mcp/mod.rs`), and preserves the full
+table size in `McpServerListDto.total_count`. Each row carries the server name,
+configured/plugin origin, daemon-reported status (including the error message
+when present), and tool count; it does not return tool definitions or
+credentials. When the runtime or MCP service is absent, the daemon returns the
+typed `mcp_unavailable` error rather than an empty table. The protocol response
+wraps the list in `snapshot`.
 
 ### McpExposurePolicy (`mod.rs`)
 
@@ -610,3 +664,24 @@ Verified 2026-10-23 against `src/mcp/`, `crates/codegg-core/src/error.rs`,
   canonicalization at `src/plugin/manifest.rs`), and the eggsearch adapter
   control names (`excerpt_count` ≤ 3, `focus`, `cache_policy`,
   `max_cache_age_seconds`, internal `response_detail=diagnostic`).
+
+Verified 2026-12-04 for the daemon server summary read against
+`CoreRequest::McpServersGet` and `CoreResponse::McpServers`, the
+`McpServersGet` arm in `src/core/daemon_ops.rs`,
+`src/mcp/mod.rs::McpService::server_summaries` and `MAX_MCP_SERVER_SUMMARIES`,
+and the `mcp_servers_get` descriptor in
+`crates/codegg-core/src/authorization/policy.rs` (a global read with no
+capability). The 64-row bound, the `total_count` preservation and the typed
+`mcp_unavailable` refusal are the daemon's; the empty table and the
+unavailable table are distinguished by the TUI.
+
+Verified 2026-12-04 for the MCP media passthrough against `src/mcp/mod.rs`
+(`McpAttachment`, `McpToolCallResult`, `McpResourceContent`,
+`MAX_MCP_MEDIA_BYTES`, `MAX_MCP_MEDIA_COUNT`), `src/mcp/protocol.rs`
+(`parse_content`, `parse_tool_call_result`, `parse_resource_contents`),
+the `call_tool_structured` call sites in `src/mcp/local.rs` and
+`src/mcp/remote.rs`, `src/agent/tool_batch.rs::mcp_tool_outcome`,
+`src/tool/mcp_resource.rs::McpResourceReadTool::execute_result`, and
+`src/agent/media.rs::prepare_tool_attachments`. The transport body-size bound
+is still unmeasured, so the text above does not claim that media up to the
+cap can always arrive.

@@ -105,6 +105,7 @@ fn safe_origin_not_detected_without_session() {
     let event = CoreEvent::FileChanged {
         path: "f".into(),
         action: "modified".into(),
+        workspace_id: None,
     };
     assert!(has_safe_origin(&event));
 }

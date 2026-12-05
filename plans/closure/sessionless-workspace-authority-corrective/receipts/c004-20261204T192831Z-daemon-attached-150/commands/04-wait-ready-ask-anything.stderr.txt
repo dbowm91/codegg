@@ -1,0 +1,2 @@
+note: daemon for session 'c004-daemon-attached-150' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session c004-daemon-attached-150 close` first, then retry with --verbose.
+session exited before 'Ask anything' became visible

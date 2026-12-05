@@ -18,6 +18,7 @@ pub(super) mod import;
 pub(super) mod interactive_terminal;
 pub(super) mod lsp;
 pub(super) mod manifest_restore;
+pub(super) mod mcp_sidebar;
 pub(super) mod memory;
 pub(super) mod observe;
 pub(super) mod panels;
@@ -53,6 +54,8 @@ pub(super) mod session_selection;
 pub(super) mod sessions;
 pub(super) mod shell;
 pub(super) mod skills;
+pub(super) mod skills_sidebar;
+pub mod snippet;
 /// The composer's subagent addressee and the `TurnSteer` it
 /// issues. Public so the `TuiCommand` completion variant and the
 /// integration target can both reach the applier without a test-only

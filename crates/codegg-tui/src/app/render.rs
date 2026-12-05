@@ -42,8 +42,7 @@ fn strip_line<'a>(
 /// inverted instead of re-coloured. Inverting rather than switching to the
 /// primary colour is deliberate: a selected *job* may be rendered in the error
 /// colour, and an accent that merely happens to differ from both is weaker
-/// evidence of selection than the only styling convention every terminal
-/// already uses for it.
+/// evidence of selection than reverse video, the terminal's standard cue.
 fn strip_line_selected<'a>(
     theme: &'a crate::theme::Theme,
     width: u16,
@@ -3315,15 +3314,10 @@ impl App {
             output_prefix,
             format_token_short(displayed_output)
         );
-        let context_pct = if self.session_state.context_limit > 0 {
-            Some(format!(
-                "{:.0}%",
-                ((displayed_context as f64 / self.session_state.context_limit as f64) * 100.0)
-                    .clamp(0.0, 100.0)
-            ))
-        } else {
-            None
-        };
+        let context_pct = crate::components::session_vitals::context_percentage(
+            displayed_context,
+            self.session_state.context_limit as u64,
+        );
 
         // The project fact is the name and the directory fact is the path; the
         // two-element display string the row used to hold is split here, once.
@@ -3382,6 +3376,157 @@ impl App {
             undo,
             thinking,
             loading: None,
+        }
+    }
+
+    /// Build the Session panel's display-only facts from cached session and projection state.
+    pub fn build_session_vitals(&self) -> crate::components::session_vitals::SessionVitals {
+        use crate::components::session_vitals::{
+            context_percentage, CacheVitals, ContextVitals, SessionVitals, SpeedVitals,
+        };
+        use codegg_protocol::projection::dto::{TurnProjection, TurnStatus};
+
+        let Some(session) = self.session_state.session.as_ref() else {
+            return SessionVitals::default();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        let age = |timestamp_ms: i64| {
+            let timestamp_seconds = timestamp_ms / 1_000;
+            let seconds = now.saturating_sub(timestamp_seconds).max(0) as u64;
+            if seconds < 60 {
+                format!("{seconds}s")
+            } else if seconds < 3_600 {
+                format!("{}m", seconds / 60)
+            } else if seconds < 86_400 {
+                format!("{}h", seconds / 3_600)
+            } else {
+                format!("{}d", seconds / 86_400)
+            }
+        };
+        let turn_rate = |turn: &TurnProjection| {
+            let output = u64::try_from(turn.output_tokens?).ok()?;
+            let elapsed_ms = turn.updated_at.checked_sub(turn.started_at)?;
+            if elapsed_ms <= 0 {
+                return None;
+            }
+            let elapsed_ms = u128::try_from(elapsed_ms).ok()?;
+            let tokens_per_second = (u128::from(output) * 1_000 + elapsed_ms / 2) / elapsed_ms;
+            u64::try_from(tokens_per_second).ok()
+        };
+
+        let snapshot = self
+            .projection_client
+            .active_snapshot()
+            .map(|(_, snapshot)| snapshot);
+        let current_turn = snapshot.and_then(|snapshot| {
+            snapshot
+                .active_turn
+                .as_ref()
+                .or_else(|| snapshot.recent_turns.front())
+        });
+        let status = match self.build_status_summary().status {
+            crate::components::status_segments::StatusKind::Idle => "idle".to_string(),
+            crate::components::status_segments::StatusKind::Working => "working".to_string(),
+            crate::components::status_segments::StatusKind::Error => "error".to_string(),
+            crate::components::status_segments::StatusKind::PermissionPending => {
+                "permission pending".to_string()
+            }
+            crate::components::status_segments::StatusKind::QuestionPending => {
+                "question pending".to_string()
+            }
+            crate::components::status_segments::StatusKind::SecurityReview => {
+                "security review".to_string()
+            }
+            crate::components::status_segments::StatusKind::ShellRunning(count) => {
+                format!("shell running ({count})")
+            }
+            crate::components::status_segments::StatusKind::Background(count) => {
+                format!("background ({count})")
+            }
+            crate::components::status_segments::StatusKind::Degraded(error) => {
+                format!("degraded: {error}")
+            }
+        };
+        let (provider, model) = match self.agent_state.current_model.split_once('/') {
+            Some((provider, model)) => (
+                (!provider.is_empty()).then(|| provider.to_string()),
+                (!model.is_empty()).then(|| model.to_string()),
+            ),
+            None => (None, {
+                (!self.agent_state.current_model.is_empty())
+                    .then(|| self.agent_state.current_model.clone())
+            }),
+        };
+        let session_id = (!session.id.is_empty()).then(|| session.id.chars().take(8).collect());
+        let last_turn_age = snapshot
+            .and_then(|snapshot| {
+                snapshot
+                    .recent_turns
+                    .iter()
+                    .find(|turn| turn.status == TurnStatus::Completed)
+            })
+            .filter(|turn| turn.updated_at > 0)
+            .map(|turn| age(turn.updated_at));
+        let context_limit = current_turn
+            .and_then(|turn| turn.context_limit)
+            .map(|limit| limit as u64)
+            .or_else(|| {
+                (self.session_state.context_limit > 0)
+                    .then_some(self.session_state.context_limit as u64)
+            });
+        let context_used =
+            self.session_state.context_tokens as u64 + self.session_state.live_output_tokens;
+        let context = context_limit.and_then(|limit| {
+            context_percentage(context_used, limit).map(|percentage| ContextVitals {
+                used: context_used,
+                limit,
+                percentage,
+            })
+        });
+        let cache = current_turn.and_then(|turn| {
+            let input = u64::try_from(turn.input_tokens?).ok()?;
+            let read_tokens = u64::try_from(turn.cached_tokens?).ok()?;
+            (input > 0).then(|| CacheVitals {
+                read_tokens,
+                new_tokens: input.saturating_sub(read_tokens),
+                hit_percentage: (((u128::from(read_tokens) * 100 + u128::from(input / 2))
+                    / u128::from(input))
+                .min(100)) as u8,
+            })
+        });
+        let mut samples = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .recent_turns
+                    .iter()
+                    .filter(|turn| turn.status == TurnStatus::Completed)
+                    .take(24)
+                    .filter_map(turn_rate)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        samples.reverse();
+        let speed = samples
+            .last()
+            .copied()
+            .map(|tokens_per_second| SpeedVitals {
+                tokens_per_second,
+                samples,
+            });
+
+        SessionVitals {
+            status: Some(status),
+            last_turn_age,
+            session_id,
+            model,
+            provider,
+            thinking: Some(self.ui_state.reasoning_mode.detail()),
+            context,
+            cache,
+            speed,
         }
     }
 
@@ -3469,18 +3614,22 @@ impl App {
             .next()
             .unwrap_or("");
         let derived = &self.session_state_derived;
-        let git = session.map(|_| &self.session_state.git_sidebar);
-        let git_fallback_root = session.map(|session| session.project_id.as_str());
+        let git = Some(&self.session_state.git_sidebar);
+        let git_fallback_root = session
+            .map(|session| session.project_id.clone())
+            .or_else(|| {
+                self.active_workspace_root()
+                    .map(|root| root.to_string_lossy().into_owned())
+            });
         let inputs = SidebarPopulationInputs {
             project_scope,
             session,
             agent: &current_agent.name,
             provider,
             model: &self.agent_state.current_model,
-            mcp_servers: &self.session_state.mcp_servers,
             file_changes: &self.session_state.changed_files,
             git,
-            git_fallback_root,
+            git_fallback_root: git_fallback_root.as_deref(),
             goal: derived.goal.as_deref(),
             plan: derived.plan.as_ref(),
             live_work_status: self.sidebar_live_work_status(),
@@ -3536,6 +3685,7 @@ impl App {
         self.sidebar
             .set_agent(&self.agent_state.agents[self.agent_state.current_agent].name);
         self.sidebar.set_model(&self.agent_state.current_model);
+        self.sidebar.set_session_vitals(self.build_session_vitals());
         let provider = self
             .agent_state
             .current_model
@@ -3544,8 +3694,6 @@ impl App {
             .unwrap_or("")
             .to_string();
         self.sidebar.set_provider(&provider);
-        self.sidebar
-            .set_mcp_servers(self.session_state.mcp_servers.clone());
         self.sidebar.set_file_changes(
             self.session_state
                 .changed_files
@@ -3559,32 +3707,32 @@ impl App {
                 .collect(),
         );
 
-        if let Some(ref sess) = self.session_state.session {
-            let cached = &self.session_state.git_sidebar;
-            let display_root = cached
-                .root
-                .clone()
-                .or_else(|| Some(sess.project_id.clone()));
-            self.sidebar
-                .set_git_status(cached.loading, cached.error.clone());
-            self.sidebar.set_git_info(GitSidebarInfo {
-                root: display_root,
-                branch: cached.branch.clone(),
-                dirty: cached.dirty,
-                staged_count: cached.staged_count,
-                unstaged_count: cached.unstaged_count,
-                untracked_count: cached.untracked_count,
-                conflicted_count: cached.conflicted_count,
-                ahead: cached.ahead,
-                behind: cached.behind,
-                operation_state_label: cached.operation_state_label.clone(),
-                available_actions: cached.available_actions.clone(),
-                conflicted_paths: cached.conflicted_paths.clone(),
+        let cached = &self.session_state.git_sidebar;
+        let fallback_root = self
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.project_id.clone())
+            .or_else(|| {
+                self.active_workspace_root()
+                    .map(|root| root.to_string_lossy().into_owned())
             });
-        } else {
-            self.sidebar.set_git_status(false, None);
-            self.sidebar.set_git_info(GitSidebarInfo::default());
-        }
+        self.sidebar
+            .set_git_status(cached.loading, cached.error.clone());
+        self.sidebar.set_git_info(GitSidebarInfo {
+            root: cached.root.clone().or(fallback_root),
+            branch: cached.branch.clone(),
+            dirty: cached.dirty,
+            staged_count: cached.staged_count,
+            unstaged_count: cached.unstaged_count,
+            untracked_count: cached.untracked_count,
+            conflicted_count: cached.conflicted_count,
+            ahead: cached.ahead,
+            behind: cached.behind,
+            operation_state_label: cached.operation_state_label.clone(),
+            available_actions: cached.available_actions.clone(),
+            conflicted_paths: cached.conflicted_paths.clone(),
+        });
 
         let derived = &self.session_state_derived;
         self.sidebar.set_goal(derived.goal.clone());
@@ -4464,6 +4612,142 @@ mod reasoning_indicator_tests {
                 "the reasoning indicator must not draw a spinner frame ({frame})"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod session_panel_vitals_tests {
+    use super::*;
+    use crate::components::session_vitals::{ContextVitals, SessionVitals};
+    use codegg::protocol::core::ReasoningMode;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn no_session_has_no_panel_vitals() {
+        let app = App::new_for_testing("/tmp".to_string());
+        assert_eq!(app.build_session_vitals(), SessionVitals::default());
+    }
+
+    #[test]
+    fn builder_uses_session_context_and_selected_agent_facts_without_fabricating_projection_metrics(
+    ) {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-123456".to_string(),
+            ..Default::default()
+        });
+        app.session_state.context_tokens = 25;
+        app.session_state.context_limit = 100;
+        app.agent_state.current_model = "opencode_zen/big-pickle".to_string();
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("high".to_string());
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.session_id.as_deref(), Some("session-"));
+        assert_eq!(vitals.provider.as_deref(), Some("opencode_zen"));
+        assert_eq!(vitals.model.as_deref(), Some("big-pickle"));
+        assert_eq!(vitals.thinking.as_deref(), Some("high"));
+        assert_eq!(
+            vitals.context,
+            Some(ContextVitals {
+                used: 25,
+                limit: 100,
+                percentage: "25%".to_string(),
+            })
+        );
+        assert!(vitals.last_turn_age.is_none());
+        assert!(vitals.cache.is_none());
+        assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn completed_turn_metrics_convert_projection_milliseconds_to_seconds() {
+        use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
+        use codegg::protocol::projection::replay::{
+            ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
+            ProjectionSubscriptionId,
+        };
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-123456".to_string(),
+            ..Default::default()
+        });
+        let now_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_secs() as i64;
+        let updated_at_ms = (now_seconds - 5) * 1_000;
+        let started_at_ms = updated_at_ms - 2_000;
+        let mut snapshot = codegg::protocol::projection::SessionProjectionSnapshot::empty(
+            "session-123456",
+            "project-1",
+            "workspace-1",
+        );
+        snapshot.recent_turns.push_front(TurnProjection {
+            turn_id: "turn-1".to_string(),
+            status: TurnStatus::Completed,
+            started_at: started_at_ms,
+            updated_at: updated_at_ms,
+            stop_reason: Some("completed".to_string()),
+            error: None,
+            messages: VecDeque::new(),
+            tools: VecDeque::new(),
+            pending_permissions: VecDeque::new(),
+            pending_questions: VecDeque::new(),
+            agent_tree: VecDeque::new(),
+            subagent_count: 0,
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            context_limit: None,
+        });
+        let installed = app.projection_client.controller_mut().install_subscription(
+            ProjectionSubscriptionId::new("sub-session-vitals"),
+            ProjectionStreamDescriptor {
+                stream_id: ProjectionStreamId::new("stream-session-vitals")
+                    .expect("valid stream id"),
+                kind: ProjectionStreamKind::Session,
+                project_id: "project-1".to_string(),
+                workspace_id: Some("workspace-1".to_string()),
+                session_id: Some("session-123456".to_string()),
+                projection_version: 1,
+                retention_floor_seq: 0,
+                high_water_seq: 0,
+                latest_checkpoint_seq: None,
+            },
+            snapshot,
+        );
+        assert!(matches!(
+            installed,
+            codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+
+        let vitals = app.build_session_vitals();
+        let age = vitals
+            .last_turn_age
+            .as_deref()
+            .expect("completed projection supplies a turn age");
+        assert_ne!(age, "0s");
+        let speed = vitals
+            .speed
+            .as_ref()
+            .expect("completed projection supplies a turn rate");
+        assert_eq!(speed.tokens_per_second, 9);
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("LAST TURN") && line.contains(age)));
+        assert!(rendered.iter().any(|line| line.contains("9 tok/s")));
     }
 }
 

@@ -12,8 +12,6 @@ them again so a drift is visible rather than silently published.
 from __future__ import annotations
 
 import re
-import sys
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -171,14 +169,16 @@ def main() -> None:
         total, struct, unit = count_variants(text, name)
         row(label, f"{total} ({struct} struct + {unit} unit)", "enum body")
 
-    tool_mod = (ROOT / "src/tool/mod.rs").read_text()
-    body = fn_body(tool_mod, r"fn\s+with_options\s*\([^)]*\)[^{]*\{")
-    regs = len(re.findall(r"registry\.register\s*\(", body))
-    regs_boxed = len(re.findall(r"registry\.register_boxed\s*\(", body))
+    # The model-facing default surface is measured from the *generated*
+    # catalog, not from the constructor's call sites: a registration call
+    # site is not a tool, because the gated branches are mutually exclusive
+    # and `retain_only` / `filter_out` remove tools after registration.
+    catalog = (ROOT / "architecture/tool-catalog.md").read_text()
+    default_surface = catalog.split("\n### default\n", 1)[1].split("\n### ", 1)[0]
     row(
-        "Tool registrations in `with_options()`",
-        f"{regs + regs_boxed} ({regs} register + {regs_boxed} register_boxed)",
-        "src/tool/mod.rs::with_options",
+        "Tools in the model-facing default surface",
+        str(len([line for line in default_surface.splitlines() if line.startswith("| `")])),
+        "architecture/tool-catalog.md (generated)",
     )
 
     tool_name_measurement()
@@ -209,19 +209,23 @@ def main() -> None:
         "identity.rs typed_identity!",
     )
 
-    cmd = (ROOT / "src/tui/command.rs").read_text()
+    cmd = (ROOT / "crates/codegg-tui/src/command.rs").read_text()
     m = re.search(r"assert_eq!\(\s*CommandRegistry::built_in_commands\(\)\.len\(\),\s*(\d+)", cmd)
-    row("Built-in slash commands", m.group(1) if m else "?", "src/tui/command.rs tripwire")
+    row("Built-in slash commands", m.group(1) if m else "?", "codegg-tui/src/command.rs tripwire")
 
-    schema = (ROOT / "crates/codegg-core/src/session/schema.rs").read_text()
-    names = re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)", schema, re.I)
-    c = Counter(n.lower() for n in names)
-    # The table publishes both numbers in one row, so emit both here.
-    tables = len([n for n in c if n != "origin_attribution_new"])
+    # The table and index counts come from the *generated* storage catalog,
+    # which is produced by running the real migration chain; a `CREATE
+    # TABLE` scan of the migration source cannot see what the chain
+    # actually leaves in the database.
+    storage_catalog = (ROOT / "architecture/storage-catalog.md").read_text()
+    catalog_numbers = dict(
+        re.findall(r"^- (Tables|Indexes): \*\*(\d+)\*\*", storage_catalog, re.M)
+    )
     row(
         "Database tables (`CREATE TABLE`)",
-        f"{len(names)} statements / {tables} tables",
-        "session/schema.rs",
+        f"{catalog_numbers.get('Tables', '?')} tables / "
+        f"{catalog_numbers.get('Indexes', '?')} indexes (generated)",
+        "architecture/storage-catalog.md (generated)",
     )
 
     git_op = (ROOT / "crates/codegg-git/src/operation.rs").read_text()
@@ -248,11 +252,16 @@ def main() -> None:
         str(len(list(ROOT.glob("tests/*.rs"))) + len(list(ROOT.glob("tests/*/*.inc")))),
         "tests/*.rs + tests/*/*.inc",
     )
-    # Two distinct guard populations. `scripts/check_*` is every guard the
+    # Two distinct guard populations. The guard set is every guard the
     # repository ships; the CI workflow names a strict subset of them. They
     # must not share a label — publishing the total under a "CI" label would
-    # tell a reader that CI runs guards it does not run.
-    row("Guard scripts (all)", str(len(list(ROOT.glob("scripts/check_*")))), "scripts/check_*")
+    # tell a reader that CI runs guards it does not run. The guard set is
+    # matched with `check[-_]*` because three guards are named with a hyphen
+    # (`check-*.sh`), and a `check_*` glob would silently omit them.
+    all_guards = sorted(
+        p for p in ROOT.glob("scripts/check[-_]*") if p.is_file() and p.suffix in {".py", ".sh"}
+    )
+    row("Guard scripts (all)", str(len(all_guards)), "scripts/check[-_]*")
     ci_workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     ci_guards = sorted(
         {
@@ -276,9 +285,9 @@ def main() -> None:
     row("Bundled themes", str(len(list(ROOT.glob("assets/themes/**/*.toml")))), "assets/themes/**/*.toml")
     row(
         "TUI state modules",
-        f"{len(list(ROOT.glob('src/tui/app/state/*.rs'))) - 1} "
-        f"({len(list(ROOT.glob('src/tui/app/state/*.rs')))} .rs files incl. mod.rs)",
-        "src/tui/app/state/",
+        f"{len(list(ROOT.glob('crates/codegg-tui/src/app/state/*.rs'))) - 1} "
+        f"({len(list(ROOT.glob('crates/codegg-tui/src/app/state/*.rs')))} .rs files incl. mod.rs)",
+        "crates/codegg-tui/src/app/state/",
     )
     storage = (ROOT / "crates/codegg-core/src/storage/mod.rs").read_text()
     m = re.search(r"STORAGE_LAYOUT_VERSION:\s*u32\s*=\s*(\d+)", storage)

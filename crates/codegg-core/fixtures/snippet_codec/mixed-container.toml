@@ -1,0 +1,9 @@
+# One library file mixing the two container spellings. snp 1.3.2 loads this
+# silently and lists nothing; this reader refuses it with a sentence.
+[[Snippets]]
+description = "capitalised container"
+command = "echo first"
+
+[[snippets]]
+description = "lowercase container"
+command = "echo second"

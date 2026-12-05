@@ -331,6 +331,12 @@ impl DaemonRequestFamily {
             CoreRequest::AuditCapabilities => Self::Ops,
             CoreRequest::AuditExport { .. } => Self::Ops,
             CoreRequest::AuditQuery { .. } => Self::Ops,
+            CoreRequest::McpServersGet => Self::Ops,
+            CoreRequest::SnippetList => Self::Ops,
+            CoreRequest::SnippetUpsert { .. } => Self::Ops,
+            CoreRequest::SnippetDelete { .. } => Self::Ops,
+            CoreRequest::SnippetImport { .. } => Self::Ops,
+            CoreRequest::SnippetExport { .. } => Self::Ops,
             CoreRequest::ApprovalPreferenceGet => Self::Ops,
             CoreRequest::ApprovalModeSet { .. } => Self::Ops,
             CoreRequest::SandboxProfileSet { .. } => Self::Ops,
@@ -523,6 +529,49 @@ mod tests {
                 DaemonRequestFamily::Projection,
             ),
             (CoreRequest::AuditCapabilities, DaemonRequestFamily::Ops),
+            (CoreRequest::SnippetList, DaemonRequestFamily::Ops),
+            (
+                CoreRequest::SnippetUpsert {
+                    request: codegg_protocol::core::SnippetUpsertDto {
+                        id: None,
+                        description: String::new(),
+                        command: String::new(),
+                        tag: Vec::new(),
+                        output: String::new(),
+                        folders: Vec::new(),
+                        favorite: false,
+                        expected_revision: None,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetDelete {
+                    request: codegg_protocol::core::SnippetDeleteDto {
+                        id: String::new(),
+                        expected_revision: 0,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetImport {
+                    request: codegg_protocol::core::SnippetImportDto {
+                        path: String::new(),
+                        origin_library: String::new(),
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
+            (
+                CoreRequest::SnippetExport {
+                    request: codegg_protocol::core::SnippetExportDto {
+                        path: String::new(),
+                        overwrite: false,
+                    },
+                },
+                DaemonRequestFamily::Ops,
+            ),
             (CoreRequest::ReasoningCapabilities, DaemonRequestFamily::Ops),
             (CoreRequest::ChatCapabilities, DaemonRequestFamily::Chat),
             (

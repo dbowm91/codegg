@@ -308,6 +308,7 @@ pub fn merge_configs(configs: &[Config]) -> Config {
             tools,
             formatter,
             lsp,
+            browser,
             lsp_process_admission,
             lsp_semantic_cache,
             snapshot,
@@ -490,6 +491,9 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         }
         if let Some(ref statusline) = config.statusline {
             merged.statusline = Some(statusline.clone());
+        }
+        if let Some(ref session_panel) = config.session_panel {
+            merged.session_panel = Some(session_panel.clone());
         }
 
         // Every remaining `Config` field is merged here. A field with no arm
@@ -1425,6 +1429,33 @@ mod tests {
             merged.statusline.expect("statusline section").segments,
             None,
             "a present higher-priority statusline section replaces the selection wholesale"
+        );
+    }
+
+    #[test]
+    fn test_merge_configs_replaces_session_panel_sections_whole() {
+        let lower = Config {
+            session_panel: Some(crate::schema::SessionPanelConfig {
+                sections: Some(vec!["vitals".to_string(), "session".to_string()]),
+            }),
+            ..Default::default()
+        };
+        let higher = Config {
+            session_panel: Some(crate::schema::SessionPanelConfig {
+                sections: Some(vec!["vitals".to_string(), "todos".to_string()]),
+            }),
+            ..Default::default()
+        };
+
+        let merged = merge_configs(&[lower, higher]);
+
+        assert_eq!(
+            merged
+                .session_panel
+                .expect("session_panel section")
+                .sections,
+            Some(vec!["vitals".to_string(), "todos".to_string()]),
+            "a later layer replaces the ordered selection instead of extending it"
         );
     }
 

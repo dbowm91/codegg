@@ -370,6 +370,27 @@ pub enum TuiCommand {
     RefreshSessionState {
         session_id: String,
     },
+    McpServersLoaded {
+        request_id: String,
+        session_id: String,
+        snapshot: Option<codegg_protocol::core::McpServerListDto>,
+    },
+    SnippetsLoaded {
+        purpose: crate::commands::snippet::SnippetListPurpose,
+        result: Result<Vec<crate::components::dialogs::snippet::SnippetRecord>, String>,
+    },
+    SnippetWriteFinished {
+        outcome: crate::commands::snippet::SnippetWriteOutcome,
+    },
+    SnippetLibraryFinished {
+        outcome: crate::commands::snippet::SnippetLibraryOutcome,
+    },
+    SkillCatalogueLoaded {
+        request_id: String,
+        session_id: String,
+        project_id: String,
+        catalogue: Option<codegg_protocol::skill::SkillCatalogueDto>,
+    },
     UpdateModels(Vec<String>),
     ResearchListRuns,
     ResearchLoadRun {

@@ -63,6 +63,10 @@ impl WorkspacePickerPanel {
 }
 
 impl Component for WorkspacePickerPanel {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         match key.code {
             KeyCode::Char('i') if key.modifiers.is_empty() && !self.insert => {

@@ -1,7 +1,3 @@
-//! # TUI Component Architecture
-//!
-//! This module provides the Component trait and FocusManager for decoupled UI architecture.
-
 use crossterm::event::KeyEvent;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::Frame;
@@ -81,6 +77,10 @@ pub enum DialogType {
     Queue,
     /// `/statusline`: the footer's element picker; see `components/dialogs/status_line.rs`.
     StatusLine,
+    Snippets,
+    /// The Session panel's section editor; see
+    /// `components/dialogs/session_panel_sections.rs`.
+    SessionPanelSections,
     /// `/agents`: the management surface. A distinct token from `Agent`, which
     /// is the `/agents show` text report: only this one docks into the Agents
     /// panel, and a report adopted as the management list would be a lie.
@@ -155,6 +155,8 @@ impl From<DialogType> for Dialog {
             DialogType::PolicySelector => Dialog::PolicySelector,
             DialogType::Queue => Dialog::Queue,
             DialogType::StatusLine => Dialog::StatusLine,
+            DialogType::Snippets => Dialog::Snippets,
+            DialogType::SessionPanelSections => Dialog::SessionPanelSections,
             DialogType::Agents => Dialog::Agents,
             DialogType::None => Dialog::None,
             DialogType::PanelManager => Dialog::PanelManager,
@@ -221,15 +223,27 @@ impl From<Dialog> for DialogType {
             Dialog::PolicySelector => DialogType::PolicySelector,
             Dialog::Queue => DialogType::Queue,
             Dialog::StatusLine => DialogType::StatusLine,
+            Dialog::Snippets => DialogType::Snippets,
+            Dialog::SessionPanelSections => DialogType::SessionPanelSections,
             Dialog::Agents => DialogType::Agents,
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogEscDisposition {
+    /// Esc closes this dialog when it is in Normal mode.
+    CloseInNormal,
+    /// The dialog has an active Insert/input state that must handle Esc first.
+    PreserveInsert,
+    /// Esc is an explicit authorization answer and must reach the dialog.
+    AuthorizationAnswer,
+}
+
 pub trait Component: Send + Any + AsAny {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg>;
-    /// Whether the panel host may resolve the docking gesture for this
-    /// dialog on its behalf.
+    fn dialog_esc_disposition(&self) -> DialogEscDisposition;
+    /// Whether the panel host may resolve the docking gesture for this dialog.
     ///
     /// `App::handle_dialog_key` intercepts `Shift+←/→/↑/↓` before handing a
     /// key to the mounted modal, but **only** when this is `true`. That is
@@ -293,8 +307,7 @@ pub trait Component: Send + Any + AsAny {
     /// The rect this dialog wants inside `available`, before the host clamps
     /// and places it.
     ///
-    /// The default is the legacy 60% × 50% popup, so a dialog that does not
-    /// override this is correct by construction rather than merely tolerated.
+    /// The default is the legacy 60% × 50% popup.
     fn preferred_area(&self, available: Rect) -> Rect {
         centered_rect(60, 50, available)
     }
@@ -424,6 +437,11 @@ mod tests {
             (DialogType::PolicySelector, Dialog::PolicySelector),
             (DialogType::Queue, Dialog::Queue),
             (DialogType::StatusLine, Dialog::StatusLine),
+            (DialogType::Snippets, Dialog::Snippets),
+            (
+                DialogType::SessionPanelSections,
+                Dialog::SessionPanelSections,
+            ),
             (DialogType::None, Dialog::None),
         ];
 

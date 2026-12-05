@@ -1,0 +1,1122 @@
+{
+  "milestone": "C004",
+  "kind": "live file-tree refresh receipt",
+  "captured_at": "2026-12-04T16:57:55.247249Z",
+  "run_dir": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a",
+  "verdict": "pass",
+  "failure": null,
+  "launch": {
+    "program": "/private/tmp/c004-build-target/debug/codegg",
+    "mode": "standalone (in-process core)",
+    "args": [
+      "--standalone",
+      "--cwd",
+      "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace",
+      "--model",
+      "openai/gpt-4o-mini",
+      "--yolo",
+      "--sandbox",
+      "workspace-write"
+    ],
+    "backend": "xtermjs",
+    "size": {
+      "cols": 150,
+      "rows": 45
+    },
+    "session": "c004-c004a"
+  },
+  "provider": {
+    "kind": "deterministic OpenAI-compatible loopback stub",
+    "endpoint": "http://127.0.0.1:50810/v1",
+    "stub_started_at": "2026-12-04T16:57:50.374373Z",
+    "stub_stopped_at": "2026-12-04T16:57:55.226213Z",
+    "requests": [
+      {
+        "at": "2026-12-04T16:57:52.263527Z",
+        "path": "/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "stream": true,
+        "message_roles": [
+          "user"
+        ],
+        "tool_names": [],
+        "has_tool_result": false
+      },
+      {
+        "at": "2026-12-04T16:57:52.505022Z",
+        "path": "/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "stream": true,
+        "message_roles": [
+          "system",
+          "user"
+        ],
+        "tool_names": [
+          "apply_patch",
+          "bash",
+          "batch_fetch",
+          "browser",
+          "browser_act",
+          "ci_watch",
+          "command_preflight",
+          "commit",
+          "config_preflight",
+          "context_read",
+          "diff",
+          "edit",
+          "evidence_bundle",
+          "extension_install_request",
+          "extension_search",
+          "git",
+          "git_query",
+          "glob",
+          "goal_get",
+          "goal_request_completion",
+          "goal_update_progress",
+          "grep",
+          "identifier_inspect",
+          "image",
+          "job",
+          "list",
+          "math_eval",
+          "mcp_resource_read",
+          "mcp_resource_search",
+          "memory_get",
+          "memory_search",
+          "path_normalize",
+          "plan_enter",
+          "plan_exit",
+          "present",
+          "python_script",
+          "question",
+          "read",
+          "replace",
+          "repo_fetch",
+          "repo_map",
+          "repo_search",
+          "research",
+          "research_search",
+          "review",
+          "security",
+          "security_search",
+          "session_working_directory",
+          "skill",
+          "skill_proposal",
+          "structured_data_compare",
+          "task",
+          "terminal",
+          "test",
+          "text_diff_explain",
+          "text_equal",
+          "text_fingerprint",
+          "text_inspect",
+          "text_replace_check",
+          "text_security_inspect",
+          "todoread",
+          "todowrite",
+          "tool_program",
+          "tool_search",
+          "unit_convert",
+          "validate_json",
+          "validate_toml",
+          "verify",
+          "webfetch",
+          "websearch",
+          "work_order",
+          "work_plan_get",
+          "work_plan_update_item",
+          "write"
+        ],
+        "has_tool_result": false
+      },
+      {
+        "at": "2026-12-04T16:57:52.624302Z",
+        "path": "/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "stream": true,
+        "message_roles": [
+          "system",
+          "user",
+          "assistant",
+          "tool"
+        ],
+        "tool_names": [
+          "apply_patch",
+          "bash",
+          "batch_fetch",
+          "browser",
+          "browser_act",
+          "ci_watch",
+          "command_preflight",
+          "commit",
+          "config_preflight",
+          "context_read",
+          "diff",
+          "edit",
+          "evidence_bundle",
+          "extension_install_request",
+          "extension_search",
+          "git",
+          "git_query",
+          "glob",
+          "goal_get",
+          "goal_request_completion",
+          "goal_update_progress",
+          "grep",
+          "identifier_inspect",
+          "image",
+          "job",
+          "list",
+          "math_eval",
+          "mcp_resource_read",
+          "mcp_resource_search",
+          "memory_get",
+          "memory_search",
+          "path_normalize",
+          "plan_enter",
+          "plan_exit",
+          "present",
+          "python_script",
+          "question",
+          "read",
+          "replace",
+          "repo_fetch",
+          "repo_map",
+          "repo_search",
+          "research",
+          "research_search",
+          "review",
+          "security",
+          "security_search",
+          "session_working_directory",
+          "skill",
+          "skill_proposal",
+          "structured_data_compare",
+          "task",
+          "terminal",
+          "test",
+          "text_diff_explain",
+          "text_equal",
+          "text_fingerprint",
+          "text_inspect",
+          "text_replace_check",
+          "text_security_inspect",
+          "todoread",
+          "todowrite",
+          "tool_program",
+          "tool_search",
+          "unit_convert",
+          "validate_json",
+          "validate_toml",
+          "verify",
+          "webfetch",
+          "websearch",
+          "work_order",
+          "work_plan_get",
+          "work_plan_update_item",
+          "write"
+        ],
+        "has_tool_result": true
+      },
+      {
+        "at": "2026-12-04T16:57:52.718477Z",
+        "path": "/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "stream": true,
+        "message_roles": [
+          "system",
+          "user",
+          "assistant",
+          "tool",
+          "assistant"
+        ],
+        "tool_names": [
+          "apply_patch",
+          "bash",
+          "batch_fetch",
+          "browser",
+          "browser_act",
+          "ci_watch",
+          "command_preflight",
+          "commit",
+          "config_preflight",
+          "context_read",
+          "diff",
+          "edit",
+          "evidence_bundle",
+          "extension_install_request",
+          "extension_search",
+          "git",
+          "git_query",
+          "glob",
+          "goal_get",
+          "goal_request_completion",
+          "goal_update_progress",
+          "grep",
+          "identifier_inspect",
+          "image",
+          "job",
+          "list",
+          "math_eval",
+          "mcp_resource_read",
+          "mcp_resource_search",
+          "memory_get",
+          "memory_search",
+          "path_normalize",
+          "plan_enter",
+          "plan_exit",
+          "present",
+          "python_script",
+          "question",
+          "read",
+          "replace",
+          "repo_fetch",
+          "repo_map",
+          "repo_search",
+          "research",
+          "research_search",
+          "review",
+          "security",
+          "security_search",
+          "session_working_directory",
+          "skill",
+          "skill_proposal",
+          "structured_data_compare",
+          "task",
+          "terminal",
+          "test",
+          "text_diff_explain",
+          "text_equal",
+          "text_fingerprint",
+          "text_inspect",
+          "text_replace_check",
+          "text_security_inspect",
+          "todoread",
+          "todowrite",
+          "tool_program",
+          "tool_search",
+          "unit_convert",
+          "validate_json",
+          "validate_toml",
+          "verify",
+          "webfetch",
+          "websearch",
+          "work_order",
+          "work_plan_get",
+          "work_plan_update_item",
+          "write"
+        ],
+        "has_tool_result": true
+      }
+    ]
+  },
+  "isolation": {
+    "workspace": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace",
+    "home": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/home",
+    "data": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/data",
+    "daemon": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/daemon",
+    "tmp": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/tmp",
+    "xdg_config": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/xdg-config",
+    "xdg_data": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/xdg-data",
+    "config": "plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/.codegg/codegg.jsonc"
+  },
+  "tool_call": {
+    "calls": [
+      {
+        "at": "2026-12-04T16:57:52.517638Z",
+        "request_index": 2,
+        "tool_name": "write",
+        "arguments": {
+          "path": "C004_TREE_cbc5589d.txt",
+          "content": "C004 marker written by the write tool at 2026-12-04T16:57:50.369237Z\n"
+        },
+        "wire_arguments": "{\"path\":\"C004_TREE_cbc5589d.txt\",\"content\":\"C004 marker written by the write tool at 2026-12-04T16:57:50.369237Z\\n\"}"
+      }
+    ],
+    "note": "the stub, not the model, chose the path and content; the TUI executed the write tool call it received"
+  },
+  "marker": {
+    "relative_path": "C004_TREE_cbc5589d.txt",
+    "absolute_path": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/C004_TREE_cbc5589d.txt",
+    "content": "C004 marker written by the write tool at 2026-12-04T16:57:50.369237Z\n",
+    "sha256": "0a8e3efaa116cf17ce4627df2daa68b33febed22c5411c9e8115e5ea8b952091",
+    "mtime_utc": "2026-12-04T16:57:52.554617Z",
+    "existed_before_submit": false
+  },
+  "tree": {
+    "panel_column": 120,
+    "marker_matches": [
+      {
+        "end": {
+          "column": 33,
+          "row": 2
+        },
+        "spans": [
+          {
+            "end": 33,
+            "row": 2,
+            "start": 11
+          }
+        ],
+        "start": {
+          "column": 11,
+          "row": 2
+        },
+        "text": "C004_TREE_cbc5589d.txt"
+      },
+      {
+        "end": {
+          "column": 148,
+          "row": 2
+        },
+        "spans": [
+          {
+            "end": 148,
+            "row": 2,
+            "start": 126
+          }
+        ],
+        "start": {
+          "column": 126,
+          "row": 2
+        },
+        "text": "C004_TREE_cbc5589d.txt"
+      }
+    ],
+    "marker_match_in_panel": {
+      "end": {
+        "column": 148,
+        "row": 2
+      },
+      "spans": [
+        {
+          "end": 148,
+          "row": 2,
+          "start": 126
+        }
+      ],
+      "start": {
+        "column": 126,
+        "row": 2
+      },
+      "text": "C004_TREE_cbc5589d.txt"
+    },
+    "marker_row": 2,
+    "frame_line": "\u2502  \u2713 write C004_TREE_cbc5589d.txt (29ms) (+5 lines) expand                                                              \u2502\u2514\u2500 \uf15c C004_TREE_cbc5589d.txt \u2502"
+  },
+  "assertions": [
+    {
+      "name": "daemon log records FileChanged for the marker after the write",
+      "outcome": "pass",
+      "evidence": [
+        "2026-12-04T16:57:52.555510Z DEBUG codegg::tui::events: FileChanged path=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/C004_TREE_cbc5589d.txt action=Created"
+      ]
+    },
+    {
+      "name": "daemon log records a file_tree_listing task after the FileChanged",
+      "outcome": "pass",
+      "evidence": [
+        "2026-12-04T16:57:52.658022Z DEBUG codegg_tui::async_cmd: TUI scoped registered task finished task=\"file_tree_listing\" elapsed_ms=0"
+      ]
+    },
+    {
+      "name": "no stale file-change refresh was discarded",
+      "outcome": "pass",
+      "evidence": []
+    },
+    {
+      "name": "marker file exists",
+      "outcome": "pass",
+      "evidence": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/C004_TREE_cbc5589d.txt"
+    },
+    {
+      "name": "marker content is exactly the tool-call content",
+      "outcome": "pass",
+      "evidence": "0a8e3efaa116cf17ce4627df2daa68b33febed22c5411c9e8115e5ea8b952091"
+    },
+    {
+      "name": "marker absent from the frame before the turn",
+      "outcome": "pass",
+      "evidence": "find matched 0 time(s) before submit"
+    },
+    {
+      "name": "marker present in the frame after the turn",
+      "outcome": "pass",
+      "evidence": "find matched 2 time(s)"
+    },
+    {
+      "name": "marker match lies inside the Files panel",
+      "outcome": "pass",
+      "evidence": "panel column 120; matches [{'end': {'column': 33, 'row': 2}, 'spans': [{'end': 33, 'row': 2, 'start': 11}], 'start': {'column': 11, 'row': 2}, 'text': 'C004_TREE_cbc5589d.txt'}, {'end': {'column': 148, 'row': 2}, 'spans': [{'end': 148, 'row': 2, 'start': 126}], 'start': {'column': 126, 'row': 2}, 'text': 'C004_TREE_cbc5589d.txt'}]"
+    },
+    {
+      "name": "turn completion observed",
+      "outcome": "pass",
+      "evidence": "C004_WRITE_DONE"
+    },
+    {
+      "name": "no input command between the file write and the tree observation",
+      "outcome": "pass",
+      "evidence": "2 command(s) between; input commands: []"
+    }
+  ],
+  "no_keystroke": {
+    "write_completed_at": "2026-12-04T16:57:52.554617Z",
+    "tree_observed_at": "2026-12-04T16:57:52.744608Z",
+    "commands_between": [
+      {
+        "label": "find-marker-panel-poll-001",
+        "verb": "--json",
+        "started_at": "2026-12-04T16:57:52.554959Z",
+        "finished_at": "2026-12-04T16:57:52.591055Z",
+        "exit_code": 0
+      },
+      {
+        "label": "find-marker-panel-poll-002",
+        "verb": "--json",
+        "started_at": "2026-12-04T16:57:52.701637Z",
+        "finished_at": "2026-12-04T16:57:52.744608Z",
+        "exit_code": 0
+      }
+    ],
+    "input_commands_between": []
+  },
+  "daemon_log": {
+    "path": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/daemon/daemon.log",
+    "exists": true,
+    "file_changed_lines": [
+      "2026-12-04T16:57:52.555510Z DEBUG codegg::tui::events: FileChanged path=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/C004_TREE_cbc5589d.txt action=Created"
+    ],
+    "tree_listing_task_lines": [
+      "2026-12-04T16:57:51.614197Z DEBUG codegg_tui::async_cmd: TUI scoped registered task finished task=\"file_tree_listing\" elapsed_ms=3",
+      "2026-12-04T16:57:52.658022Z DEBUG codegg_tui::async_cmd: TUI scoped registered task finished task=\"file_tree_listing\" elapsed_ms=0"
+    ],
+    "stale_discard_lines": [],
+    "all_matching_lines": [
+      "2026-12-04T16:57:51.614197Z DEBUG codegg_tui::async_cmd: TUI scoped registered task finished task=\"file_tree_listing\" elapsed_ms=3",
+      "2026-12-04T16:57:52.555510Z DEBUG codegg::tui::events: FileChanged path=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/C004_TREE_cbc5589d.txt action=Created",
+      "2026-12-04T16:57:52.658022Z DEBUG codegg_tui::async_cmd: TUI scoped registered task finished task=\"file_tree_listing\" elapsed_ms=0"
+    ]
+  },
+  "commands": [
+    {
+      "label": "validate-isolated-config",
+      "argv": [
+        "/private/tmp/c004-build-target/debug/codegg",
+        "validate",
+        "--config",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/.codegg/codegg.jsonc"
+      ],
+      "started_at": "2026-12-04T16:57:50.375683Z",
+      "finished_at": "2026-12-04T16:57:50.453671Z",
+      "exit_code": 0
+    },
+    {
+      "label": "launch-tui",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "run",
+        "--backend",
+        "xtermjs",
+        "--cols",
+        "150",
+        "--rows",
+        "45",
+        "--cwd",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace",
+        "--env",
+        "HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/home",
+        "--env",
+        "XDG_CONFIG_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/xdg-config",
+        "--env",
+        "XDG_DATA_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/xdg-data",
+        "--env",
+        "TMPDIR=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/tmp",
+        "--env",
+        "CODEGG_DAEMON_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/daemon",
+        "--env",
+        "CODEGG_DATA_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/data",
+        "--env",
+        "CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace/.codegg/codegg.jsonc",
+        "--env",
+        "RUST_LOG=codegg=debug,codegg_tui=debug",
+        "--",
+        "/private/tmp/c004-build-target/debug/codegg",
+        "--standalone",
+        "--cwd",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/workspace",
+        "--model",
+        "openai/gpt-4o-mini",
+        "--yolo",
+        "--sandbox",
+        "workspace-write"
+      ],
+      "started_at": "2026-12-04T16:57:50.454525Z",
+      "finished_at": "2026-12-04T16:57:50.546157Z",
+      "exit_code": 0
+    },
+    {
+      "label": "wait-ready-type-a-prompt-to-begin",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "Type a prompt to begin",
+        "--timeout",
+        "30000"
+      ],
+      "started_at": "2026-12-04T16:57:50.546877Z",
+      "finished_at": "2026-12-04T16:57:51.320120Z",
+      "exit_code": 0
+    },
+    {
+      "label": "escape-to-normal",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Escape"
+      ],
+      "started_at": "2026-12-04T16:57:51.327347Z",
+      "finished_at": "2026-12-04T16:57:51.356013Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-normal",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "[NOR]",
+        "--timeout",
+        "2000"
+      ],
+      "started_at": "2026-12-04T16:57:51.356433Z",
+      "finished_at": "2026-12-04T16:57:51.398774Z",
+      "exit_code": 0
+    },
+    {
+      "label": "open-panel-manager",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Shift+S"
+      ],
+      "started_at": "2026-12-04T16:57:51.399214Z",
+      "finished_at": "2026-12-04T16:57:51.426037Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-panels-dialog",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "Panels",
+        "--timeout",
+        "5000"
+      ],
+      "started_at": "2026-12-04T16:57:51.426494Z",
+      "finished_at": "2026-12-04T16:57:51.457297Z",
+      "exit_code": 0
+    },
+    {
+      "label": "filter-insert",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "i"
+      ],
+      "started_at": "2026-12-04T16:57:51.457792Z",
+      "finished_at": "2026-12-04T16:57:51.480069Z",
+      "exit_code": 0
+    },
+    {
+      "label": "type-filter",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "type",
+        "browse"
+      ],
+      "started_at": "2026-12-04T16:57:51.480507Z",
+      "finished_at": "2026-12-04T16:57:51.508741Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-files-row",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "Files",
+        "--timeout",
+        "5000"
+      ],
+      "started_at": "2026-12-04T16:57:51.509241Z",
+      "finished_at": "2026-12-04T16:57:51.559748Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-unique-match",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "(1/",
+        "--timeout",
+        "5000"
+      ],
+      "started_at": "2026-12-04T16:57:51.560265Z",
+      "finished_at": "2026-12-04T16:57:51.588364Z",
+      "exit_code": 0
+    },
+    {
+      "label": "load-files-panel",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Enter"
+      ],
+      "started_at": "2026-12-04T16:57:51.588857Z",
+      "finished_at": "2026-12-04T16:57:51.609060Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-panel-title",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "Files",
+        "--timeout",
+        "10000"
+      ],
+      "started_at": "2026-12-04T16:57:51.609530Z",
+      "finished_at": "2026-12-04T16:57:51.657647Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-root-listing",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "README.md",
+        "--timeout",
+        "20000"
+      ],
+      "started_at": "2026-12-04T16:57:51.658140Z",
+      "finished_at": "2026-12-04T16:57:51.687337Z",
+      "exit_code": 0
+    },
+    {
+      "label": "leave-panel",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "H"
+      ],
+      "started_at": "2026-12-04T16:57:51.687749Z",
+      "finished_at": "2026-12-04T16:57:51.714553Z",
+      "exit_code": 0
+    },
+    {
+      "label": "composer-insert",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "i"
+      ],
+      "started_at": "2026-12-04T16:57:51.714985Z",
+      "finished_at": "2026-12-04T16:57:51.752588Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-insert",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "[INS]",
+        "--timeout",
+        "5000"
+      ],
+      "started_at": "2026-12-04T16:57:51.753067Z",
+      "finished_at": "2026-12-04T16:57:51.795635Z",
+      "exit_code": 0
+    },
+    {
+      "label": "screenshot-before-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "screenshot",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/frame-before-150x45.svg"
+      ],
+      "started_at": "2026-12-04T16:57:51.796140Z",
+      "finished_at": "2026-12-04T16:57:51.823943Z",
+      "exit_code": 0
+    },
+    {
+      "label": "text-before-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "--json",
+        "text"
+      ],
+      "started_at": "2026-12-04T16:57:51.824436Z",
+      "finished_at": "2026-12-04T16:57:51.859245Z",
+      "exit_code": 0
+    },
+    {
+      "label": "text-full-before-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "text",
+        "--full"
+      ],
+      "started_at": "2026-12-04T16:57:51.859927Z",
+      "finished_at": "2026-12-04T16:57:51.889061Z",
+      "exit_code": 0
+    },
+    {
+      "label": "find-marker-before-submit",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "--json",
+        "find",
+        "text",
+        "C004_TREE_cbc5589d.txt"
+      ],
+      "started_at": "2026-12-04T16:57:51.889793Z",
+      "finished_at": "2026-12-04T16:57:51.916959Z",
+      "exit_code": 0
+    },
+    {
+      "label": "submit-prompt",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "submit",
+        "Create the marker file now."
+      ],
+      "started_at": "2026-12-04T16:57:51.917473Z",
+      "finished_at": "2026-12-04T16:57:51.937983Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-marker",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "C004_TREE_cbc5589d.txt",
+        "--timeout",
+        "45000"
+      ],
+      "started_at": "2026-12-04T16:57:51.938443Z",
+      "finished_at": "2026-12-04T16:57:52.554559Z",
+      "exit_code": 0
+    },
+    {
+      "label": "find-marker-panel-poll-001",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "--json",
+        "find",
+        "text",
+        "C004_TREE_cbc5589d.txt"
+      ],
+      "started_at": "2026-12-04T16:57:52.554959Z",
+      "finished_at": "2026-12-04T16:57:52.591055Z",
+      "exit_code": 0
+    },
+    {
+      "label": "find-marker-panel-poll-002",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "--json",
+        "find",
+        "text",
+        "C004_TREE_cbc5589d.txt"
+      ],
+      "started_at": "2026-12-04T16:57:52.701637Z",
+      "finished_at": "2026-12-04T16:57:52.744608Z",
+      "exit_code": 0
+    },
+    {
+      "label": "screenshot-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "screenshot",
+        "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-workspace-authority-corrective/receipts/c004-20261204T165750Z-c004a/frame-150x45.svg"
+      ],
+      "started_at": "2026-12-04T16:57:52.745182Z",
+      "finished_at": "2026-12-04T16:57:52.787829Z",
+      "exit_code": 0
+    },
+    {
+      "label": "text-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "--json",
+        "text"
+      ],
+      "started_at": "2026-12-04T16:57:52.788384Z",
+      "finished_at": "2026-12-04T16:57:52.838446Z",
+      "exit_code": 0
+    },
+    {
+      "label": "text-full-150x45",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "text",
+        "--full"
+      ],
+      "started_at": "2026-12-04T16:57:52.839154Z",
+      "finished_at": "2026-12-04T16:57:52.879307Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-turn-complete",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "C004_WRITE_DONE",
+        "--timeout",
+        "45000"
+      ],
+      "started_at": "2026-12-04T16:57:52.879947Z",
+      "finished_at": "2026-12-04T16:57:52.905952Z",
+      "exit_code": 0
+    },
+    {
+      "label": "escape-to-normal-final",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Escape"
+      ],
+      "started_at": "2026-12-04T16:57:52.906488Z",
+      "finished_at": "2026-12-04T16:57:52.933529Z",
+      "exit_code": 0
+    },
+    {
+      "label": "arm-exit",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Ctrl+C"
+      ],
+      "started_at": "2026-12-04T16:57:52.934028Z",
+      "finished_at": "2026-12-04T16:57:52.962506Z",
+      "exit_code": 0
+    },
+    {
+      "label": "expect-exit-arm",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "expect",
+        "text",
+        "press ctrl+c again to exit",
+        "--timeout",
+        "3000"
+      ],
+      "started_at": "2026-12-04T16:57:52.963005Z",
+      "finished_at": "2026-12-04T16:57:52.998187Z",
+      "exit_code": 0
+    },
+    {
+      "label": "confirm-exit",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "key",
+        "press",
+        "Ctrl+C"
+      ],
+      "started_at": "2026-12-04T16:57:52.998875Z",
+      "finished_at": "2026-12-04T16:57:53.026112Z",
+      "exit_code": 0
+    },
+    {
+      "label": "wait-exit",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "wait",
+        "exit",
+        "--timeout",
+        "15000"
+      ],
+      "started_at": "2026-12-04T16:57:53.026989Z",
+      "finished_at": "2026-12-04T16:57:55.065390Z",
+      "exit_code": 0
+    },
+    {
+      "label": "close-harness-session",
+      "argv": [
+        "/Users/davidbowman/.local/bin/tui-test",
+        "-v",
+        "--session",
+        "c004-c004a",
+        "close"
+      ],
+      "started_at": "2026-12-04T16:57:55.226227Z",
+      "finished_at": "2026-12-04T16:57:55.245774Z",
+      "exit_code": 0
+    }
+  ],
+  "files": {
+    "frame_svg": "frame-150x45.svg",
+    "frame_text": "frame-150x45.txt",
+    "before_svg": "frame-before-150x45.svg",
+    "before_text": "frame-before-150x45.txt",
+    "commands": "commands.jsonl"
+  },
+  "harness_log": [
+    "stub listening on 127.0.0.1:50810",
+    "[01] validate-isolated-config: exit=0 (0.08s)",
+    "[02] launch-tui: exit=0 (0.09s)",
+    "launch stdout: {\n  \"pid\": 14017,\n  \"ready\": false,\n  \"recording\": \"\",\n  \"session\": \"c004-c004a\",\n  \"shell_pid\": 14018\n}",
+    "[03] wait-ready-type-a-prompt-to-begin: exit=0 (0.77s)",
+    "ready text: Type a prompt to begin",
+    "[04] escape-to-normal: exit=0 (0.03s)",
+    "[05] expect-normal: exit=0 (0.04s)",
+    "[06] open-panel-manager: exit=0 (0.03s)",
+    "[07] expect-panels-dialog: exit=0 (0.03s)",
+    "[08] filter-insert: exit=0 (0.02s)",
+    "[09] type-filter: exit=0 (0.03s)",
+    "[10] expect-files-row: exit=0 (0.05s)",
+    "[11] expect-unique-match: exit=0 (0.03s)",
+    "[12] load-files-panel: exit=0 (0.02s)",
+    "[13] expect-panel-title: exit=0 (0.05s)",
+    "[14] expect-root-listing: exit=0 (0.03s)",
+    "[15] leave-panel: exit=0 (0.03s)",
+    "[16] composer-insert: exit=0 (0.04s)",
+    "[17] expect-insert: exit=0 (0.04s)",
+    "[18] screenshot-before-150x45: exit=0 (0.03s)",
+    "[19] text-before-150x45: exit=0 (0.03s)",
+    "[20] text-full-before-150x45: exit=0 (0.03s)",
+    "Files panel column: 120",
+    "[21] find-marker-before-submit: exit=0 (0.03s)",
+    "[22] submit-prompt: exit=0 (0.02s)",
+    "[23] expect-marker: exit=0 (0.62s)",
+    "[24] find-marker-panel-poll-001: exit=0 (0.04s)",
+    "[25] find-marker-panel-poll-002: exit=0 (0.04s)",
+    "panel-marker poll: 2 attempt(s), in panel=True",
+    "[26] screenshot-150x45: exit=0 (0.04s)",
+    "[27] text-150x45: exit=0 (0.05s)",
+    "[28] text-full-150x45: exit=0 (0.04s)",
+    "[29] expect-turn-complete: exit=0 (0.03s)",
+    "[30] escape-to-normal-final: exit=0 (0.03s)",
+    "[31] arm-exit: exit=0 (0.03s)",
+    "[32] expect-exit-arm: exit=0 (0.04s)",
+    "[33] confirm-exit: exit=0 (0.03s)",
+    "[34] wait-exit: exit=0 (2.04s)",
+    "[35] close-harness-session: exit=0 (0.02s)"
+  ]
+}

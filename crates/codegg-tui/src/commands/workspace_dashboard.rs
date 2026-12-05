@@ -708,33 +708,23 @@ fn alert_no_workspace_project_selected(app: &mut App) {
         .info("No project selected — select a project before chatting");
 }
 
-/// Focus the chat side panel for the selected project.
+/// Open a chat box for the selected Workspace project.
 ///
-/// Selecting the panel and focusing the host are two deliberate steps: this
-/// entry point means "I want to chat here", so it selects Chat rather than
-/// assuming the column already shows it. The ordinary draft-editing helpers
-/// this used to own are gone — the panel now drives the composer through
-/// the same `start_chat_*` seams the `/chat` window uses, so there is one
-/// code path for sending rather than two that could disagree.
+/// The modal owns the keyboard; Workspace keeps Chat as its destination intent
+/// and returns to tree navigation if the box closes without being placed.
 pub(crate) fn focus_workspace_chat(app: &mut App) {
     if app.dialog_state.workspace_dashboard.is_none() {
         return;
     }
-    if workspace_selected_project_id(app).is_none() {
+    let Some(project_id) = workspace_selected_project_id(app) else {
         alert_no_workspace_project_selected(app);
         return;
-    }
-    crate::commands::panels::select_panel(app, crate::panels::SidePanelId::Chat);
-    if !crate::commands::panels::focus_panel(app) {
-        app.messages_state
-            .toasts
-            .info("Chat panel cannot take focus for this project");
-        return;
-    }
+    };
+    crate::commands::chat::show_chat_for_project(app, &project_id);
     app.workspace_focus = WorkspaceFocus::Chat;
     if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
         dashboard.view.mode = crate::app::state::workspace_view::WorkspaceMode::Normal;
-        dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Panel;
+        dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
     }
 }
 
@@ -1674,6 +1664,40 @@ mod tests {
         );
 
         focus_workspace_chat(&mut app);
+        assert_eq!(app.workspace_focus, crate::app::state::WorkspaceFocus::Chat);
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::ProjectChat,
+            "the Workspace route opens the Chat box, which owns the keyboard"
+        );
+        assert_eq!(app.dock_target(), Some(crate::panels::SidePanelId::Chat));
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .input_focus,
+            WorkspaceInputFocus::Tree,
+            "the dashboard does not claim its panel has the keyboard while the box is open"
+        );
+
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Char('L'), KeyModifiers::SHIFT));
+        assert!(app.focus_manager.is_empty(), "placing unmounts the box");
+        assert_eq!(app.panel_host.active(), crate::panels::SidePanelId::Chat);
+        assert!(app.panel_host.is_focused());
+        assert_eq!(app.workspace_focus, crate::app::state::WorkspaceFocus::Chat);
+        assert_eq!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .view
+                .input_focus,
+            WorkspaceInputFocus::Panel,
+            "the route focus follows Chat after placement"
+        );
         assert_eq!(app.input_target(), crate::panels::InputTarget::Chat);
         assert_eq!(
             app.composer_destination_title(),

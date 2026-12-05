@@ -446,6 +446,13 @@ impl Default for KeybindDialog {
 }
 
 impl Component for KeybindDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.mode == KeybindMode::Normal {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        } else {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        }
+    }
     /// A plain viewer box: no composer and no live filter of its own, so the
     /// panel host may resolve `Shift+←/→/↑/↓` as the docking gesture before
     /// this dialog's own handler sees the key.

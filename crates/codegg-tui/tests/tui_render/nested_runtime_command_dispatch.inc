@@ -16,7 +16,7 @@
 //! `enter()`.
 //!
 //! Commands that perform async work are asserted to enqueue their typed
-//! effect on the same bounded channel consumed by the production event loop.
+//! effect on the shared bounded channel the production event loop consumes.
 
 use std::sync::Arc;
 
@@ -73,16 +73,21 @@ fn reported_text(app: &App) -> String {
 }
 
 fn assert_lsp_servers_request_queued(app: &mut App) {
-    let request = app
+    let mut requested = false;
+    while let Ok(command) = app
         .tui_cmd_rx
         .as_mut()
         .expect("test should install the production TUI command channel")
         .try_recv()
-        .expect("LSP servers request should be queued");
-    assert!(matches!(
-        request,
-        codegg_tui::app::TuiCommand::LspServersRequested
-    ));
+    {
+        if matches!(command, codegg_tui::app::TuiCommand::LspServersRequested) {
+            requested = true;
+        }
+    }
+    assert!(
+        requested,
+        "the LSP servers request must be queued on the shared command channel"
+    );
     assert!(
         toast_messages(app)
             .iter()

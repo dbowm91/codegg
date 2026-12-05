@@ -133,8 +133,33 @@ pub struct ToastRecord {
     pub created_at: std::time::Instant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToastOrigin {
+    file: &'static str,
+    line: u32,
+    column: u32,
+}
+
+impl ToastOrigin {
+    #[track_caller]
+    fn caller() -> Self {
+        let caller = std::panic::Location::caller();
+        Self {
+            file: caller.file(),
+            line: caller.line(),
+            column: caller.column(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LiveToast {
+    toast: Toast,
+    origin: ToastOrigin,
+}
+
 pub struct ToastManager {
-    toasts: VecDeque<Toast>,
+    toasts: VecDeque<LiveToast>,
     history: VecDeque<ToastRecord>,
 }
 
@@ -153,15 +178,17 @@ impl ToastManager {
         }
     }
 
-    /// Push a toast onto the visible column and its record onto the retained
-    /// history. Every level constructor funnels through here, and a call site
-    /// that builds the Toast itself owes the same two obligations.
+    /// Add the notification to retained history and the live banner column.
+    /// A repeated message from the same emitting site replaces its live banner,
+    /// while the history retains each occurrence.
     ///
     /// The site must be one the operator may have missed (rule 1), and the same
     /// information must reach a surface that outlives the toast (rule 2): the
     /// retained history behind /toast at minimum, and the transcript, panel or
     /// dialog that owns the outcome whenever one exists.
+    #[track_caller]
     pub fn add(&mut self, toast: Toast) {
+        let origin = ToastOrigin::caller();
         if self.history.len() >= MAX_TOAST_HISTORY {
             self.history.pop_front();
         }
@@ -170,10 +197,16 @@ impl ToastManager {
             level: toast.level,
             created_at: toast.created_at,
         });
+        if let Some(existing) = self.toasts.iter_mut().find(|live| {
+            !live.toast.is_expired() && live.toast.message == toast.message && live.origin == origin
+        }) {
+            *existing = LiveToast { toast, origin };
+            return;
+        }
         if self.toasts.len() >= MAX_TOAST_COUNT {
             self.toasts.pop_front();
         }
-        self.toasts.push_back(toast);
+        self.toasts.push_back(LiveToast { toast, origin });
     }
 
     /// A missable outcome that is neither a failure nor a success: the refusal
@@ -184,6 +217,7 @@ impl ToastManager {
     ///
     /// Rule 2: the message also reaches a surface that outlives the box -- the
     /// /toast history, or the panel or dialog that owns the outcome.
+    #[track_caller]
     pub fn info(&mut self, message: &str) {
         self.add(Toast::info(message));
     }
@@ -195,6 +229,7 @@ impl ToastManager {
     ///
     /// Rule 2: completions are recorded where the outcome lives as well (the
     /// transcript, the panel that changed), so the box is not the only notice.
+    #[track_caller]
     pub fn success(&mut self, message: &str) {
         self.add(Toast::success(message));
     }
@@ -205,6 +240,7 @@ impl ToastManager {
     ///
     /// Rule 2 is not optional here: a warning that is only a toast is a fault
     /// the operator cannot report once the box expires.
+    #[track_caller]
     pub fn warning(&mut self, message: &str) {
         self.add(Toast::warning(message));
     }
@@ -215,13 +251,14 @@ impl ToastManager {
     ///
     /// Rule 2 is not optional here: the same message must also be in the
     /// transcript, the panel that failed, or the dialog that owns the request.
+    #[track_caller]
     pub fn error(&mut self, message: &str) {
         self.add(Toast::error(message));
     }
 
     pub fn tick(&mut self) -> bool {
         let before = self.toasts.len();
-        self.toasts.retain(|t| !t.is_expired());
+        self.toasts.retain(|live| !live.toast.is_expired());
         self.toasts.len() != before
     }
 
@@ -247,7 +284,7 @@ impl ToastManager {
     /// Iterate over the active toasts in insertion order. Intended for
     /// assertions and tests; production rendering should use `render`.
     pub fn iter(&self) -> impl Iterator<Item = &Toast> {
-        self.toasts.iter()
+        self.toasts.iter().map(|live| &live.toast)
     }
 
     /// Rows needed for the up-to-three visible toasts at width.
@@ -256,7 +293,8 @@ impl ToastManager {
             return 0;
         }
         let mut rows = 0u16;
-        for (index, toast) in self.toasts.iter().take(3).enumerate() {
+        for (index, live) in self.toasts.iter().take(3).enumerate() {
+            let toast = &live.toast;
             if index > 0 {
                 rows = rows.saturating_add(1);
             }
@@ -273,7 +311,8 @@ impl ToastManager {
         let max_width = area.width.min(60);
         let mut rows_used = 0u16;
 
-        for (index, toast) in self.toasts.iter().take(3).enumerate() {
+        for (index, live) in self.toasts.iter().take(3).enumerate() {
+            let toast = &live.toast;
             let gap = u16::from(index > 0);
             let height = toast_height(toast, area.width);
             if gap.saturating_add(height) > area.height.saturating_sub(rows_used) {
@@ -330,6 +369,38 @@ impl Default for ToastManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn same_origin_warning(manager: &mut ToastManager) {
+        manager.warning("same event message");
+    }
+
+    fn different_origin_warning(manager: &mut ToastManager) {
+        manager.warning("same event message");
+    }
+
+    #[test]
+    fn identical_live_message_from_the_same_origin_replaces_and_records_history() {
+        let mut manager = ToastManager::new();
+        same_origin_warning(&mut manager);
+        let first_created_at = manager.iter().next().expect("live toast").created_at;
+        same_origin_warning(&mut manager);
+
+        assert_eq!(manager.len(), 1, "one live event must occupy one toast");
+        assert_eq!(manager.history_len(), 2, "history keeps both occurrences");
+        assert!(
+            manager.iter().next().expect("replacement toast").created_at >= first_created_at,
+            "replacement resets the display timestamp"
+        );
+    }
+
+    #[test]
+    fn identical_live_message_from_a_different_origin_is_appended() {
+        let mut manager = ToastManager::new();
+        same_origin_warning(&mut manager);
+        different_origin_warning(&mut manager);
+
+        assert_eq!(manager.len(), 2, "different events remain distinct");
+    }
 
     #[test]
     fn short_message_gets_the_level_base_duration() {

@@ -329,6 +329,8 @@ pub struct ProviderRequestContext {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProviderWirePolicy {
+    /// Resolved model media acceptance facts for this request.
+    pub media: crate::media_capability::MediaCapabilities,
     /// Canonical tool name to provider wire name.
     pub tool_aliases: BTreeMap<String, String>,
     /// Wire tool name to canonical argument name to wire argument name.
@@ -444,6 +446,15 @@ pub enum ContentPart {
     Image {
         image_url: ImageUrl,
     },
+    Audio {
+        data: Arc<String>,
+        media_type: Arc<String>,
+    },
+    Document {
+        data: Arc<String>,
+        media_type: Arc<String>,
+        name: Option<Arc<String>>,
+    },
     /// Provider-private reasoning that may be sent back to a compatible
     /// model, but must never be treated as visible assistant text.
     Reasoning {
@@ -460,6 +471,23 @@ impl fmt::Debug for ContentPart {
             Self::Image { image_url } => f
                 .debug_struct("Image")
                 .field("image_url", image_url)
+                .finish(),
+            Self::Audio { data, media_type } => f
+                .debug_struct("Audio")
+                .field("bytes", &data.len())
+                .field("media_type", media_type)
+                .field("content", &"<private>")
+                .finish(),
+            Self::Document {
+                data,
+                media_type,
+                name,
+            } => f
+                .debug_struct("Document")
+                .field("bytes", &data.len())
+                .field("media_type", media_type)
+                .field("name", name)
+                .field("content", &"<private>")
                 .finish(),
             Self::Reasoning { text, visibility } => f
                 .debug_struct("Reasoning")
@@ -582,8 +610,16 @@ pub struct ModelInfo {
     pub context_window: usize,
     pub max_output_tokens: Option<usize>,
     pub supports_tools: bool,
+    /// Legacy discovery boolean; false means no image fact was advertised.
     pub supports_vision: bool,
     pub variants: Vec<ModelVariant>,
+}
+
+impl ModelInfo {
+    /// Returns only a positive image discovery fact; false remains unknown.
+    pub fn image_discovery(&self) -> Option<bool> {
+        self.supports_vision.then_some(true)
+    }
 }
 
 pub struct ProviderRegistry {
@@ -1561,6 +1597,25 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn audio_and_document_debug_redact_base64_payloads() {
+        let secret = "secret-base64-payload";
+        let audio = ContentPart::Audio {
+            data: Arc::new(secret.into()),
+            media_type: Arc::new("audio/wav".into()),
+        };
+        let document = ContentPart::Document {
+            data: Arc::new(secret.into()),
+            media_type: Arc::new("application/pdf".into()),
+            name: None,
+        };
+        let debug = format!("{audio:?} {document:?}");
+        assert!(!debug.contains(secret));
+        assert!(debug.contains("bytes"));
+        assert!(debug.contains("audio/wav"));
+        assert!(debug.contains("application/pdf"));
+    }
+
+    #[test]
     fn test_registry_new_is_empty() {
         let registry = ProviderRegistry::new();
         assert!(registry.list().is_empty());
@@ -2333,7 +2388,6 @@ mod tests {
         assert_eq!(resolved.credential.kind, CredentialKind::ApiKey);
         assert_eq!(resolved.source, ResolvedAuthSource::UserStore);
 
-        // Restore env
         if let Some(v) = prev_master {
             std::env::set_var("CODEGG_MASTER_KEY", v);
         } else {
@@ -2549,7 +2603,6 @@ mod tests {
             "xai should be registered from a Stored credential"
         );
 
-        // Cleanup
         let _ = std::fs::remove_file(&store_path);
         if let Some(v) = prev_xai {
             std::env::set_var("XAI_API_KEY", v);
@@ -2724,7 +2777,6 @@ mod tests {
         assert_eq!(resolved.credential.secret, "decrypted-legacy-key");
         assert_eq!(resolved.source, ResolvedAuthSource::LegacyDecrypted);
 
-        // Restore env
         if let Some(v) = prev_master {
             std::env::set_var("CODEGG_MASTER_KEY", v);
         } else {

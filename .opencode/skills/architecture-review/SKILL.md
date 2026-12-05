@@ -76,7 +76,7 @@ Launch subagents for each batch of related architecture files. Each subagent:
 ### Batch Structure
 
 Derive batches from the `architecture/overview.md` Module Map so every
-document is covered. The table below covers all 92 docs as of 2026-10-23;
+document is covered. The table below names every document under `architecture/`; the count lives in the *Verified counts* table of `architecture/overview.md`;
 if `overview.md` lists documents not present here, extend the batches
 rather than silently skipping them.
 
@@ -91,11 +91,11 @@ time** and to edit as it goes rather than batching all edits to the end.
 | 0 | overview.md, count_audit_history.md | Meta-document, module map, verified counts and their measurement history |
 | 1 | agent.md, agent-tool-surface.md, compaction.md, cache-aware-context.md, context-ledger.md, context-compaction-ownership.md, model_profile_task_state.md, goal.md, research.md, work_orders.md, work_plan.md, blackboard_contract_matrix.md | Agent context and execution |
 | 2 | command_intent.md, command_planner.md, command_routing.md, exec.md, test_runner.md, python_scripting.md, human_shell.md | Command pipeline and execution |
-| 3 | tool.md, tool_broker.md, tool_programs.md, tool_program_language.md, deterministic_tools.md, preflight.md, tool-advisor.md, tool-advisor-framework-spike.md | Tool layer and programs |
+| 3 | tool.md, tool_broker.md, tool_programs.md, tool_program_language.md, deterministic_tools.md, preflight.md, tool-advisor.md, tool-advisor-framework-spike.md, tool-catalog.md | Tool layer and programs |
 | 4 | git.md, git_phase_f_handoff.md, git_polish_verification_handoff.md, worktree.md, snapshot.md, run_store.md, writer_permit.md | Git, worktree, run artifacts, writer permit |
-| 5 | session.md, storage.md, project_catalog.md, project_identity_storage.md, identity.md, codegg_core.md, native_crates.md | Persistence and identity |
-| 6 | core.md, client.md, server.md, acp.md, protocol.md, presence.md, collaboration.md, desktop.md | Core facade and transport |
-| 7 | provider.md, model-adapters.md, resilience.md, retry.md, error.md, config.md, auth.md, crypto.md | Providers, config, crates |
+| 5 | session.md, storage.md, storage-catalog.md, project_catalog.md, project_identity_storage.md, identity.md, codegg_core.md, native_crates.md | Persistence and identity |
+| 6 | core.md, client.md, server.md, acp.md, protocol.md, presence.md, collaboration.md, desktop.md, remote-workspace.md | Core facade and transport |
+| 7 | provider.md, model-adapters.md, resilience.md, retry.md, error.md, config.md, config-catalog.md, auth.md, crypto.md | Providers, config, crates |
 | 8 | permission.md, security.md, authorization.md, audit.md, approval_reviewer.md, lsp_disk_cache_threat_model.md | Security and authorization |
 | 9 | mcp.md, plugin.md, hooks.md, ide.md, search_backend.md, skills.md, windows-mxc-feasibility.md | External integrations |
 | 10 | lsp.md | Language Server Protocol (authoritative `egglsp`) |
@@ -210,4 +210,4 @@ providers.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848, and re-checked 2026-12-04 that every document under `architecture/` is named in a batch; re-verify the symbols this skill names before relying on a line number.

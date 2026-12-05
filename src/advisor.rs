@@ -20,6 +20,8 @@ const MAX_PINNED_MESSAGE_CHARS: usize = 4_000;
 const MAX_RECENT_MESSAGE_CHARS: usize = 2_500;
 const MAX_RECENT_MESSAGES: usize = 12;
 const MAX_TOOL_ARGUMENT_CHARS: usize = 2_000;
+const ADVISOR_AUDIO_MARKER: &str = "[audio attached; contents omitted]";
+const ADVISOR_DOCUMENT_MARKER: &str = "[document attached; contents omitted]";
 const OUTPUT_TRUNCATION_NOTE: &str = "\n[advisor output truncated at the configured character cap]";
 
 pub const ADVISOR_SYSTEM_PROMPT: &str = r#"You are CodeGG's bounded second-model reviewer. Review the supplied conversation only; you have no tools, authority, or ability to act.
@@ -570,10 +572,11 @@ fn user_text(message: &Message) -> Option<String> {
     Some(
         content
             .iter()
-            .filter_map(|part| match part {
-                ContentPart::Text { text } => Some(text.as_str()),
-                ContentPart::Image { .. } => None,
-                ContentPart::Reasoning { .. } => None,
+            .map(|part| match part {
+                ContentPart::Text { text } => text.to_string(),
+                ContentPart::Image { .. } | ContentPart::Reasoning { .. } => String::new(),
+                ContentPart::Audio { .. } => ADVISOR_AUDIO_MARKER.to_owned(),
+                ContentPart::Document { .. } => ADVISOR_DOCUMENT_MARKER.to_owned(),
             })
             .collect::<String>(),
     )
@@ -678,6 +681,26 @@ fn bound_content(parts: &[ContentPart], limit: usize) -> Vec<ContentPart> {
                 remaining = remaining.saturating_sub(marker.chars().count());
             }
             ContentPart::Image { .. } => break,
+            ContentPart::Audio { .. } => {
+                let marker = ADVISOR_AUDIO_MARKER;
+                if remaining < marker.chars().count() {
+                    break;
+                }
+                output.push(ContentPart::Text {
+                    text: Arc::new(marker.to_owned()),
+                });
+                remaining = remaining.saturating_sub(marker.chars().count());
+            }
+            ContentPart::Document { .. } => {
+                let marker = ADVISOR_DOCUMENT_MARKER;
+                if remaining < marker.chars().count() {
+                    break;
+                }
+                output.push(ContentPart::Text {
+                    text: Arc::new(marker.to_owned()),
+                });
+                remaining = remaining.saturating_sub(marker.chars().count());
+            }
             ContentPart::Reasoning { .. } => {}
         }
     }
@@ -693,6 +716,8 @@ fn message_chars(message: &Message) -> usize {
                 .map(|part| match part {
                     ContentPart::Text { text } => text.chars().count(),
                     ContentPart::Image { .. } => 32,
+                    ContentPart::Audio { .. } => ADVISOR_AUDIO_MARKER.chars().count(),
+                    ContentPart::Document { .. } => ADVISOR_DOCUMENT_MARKER.chars().count(),
                     ContentPart::Reasoning { .. } => 0,
                 })
                 .sum::<usize>()

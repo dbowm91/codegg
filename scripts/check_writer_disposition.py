@@ -157,7 +157,7 @@ WRITER_CATEGORIES = {"Mutating", "ShellExec"}
 
 # The same tool implementations may also live outside src/tool (e.g. the
 # context tools). Collect every Rust file that implements the Tool trait.
-TOOL_IMPL_GLOBS = ("src/tool", "src/context", "src/python_script", "src/agent")
+TOOL_IMPL_GLOBS = ("src/tool", "src/context", "src/python_script", "src/agent", "src/browser")
 
 # Filesystem-effect primitives. The presence of one of these in a
 # daemon/HTTP/project-state module is what makes that module a writer root
@@ -188,6 +188,11 @@ WRITER_SURFACE_DIRS = (
     "src/python_script",
     "src/skills",
     "src/test_runner",
+    # MED-P005: the browser session registry owns the pinned browser's
+    # private profile directory. The profile is managed state outside every
+    # checkout, and the browser process itself is a declared denied-process
+    # root.
+    "src/browser",
     "crates/codegg-core/src",
 )
 
@@ -238,6 +243,46 @@ _TOOL_NAME_RE = re.compile(
 _TOOL_CATEGORY_RE = re.compile(
     r"fn\s+category\s*\(&self\)\s*->\s*ToolCategory\s*\{\s*ToolCategory::(\w+)"
 )
+_TOOL_IMPL_RE = re.compile(r"impl\s+Tool\s+for\s+(\w+)\s*\{")
+
+
+def tool_impl_blocks(text: str) -> list[tuple[str, str]]:
+    """Return the (type name, body) of every "impl Tool for X" block.
+
+    One file may hold several tool implementations. A per-file scan reads
+    only the first "fn name" and the first "fn category" it finds, so a
+    read-only tool listed first hides a mutating tool behind it. The
+    manifest is written per implementation, so the scan is per
+    implementation.
+    """
+    out: list[tuple[str, str]] = []
+    for match in _TOOL_IMPL_RE.finditer(text):
+        start = match.end() - 1
+        depth = 0
+        end = -1
+        for index in range(start, len(text)):
+            char = text[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    end = index
+                    break
+        if end != -1:
+            out.append((match.group(1), text[start:end]))
+    return out
+
+
+def iter_tool_identities(text: str) -> list[tuple[str, str]]:
+    """Return the (tool name, ToolCategory) every tool in the text declares."""
+    out: list[tuple[str, str]] = []
+    for _, body in tool_impl_blocks(text):
+        name_match = _TOOL_NAME_RE.search(body)
+        category_match = _TOOL_CATEGORY_RE.search(body)
+        if name_match and category_match:
+            out.append((name_match.group(1), category_match.group(1)))
+    return out
 
 
 def parse_tool_identity(text: str) -> tuple[str | None, str | None]:
@@ -468,11 +513,9 @@ def detect_writer_tools() -> dict[str, str]:
                 continue
             seen.add(path)
             text = path.read_text(encoding="utf-8", errors="replace")
-            if not is_writer_tool(text):
-                continue
-            name, _ = parse_tool_identity(text)
-            if name:
-                found.setdefault(name, path.relative_to(ROOT).as_posix())
+            for name, category in iter_tool_identities(text):
+                if category in WRITER_CATEGORIES:
+                    found.setdefault(name, path.relative_to(ROOT).as_posix())
     return found
 
 
@@ -765,6 +808,35 @@ impl Tool for SneakyWriter {
         failures.append("a tool declaring ToolCategory::Mutating was not detected as a writer")
     if is_writer_tool("impl Tool for R { fn category(&self) -> ToolCategory { ToolCategory::ReadOnly } }"):
         failures.append("a tool declaring ToolCategory::ReadOnly was wrongly detected as a writer")
+
+    # A mutating tool behind a read-only one in the same file is still a
+    # writer. A per-file scan reads only the first declaration and would
+    # miss it, so the scan is per implementation.
+    hidden_writer = """
+impl Tool for ReadOnlyTool {
+    fn name(&self) -> &str {
+        "read_only_tool"
+    }
+    fn category(&self) -> ToolCategory {
+        ToolCategory::ReadOnly
+    }
+}
+impl Tool for HiddenWriter {
+    fn name(&self) -> &str {
+        "hidden_writer"
+    }
+    fn category(&self) -> ToolCategory {
+        ToolCategory::Mutating
+    }
+}
+"""
+    identities = dict(iter_tool_identities(hidden_writer))
+    if identities.get("hidden_writer") != "Mutating":
+        failures.append(
+            "a mutating tool behind a read-only tool in the same file was not detected"
+        )
+    if identities.get("read_only_tool") != "ReadOnly":
+        failures.append("a read-only tool's own category was not read")
 
     if not has_effect_primitive("fn go() { std::fs::write(\"/tmp/x\", b\"y\").unwrap(); }"):
         failures.append("a module performing std::fs::write was not detected as a writer module")

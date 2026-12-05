@@ -283,7 +283,7 @@ impl QuestionDialog {
     pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         let mut footer = HintLine::new();
         footer
-            .push_required("Esc", "close")
+            .push_required("Esc", "decline")
             .push("Backspace/Del", "edit")
             .push("Enter", "submit")
             .push(
@@ -336,6 +336,9 @@ impl QuestionDialog {
 }
 
 impl Component for QuestionDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::AuthorizationAnswer
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         match key.code {
             crossterm::event::KeyCode::Up => {
@@ -372,8 +375,9 @@ impl Component for QuestionDialog {
                 });
             }
             crossterm::event::KeyCode::Esc => {
-                self.answers.clear();
-                return Some(TuiMsg::CloseDialog);
+                return Some(TuiMsg::SubmitQuestionAnswers {
+                    answers_json: r#"{"declined":true}"#.to_string(),
+                });
             }
             _ => {}
         }
@@ -461,6 +465,19 @@ mod vim_key_tests {
     }
 
     #[test]
+    fn escape_submits_the_explicit_decline_outcome() {
+        let mut d = QuestionDialog::new(vec![spec("Continue?")]);
+        d.handle_key(key('n'));
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(TuiMsg::SubmitQuestionAnswers {
+                answers_json: r#"{"declined":true}"#.to_string(),
+            }),
+            "Esc is a typed decline response, not a silent close"
+        );
+    }
+
+    #[test]
     fn arrow_keys_still_move_between_questions() {
         // Up/Down remain the unambiguous way to change question, which is
         // exactly what j/k used to duplicate in this dialog.
@@ -506,7 +523,7 @@ mod dialog_frame {
 
         let last = rows.last().expect("the box paints at least one row");
         assert!(
-            last.contains("Esc close · Backspace/Del edit · Enter submit · Question 1/1"),
+            last.contains("Esc decline · Backspace/Del edit · Enter submit · Question 1/1"),
             "the outer box's verbs must ride its bottom edge: {last:?}"
         );
         assert!(
@@ -530,7 +547,7 @@ mod dialog_frame {
         assert!(
             rows[..rows.len() - 1]
                 .iter()
-                .all(|row| !row.contains("Esc close")),
+                .all(|row| !row.contains("Esc decline")),
             "a body row still carries the outer verbs: {rows:#?}"
         );
         assert!(

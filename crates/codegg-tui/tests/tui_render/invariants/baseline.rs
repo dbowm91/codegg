@@ -1103,6 +1103,10 @@ fn the_i4_per_key_report_names_every_announced_key_and_its_verdict() {
 struct AdvertisesWhatItIgnores;
 
 impl Component for AdvertisesWhatItIgnores {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -1135,6 +1139,10 @@ impl Component for AdvertisesWhatItIgnores {
 struct PaintsOutsideItsDeclaration;
 
 impl Component for PaintsOutsideItsDeclaration {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -1167,6 +1175,10 @@ impl Component for PaintsOutsideItsDeclaration {
 struct AdvertisesOnlyInItsFooter;
 
 impl Component for AdvertisesOnlyInItsFooter {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -1191,6 +1203,10 @@ impl Component for AdvertisesOnlyInItsFooter {
 struct DeclaresUnreadableKey;
 
 impl Component for DeclaresUnreadableKey {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -1236,6 +1252,10 @@ fn component_announcements(
 struct ClosesOnEsc;
 
 impl Component for ClosesOnEsc {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         matches!(key.code, KeyCode::Esc).then_some(TuiMsg::CloseDialog)
     }
@@ -1337,6 +1357,10 @@ struct PaintsColour {
 }
 
 impl Component for PaintsColour {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }

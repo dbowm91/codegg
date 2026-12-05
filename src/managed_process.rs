@@ -7,11 +7,17 @@
 //! from an allowlist, output is drained without unbounded growth, and
 //! cancellation/timeout cleanup targets the whole process session on Unix.
 
+#[cfg(unix)]
+use nix::sys::signal::{killpg, Signal};
+#[cfg(unix)]
+use nix::unistd::Pid;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -733,6 +739,95 @@ impl ManagedProcessService {
             })?
     }
 
+    pub(crate) async fn spawn_persistent(
+        request: ManagedProcessRequest,
+    ) -> Result<ManagedProcessChild, ManagedProcessError> {
+        if request.process_kind != codegg_core::process_admission::ProcessKind::ManagedProcess {
+            return Err(ManagedProcessError::ProcessDenied(
+                "persistent sessions require ProcessKind::ManagedProcess".into(),
+            ));
+        }
+        if request.cancellation.is_cancelled() {
+            return Err(ManagedProcessError::CancelledBeforeSpawn);
+        }
+        if let Some(policy) = request.process_admission.as_ref() {
+            crate::tool::process_admission::admit_process(Some(policy), request.process_kind)
+                .await
+                .map_err(|error| ManagedProcessError::ProcessDenied(error.to_string()))?;
+        }
+        let required_profile = request.required_sandbox_profile.or_else(|| {
+            request
+                .execution_authorization
+                .as_ref()
+                .map(|authorization| authorization.snapshot.sandbox_profile())
+        });
+        if required_profile.is_some_and(|profile| profile.requires_filesystem_containment()) {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children require a qualified filesystem sandbox".into(),
+            ));
+        }
+        let network_intent = request
+            .execution_authorization
+            .as_ref()
+            .map(|authorization| authorization.snapshot.network_intent())
+            .unwrap_or(request.required_network_intent);
+        if network_intent == codegg_core::approval::NetworkIntent::OfflineRequired {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children cannot enforce OfflineRequired".into(),
+            ));
+        }
+        if !matches!(request.sandbox, SandboxRequest::Disabled) {
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed children do not support this sandbox request".into(),
+            ));
+        }
+        if request.executable.is_empty()
+            || request.executable.to_string_lossy().contains('\0')
+            || request
+                .argv
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains('\0'))
+            || request.raw_command.is_some()
+        {
+            return Err(ManagedProcessError::InvalidArgument(
+                "persistent child requires NUL-free structured argv".into(),
+            ));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            return Err(ManagedProcessError::SandboxFailed(
+                "persistent managed child process-tree ownership is unavailable on this platform"
+                    .into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let mut command = Command::new(&request.executable);
+            command
+                .args(&request.argv)
+                .current_dir(&request.cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            request.environment_policy.apply(&mut command);
+            request.provenance.apply(&mut command);
+            command.as_std_mut().process_group(0);
+            let mut child = command.spawn().map_err(ManagedProcessError::Spawn)?;
+            let Some(id) = child.id() else {
+                let _ = child.start_kill();
+                return Err(ManagedProcessError::Spawn(io::Error::other(
+                    "persistent child has no process identifier",
+                )));
+            };
+            Ok(ManagedProcessChild {
+                child,
+                process_group: Some(id as i32),
+            })
+        }
+    }
+
     /// Execute a managed process while forwarding bounded stdout/stderr
     /// chunks to a caller-owned channel. The final result remains authoritative
     /// for exit, timeout, cancellation, truncation, and cleanup state.
@@ -741,6 +836,53 @@ impl ManagedProcessService {
         output_tx: mpsc::Sender<ManagedProcessOutputChunk>,
     ) -> Result<ManagedProcessResult, ManagedProcessError> {
         run_inner(request, Some(output_tx), None).await
+    }
+}
+
+pub(crate) struct ManagedProcessChild {
+    child: Child,
+    process_group: Option<i32>,
+}
+
+impl ManagedProcessChild {
+    pub(crate) fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    pub(crate) async fn terminate(&mut self) -> Result<(), ManagedProcessError> {
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGTERM);
+        }
+        let exited = tokio::time::timeout(TERMINATION_GRACE, self.child.wait()).await;
+        match exited {
+            Ok(result) => {
+                result.map_err(ManagedProcessError::Wait)?;
+            }
+            Err(_) => {
+                #[cfg(unix)]
+                if let Some(group) = self.process_group {
+                    let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+                }
+                let _ = self.child.start_kill();
+                self.child.wait().await.map_err(ManagedProcessError::Wait)?;
+            }
+        }
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ManagedProcessChild {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.process_group {
+            let _ = killpg(Pid::from_raw(group), Signal::SIGKILL);
+        }
+        let _ = self.child.start_kill();
     }
 }
 

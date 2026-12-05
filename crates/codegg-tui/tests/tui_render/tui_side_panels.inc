@@ -840,9 +840,22 @@ async fn enter_on_a_session_panel_subagent_row_opens_its_buffer_tab() {
         app.ui_state.subagents.active_tab().is_none(),
         "precondition: no subagent tab is open yet"
     );
-    // Section(Subagents) header, then the row itself.
+    // Focus starts unselected: j lands on the Todos header, then Subagents.
     app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Todos))
+    );
     app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Subagents))
+    );
+    app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string()))
+    );
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 
     assert_eq!(
@@ -893,10 +906,17 @@ async fn a_clicked_subagent_row_opens_the_same_tab_as_enter() {
     focus_session(&mut entered);
     entered.on_key(plain('j'));
     entered.on_key(plain('j'));
+    entered.on_key(plain('j'));
+    assert_eq!(
+        entered.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string())),
+        "Enter must start from the subagent row after its section header"
+    );
     entered.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 
     let mut clicked = test_app();
     seed_subagent(&mut clicked, "42", "Sally", "explore", "running");
+    clicked.sidebar.blur_sidebar();
     let (area, row) = sidebar_row_containing(&mut clicked, "Sally");
     clicked.on_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -905,6 +925,11 @@ async fn a_clicked_subagent_row_opens_the_same_tab_as_enter() {
         modifiers: KeyModifiers::NONE,
     });
 
+    assert_eq!(
+        clicked.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Subagent("42".to_string())),
+        "click must resolve the hovered subagent row"
+    );
     assert_eq!(area.height, 40, "sanity: the synthetic layout has rows");
     assert_eq!(
         entered
@@ -940,10 +965,17 @@ async fn a_job_row_is_read_only_and_never_reaches_the_composer() {
 
     app.on_key(plain('j'));
     app.on_key(plain('j'));
+    app.on_key(plain('j'));
+    assert_eq!(
+        app.sidebar.focused_target(),
+        Some(&SidebarFocusTarget::Section(SidebarSection::Jobs)),
+        "the jobs header remains keyboard reachable"
+    );
+    app.on_key(plain('j'));
     assert_eq!(
         app.sidebar.focused_target(),
         Some(&SidebarFocusTarget::Job("j1".to_string())),
-        "the job row is reachable by keyboard"
+        "the job row is reachable by keyboard after its section header"
     );
     app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
 

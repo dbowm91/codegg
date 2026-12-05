@@ -96,15 +96,17 @@ pub enum Dialog {
     Queue,
     /// `/statusline`: the footer's element picker, FocusManager-owned; see `components/dialogs/status_line.rs`.
     StatusLine,
+    Snippets,
+    /// The Session panel's section editor; opened by `e` on the focused panel.
+    SessionPanelSections,
 }
 
 impl Dialog {
     /// True when a dialog of any variant is on screen.
     ///
     /// The predicate covers **every** variant of the enum. An earlier
-    /// version matched 50 of 53 and omitted `PanelManager` and `Control`,
-    /// so a caller asking "is a dialog open?" was told "no" while the
-    /// panel manager was on screen. `scripts/check_command_argument_contract.py`
+    /// version matched 50 of 53 and omitted `PanelManager` and `Control`.
+    /// `scripts/check_command_argument_contract.py`
     /// fails when a variant is missing from this list.
     pub fn is_open(&self) -> bool {
         matches!(
@@ -163,6 +165,8 @@ impl Dialog {
                 | Self::PolicySelector
                 | Self::Queue
                 | Self::StatusLine
+                | Self::Snippets
+                | Self::SessionPanelSections
         )
     }
 }
@@ -217,6 +221,16 @@ pub enum TuiMsg {
     /// The picker was cancelled: restore the selection it opened with; the box edits a copy.
     StatusLineRevert {
         segments: Vec<String>,
+    },
+    OpenSessionPanelSections,
+    SessionPanelSectionsPreview {
+        sections: Vec<String>,
+    },
+    SessionPanelSectionsCommit {
+        sections: Vec<String>,
+    },
+    SessionPanelSectionsRevert {
+        sections: Vec<String>,
     },
     CloseDialog,
     ProjectInitApprove,
@@ -846,6 +860,7 @@ pub enum TuiMsg {
     FilesSelect {
         path: String,
     },
+    Snippet(crate::commands::snippet::SnippetIntent),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

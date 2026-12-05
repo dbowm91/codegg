@@ -381,6 +381,14 @@ fn searchable_help_rows(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
 }
 
 impl Component for HelpDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.mode == InputMode::Insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
+
     /// Answers the docking gesture itself, under its own mode check — in
     /// Insert, `Shift+L` is the letter `L` and must reach the filter. The
     /// host's central gate must therefore leave this dialog alone.
@@ -407,23 +415,20 @@ impl Component for HelpDialog {
             KeyCode::Down => self.scroll_by(1),
             KeyCode::PageUp => self.scroll_by(-PAGE_STEP),
             KeyCode::PageDown => self.scroll_by(PAGE_STEP),
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                self.scroll_by(-PAGE_STEP)
+            }
+            KeyCode::Char('d') if key.modifiers == KeyModifiers::CONTROL => {
+                self.scroll_by(PAGE_STEP)
+            }
             KeyCode::Home => self.scroll = 0,
             KeyCode::End => self.scroll = self.result_count().saturating_sub(1),
             KeyCode::Backspace if self.mode == InputMode::Insert => self.pop_query(),
             KeyCode::Esc => {
                 if self.mode == InputMode::Insert {
-                    // Leave Insert the way every other box here does, with
-                    // the filter intact — that is where the directional and
-                    // the `q` exit live.
                     self.mode = InputMode::Normal;
-                } else if self.query.is_empty() {
-                    return Some(TuiMsg::CloseDialog);
                 } else {
-                    // Esc clears an active filter first and closes only when
-                    // there is nothing to clear, so one Esc never discards a
-                    // query the user is midway through typing.
-                    self.query.clear();
-                    self.scroll = 0;
+                    return Some(TuiMsg::CloseDialog);
                 }
             }
             KeyCode::Enter => self.mode = InputMode::Insert,
@@ -589,14 +594,14 @@ impl HelpDialog {
                     .push("type", "to filter");
             }
             (InputMode::Normal, true) => {
-                hint.push_required("Esc", "clear filter")
+                hint.push_required("Esc", "close")
                     .push("↑/↓", "scroll")
                     .push("PgUp/PgDn", "page")
                     .push("i", "insert")
                     .push("q", "close");
             }
             (InputMode::Normal, false) => {
-                hint.push_required("Esc", "clear filter")
+                hint.push_required("Esc", "close")
                     .push("↑/↓", "scroll")
                     .push("PgUp/PgDn", "page")
                     .push("i", "insert")
@@ -865,34 +870,24 @@ mod tests {
     }
 
     #[test]
-    fn esc_leaves_insert_then_clears_the_filter_then_closes() {
+    fn esc_leaves_insert_then_closes_without_clearing_the_filter() {
         let mut d = dialog();
         for ch in "panel".chars() {
             d.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         }
-        // Esc from Insert leaves the mode, keeping the filter — that is where
-        // the directional that docks this box lives.
-        assert!(
-            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-                .is_none(),
-            "Esc must leave Insert, not close the dialog"
+        assert_eq!(
+            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            None,
+            "Esc leaves Insert without closing"
         );
         assert_eq!(d.input_mode(), InputMode::Normal);
         assert_eq!(d.query(), "panel", "the filter survives the mode change");
-
-        // A second Esc clears, and must NOT close.
-        assert!(
-            d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
-                .is_none(),
-            "the next Esc must clear the filter, not close the dialog"
-        );
-        assert_eq!(d.query(), "");
-
-        // A third Esc closes.
         assert_eq!(
             d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
-            Some(TuiMsg::CloseDialog)
+            Some(TuiMsg::CloseDialog),
+            "one Normal-mode Esc closes even with a query"
         );
+        assert_eq!(d.query(), "panel", "closing does not clear the query first");
     }
 
     #[test]
@@ -912,8 +907,8 @@ mod tests {
     }
 
     #[test]
-    fn q_closes_from_normal_mode_only() {
-        // `q` is the Normal-mode exit, the same shape every other panel uses.
+    fn q_remains_a_normal_mode_close_alias() {
+        // `q` is an optional alias; Esc remains the primary close key.
         // In Insert it must remain a searchable letter.
         let mut d = dialog();
         assert!(d
@@ -923,7 +918,6 @@ mod tests {
         assert!(d
             .handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
             .is_none());
-        d.query.clear();
         assert_eq!(
             d.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
             Some(TuiMsg::CloseDialog)
@@ -1043,8 +1037,45 @@ mod tests {
     #[test]
     fn control_modified_keys_do_not_pollute_the_query() {
         let mut d = dialog();
+        assert!(d.result_count() > PAGE_STEP as usize);
+
         d.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert_eq!(
+            d.scroll_offset(),
+            PAGE_STEP as usize,
+            "Ctrl+D must page forward"
+        );
         assert_eq!(d.query(), "", "Ctrl+D must not be typed into the filter");
+
+        d.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(d.scroll_offset(), 0, "Ctrl+U must page backward");
+        assert_eq!(d.query(), "", "Ctrl+U must not be typed into the filter");
+    }
+
+    #[test]
+    fn control_paging_clamps_at_both_ends() {
+        let mut d = dialog();
+        let last = d.result_count().saturating_sub(1);
+        let down = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        let up = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+
+        for _ in 0..d.result_count() {
+            d.handle_key(up);
+        }
+        assert_eq!(
+            d.scroll_offset(),
+            0,
+            "repeated Ctrl+U clamps at the first row"
+        );
+
+        for _ in 0..d.result_count() {
+            d.handle_key(down);
+        }
+        assert_eq!(
+            d.scroll_offset(),
+            last,
+            "repeated Ctrl+D clamps at the last row"
+        );
     }
 
     // ── The route, and the copy gesture ──────────────────────────────────
@@ -1121,6 +1152,7 @@ mod tests {
 #[cfg(test)]
 mod dialog_frame {
     use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -1141,6 +1173,43 @@ mod dialog_frame {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn control_paging_renders_the_top_and_bottom_of_the_list() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = HelpDialog::new_with_mode(Arc::clone(&theme), false, InputMode::Insert);
+        let screen = Rect::new(0, 0, 120, 40);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let first = dialog
+            .visible_rows()
+            .first()
+            .expect("help has a first row")
+            .render_line();
+        let last = dialog
+            .visible_rows()
+            .last()
+            .expect("help has a last row")
+            .render_line();
+        let first_fragment: String = first.chars().take(12).collect();
+        let last_fragment: String = last.chars().take(12).collect();
+
+        let top = frame_rows(&mut dialog, rect, &theme).join("\n");
+        assert!(
+            top.contains(&first_fragment),
+            "the initial frame starts at the first row: {top}"
+        );
+
+        let down = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        for _ in 0..dialog.result_count() {
+            dialog.handle_key(down);
+        }
+        let bottom = frame_rows(&mut dialog, rect, &theme).join("\n");
+        assert!(
+            bottom.contains(&last_fragment),
+            "the final frame reaches the last row: {bottom}"
+        );
     }
 
     #[test]
@@ -1180,7 +1249,7 @@ mod dialog_frame {
         let normal_rows = frame_rows(&mut normal, rect, &theme);
         let last = normal_rows.last().expect("the box paints at least one row");
         assert!(
-            last.contains("Esc clear filter") && last.contains("i insert"),
+            last.contains("Esc close") && last.contains("i insert"),
             "the Normal-mode verbs must reach the bottom edge: {last:?}"
         );
         assert!(
@@ -1190,7 +1259,7 @@ mod dialog_frame {
         assert!(
             normal_rows[..normal_rows.len() - 1]
                 .iter()
-                .all(|row| !row.contains("Esc clear filter")),
+                .all(|row| !row.contains("Esc close")),
             "a Normal-mode body row still carries the verbs: {normal_rows:#?}"
         );
     }

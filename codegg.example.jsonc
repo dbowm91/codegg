@@ -70,6 +70,22 @@
     "max_parallel_tools": 5
   },
 
+  // Browser review defaults. The managed Chrome URL and digest are deliberately
+  // not configurable here; installation remains fail-closed until the pin is reviewed.
+  "browser": {
+    "egress": "public",
+    "headless": "new",
+    "idle_timeout_secs": 300,
+    "viewport": "1280x800",
+    "review": {
+      "viewports": ["desktop", "mobile"],
+      "overflow_tolerance_px": 1.0,
+      "max_viewports": 4,
+      "max_offenders": 20,
+      "console_sample_limit": 5
+    }
+  },
+
   "model_profile": {
     "openai/gpt-5": {
       "task_state_policy": {
@@ -123,7 +139,14 @@
       // `timeout` is an untagged enum: integer MILLISECONDS, or a boolean.
       // A duration string such as "60s" is rejected and invalidates the file.
       "timeout": 60000,
-      "whitelist": ["claude-sonnet-4-20250514", "claude-opus-4-20250514"]
+      "whitelist": ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
+      // Per-model media overrides: true means supported, false unsupported;
+      // an omitted axis leaves the reviewed catalog/discovery result in effect.
+      "models": {
+        "claude-sonnet-4-20250514": {
+          "capabilities": { "image": true }
+        }
+      }
     },
     "openai": {
       "auth": { "type": "api_key", "env": "OPENAI_API_KEY" },
@@ -408,6 +431,10 @@
   //
   // An unrecognised value falls back to "right" rather than failing startup.
   "panel_placement": "right",
+
+  "session_panel": {
+    "sections": ["vitals", "session", "todos"]
+  },
 
   "instructions": [
     "Always write tests before committing code",

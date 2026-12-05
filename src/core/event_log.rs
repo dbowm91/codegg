@@ -41,6 +41,10 @@ pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<Core
                     | CoreEvent::ProjectDeleted { .. }
                     | CoreEvent::ProjectUpdated { .. }
                     | CoreEvent::ProjectHealthChanged { .. }
+                    | CoreEvent::FileChanged {
+                        workspace_id: Some(_),
+                        ..
+                    }
             ),
         }
 }
@@ -861,6 +865,48 @@ mod tests {
         assert!(event_matches_filter(&filter, &global_error));
         assert!(!event_matches_raw_filter(&filter, &global_error));
         assert!(event_matches_raw_filter(&filter, &global_snapshot));
+    }
+
+    #[tokio::test]
+    async fn a_sessionless_file_change_is_delivered_only_when_it_names_a_workspace() {
+        let log = EventLog::new(100);
+        let mut rx = log.subscribe();
+        log.publish(
+            None,
+            None,
+            CoreEvent::FileChanged {
+                path: "src/lib.rs".into(),
+                action: "Modified".into(),
+                workspace_id: Some("workspace-a".into()),
+            },
+        )
+        .await;
+        log.publish(
+            None,
+            None,
+            CoreEvent::FileChanged {
+                path: "src/lib.rs".into(),
+                action: "Modified".into(),
+                workspace_id: None,
+            },
+        )
+        .await;
+
+        let scoped = rx.recv().await.unwrap();
+        let unscoped = rx.recv().await.unwrap();
+        let filter = EventFilter {
+            session_id: Some("s1".into()),
+            client_id: None,
+            include_global: true,
+        };
+        assert!(
+            event_matches_raw_filter(&filter, &scoped),
+            "a sessionless change that names its workspace reaches a raw subscriber"
+        );
+        assert!(
+            !event_matches_raw_filter(&filter, &unscoped),
+            "a sessionless change with no workspace identity is never broadcast"
+        );
     }
 
     #[tokio::test]

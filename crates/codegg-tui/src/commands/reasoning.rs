@@ -644,26 +644,27 @@ mod tests {
         }
     }
 
-    /// The frontend's fallback for an absent capability offers the
-    /// known-label ladder and does not present it as the model's full option
-    /// set.
+    /// An absent capability record leaves effort unknown, so it offers no
+    /// effort levels; the fallback bit records that provenance only.
     #[test]
-    fn an_absent_capability_falls_back_to_the_known_label_ladder() {
+    fn an_absent_capability_offers_no_effort_options() {
         let app = App::new_for_testing("/tmp".to_string());
         let options = option_set(&app);
-        assert!(options.fallback, "an absent payload is a fallback");
-        for label in codegg::protocol::core::KNOWN_REASONING_EFFORT_LABELS {
-            assert!(
-                options
-                    .options
-                    .contains(&ReasoningMode::Effort(label.to_string())),
-                "the fallback offers the known label '{label}'"
-            );
-        }
-        let note = option_note(&options).expect("the fallback is stated");
         assert!(
-            note.contains("known labels"),
-            "the fallback must say it is a fallback, got {note:?}"
+            options.fallback,
+            "an absent payload records unknown provenance"
+        );
+        assert!(
+            !options
+                .options
+                .iter()
+                .any(|option| matches!(option, ReasoningMode::Effort(_))),
+            "an absent capability cannot offer an effort label"
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Inherit, &options),
+            ReasoningMode::Off,
+            "the cycle reaches the available disable without inventing an effort level"
         );
     }
 

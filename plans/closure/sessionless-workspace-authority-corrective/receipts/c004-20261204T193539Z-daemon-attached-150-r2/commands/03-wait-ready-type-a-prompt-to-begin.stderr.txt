@@ -1,0 +1,1 @@
+note: daemon for session 'c004-daemon-attached-150-r2' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session c004-daemon-attached-150-r2 close` first, then retry with --verbose.

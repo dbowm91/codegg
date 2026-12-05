@@ -3,6 +3,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use crate::error::ToolError;
+use crate::provider::MediaKind;
+use crate::tool::backend::ToolAttachment;
 use crate::tool::contract::{
     IdempotencyClass, ToolCachePolicy, ToolCallerPolicy, ToolContract, ToolEffectClass,
 };
@@ -20,6 +22,57 @@ fn is_image_extension(ext: &str) -> bool {
 
 fn is_pdf_extension(ext: &str) -> bool {
     PDF_EXTENSIONS.contains(&ext)
+}
+
+fn media_type_for_extension(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+fn attachment_for_path(
+    path: &Path,
+    allowed_root: &Path,
+    unrestricted: bool,
+) -> Result<Option<ToolAttachment>, ToolError> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !is_image_extension(&ext) && !is_pdf_extension(&ext) {
+        return Ok(None);
+    }
+    let validated = if unrestricted {
+        canonicalize_path(path)
+    } else {
+        validate_path(path, allowed_root)
+    }?;
+    let bytes =
+        std::fs::read(&validated).map_err(|error| ToolError::Execution(error.to_string()))?;
+    let media_type = media_type_for_extension(&ext).to_owned();
+    let kind = if is_pdf_extension(&ext) {
+        MediaKind::Document
+    } else {
+        MediaKind::Image
+    };
+    Ok(Some(ToolAttachment {
+        kind,
+        media_type,
+        bytes,
+        name: validated
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+    }))
 }
 
 fn path_for_display(path: &Path, root: &Path) -> String {
@@ -290,7 +343,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read the contents of a file with line numbers. Images and PDFs are returned as base64."
+        "Read file contents with line numbers, or return image and PDF attachments with a concise text summary."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -430,21 +483,15 @@ impl Tool for ReadTool {
             if is_image_extension(&ext) || is_pdf_extension(&ext) {
                 let data = std::fs::read(&validated_path)
                     .map_err(|e| ToolError::Execution(e.to_string()))?;
-                let encoded =
-                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &data);
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    "svg" => "image/svg+xml",
-                    "bmp" => "image/bmp",
-                    "ico" => "image/x-icon",
-                    "tiff" => "image/tiff",
-                    "pdf" => "application/pdf",
-                    _ => "application/octet-stream",
-                };
-                return Ok(format!("[{mime} base64 attachment]\n{encoded}"));
+                let mime = media_type_for_extension(&ext);
+                if is_pdf_extension(&ext) {
+                    return Ok(format!("[document {mime} {} bytes]", data.len()));
+                }
+                let dimensions = image::load_from_memory(&data)
+                    .ok()
+                    .map(|image| format!(" {}x{}", image.width(), image.height()))
+                    .unwrap_or_default();
+                return Ok(format!("[image {mime}{dimensions} {} bytes]", data.len()));
             }
 
             let content = std::fs::read_to_string(&validated_path)
@@ -565,36 +612,180 @@ impl Tool for ReadTool {
             .flat_map(|scope| scope.shared.iter().map(|root| root.path.clone()))
             .collect::<Vec<_>>();
         let requested = input["path"].as_str().map(Path::new);
-        let output = if let (Some(path), Some(scratch)) = (requested, scratch) {
-            let root = std::iter::once(scratch)
-                .chain(shared_roots)
-                .find(|root| path.is_absolute() && path.starts_with(root));
-            if let Some(root) = root {
-                Self::new().with_allowed_root(root).execute(input).await?
-            } else {
-                self.execute(input).await?
-            }
+        let scoped_root = requested.and_then(|path| {
+            std::iter::once(scratch.clone())
+                .flatten()
+                .chain(shared_roots.iter().cloned())
+                .find(|root| path.is_absolute() && path.starts_with(root))
+        });
+        let output = if let Some(root) = scoped_root.as_ref() {
+            Self::new()
+                .with_allowed_root(root.clone())
+                .execute(input.clone())
+                .await?
         } else {
-            self.execute(input).await?
+            self.execute(input.clone()).await?
+        };
+        let attachment = if let Some(path) = input["path"].as_str() {
+            let path = PathBuf::from(path);
+            let is_scoped = scoped_root.is_some();
+            let root = scoped_root.unwrap_or_else(|| {
+                if path.is_absolute() {
+                    self.additional_read_roots
+                        .iter()
+                        .find(|root| path.starts_with(root))
+                        .cloned()
+                        .unwrap_or_else(|| self.allowed_root.clone())
+                } else {
+                    self.allowed_root.clone()
+                }
+            });
+            let unrestricted = self.unrestricted && !is_scoped;
+            tokio::task::spawn_blocking(move || attachment_for_path(&path, &root, unrestricted))
+                .await
+                .map_err(|error| ToolError::Execution(format!("join error: {error}")))??
+        } else {
+            None
         };
         // A1: `truncated` was never set — transport cut at 8 KiB while the
         // schema promised the field. Detect our own markers.
         let truncated = output.contains("truncated: true") || output.contains("more lines of");
-        if truncated {
+        let mut result = if truncated {
             let mut provenance = crate::tool::backend::ToolProvenance::legacy("read");
             provenance.truncated = true;
-            Ok(crate::tool::StructuredToolResult::with_provenance(
-                output, true, provenance,
-            ))
+            crate::tool::StructuredToolResult::with_provenance(output, true, provenance)
         } else {
-            Ok(crate::tool::StructuredToolResult::legacy("read", output))
-        }
+            crate::tool::StructuredToolResult::legacy("read", output)
+        };
+        result.attachments.extend(attachment);
+        Ok(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_png_and_pdf_return_typed_attachments_without_base64_text() {
+        use image::ImageEncoder;
+
+        let root = tempfile::tempdir().expect("read fixture");
+        let png = root.path().join("small.png");
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ColorType::Rgba8.into())
+            .expect("encode PNG");
+        std::fs::write(&png, bytes).expect("write PNG");
+        std::fs::write(root.path().join("sample.pdf"), b"%PDF-1.7 sample").expect("write PDF");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+
+        let image = tool
+            .execute_structured(serde_json::json!({"path": "small.png"}), None)
+            .await
+            .expect("read image");
+        assert_eq!(image.attachments.len(), 1);
+        assert_eq!(image.attachments[0].kind, MediaKind::Image);
+        assert!(image.output.contains("1x1"));
+        assert!(!image.output.to_ascii_lowercase().contains("base64"));
+
+        let pdf = tool
+            .execute_structured(serde_json::json!({"path": "sample.pdf"}), None)
+            .await
+            .expect("read PDF");
+        assert_eq!(pdf.attachments.len(), 1);
+        assert_eq!(pdf.attachments[0].kind, MediaKind::Document);
+        assert!(pdf.output.contains("application/pdf"));
+        assert!(!pdf.output.to_ascii_lowercase().contains("base64"));
+    }
+
+    #[tokio::test]
+    async fn read_tool_preparation_persists_real_attachment_handle_and_attribution() {
+        use crate::context::{ContextArtifactStore, InMemoryArtifactStore};
+        use crate::provider::{ContentPart, MediaCapabilities, MediaSupport};
+
+        let root = tempfile::tempdir().expect("read fixture");
+        let bytes = b"%PDF-1.7\nreal read attachment\n";
+        std::fs::write(root.path().join("guide.pdf"), bytes).expect("write PDF");
+        let session_id = "read-media-integration";
+        let tool_call_id = "read-call-integration";
+        let mut execution =
+            crate::tool::ToolExecutionContext::with_backend(crate::tool::ToolBackendKind::Native);
+        execution.cwd = root.path().to_path_buf();
+        execution.session_id = Some(session_id.to_owned());
+        execution.turn_id = Some("read-turn-integration".to_owned());
+        execution.invocation_key = Some(tool_call_id.to_owned());
+
+        let result = ReadTool::new()
+            .with_allowed_root(root.path().to_path_buf())
+            .execute_structured(serde_json::json!({"path": "guide.pdf"}), Some(execution))
+            .await
+            .expect("invoke actual read tool");
+        assert_eq!(
+            result
+                .provenance
+                .as_ref()
+                .map(|provenance| provenance.implementation.as_str()),
+            Some("read")
+        );
+        assert_eq!(result.attachments.len(), 1);
+        assert_eq!(result.attachments[0].kind, MediaKind::Document);
+        assert_eq!(result.attachments[0].media_type, "application/pdf");
+        assert_eq!(result.attachments[0].bytes, bytes);
+        assert!(result.output.contains("application/pdf"));
+
+        let store = InMemoryArtifactStore::new();
+        let mut budget = crate::agent::media::MediaBudget::default();
+        let capabilities = MediaCapabilities {
+            document: MediaSupport::Supported,
+            ..MediaCapabilities::default()
+        };
+        let (provider_parts, withheld) = crate::agent::media::prepare_tool_attachments(
+            result.attachments,
+            capabilities,
+            &mut budget,
+            &store,
+            true,
+            crate::agent::media::AttachmentOrigin {
+                session_id,
+                turn_index: 2,
+                tool_call_id,
+                tool_name: "read",
+            },
+        )
+        .await;
+        assert!(withheld.is_empty(), "unexpected withholding: {withheld:?}");
+        assert_eq!(provider_parts.len(), 2);
+        assert!(matches!(
+            provider_parts.get(1),
+            Some(ContentPart::Document { .. })
+        ));
+        assert_eq!(budget.transcript_media.len(), 1);
+        let (attributed_call, media) = &budget.transcript_media[0];
+        assert_eq!(attributed_call, tool_call_id);
+        assert_eq!(media.media_type, "application/pdf");
+        assert_eq!(media.name.as_deref(), Some("guide.pdf"));
+        assert!(!media.handle.is_empty());
+
+        let metadata = store
+            .get(&media.handle)
+            .await
+            .expect("read stored artifact metadata")
+            .expect("artifact metadata exists");
+        assert_eq!(metadata.handle, media.handle);
+        assert_eq!(metadata.kind, crate::context::ArtifactKind::Document);
+        assert_eq!(metadata.tool_name.as_deref(), Some("read"));
+        assert_eq!(metadata.tool_call_id.as_deref(), Some(tool_call_id));
+        assert_eq!(metadata.raw_bytes_len, bytes.len());
+        assert_eq!(
+            store
+                .get_media_bytes(&media.handle)
+                .await
+                .expect("read stored media bytes")
+                .as_deref(),
+            Some(bytes.as_slice())
+        );
+    }
 
     #[test]
     fn missing_file_at_root_names_dot_instead_of_blank_parent() {

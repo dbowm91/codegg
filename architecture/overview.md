@@ -300,7 +300,7 @@ Two directories under `crates/` are intentionally **not** workspace members: `eg
 
 ## Verified counts
 
-Every count below was re-measured against the current tree on **2026-10-25**, each against its own listed `Source`, in the merged tree that carries `origin/main` `69ceec814` together with the delegated-run corrective line's branch tip `a5a87fd31`. No number was carried over from another tree.
+Every count below was re-measured against the current tree on **2026-12-05**, each against its own listed `Source`, in the working tree on branch `feat/auto-20261128-eff72923` that carries the five corrective lines' uncommitted changes. No number was carried over from another tree. The re-measurement history below records what each earlier pass found, oldest first; the 2026-10-25 pass is the one the table's earlier numbers came from.
 
 Re-measure them at any time with:
 
@@ -572,33 +572,166 @@ fifth reconciliations recorded. The full reconciliation is in
 `architecture/count_audit_history.md`.
 
 
+Every count was then **remeasured again on 2026-12-04**, against the working tree
+that carries the five corrective lines' uncommitted changes on branch
+`feat/auto-20261128-eff72923`. Fifteen rows had drifted and were corrected, each
+against its own listed `Source` rather than merged: architecture docs
+**92 → 96**, tools in the model-facing default surface **63 → 64**, distinct
+production tool names **79 → 80**, tool source files **84 → 85**,
+`codegg-core` modules **58 → 61**, `CoreRequest` variants **284 → 288**
+(262 struct + 26 unit), `CoreResponse` variants **190 → 192** (191 struct +
+1 unit), authorized operations **279 → 283**, built-in slash commands
+**169 → 82**, TUI state modules **34 → 36** (37 `.rs` files incl.
+`mod.rs`), database tables **122 → 124** (225 indexes, generated), storage
+layout version **95 → 100**, workspace member crates **17 → 18** (+ root),
+guard scripts **105 → 131**, and CI guard scripts **71 → 117**.
+
+Two of those are corrections of a published value that contradicted its own
+cited `Source`, not increments. **Built-in slash commands** read **169** while
+the executable tripwire the row cites —
+`built_in_command_count_matches_release_docs` in
+`crates/codegg-tui/src/command.rs` — asserts **82**; the daemon's own catalog
+agrees, with 82 distinct `command_id` values in
+`crates/codegg-core/src/command_catalog.rs`. The row now publishes the number
+the tripwire asserts. **Authorized operations** read **279** arms against a
+measured **283** arms carrying 283 distinct `OperationDescriptor::new` names,
+with the representative list's 270 entries recorded beside it.
+
+The remaining rows were **confirmed unchanged** by measurement, not by
+assumption: LSP server definitions **42**, `AppEvent` variants **61**,
+`CoreEvent` variants **99**, `ProjectionEvent` variants **54**, identity
+newtypes **19**, built-in agents **10**, bundled themes **50**, Git operation
+variants **54** (47 struct + 7 unit), Git risk classes **11**, and integration
+test files **301**.
+
+Every count was then **remeasured once more on 2026-12-04**, with
+`scripts/measure_overview_counts.py` (exit code 0) against the working tree as
+it stood at that moment. The five corrective lines were still landing, so this
+is a point-in-time measurement of an unfinished tree, not a final count; the
+measurement is repeated once the work settles. Nine rows had moved and were corrected,
+each against its own listed `Source`: distinct production tool names
+**80 → 82**, `codegg-core` modules **61 → 62**, `CoreRequest` variants
+**288 → 294** (266 struct + 28 unit), `CoreResponse` variants
+**192 → 200** (199 struct + 1 unit), authorized operations **283 → 289**,
+built-in slash commands **82 → 83**, database tables **124 → 125**
+(225 indexes, generated), storage layout version **100 → 101**, and
+integration test files **301 → 304**.
+
+The two names behind the tool row were diffed against `HEAD` rather than
+assumed: the literal-name set grew by exactly `browser` and `browser_act`, so
+the production `impl Tool for` blocks went **70 → 72** and true production
+is **81** — 66 literal plus 15 eggsact — with no name removed. The
+sub-figures inside the two changed protocol and authorization rows were
+re-measured too: `operation_descriptor` has **289** `OperationDescriptor::new`
+calls carrying **289** distinct operation names, and its match reaches **all
+294** `CoreRequest` variants (**295** `R::` references over 294 distinct
+variants, with no wildcard arm to hide a variant); `representative_requests()`
+holds **276** entries over **275** distinct variants. The daemon catalog behind
+the slash-command row now carries **85** `command_id` literals over **83**
+distinct ids.
+
+At that same moment the remaining rows were **confirmed unchanged** by
+measurement, not by assumption: architecture docs **96**, tools in the model-facing default surface
+**64**, tool source files **85**, LSP server definitions **42**, `AppEvent`
+variants **61**, `CoreEvent` variants **99**, `ProjectionEvent` variants **54**,
+identity newtypes **19**, built-in agents **10**, bundled themes **50**, TUI
+state modules **36** (37 `.rs` files incl. `mod.rs`), Git operation variants
+**54** (47 struct + 7 unit), Git risk classes **11**, workspace member crates
+**18** (+ root), guard scripts **131**, and CI guard scripts **117**.
+
+The counts were then **remeasured once more on 2026-12-04**, with
+`scripts/measure_overview_counts.py` (exit code 0), against the working tree on
+branch `feat/auto-20261128-eff72923` carrying the five corrective lines'
+uncommitted changes. This is still a point-in-time measurement of a tree whose
+closure work was still landing, not a final count; the measurement is repeated
+once the work settles. Two rows had moved and were corrected, each against its
+own listed `Source`: database tables **125 tables / 225 indexes → 125 tables /
+226 indexes** (the generated [storage-catalog.md](storage-catalog.md) already
+carried 226 — the v101 snippet migration's unique index — and the row had not
+caught up), and integration test files **304 → 305** (the new
+`tests/core_daemon/snippet_import_export.inc`, which sits inside the existing
+`core_daemon` family, so the root package's **test-target** count did not
+move).
+
+At that same moment the remaining rows were **confirmed unchanged** by
+measurement, not by assumption: architecture docs **96**, tools in the
+model-facing default surface **64**, distinct production tool names **82**
+(66 literal + 16 eggsact as the script counts them; true production is 81 — 66
+literal + 15 eggsact), tool source files **85**, LSP server definitions **42**,
+`codegg-core` modules **62**, `AppEvent` variants **61**, `CoreRequest`
+variants **294** (266 struct + 28 unit), `CoreResponse` variants **200** (199
+struct + 1 unit), `CoreEvent` variants **99**, `ProjectionEvent` variants
+**54**, authorized operations **289**, identity newtypes **19**, built-in slash
+commands **83** (`crates/codegg-tui/src/command.rs` tripwire; the daemon's own
+catalog agrees — `crates/codegg-core/src/command_catalog.rs` carries 85
+`command_id` literals over 83 distinct ids), built-in agents **10**, bundled
+themes **50**, TUI state modules **36** (37 `.rs` files incl. `mod.rs`),
+storage layout version **101**, Git operation variants **54** (47 struct + 7
+unit), Git risk classes **11**, workspace member crates **18** (+ root), guard
+scripts **131**, and CI guard scripts **117**.
+
+One row was then **corrected on 2026-12-04** without changing any other number:
+*Guard scripts (all)* read **131**, and its `Source` was `scripts/check_*` with
+the claim "every guard the repository ships". That glob misses the three
+hyphen-named shell guards — `scripts/check-core-boundary.sh`,
+`scripts/check-client-boundary.sh` and `scripts/check-desktop-boundary.sh` —
+so the row counted 131 of the **134** guards the tree ships. The row's `Source`
+is now `scripts/check[-_]*` and its count is **134**, which is also the number of
+guard names `scripts/verify.sh::run_guards` names. The CI row stays **117**:
+the workflow names 117 guards, a strict subset of the 134. Measured with
+`ls scripts/ | grep -c '^check[-_]'` (**134**), the distinct guard names
+extracted from `scripts/verify.sh::run_guards` (**134**) and the distinct
+guard names in `.github/workflows/ci.yml` (**117**).
+
+The counts were **remeasured again on 2026-12-05**, with
+`scripts/measure_overview_counts.py` (exit code 0), against the same working
+tree on branch `feat/auto-20261128-eff72923` after the browser tool family
+landed and the final gate's clippy fixes were applied. One row had moved and
+was corrected against its own listed `Source`: tools in the model-facing
+default surface **64 → 66**, because `architecture/tool-catalog.md` is a
+generated asset and the browser family had not been regenerated into it — the
+`tool_catalog` family's `comparison::catalog_matches_the_committed_file` failed
+on exactly that staleness, and the file was regenerated with
+`CODEGG_UPDATE_TOOL_CATALOG=1 cargo test --test tool_catalog` (10 passed, 0
+failed). The remaining twenty-four rows were **confirmed unchanged** by
+measurement, not by assumption, including integration test files **305**,
+database tables **125 tables / 226 indexes**, storage layout version **101**,
+guard scripts **134** and CI guard scripts **117**.
+
+The measuring script was **corrected on 2026-12-04** so the table and the
+command the section names agree: `scripts/measure_overview_counts.py`
+globbed `scripts/check_*` and printed **131** for this row, so the published
+**134** was not reproducible by the command printed above the table. It now
+globs `scripts/check[-_]*` and prints **134**.
+
+
 | Item | Count | Source |
 |------|-------|--------|
-| Architecture docs | 92 | `architecture/*.md` |
-| Tools in the model-facing default surface | 63 | [tool-catalog.md](tool-catalog.md) — generated by constructing `ToolRegistry::with_options()`, whose `default` section lists every one by name. This row replaces a hand count of the constructor's `registry.register(..)` / `registry.register_boxed(..)` call sites: a call site is not a tool, because the gated branches are mutually exclusive and `retain_only` / `filter_out` remove tools after registration. Distinct production names across the whole tree — including the tools only the daemon's per-turn registry can build — remain the next row's measure |
-| Distinct production tool names | 79 | `impl Tool for …` `name()` across `src/` (the whole tree — a production `Tool` impl may live with the subsystem that owns the tool's behaviour, e.g. `src/python_script/tool.rs`), **plus** the 16 eggsact validator names at their `EggsactTool::new()` call sites in `src/tool/deterministic.rs` — that family's `impl Tool for EggsactTool` returns `self.codegg_name`, so a literal-name scan cannot see it. 68 production `impl Tool for` blocks, of which 5 resolve their name at runtime; excludes the 9 test-only mock impls under `#[cfg(test)]`: 3 in `program_manifest.rs`, plus `catalog.rs`, `tool_search.rs`, `disabled.rs`, `broker.rs` and `src/scheduler/tool_program_executor.rs`. The 16th eggsact name (`probe`) is a `#[cfg(test)]`-only constructor the script's regex still counts; true production is 78 (63 literal + 15 eggsact). The runtime-named families that only *substitute* for an already-counted tool add no new name: `DisabledTool` carries the name of the tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards its inner tool's name |
-| Tool source files | 84 | `src/tool/**.rs` (incl. `bash/`; excl. the `bash/tests/` fixture, which is test support, not tool source) |
+| Architecture docs | 96 | `architecture/*.md` |
+| Tools in the model-facing default surface | 66 | [tool-catalog.md](tool-catalog.md) — generated by constructing `ToolRegistry::with_options()`, whose `default` section lists every one by name. This row replaces a hand count of the constructor's `registry.register(..)` / `registry.register_boxed(..)` call sites: a call site is not a tool, because the gated branches are mutually exclusive and `retain_only` / `filter_out` remove tools after registration. Distinct production names across the whole tree — including the tools only the daemon's per-turn registry can build — remain the next row's measure |
+| Distinct production tool names | 82 | `impl Tool for …` `name()` across `src/` (the whole tree — a production `Tool` impl may live with the subsystem that owns the tool's behaviour, e.g. `src/python_script/tool.rs`), **plus** the 16 eggsact validator names at their `EggsactTool::new()` call sites in `src/tool/deterministic.rs` — that family's `impl Tool for EggsactTool` returns `self.codegg_name`, so a literal-name scan cannot see it. 72 production `impl Tool for` blocks, of which 6 resolve their name at runtime; excludes the 10 test-only mock impls under `#[cfg(test)]`: 3 in `program_manifest.rs`, plus `catalog.rs`, `tool_search.rs`, `disabled.rs`, `broker.rs`, `src/scheduler/tool_program_executor.rs`, `src/agent/tool_batch.rs` and `src/agent/turn_runtime.rs`. The 16th eggsact name (`probe`) is a `#[cfg(test)]`-only constructor the script's regex still counts; true production is 81 (66 literal + 15 eggsact). The runtime-named families that only *substitute* for an already-counted tool add no new name: `DisabledTool` carries the name of the tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards its inner tool's name |
+| Tool source files | 85 | `src/tool/**.rs` (incl. `bash/`; excl. the `bash/tests/` fixture, which is test support, not tool source) |
 | LSP server definitions | 42 | `crates/egglsp/src/server.rs::server_definitions()` |
-| `codegg-core` modules | 58 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
+| `codegg-core` modules | 62 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
 | `AppEvent` variants | 61 | `crates/codegg-core/src/bus/events.rs` |
-| `CoreRequest` variants | 284 (258 struct + 26 unit) | `crates/codegg-protocol/src/core.rs` |
-| `CoreResponse` variants | 190 (189 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreRequest` variants | 294 (266 struct + 28 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreResponse` variants | 200 (199 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
 | `CoreEvent` variants | 99 | `crates/codegg-protocol/src/core.rs` |
 | `ProjectionEvent` variants | 54 | `crates/codegg-protocol/src/projection/event.rs` |
-| Authorized operations | 279 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`) — 279 arms carrying 279 distinct operation names, covering all 284 `CoreRequest` variants; the `representative_requests()` list holds 266 of them |
+| Authorized operations | 289 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`) — 289 arms carrying 289 distinct operation names, covering all 294 `CoreRequest` variants; the `representative_requests()` list holds 276 entries over 275 distinct variants |
 | Identity newtypes | 19 | `typed_identity!` (`crates/codegg-core/src/identity.rs`) |
-| Built-in slash commands | 169 | asserted by `built_in_command_count_matches_release_docs` |
+| Built-in slash commands | 83 | asserted by `built_in_command_count_matches_release_docs` (`crates/codegg-tui/src/command.rs`) — the daemon's own catalog agrees: `crates/codegg-core/src/command_catalog.rs` carries 85 `command_id` literals over 83 distinct ids |
 | Built-in agents | 10 | `assets/agents/*.toml` |
 | Bundled themes | 50 | `assets/themes/**/*.toml` |
-| TUI state modules | 34 (35 `.rs` files incl. `mod.rs`) | `crates/codegg-tui/src/app/state/` |
-| Database tables (`CREATE TABLE`) | 122 tables / 223 indexes (generated) | [storage-catalog.md](storage-catalog.md) — generated by running the migration chain; `crates/codegg-core/src/session/schema.rs` holds the migrations |
-| Storage layout version | 95 | `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`, asserted against the generated [storage-catalog.md](storage-catalog.md) |
+| TUI state modules | 36 (37 `.rs` files incl. `mod.rs`) | `crates/codegg-tui/src/app/state/` |
+| Database tables (`CREATE TABLE`) | 125 tables / 226 indexes (generated) | [storage-catalog.md](storage-catalog.md) — generated by running the migration chain; `crates/codegg-core/src/session/schema.rs` holds the migrations |
+| Storage layout version | 101 | `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`, asserted against the generated [storage-catalog.md](storage-catalog.md) |
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
-| Workspace member crates | 17 (+ root) | root `Cargo.toml` |
-| Integration test files | 301 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 105 | `scripts/check_*` — every guard the repository ships |
-| CI guard scripts | 71 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+| Workspace member crates | 18 (+ root) | root `Cargo.toml` |
+| Integration test files | 305 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
+| Guard scripts (all) | 134 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 134 |
+| CI guard scripts | 117 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
 
 ### Count reconciliation — TUI dependency inversion (2026-11-21)
 
@@ -1191,9 +1324,9 @@ The repository carries four documentation surfaces. Each has **one** authority, 
 
 | Surface | Audience | Authority for | Index |
 |---|---|---|---|
-| `architecture/*.md` (92 docs) | Implementers | Contracts, invariants, and **all** counts | this document |
+| `architecture/*.md` | Implementers | Contracts, invariants, and **all** counts | this document |
 | `docs/*.md` | Users | How to use and configure CodeGG | `README.md` |
-| `.opencode/skills/*/SKILL.md` (27) | Agents | On-demand module guides | `AGENTS.md` → *Skills index* |
+| `.opencode/skills/*/SKILL.md` | Agents | On-demand module guides | `AGENTS.md` → *Skills index* |
 | `plans/**` | Maintainers | Milestone and roadmap status | `plans/registry.md` |
 
 The rules that keep them from diverging:
@@ -1488,11 +1621,35 @@ python3 scripts/generate_builtin_agents.py --check              # agent asset st
 python3 scripts/check_projection_transport_isolation.py          # projection transport guard
 ```
 
-Full `check_*` inventory lives in `scripts/` (104 guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
+Full `check[-_]*` inventory lives in `scripts/` (134 guards, including the three hyphen-named shell guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
 
 ## Source verification
 
 Every row of the `## Verified counts` table was re-measured on **2026-10-27** against the current tree, each against its own listed `Source`, using `scripts/measure_overview_counts.py`. All rows agree with the published values. Four rows moved since the 2026-10-26 reconciliation (distinct tool names 78 → 79, tool source files 83 → 84, guard scripts 102 → 104, CI guards 68 → 70); the reconciliation note above records the cause for each.
+
+Every row of the `## Verified counts` table was re-measured again on **2026-12-04**
+against the working tree that carries the five corrective lines' uncommitted
+changes on branch `feat/auto-20261128-eff72923`, using
+`scripts/measure_overview_counts.py` (exit code 0). That tree was still moving —
+several of the rows below are fed by files the corrective lines were still
+editing — so the figures are a point-in-time measurement of an unfinished
+tree and are measured again once the work settles. Nine rows had drifted and
+were corrected against their own listed `Source` — distinct production tool
+names **80 → 82**, `codegg-core` modules **61 → 62**, `CoreRequest`
+variants **288 → 294** (266 struct + 28 unit), `CoreResponse` variants
+**192 → 200** (199 struct + 1 unit), authorized operations **283 → 289**,
+built-in slash commands **82 → 83**, database tables **124 → 125**
+(225 indexes), storage layout version **100 → 101**, and integration test
+files **301 → 304** — and the remaining sixteen rows were confirmed
+unchanged by measurement rather than by assumption. The two new tool names
+were diffed against `HEAD` (exactly `browser` and `browser_act`; no name
+removed), the authorization row's sub-figures were re-measured against
+`operation_descriptor` (**289** `OperationDescriptor::new` calls carrying **289**
+distinct operation names, reaching all **294** `CoreRequest` variants) and
+`representative_requests()` (**276** entries over **275** distinct variants),
+and the storage row was checked against the regenerated
+`architecture/storage-catalog.md`, which already carries layout version **101**
+and **125** tables.
 
 Three coverage properties were also verified on the same tree, and each is now enforced by the structure of this document rather than by prose:
 
@@ -1606,3 +1763,12 @@ test files, **98** guard scripts, **61** CI guard scripts and **92**
 architecture documents. The count-reconciliation prose under this section
 was corrected to the same figures — it had understated each guard count by
 one.
+
+Re-verified 2026-12-04 against the working tree on branch
+`feat/auto-20261128-eff72923` with `scripts/measure_overview_counts.py`: every
+row of the `## Verified counts` table was re-measured against its own listed
+`Source`, and the fifteen drifted rows were corrected in place with the
+audit paragraph above. The correction of the **Built-in slash commands** row
+from 169 to 82 is the notable one: the published value contradicted the
+executable tripwire it cites, and the daemon's command catalog independently
+agrees with the tripwire.

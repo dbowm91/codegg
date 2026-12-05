@@ -1,0 +1,40 @@
+┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+││ Please reply with the stream content exactly.                                          │C005_SAVED_TRANSCRIPT_OK    │
+│⠴ queued 0s                                                                              │id: 6f004006                │
+│                                                                                         │                            │
+│                                                                                         │ Git                        │
+│                                                                                         │branch: feat/auto-20261128-…│
+│                                                                                         │status: 56 unstaged, 21 untr│
+│                                                                                         │sync: ↑37 ↓0                │
+│                                                                                         │                            │
+│                                                                                         │ Config                     │
+│                                                                                         │agent: build                │
+│                                                                                         │provider: openai            │
+│                                                                                         │model: gpt-4o-mini          │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│                                                                                         │                            │
+│ ▌ Ctrl+Alt+X stop agent (press twice) · /stop · i type                                  │                            │
+│                             ┌ INFO ────────────────────────────────────────────────────┐│                            │
+│                             │Restored runtime policy: approval=interactive             ││                            │
+│                             │sandbox=workspace_write (revision 0). workspace_write     ││                            │
+│                             │requested; filesystem enforced (landlock); network        ││                            │
+│                             │unrestricted (no OS isolation) No last-used model         ││                            │
+│                             └──────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ●                                                                    │                            │
+│Ask anything…                                                                            │                            │
+│                                                                                         │                            │
+│ working   workspace  build  default  interactive · workspace-write                ↓0 ↑0 │                            │
+└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

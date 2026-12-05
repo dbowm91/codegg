@@ -98,6 +98,14 @@ impl ToolProcessCapability {
 /// advertised metadata is not evidence of its effect.
 const BUILTIN_PROCESS_CAPABILITIES: &[(&str, ToolProcessCapability)] = &[
     ("bash", ToolProcessCapability::Spawns(ProcessKind::Command)),
+    (
+        "browser",
+        ToolProcessCapability::Spawns(ProcessKind::ManagedProcess),
+    ),
+    (
+        "browser_act",
+        ToolProcessCapability::Spawns(ProcessKind::ManagedProcess),
+    ),
     ("terminal", ToolProcessCapability::Spawns(ProcessKind::Pty)),
     (
         "python_script",

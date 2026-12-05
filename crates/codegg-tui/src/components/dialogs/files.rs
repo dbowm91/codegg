@@ -463,6 +463,13 @@ impl FilesDialog {
 }
 
 impl Component for FilesDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.panel_mode == TreePanelMode::Insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
     /// A plain viewer box: no composer of its own, so the panel host may
     /// resolve `Shift+←/→/↑/↓` as the docking gesture before this dialog
     /// sees the key.
@@ -507,18 +514,7 @@ impl Component for FilesDialog {
             return self.handle_insert_key(key);
         }
         match key.code {
-            // `Esc` is the **mode** switch, not the exit. In Normal mode
-            // there is no mode to leave, so the key does nothing: the panel
-            // keeps the keyboard and the selection.
-            KeyCode::Esc => {
-                if self.filter.is_empty() {
-                    None
-                } else {
-                    self.filter.clear();
-                    self.refresh_rows();
-                    self.reanchor()
-                }
-            }
+            KeyCode::Esc => Some(TuiMsg::CloseDialog),
             // `Shift+Q` closes the box, the same gesture that exits a
             // docked panel.
             KeyCode::Char('Q') if key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -894,39 +890,38 @@ mod tests {
         );
     }
 
-    /// `Esc` is the **mode** switch, not the exit: it leaves insert mode and
-    /// keeps the filter, and in Normal it clears one. The box is left with
-    /// `Shift+Q`.
+    /// Insert Esc leaves the filter; Normal Esc exits without clearing it.
     #[test]
-    fn esc_is_the_mode_switch_and_shift_q_closes() {
+    fn esc_leaves_insert_then_closes_and_shift_q_remains_an_alias() {
         let root = temp();
         write(root.path(), "a.txt");
 
         let mut fixture = Fixture::new(root.path());
-        assert_eq!(
-            fixture.dialog.handle_key(key(KeyCode::Esc)),
-            None,
-            "Esc must not close the box or hand the keyboard back"
-        );
-
-        // A filter that matches nothing must have a way back: Normal-mode Esc
-        // clears it instead of being inert.
         fixture.dialog.handle_key(key(KeyCode::Char('i')));
         for ch in "zzzz".chars() {
             fixture.dialog.handle_key(key(KeyCode::Char(ch)));
         }
         assert_eq!(fixture.dialog.filter(), "zzzz");
         assert_eq!(fixture.dialog.handle_key(key(KeyCode::Esc)), None);
-        fixture.dialog.handle_key(key(KeyCode::Esc));
-        assert_eq!(fixture.dialog.filter(), "", "the filter is cleared");
+        assert_eq!(fixture.dialog.panel_mode, TreePanelMode::Normal);
+        assert_eq!(
+            fixture.dialog.filter(),
+            "zzzz",
+            "Insert Esc keeps the query"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::CloseDialog),
+            "one Normal Esc closes with a query"
+        );
+        assert_eq!(fixture.dialog.filter(), "zzzz", "Esc does not clear first");
         assert_eq!(
             fixture
                 .dialog
                 .handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT,)),
             Some(TuiMsg::CloseDialog),
-            "Shift+Q is the box's exit"
+            "Shift+Q remains a documented exit alias"
         );
-        assert!(fixture.dialog.handle_key(key(KeyCode::Char('z'))).is_none());
     }
 
     /// `q` is the box's exit verb, and the filter still owns printable keys.

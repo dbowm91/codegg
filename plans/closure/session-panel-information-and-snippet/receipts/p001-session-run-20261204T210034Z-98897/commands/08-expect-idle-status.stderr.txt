@@ -1,0 +1,1 @@
+timed out after 20s waiting for 'STATUS idle' to be visible

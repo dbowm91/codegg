@@ -141,6 +141,7 @@ impl Tool for JobTool {
             output,
             value: Some(value),
             success,
+            attachments: Vec::new(),
             provenance: Some(ToolProvenance {
                 backend: "native".to_string(),
                 implementation: "codegg/job".to_string(),
@@ -189,6 +190,7 @@ fn failed_status_execution_result(
         output: format!("{detail}\njob_id: {job_id}"),
         value: Some(json!({"job_id": job_id, "error_class": error_class})),
         success: false,
+        attachments: Vec::new(),
         provenance: Some(ToolProvenance {
             backend: "native".to_string(),
             implementation: "codegg/job".to_string(),

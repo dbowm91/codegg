@@ -1,0 +1,1 @@
+daemon logging to /Users/davidbowman/.tui-test/c004-c004b.log

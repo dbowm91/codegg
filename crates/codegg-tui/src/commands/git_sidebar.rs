@@ -12,6 +12,7 @@ const GIT_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// generation counter is bumped before the task is spawned; stale
 /// completions are dropped at apply time.
 pub(crate) fn start_refresh_git_sidebar(app: &mut App) {
+    app.sidebar.set_git_repository_absent(false);
     // The probe must start from a real filesystem path. `session.project_id`
     // is a stable string identity (a UUID), not a directory — walking up from
     // it could never find `.git`, so the sidebar reported "not a git repo"
@@ -89,7 +90,7 @@ pub(crate) fn start_refresh_git_sidebar(app: &mut App) {
     );
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct GitProbeInfo {
     root: Option<String>,
     branch: Option<String>,
@@ -107,6 +108,11 @@ struct GitProbeInfo {
 }
 
 impl GitProbeInfo {
+    /// A successful probe with no repository root is a negative result, not a failure.
+    fn repository_absent() -> Self {
+        Self::default()
+    }
+
     fn error(msg: String) -> Self {
         Self {
             root: None,
@@ -128,10 +134,7 @@ impl GitProbeInfo {
 
 async fn probe_git_status(project_dir: std::path::PathBuf) -> anyhow::Result<GitProbeInfo> {
     let Some(root) = codegg::worktree::find_git_root(&project_dir) else {
-        return Ok(GitProbeInfo::error(format!(
-            "no git repository at or above {}",
-            project_dir.display()
-        )));
+        return Ok(GitProbeInfo::repository_absent());
     };
     // Sidebar display, not a generation-bound consumer: the class is dropped.
     let status = egggit::status_v2::rich_repo_status(&root)
@@ -190,12 +193,21 @@ pub(crate) fn apply_git_sidebar_refresh(
     info: GitSidebarInfo,
 ) {
     if let Some(err) = error {
-        app.session_state
+        if app
+            .session_state
             .git_sidebar
-            .apply_refresh_error(generation, err);
+            .apply_refresh_error(generation, err)
+        {
+            app.sidebar.set_git_repository_absent(false);
+        }
         return;
     }
-    app.session_state
+    let repository_absent = info.root.is_none();
+    if app
+        .session_state
         .git_sidebar
-        .apply_refresh(generation, info);
+        .apply_refresh(generation, info)
+    {
+        app.sidebar.set_git_repository_absent(repository_absent);
+    }
 }

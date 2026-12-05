@@ -119,6 +119,7 @@ impl Tool for CiWatchTool {
             output,
             value: Some(value),
             success: true,
+            attachments: Vec::new(),
             provenance: Some(ToolProvenance {
                 backend: "native".to_string(),
                 implementation: "codegg/ci_watch".to_string(),

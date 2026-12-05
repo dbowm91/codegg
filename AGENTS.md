@@ -33,7 +33,7 @@ point the other three at it.
 | Scope | Files |
 |---|---|
 | User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md` |
-| Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `themes.md`, `playwright.md`, `repository-init.md` |
+| Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `browser.md`, `themes.md`, `playwright.md`, `repository-init.md` |
 | Reference | `security-semantics.md`, `TROUBLESHOOTING.md`, `execution-ownership.md` (+ `.toml` manifest), `dependency-maintenance.md`, `windows-acl-leases.md` |
 | Guard manifests (machine-read; never hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `comment-budget.toml`, `legibility-baseline.toml` |
 | Historical evidence | `validation/` (closure records; do not "refresh") |
@@ -252,7 +252,7 @@ Rules that are easy to get wrong:
 
 > This section is the working set of traps. The rules live in the
 > `architecture/` document each bullet names; load the skill behind a rule
-> (`tool-execution`, `permission`, `agent`, `tui`, `writer-permit`) rather than
+> (`tool-execution`, `permission`, `agent`, `tui`) rather than
 > re-reading this file. Local harness probes go in `agentfindings.md`
 > (git-ignored, never commit): scope, repro, recommended fix.
 

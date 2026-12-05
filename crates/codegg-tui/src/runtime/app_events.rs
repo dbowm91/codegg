@@ -18,6 +18,137 @@ pub(crate) fn handle_app_event_batch(app: &mut App, events: Vec<AppEvent>) -> bo
     needs_render
 }
 
+pub(crate) fn active_file_tree_refresh_target(
+    app: &App,
+) -> Option<crate::file_tree_coordinator::FileTreeRefreshTarget> {
+    let context = app.project_execution_context().ok()?;
+    Some(crate::file_tree_coordinator::FileTreeRefreshTarget {
+        root: context.workspace_root,
+        tab_id: app.active_tab_id().map(|id| id.to_string()),
+        project_id: context.project_id?.to_string(),
+        workspace_id: context.workspace_id?.to_string(),
+    })
+}
+
+const NO_PRIOR_CONTENT: &str = "no prior content";
+
+/// Record one observed file change and arm the debounced Files-tree refresh.
+pub(crate) fn record_file_changed(
+    app: &mut App,
+    path: String,
+    action: String,
+    old_content: Option<String>,
+) -> bool {
+    record_file_changed_in_workspace(app, path, action, old_content, None)
+}
+
+pub(crate) fn record_file_changed_in_workspace(
+    app: &mut App,
+    path: String,
+    action: String,
+    old_content: Option<String>,
+    workspace_id: Option<&str>,
+) -> bool {
+    use crate::app::state::session::{ChangedFile, DiffStatsState};
+
+    if let Some(event_workspace) = workspace_id {
+        let bound = active_file_tree_refresh_target(app).map(|target| target.workspace_id);
+        if bound.as_deref() != Some(event_workspace) {
+            return false;
+        }
+    }
+
+    let path_buf = std::path::PathBuf::from(&path);
+    let generation = if let Some(existing) = app
+        .session_state
+        .changed_files
+        .iter_mut()
+        .find(|file| file.path == path_buf)
+    {
+        let new_gen = existing.diff_state.generation().saturating_add(1);
+        existing.action = action.clone();
+        existing.diff_preview = Vec::new();
+        new_gen
+    } else {
+        app.session_state.changed_files.push(ChangedFile {
+            path: path_buf.clone(),
+            action: action.clone(),
+            diff_preview: Vec::new(),
+            diff_state: DiffStatsState::Pending { generation: 0 },
+        });
+        0
+    };
+
+    let diff_state = match old_content {
+        Some(prior) => {
+            crate::file_diff::spawn_sidebar_diff_stats(
+                app.tui_cmd_tx.clone(),
+                app.active_workspace_root()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                path,
+                Some(prior),
+                generation,
+                &mut app.task_registry,
+            );
+            DiffStatsState::Pending { generation }
+        }
+        None => DiffStatsState::Skipped {
+            generation,
+            reason: NO_PRIOR_CONTENT,
+        },
+    };
+
+    if let Some(row) = app
+        .session_state
+        .changed_files
+        .iter_mut()
+        .find(|file| file.path == path_buf)
+    {
+        row.action = action;
+        row.diff_preview = Vec::new();
+        row.diff_state = diff_state;
+    }
+
+    let changes = app
+        .session_state
+        .changed_files
+        .iter()
+        .map(|file| crate::components::sidebar::SidebarFileChange {
+            path: file.path.to_string_lossy().into_owned(),
+            action: file.action.clone(),
+            diff_preview: file.diff_preview.clone(),
+            diff_state: file.diff_state.clone(),
+        })
+        .collect();
+    app.sidebar.set_file_changes(changes);
+
+    if let Some(target) = active_file_tree_refresh_target(app) {
+        app.file_tree_coordinator
+            .schedule_file_change_refresh(target, std::time::Instant::now());
+    }
+
+    true
+}
+
+/// Run the latest due file-change refresh only if its captured tab and
+/// canonical workspace still match the active view.
+pub(crate) fn service_debounced_file_tree_refresh(app: &mut App, now: std::time::Instant) -> bool {
+    let Some(target) = app.file_tree_coordinator.take_due_file_change_refresh(now) else {
+        return false;
+    };
+    if active_file_tree_refresh_target(app).as_ref() != Some(&target) {
+        tracing::debug!(
+            target: "codegg::tui::events",
+            "discarded stale file-change tree refresh"
+        );
+        return false;
+    }
+    crate::commands::file_tree::rebuild(app);
+    true
+}
+
 /// Decide whether the event is allowed to mutate the heavy active view.
 /// Returns `true` only when routing classifies the event as
 /// `ActiveView` (or for genuine globals). All other routing outcomes
@@ -74,10 +205,7 @@ fn handle_routed_event(app: &mut App, event: AppEvent) -> bool {
                 reason,
                 "dropped event: ownership could not be resolved"
             );
-            // A dropped approval request is not a harmless no-op. Nothing
-            // renders, so the approval times out server-side after 300s and
-            // the tool is denied with no user-visible cause — which reads as
-            // "the tool was denied for no reason". Surface it instead.
+            // `DropDiagnostic` can hide approvals that then time out after 300s without a visible cause.
             let mut surfaced = false;
             match &event {
                 AppEvent::PermissionPending { tool, path, .. } => {
@@ -399,61 +527,7 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
                 action = %action,
                 "FileChanged"
             );
-            let path_buf = std::path::PathBuf::from(&path);
-
-            let generation = if let Some(existing) = app
-                .session_state
-                .changed_files
-                .iter_mut()
-                .find(|file| file.path == path_buf)
-            {
-                let new_gen = existing.diff_state.generation().saturating_add(1);
-                existing.action = action.clone();
-                existing.diff_preview = Vec::new();
-                existing.diff_state = crate::app::state::session::DiffStatsState::Pending {
-                    generation: new_gen,
-                };
-                new_gen
-            } else {
-                app.session_state
-                    .changed_files
-                    .push(crate::app::state::session::ChangedFile {
-                        path: path_buf.clone(),
-                        action: action.clone(),
-                        diff_preview: Vec::new(),
-                        diff_state: crate::app::state::session::DiffStatsState::Pending {
-                            generation: 0,
-                        },
-                    });
-                0
-            };
-
-            let changes = app
-                .session_state
-                .changed_files
-                .iter()
-                .map(|file| crate::components::sidebar::SidebarFileChange {
-                    path: file.path.to_string_lossy().into_owned(),
-                    action: file.action.clone(),
-                    diff_preview: file.diff_preview.clone(),
-                    diff_state: file.diff_state.clone(),
-                })
-                .collect();
-            app.sidebar.set_file_changes(changes);
-
-            crate::file_diff::spawn_sidebar_diff_stats(
-                app.tui_cmd_tx.clone(),
-                app.active_workspace_root()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                path,
-                old_content,
-                generation,
-                &mut app.task_registry,
-            );
-
-            true
+            record_file_changed(app, path, action, old_content)
         }
         AppEvent::Error {
             message,
@@ -816,5 +890,94 @@ mod tests {
             RouteDecision::DropDiagnostic { .. } => {}
             other => panic!("expected drop diagnostic, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_scoped_file_change_tests {
+    use super::{record_file_changed, record_file_changed_in_workspace};
+    use crate::app::App;
+    use std::path::Path;
+    use std::time::Instant;
+
+    const BOUND_WORKSPACE: &str = "workspace-a";
+    const FOREIGN_WORKSPACE: &str = "workspace-b";
+
+    fn app_bound_to(workspace: &str) -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.project_tabs.set_active_identities(
+            Some("project-c004".into()),
+            Some(workspace.to_string()),
+            Some("session-c004".into()),
+        );
+        app
+    }
+
+    #[test]
+    fn a_foreign_workspace_change_records_no_row_and_arms_no_refresh() {
+        let mut app = app_bound_to(BOUND_WORKSPACE);
+
+        assert!(
+            !record_file_changed_in_workspace(
+                &mut app,
+                "foreign/secret.txt".into(),
+                "Modified".into(),
+                None,
+                Some(FOREIGN_WORKSPACE),
+            ),
+            "a foreign change is refused so the caller requests no redraw"
+        );
+        assert!(
+            !app.session_state
+                .changed_files
+                .iter()
+                .any(|file| file.path == Path::new("foreign/secret.txt")),
+            "another workspace's path never enters this session's changed files"
+        );
+        assert!(
+            app.file_tree_coordinator
+                .file_change_refresh_delay(Instant::now())
+                .is_none(),
+            "another workspace's change arms no Files-tree refresh"
+        );
+    }
+
+    #[test]
+    fn the_bound_workspace_change_records_the_row_and_arms_the_refresh() {
+        let mut app = app_bound_to(BOUND_WORKSPACE);
+
+        assert!(record_file_changed_in_workspace(
+            &mut app,
+            "mine/lib.rs".into(),
+            "Modified".into(),
+            None,
+            Some(BOUND_WORKSPACE),
+        ));
+        assert!(app
+            .session_state
+            .changed_files
+            .iter()
+            .any(|file| file.path == Path::new("mine/lib.rs")));
+        assert!(app
+            .file_tree_coordinator
+            .file_change_refresh_delay(Instant::now())
+            .is_some());
+    }
+
+    #[test]
+    fn an_identity_less_change_applies_without_a_bound_workspace() {
+        let mut app = App::new_for_testing("/tmp".into());
+
+        assert!(record_file_changed(
+            &mut app,
+            "notes/todo.md".into(),
+            "Created".into(),
+            None,
+        ));
+        assert!(app
+            .session_state
+            .changed_files
+            .iter()
+            .any(|file| file.path == Path::new("notes/todo.md")));
     }
 }

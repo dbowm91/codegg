@@ -28,21 +28,83 @@ use std::time::{Duration, Instant};
 /// server's own `isError` says the *tool* failed. The text-only `call_tool`
 /// projection dropped that flag, so the batch recorded a failed call as a
 /// successful result and the model continued from a bare success.
+fn mcp_attachment_kind(media_type: &str) -> Option<crate::provider::MediaKind> {
+    if media_type.starts_with("image/") {
+        Some(crate::provider::MediaKind::Image)
+    } else if media_type.starts_with("audio/") {
+        Some(crate::provider::MediaKind::Audio)
+    } else if media_type == "application/pdf" {
+        Some(crate::provider::MediaKind::Document)
+    } else {
+        None
+    }
+}
+
+fn append_mcp_warnings(model_text: &mut String, warnings: &[String]) {
+    for warning in warnings {
+        let warning =
+            crate::mcp::protocol::bounded_string(warning, crate::mcp::MAX_RESOURCE_TEXT_BYTES);
+        if warning.is_empty() {
+            continue;
+        }
+        if !model_text.is_empty() {
+            model_text.push(char::from(10));
+        }
+        model_text.push_str("MCP warning: ");
+        model_text.push_str(&warning);
+    }
+}
+
 pub(super) fn mcp_tool_outcome(
     server: &str,
     tool: &str,
     result: crate::mcp::McpToolCallResult,
 ) -> ToolExecutionOutcome {
+    let mut model_text = result.text;
+    let mut warnings = result.warnings;
     if result.is_error {
-        ToolExecutionOutcome {
+        append_mcp_warnings(&mut model_text, &warnings);
+        return ToolExecutionOutcome {
             status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+            attachments: Vec::new(),
             model_text: format!(
-                "Error: MCP tool '{tool}' on server '{server}' returned an error: {}",
-                result.text
+                "Error: MCP tool '{tool}' on server '{server}' returned an error: {model_text}"
             ),
+        };
+    }
+
+    let mut attachments = Vec::with_capacity(result.attachments.len());
+    for attachment in result.attachments {
+        let Some(kind) = mcp_attachment_kind(&attachment.media_type) else {
+            warnings.push("An MCP media attachment with an unsupported type was omitted.".into());
+            continue;
+        };
+        let media_type = crate::mcp::protocol::bounded_string(
+            &attachment.media_type,
+            crate::mcp::MAX_RESOURCE_DESCRIPTOR_BYTES,
+        );
+        let summary = format!(
+            "[{} {} {} bytes]",
+            kind.as_str(),
+            media_type,
+            attachment.bytes.len()
+        );
+        if !model_text.is_empty() {
+            model_text.push(char::from(10));
         }
-    } else {
-        ToolExecutionOutcome::success(result.text)
+        model_text.push_str(&summary);
+        attachments.push(crate::tool::backend::ToolAttachment {
+            kind,
+            media_type: attachment.media_type,
+            bytes: attachment.bytes,
+            name: attachment.name,
+        });
+    }
+    append_mcp_warnings(&mut model_text, &warnings);
+    ToolExecutionOutcome {
+        status: crate::agent::progress_recovery::ToolExecutionStatus::Success,
+        attachments,
+        model_text,
     }
 }
 
@@ -1752,6 +1814,7 @@ impl AgentLoop {
                     call.id.to_string(),
                     ToolExecutionOutcome {
                         status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                        attachments: Vec::new(),
                         model_text: message,
                     },
                 ));
@@ -1770,7 +1833,8 @@ impl AgentLoop {
                         call.id.to_string(),
                         ToolExecutionOutcome {
                             status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
-                            model_text: "advisor refused: one consultation is already in flight for this turn".to_owned(),
+                            attachments: Vec::new(),
+                    model_text: "advisor refused: one consultation is already in flight for this turn".to_owned(),
                         },
                     ));
                 }
@@ -1821,7 +1885,15 @@ impl AgentLoop {
                 "bounded advisor consultation completed"
             );
             drop(reservation);
-            tool_results.push((index, id, ToolExecutionOutcome { status, model_text }));
+            tool_results.push((
+                index,
+                id,
+                ToolExecutionOutcome {
+                    status,
+                    model_text,
+                    attachments: Vec::new(),
+                },
+            ));
         }
 
         // Fixed snapshot for the accepted tool batch. Mode changes
@@ -1845,7 +1917,8 @@ impl AgentLoop {
                     tc.id.to_string(),
                     ToolExecutionOutcome {
                         status: crate::agent::progress_recovery::ToolExecutionStatus::Denied,
-                        model_text: format!(
+                        attachments: Vec::new(),
+                    model_text: format!(
                             "plan mode blocks '{}': mutating tools are disabled in plan mode; use plan_exit to leave plan mode",
                             tc.name
                         ),
@@ -1876,11 +1949,13 @@ impl AgentLoop {
                     let outcome = if message.starts_with("Error: invalid tool call") {
                         ToolExecutionOutcome {
                             status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                            attachments: Vec::new(),
                             model_text: message,
                         }
                     } else {
                         ToolExecutionOutcome {
                             status: crate::agent::progress_recovery::ToolExecutionStatus::Denied,
+                            attachments: Vec::new(),
                             model_text: message,
                         }
                     };
@@ -2110,7 +2185,8 @@ impl AgentLoop {
                                                 tc.id.to_string(),
                                                 ToolExecutionOutcome {
                                                     status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
-                                                    model_text: format!("Error: {}", e),
+                                                    attachments: Vec::new(),
+                    model_text: format!("Error: {}", e),
                                                 },
                                             );
                                         }
@@ -2120,7 +2196,8 @@ impl AgentLoop {
                                                 tc.id.to_string(),
                                                 ToolExecutionOutcome {
                                                     status: crate::agent::progress_recovery::ToolExecutionStatus::Timeout,
-                                                    model_text: format!(
+                                                    attachments: Vec::new(),
+                    model_text: format!(
                                                         "Error: MCP tool '{}' on server '{}' timed out after {:?}",
                                                         tool, server, mcp_timeout
                                                     ),
@@ -2142,7 +2219,8 @@ impl AgentLoop {
                             tc.id.to_string(),
                             ToolExecutionOutcome {
                                 status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
-                                model_text: format!("Error: {}", last_err.unwrap_or_default()),
+                                attachments: Vec::new(),
+                    model_text: format!("Error: {}", last_err.unwrap_or_default()),
                             },
                         )
                     } else {
@@ -2151,7 +2229,8 @@ impl AgentLoop {
                             tc.id.to_string(),
                             ToolExecutionOutcome {
                                 status: crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
-                                model_text: "Error: MCP service not available".into(),
+                                attachments: Vec::new(),
+                    model_text: "Error: MCP service not available".into(),
                             },
                         )
                     }
@@ -2161,7 +2240,8 @@ impl AgentLoop {
                         tc.id.to_string(),
                         ToolExecutionOutcome {
                             status: crate::agent::progress_recovery::ToolExecutionStatus::ProtocolError,
-                            model_text: format!("Error: Invalid MCP tool name '{}'", name),
+                            attachments: Vec::new(),
+                    model_text: format!("Error: Invalid MCP tool name '{}'", name),
                         },
                     )
                 }
@@ -2215,6 +2295,7 @@ impl AgentLoop {
                             ToolExecutionOutcome {
                                 status:
                                     crate::agent::progress_recovery::ToolExecutionStatus::ToolError,
+                                attachments: Vec::new(),
                                 model_text: mixed_batch_wait_rejection(
                                     &tc.name, action, work_count,
                                 ),
@@ -2309,7 +2390,7 @@ impl AgentLoop {
                     .await
                     {
                         Ok(permit) => Some(permit),
-                        Err(error) => return (idx_for_results, id, Err(error)),
+                        Err(error) => return (idx_for_results, id, Err(error), Vec::new()),
                     }
                 };
 
@@ -2367,6 +2448,7 @@ impl AgentLoop {
                                             "blocked by plugin: {}",
                                             output.reason.unwrap_or_default()
                                         ))),
+                                        Vec::new(),
                                     );
                                 }
                                 ToolBeforeAction::Modify => {
@@ -2405,6 +2487,7 @@ impl AgentLoop {
                                     "blocked by plugin: {}",
                                     reason.unwrap_or_default()
                                 ))),
+                                Vec::new(),
                             );
                         }
                         PluginHookOutcome::Failed { error } => {
@@ -2443,8 +2526,9 @@ impl AgentLoop {
                     }
                 }
 
-                let result = {
+                let (result, last_attachments) = {
                     let tc_inner = Arc::clone(&tc_arc);
+                    let mut last_attachments = Vec::new();
                     if let Some(tool) = registry.get(&tc_inner.name) {
                         let contract = tool.contract(
                             tc_inner.name.as_str(),
@@ -2679,10 +2763,11 @@ impl AgentLoop {
                                         "broker: native tool completed with provenance"
                                     );
                                 }
+                                let attachments = broker_result.attachments;
                                 let value = broker_result.value;
                                 match value.terminal_status {
                                     crate::tool::contract::ToolTerminalStatus::Success => {
-                                        Ok::<String, ToolError>(value.display)
+                                        Ok::<(String, Vec<crate::tool::backend::ToolAttachment>), ToolError>((value.display, attachments))
                                     }
                                     crate::tool::contract::ToolTerminalStatus::Error => {
                                         Err(ToolError::Execution(value.display))
@@ -2724,9 +2809,10 @@ impl AgentLoop {
                             )
                             .await
                             {
-                                Ok(r) => match &r {
-                                    Ok(_) => {
-                                        last_result = r;
+                                Ok(result) => match result {
+                                    Ok((output, attachments)) => {
+                                        last_result = Ok(output);
+                                        last_attachments = attachments;
                                         break;
                                     }
                                     Err(e) if e.is_retryable() => {
@@ -2735,7 +2821,7 @@ impl AgentLoop {
                                             tc_inner.name,
                                             e
                                         );
-                                        last_result = r;
+                                        last_result = Err(e);
                                     }
                                     Err(e) => {
                                         tracing::warn!(
@@ -2743,7 +2829,7 @@ impl AgentLoop {
                                             tc_inner.name,
                                             e
                                         );
-                                        last_result = r;
+                                        last_result = Err(e);
                                         break;
                                     }
                                 },
@@ -2763,9 +2849,9 @@ impl AgentLoop {
                                 }
                             }
                         }
-                        last_result
+                        (last_result, last_attachments)
                     } else {
-                        Err(ToolError::NotFound(tc_inner.name.to_string()))
+                        (Err(ToolError::NotFound(tc_inner.name.to_string())), Vec::new())
                     }
                 };
 
@@ -2930,7 +3016,7 @@ impl AgentLoop {
                 }
 
                 drop(permit);
-                (idx_for_results, id, result)
+                (idx_for_results, id, result, last_attachments)
             });
         }
         let all_results = futures_util::future::join_all(futures).await;
@@ -2944,11 +3030,12 @@ impl AgentLoop {
             .map_or(MAX_TOOL_RESULT_BYTES_FALLBACK, |p| {
                 p.max_tool_result_tokens * 4
             });
-        for (idx, id, result) in results {
+        for (idx, id, result, attachments) in results {
             let mut outcome = match result {
                 Ok(output) => ToolExecutionOutcome::success(output),
                 Err(error) => ToolExecutionOutcome::from_tool_error(error),
             };
+            outcome.attachments = attachments;
             // A8: single marker per payload (see
             // `strip_projection_inline_footer`): the projection inline footer
             // would claim a full payload alongside the truncation marker.
@@ -3894,26 +3981,99 @@ mod completion_reliability_tests {
     }
 
     #[test]
-    fn an_mcp_error_result_is_not_a_successful_tool_result() {
-        // The local fixture shape the MCP envelope test uses: a
-        // protocol-level failure that arrives as an Ok transport response
-        // carrying isError: true and the text "done".
+    fn mcp_image_result_maps_attachment_and_keeps_nonempty_summary_text() {
+        let outcome = super::mcp_tool_outcome(
+            "fixture",
+            "image",
+            McpToolCallResult {
+                text: "image received".to_owned(),
+                attachments: vec![crate::mcp::McpAttachment {
+                    media_type: "image/png".to_owned(),
+                    bytes: vec![1, 2, 3],
+                    name: Some("picture.png".to_owned()),
+                }],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(outcome.status, ToolExecutionStatus::Success);
+        assert!(!outcome.model_text.is_empty());
+        assert!(outcome.model_text.contains("image received"));
+        assert!(outcome.model_text.contains("image/png"));
+        assert!(outcome.model_text.contains("3 bytes"));
+        assert_eq!(outcome.attachments.len(), 1);
+        assert_eq!(
+            outcome.attachments[0].kind,
+            crate::provider::MediaKind::Image
+        );
+        assert_eq!(outcome.attachments[0].media_type, "image/png");
+        assert_eq!(outcome.attachments[0].bytes, [1, 2, 3]);
+        assert_eq!(outcome.attachments[0].name.as_deref(), Some("picture.png"));
+    }
+
+    #[test]
+    fn mcp_audio_result_maps_audio_attachment_and_warns_on_an_unmapped_type() {
+        let outcome = super::mcp_tool_outcome(
+            "fixture",
+            "media",
+            McpToolCallResult {
+                attachments: vec![
+                    crate::mcp::McpAttachment {
+                        media_type: "audio/wav".to_owned(),
+                        bytes: vec![9, 8],
+                        name: None,
+                    },
+                    crate::mcp::McpAttachment {
+                        media_type: "video/mp4".to_owned(),
+                        bytes: vec![7],
+                        name: None,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(outcome.status, ToolExecutionStatus::Success);
+        let kinds: Vec<_> = outcome
+            .attachments
+            .iter()
+            .map(|attachment| attachment.kind)
+            .collect();
+        assert_eq!(kinds, vec![crate::provider::MediaKind::Audio]);
+        assert_eq!(outcome.attachments[0].media_type, "audio/wav");
+        assert_eq!(outcome.attachments[0].bytes, [9, 8]);
+        assert!(
+            outcome.model_text.contains("audio/wav"),
+            "the summary must name the audio type, got: {}",
+            outcome.model_text
+        );
+        assert!(
+            outcome.model_text.contains("unsupported type was omitted"),
+            "an unmapped attachment type must be reported, got: {}",
+            outcome.model_text
+        );
+    }
+
+    #[test]
+    fn mcp_error_result_preserves_error_without_delivering_attachments() {
         let errored = super::mcp_tool_outcome(
             "fixture",
             "tool",
             McpToolCallResult {
                 text: "done".to_string(),
                 is_error: true,
+                attachments: vec![crate::mcp::McpAttachment {
+                    media_type: "image/png".to_owned(),
+                    bytes: vec![1, 2, 3],
+                    name: None,
+                }],
                 ..Default::default()
             },
         );
         assert_eq!(errored.status, ToolExecutionStatus::ToolError);
         assert!(errored.model_text.contains("done"));
-        assert!(
-            !errored.model_text.starts_with("done"),
-            "the server text must not read as a bare success: {}",
-            errored.model_text
-        );
+        assert!(!errored.model_text.starts_with("done"));
+        assert!(errored.attachments.is_empty());
 
         let ok = super::mcp_tool_outcome(
             "fixture",
@@ -3926,6 +4086,28 @@ mod completion_reliability_tests {
         );
         assert_eq!(ok.status, ToolExecutionStatus::Success);
         assert_eq!(ok.model_text, "done");
+    }
+
+    #[test]
+    fn mcp_warning_is_preserved_and_bounded_in_model_text() {
+        let warning = "warning".repeat(crate::mcp::MAX_RESOURCE_TEXT_BYTES);
+        let bounded =
+            crate::mcp::protocol::bounded_string(&warning, crate::mcp::MAX_RESOURCE_TEXT_BYTES);
+        let outcome = super::mcp_tool_outcome(
+            "fixture",
+            "tool",
+            McpToolCallResult {
+                text: "done".to_owned(),
+                warnings: vec![warning],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(outcome.status, ToolExecutionStatus::Success);
+        assert!(outcome.model_text.starts_with("done"));
+        assert!(outcome.model_text.contains("MCP warning:"));
+        assert!(outcome.model_text.ends_with(&bounded));
+        assert!(bounded.len() <= crate::mcp::MAX_RESOURCE_TEXT_BYTES + "…".len());
     }
 
     #[tokio::test]

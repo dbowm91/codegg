@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "run_id": "p004-live-run-1796419338454",
+  "recorded_on": "2026-12-04",
+  "worktree": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923",
+  "branch": "feat/auto-20261128-eff72923",
+  "baseline": "1c40b84cb1bfc1a881fc38324830e05c6ec455b9",
+  "isolation": {
+    "root": "plans/closure/session-panel-information-and-snippet/receipts/p004-live-run-1796419338454/",
+    "workspace": "workspace/",
+    "config": "workspace/.codegg/codegg.jsonc (contents: {})",
+    "daemon_home": "daemon/",
+    "data_home": "data/",
+    "tui_home": "home/",
+    "environment": "env -i with isolated HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, TMPDIR, CODEGG_DAEMON_HOME, and CODEGG_DATA_HOME; exact per-variable values are not re-stated here.",
+    "seed": "Created by the production /snippet add TUI route; title 'P004 live title', body 'printf P004_LIVE_BODY'. No direct SQL write or import used."
+  },
+  "terminal": {
+    "columns": 150,
+    "rows": 45,
+    "png_pixel_dimensions": "1578x1049",
+    "dimension_note": "Terminal-cell dimensions came from tui-test state; PNG pixel dimensions are not terminal dimensions."
+  },
+  "command_results": [
+    {
+      "invocation": "cargo build --locked -p codegg-cli > /tmp/p004-cargo-build.log 2>&1; rc=$?; tail -n 80 /tmp/p004-cargo-build.log; printf 'EXIT=%s\\n' \"$rc\"; exit \"$rc\"",
+      "exit_code": 0,
+      "result": "Built worktree CLI. Linker/manifest warnings were emitted; build succeeded."
+    },
+    {
+      "invocation": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg validate --config /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-run-1796419338454/workspace/.codegg/codegg.jsonc",
+      "exit_code": 0,
+      "environment": "Ran under env -i with the isolated HOME/XDG/TMP/daemon/data roots."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 run --cwd /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/session-panel-information-and-snippet/receipts/p004-live-run-1796419338454/workspace --backend xtermjs --cols 150 --rows 45 /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+      "exit_code": 0,
+      "result": "TUI rendered; launch reported ready:false."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 state",
+      "exit_code": 0,
+      "result": "Reported cols=150, rows=45."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 submit '/snippet add'",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 type 'P004 live title'",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 key press Tab",
+      "exit_code": 0,
+      "result": "Editor moved to the body field."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 type 'printf P004_LIVE_BODY'",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 key press Enter",
+      "exit_code": 0,
+      "result": "Snippet saved."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 submit '/snippet P004 live title'",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 expect text 'printf P004_LIVE_BODY' --timeout 15000",
+      "exit_code": 0,
+      "result": "The stored body appeared in the composer."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 key press i",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 type 'no-match'",
+      "exit_code": 0
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 expect text 'No items match the current filter' --timeout 10000",
+      "exit_code": 0
+    },
+    {
+      "invocation": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg daemon stop",
+      "exit_code": 0,
+      "result": "SIGTERM to PID 15166; generation a03889bf-0f12-4156-b538-9b36cf91ae4e."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 expect text 'snippets unavailable' --timeout 15000",
+      "exit_code": 0,
+      "result": "Observed snippets unavailable after daemon peer closed the connection."
+    },
+    {
+      "invocation": "tui-test --session p004-live-1796419338454 state (post-run diagnostic)",
+      "exit_code": 3,
+      "result": "Reported no active session."
+    },
+    {
+      "invocation": "tui-test sessions (before close)",
+      "exit_code": 0,
+      "result": "Listed p004-live-1796419338454 among the sessions."
+    },
+    {
+      "invocation": "tui-test close --session p004-live-1796419338454",
+      "exit_code": 0,
+      "result": "Closed only this isolated session."
+    },
+    {
+      "invocation": "tui-test sessions (after close)",
+      "exit_code": 0,
+      "result": "No longer listed p004-live-1796419338454; other sessions remained."
+    }
+  ],
+  "captures": [
+    {
+      "path": "p004-live-initial-150x45.png",
+      "observation": "Sidebar shows 'No snippets' before this run's seed; no correlated list-response evidence distinguishes verified-empty from Unknown/Loading."
+    },
+    {
+      "path": "p004-live-editor-after-tab-150x45.png",
+      "observation": "Intermediate body-entry frame; text was still settling."
+    },
+    {
+      "path": "p004-live-editor-tab-150x45.png",
+      "observation": "Intermediate frame contains duplicated suffix 'VE_BODY'; do not use as final body evidence."
+    },
+    {
+      "path": "p004-live-editor-tab-final-150x45.png",
+      "observation": "Editor title and corrected body 'printf P004_LIVE_BODY' visible after Tab; no return-to-title Tab was captured."
+    },
+    {
+      "path": "p004-live-saved-150x45.png",
+      "observation": "Box lists 'P004 live title'; sidebar shows Snippets (1) and the title."
+    },
+    {
+      "path": "p004-live-insert-150x45.png",
+      "observation": "Composer contains the literal body; footer remains idle, so no turn was submitted."
+    },
+    {
+      "path": "p004-live-filter-no-match-150x45.png",
+      "observation": "Filter 'no-match' displays 'No items match the current filter'."
+    },
+    {
+      "path": "p004-live-unavailable-150x45.png",
+      "observation": "Box and sidebar show unavailable after daemon peer closed the connection."
+    }
+  ],
+  "coverage": {
+    "D1": "Partial: post-fix Tab-to-body transition observed; returning to title was not exercised.",
+    "D2": "Post-fix typed multiword title '/snippet P004 live title' inserted the stored body; no single-word live title was exercised in this run.",
+    "D3": "Partial: loaded panel row/count and connection-loss unavailable rendering observed; Unknown/Loading, verified-empty distinction, failed-list response, and older-daemon refusal were not isolated.",
+    "D4": "Post-fix no-match sentence observed live."
+  },
+  "unrun_live_gates": [
+    "Tab back to title / revisit the title field",
+    "Unknown and Loading panel states separated from a verified-empty answer",
+    "failed-list and older-daemon unknown-tag refusal presentation",
+    "panel-row Enter insertion",
+    "e edit and d tombstone gestures",
+    "compare-and-set conflict and re-list presentation"
+  ],
+  "notes": [
+    "The intermediate duplicated suffix was corrected with seven Backspaces; the compacted handoff did not preserve the exact raw key-command spelling, so no command spelling or exit code is inferred for that correction action.",
+    "After the run, tui-test state returned exit 3 ('no active session') while the session registry still listed this session. tui-test close for this session returned 0; a subsequent tui-test sessions returned 0 and no longer listed it. Other sessions were not closed.",
+    "No /tmp/p004-lane path existed when checked. Existing /tmp/p004-* logs were left untouched. Isolated receipt workspace/data artifacts remain for provenance.",
+    "Raw tui-test screenshot argv/exit-code records were not preserved in the compacted handoff; the PNG artifacts exist and were individually reviewed."
+  ]
+}

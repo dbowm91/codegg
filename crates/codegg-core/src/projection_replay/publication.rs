@@ -344,7 +344,7 @@ pub fn projection_events_from_core(
                 group: group.clone(),
             },
         )),
-        CoreEvent::FileChanged { path, action } => {
+        CoreEvent::FileChanged { path, action, .. } => {
             let change = match action.as_str() {
                 "created" => codegg_protocol::projection::dto::FileChangeProjection::Created {
                     path: path.clone(),

@@ -90,6 +90,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub use crate::browser;
 use crate::error::ToolError;
 
 // Re-export the backend contract types from `tool::backend` so the
@@ -246,9 +247,8 @@ pub trait Tool: Send + Sync {
     /// (`crate::tool_advisor::causal_frontier`). The default is `None`:
     /// a missing contract means "not causally classifiable", never
     /// "forbidden", and changes no authorization, retry, cache, or
-    /// permission behavior. Pilot native tools override this with a
-    /// static contract from
-    /// `crate::tool_advisor::causal_frontier::native_causal_contract`.
+    /// permission behavior. Pilot native tools override this with a static
+    /// contract from `crate::tool_advisor::causal_frontier::native_causal_contract`.
     fn causal_contract(&self) -> Option<crate::tool_advisor::causal_frontier::ToolCausalContract> {
         None
     }
@@ -319,12 +319,11 @@ impl Tool for Box<dyn Tool> {
 /// Refuse a workspace-scoped tool that has no resolved root.
 ///
 /// The alternative — registering `inner` directly — would let it act inside
-/// the sentinel `allowed_root`, which `validate_path` rejects, but it would
-/// also keep offering the model a tool that cannot work, and it would report
-/// the refusal through whatever path the tool happened to validate first.
-/// Wrapping instead makes the missing root a typed, introspectable outcome
-/// while keeping the tool's contract (program callability, effect class,
-/// cache and retry policy) identical to the real tool's — see
+/// the sentinel `allowed_root`, which `validate_path` rejects, and it would
+/// keep offering the model a tool that cannot work. Wrapping instead makes
+/// the missing root a typed, introspectable outcome while keeping the tool's
+/// contract (program callability, effect class, cache and retry policy)
+/// identical to the real tool's — see
 /// [`crate::tool::disabled::UnrootedTool`].
 pub(crate) fn unrooted(inner: Box<dyn Tool>) -> Box<dyn Tool> {
     Box::new(crate::tool::disabled::UnrootedTool::wrapping(inner))
@@ -412,6 +411,7 @@ pub struct ToolRegistryOptions {
     /// wrappers consult the resolved backend without re-parsing
     /// config.
     pub tool_backends: ToolBackendConfig,
+    pub browser: Option<codegg_config::schema::BrowserConfig>,
     /// Optional shared artifact store for context read recovery.
     /// When `Some`, `context_read` is registered so the model can
     /// expand compressed tool output via `ctx://` handles.
@@ -662,6 +662,13 @@ impl ToolRegistry {
         // search/evidence wrapper below receives a clone of this
         // context; none consults the deprecated process-global slots.
         let search_runtime = options.search_runtime.clone().unwrap_or_default();
+
+        registry.register(crate::tool::browser::tools::BrowserTool::new(
+            options.browser.clone(),
+        ));
+        registry.register(crate::tool::browser::tools::BrowserActTool::new(
+            options.browser.clone(),
+        ));
 
         // --- File-system / shell tools (always native) ---
         let bash_tool = if let Some(ref store) = options.run_store {
@@ -1468,6 +1475,7 @@ impl ToolRegistry {
             tool_advisor: config.tool_advisor.clone(),
             decision_engine: config.decision_engine.clone(),
             tool_backends,
+            browser: config.browser.clone(),
             lsp_cache_config: convert_lsp_cache_config(&config.lsp_semantic_cache),
             evidence_config: integrated.evidence,
             deterministic_config: integrated.deterministic,
@@ -1509,6 +1517,7 @@ impl ToolRegistry {
             tool_advisor: config.tool_advisor.clone(),
             decision_engine: config.decision_engine.clone(),
             tool_backends,
+            browser: config.browser.clone(),
             lsp_cache_config: convert_lsp_cache_config(&config.lsp_semantic_cache),
             evidence_config: integrated.evidence,
             deterministic_config: integrated.deterministic,
@@ -1722,6 +1731,7 @@ impl ToolRegistry {
             document_service: None,
             lsp_preview_registry: None,
             tool_backends: ToolBackendConfig::from_config(config),
+            browser: config.browser.clone(),
             context_artifact_store: None,
             context_session_id: None,
             context_read_enabled: false,
@@ -1783,6 +1793,7 @@ impl ToolRegistry {
             document_service: None,
             lsp_preview_registry: None,
             tool_backends: ToolBackendConfig::default(),
+            browser: None,
             context_artifact_store: None,
             context_session_id: None,
             context_read_enabled: false,

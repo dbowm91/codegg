@@ -650,15 +650,29 @@ mod reasoning_capability_tests {
         assert!(!from_client.allows_disable());
     }
 
-    /// A client with no published capability falls back to the known-label
-    /// ladder, and does not present it as the model's full option set.
+    /// An absent capability leaves effort unknown, so this surface offers no
+    /// effort levels; the fallback bit records that provenance only.
     #[test]
-    fn an_absent_capability_falls_back_on_this_surface_too() {
+    fn an_absent_capability_offers_no_effort_options() {
         let options: ReasoningOptionSet = reasoning_options(None);
-        assert!(options.fallback);
-        assert!(options
-            .options
-            .iter()
-            .any(|option| matches!(option, codegg_protocol::core::ReasoningMode::Effort(_))));
+        assert!(
+            options.fallback,
+            "an absent payload records provenance, not a vocabulary"
+        );
+        assert!(
+            !options
+                .options
+                .iter()
+                .any(|option| matches!(option, codegg_protocol::core::ReasoningMode::Effort(_))),
+            "an absent capability cannot offer an effort label"
+        );
+        assert_eq!(
+            options.options,
+            vec![
+                codegg_protocol::core::ReasoningMode::Inherit,
+                codegg_protocol::core::ReasoningMode::Off,
+            ],
+            "the model's own default and the off switch remain available"
+        );
     }
 }

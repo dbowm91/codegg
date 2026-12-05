@@ -158,6 +158,10 @@ impl Default for WorkspaceDashboardDialog {
 }
 
 impl Component for WorkspaceDashboardDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::PreserveInsert
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         // Bare `j`/`k`/`g`/`G` navigate (Vim convention, same as the
         // picker/Task view); every other bare printable character is

@@ -1779,14 +1779,47 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
             width: 0,
             height: 0,
         },
+        codegg::session::message::PartData::Media {
+            media_type,
+            handle,
+            size_bytes,
+            name,
+            width,
+            height,
+        } => {
+            let media = codegg::protocol::core::MediaPartDto {
+                media_type: media_type.clone(),
+                handle: handle.clone(),
+                size_bytes: *size_bytes,
+                name: name.clone(),
+                width: *width,
+                height: *height,
+            };
+            match codegg::context::projection::project_media_part(&media) {
+                Ok(media) => MsgPart::Media { media },
+                Err(_) => MsgPart::Text {
+                    content: "[Media unavailable]".to_string(),
+                },
+            }
+        }
         codegg::session::message::PartData::File { .. } => MsgPart::Text {
             content: "[File]".to_string(),
         },
     }
 }
 
+fn transcript_load_error_message(error: impl std::fmt::Display) -> String {
+    let detail = error.to_string();
+    if detail.to_ascii_lowercase().contains("unknown variant") {
+        "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session.".to_string()
+    } else {
+        format!("Failed to load messages: {detail}")
+    }
+}
+
 pub(crate) fn start_load_session_messages(app: &mut App, session_id: String) {
     let request_id = app.dialog_state.session_messages_request.begin();
+    tracing::debug!(request_id, %session_id, "starting session transcript load");
 
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -1815,17 +1848,25 @@ pub(crate) fn start_load_session_messages(app: &mut App, session_id: String) {
             );
             match core_client.request(request).await {
                 Ok(CoreResponse::SessionMessages { messages, .. }) => {
-                    let messages = codegg::protocol_conversions::dtos_to_messages(messages)
-                        .unwrap_or_else(|e| {
-                            tracing::error!(error = %e, "dtos_to_messages conversion failed");
-                            Default::default()
-                        });
-                    Some(TuiCommand::SessionMessagesLoaded {
-                        request_id,
-                        session_id: sid,
-                        messages,
-                        error: None,
-                    })
+                    let wire_count = messages.len();
+                    tracing::debug!(request_id, session_id = %sid, wire_count, "daemon returned session transcript");
+                    match codegg::protocol_conversions::dtos_to_messages(messages) {
+                        Ok(messages) => Some(TuiCommand::SessionMessagesLoaded {
+                            request_id,
+                            session_id: sid,
+                            messages,
+                            error: None,
+                        }),
+                        Err(e) => {
+                            tracing::error!(request_id, session_id = %sid, error = %e, "session transcript conversion failed");
+                            Some(TuiCommand::SessionMessagesLoaded {
+                                request_id,
+                                session_id: sid,
+                                messages: Vec::new(),
+                                error: Some(transcript_load_error_message(e)),
+                            })
+                        }
+                    }
                 }
                 Ok(CoreResponse::Error { message, .. }) => {
                     Some(TuiCommand::SessionMessagesLoaded {
@@ -1845,7 +1886,7 @@ pub(crate) fn start_load_session_messages(app: &mut App, session_id: String) {
                     request_id,
                     session_id: sid,
                     messages: Vec::new(),
-                    error: Some(format!("Failed to load messages: {}", e)),
+                    error: Some(transcript_load_error_message(e)),
                 }),
             }
         },
@@ -1867,19 +1908,24 @@ pub(crate) fn apply_session_messages_loaded(
             .session_messages_request
             .fail(request_id, err.clone())
         {
+            tracing::debug!(request_id, %session_id, "discarding stale session transcript error");
             return;
         }
         app.messages_state.toasts.error(&err);
         return;
     }
     if !app.dialog_state.session_messages_request.finish(request_id) {
+        tracing::debug!(request_id, %session_id, "discarding stale session transcript completion");
         return;
     }
 
     // Only update messages if this is still the active session
-    if app.session_state.session.as_ref().map(|s| s.id.as_str()) != Some(&session_id) {
+    let active_session_id = app.session_state.session.as_ref().map(|s| s.id.as_str());
+    if active_session_id != Some(session_id.as_str()) {
+        tracing::debug!(request_id, %session_id, ?active_session_id, "discarding transcript for inactive session");
         return;
     }
+    tracing::debug!(request_id, %session_id, message_count = messages.len(), "applying session transcript");
 
     // An empty authoritative load must not destroy unsynced local state.
     //
@@ -2632,6 +2678,17 @@ mod transcript_reload_tests {
     use super::*;
     use codegg::session::message::{Message, MessageData, MessageRole, PartData, PartInfo};
 
+    #[test]
+    fn older_reader_unknown_part_tag_gets_an_explicit_refusal() {
+        let error = serde_json::from_str::<PartData>(r#"{"type":"future_media"}"#)
+            .expect_err("an unknown tagged part is rejected by this reader");
+
+        assert_eq!(
+            transcript_load_error_message(error),
+            "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session."
+        );
+    }
+
     fn persisted(
         session_id: &str,
         id: &str,
@@ -2708,6 +2765,51 @@ mod transcript_reload_tests {
             &reloaded[1].parts[0],
             crate::components::messages::MsgPart::Text { content } if content == "fixed it"
         ));
+    }
+
+    #[test]
+    fn transcript_media_part_renders_bounded_metadata_in_message_rows() {
+        let session_id = "media-session";
+        let mut row = persisted(session_id, "m-media", MessageRole::Assistant, "", 1_000);
+        row.data.parts = vec![PartInfo {
+            id: "m-media_0".to_string(),
+            session_id: session_id.to_string(),
+            message_id: "m-media".to_string(),
+            data: PartData::Media {
+                media_type: "image/png".to_string(),
+                handle: "ctx://tool/media-session/1/read_media_0".to_string(),
+                size_bytes: 3 * 1024,
+                name: Some("photo.png".to_string()),
+                width: Some(640),
+                height: Some(480),
+            },
+        }];
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_state.session = Some(codegg::session::Session {
+            id: session_id.into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+
+        let request_id = app.dialog_state.session_messages_request.begin();
+        apply_session_messages_loaded(
+            &mut app,
+            request_id,
+            session_id.to_string(),
+            vec![row],
+            None,
+        );
+
+        let parts = &app.messages_state.messages.messages[0].parts;
+        let crate::components::messages::MsgPart::Media { media } = &parts[0] else {
+            panic!("persisted media should reload as a placeholder part");
+        };
+        let placeholder = crate::components::media_placeholder::MediaPlaceholder::new(media).text();
+        assert!(placeholder.contains("image 640x480"));
+        assert!(placeholder.contains("3 KB"));
+        assert!(placeholder.contains("ctx://tool/media-session/1/read_media_0"));
+        assert!(!placeholder.contains("photo.png"));
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub mod instructions;
 pub mod job_notification_recovery;
 pub mod r#loop;
 mod loop_output;
+pub mod media;
 pub mod mention;
 pub mod names;
 pub mod policy;

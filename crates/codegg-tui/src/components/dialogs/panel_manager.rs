@@ -23,9 +23,8 @@
 //! * **`Backspace`** — edit the filter.
 //! * **`Esc`** — back to Normal with the filter intact.
 //!
-//! `Esc` from Normal clears the filter first and closes only when there is
-//! nothing to clear, so one `Esc` never discards a query the user is midway
-//! through typing.
+//! `Esc` from Normal closes in one press, discarding the filter. `Esc` from
+//! Insert returns to Normal with the filter intact.
 //!
 //! Why the directional needed a mode of its own: `Shift+H` is the letter `H`.
 //! Resolving it as "dock" unconditionally is safe in a viewer box with no
@@ -87,7 +86,7 @@ fn footer_line(mode: InputMode, filtering: bool) -> HintLine {
                 .push("type", "to filter");
         }
         (InputMode::Normal, true) => {
-            hint.push_required("Esc", "clear")
+            hint.push_required("Esc", "close")
                 .push("Enter", "load")
                 .push("⇧H/J/L", "move");
         }
@@ -260,6 +259,13 @@ impl PanelManagerDialog {
 }
 
 impl Component for PanelManagerDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        if self.list.mode() == crate::input::InputMode::Insert {
+            crate::components::component::DialogEscDisposition::PreserveInsert
+        } else {
+            crate::components::component::DialogEscDisposition::CloseInNormal
+        }
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -674,10 +680,9 @@ mod tests {
         );
     }
 
-    /// `Esc` walks out one step at a time — Insert → Normal → clear → close —
-    /// so one press never discards a query the user is midway through typing.
+    /// Esc leaves Insert with the query intact; one Normal-mode press closes.
     #[test]
-    fn escape_leaves_insert_before_it_clears_or_closes() {
+    fn escape_leaves_insert_then_closes_without_clearing_the_query() {
         let mut d = dialog();
         d.handle_key(key(KeyCode::Char('i'), KeyModifiers::NONE));
         d.handle_key(key(KeyCode::Char('c'), KeyModifiers::NONE));
@@ -685,23 +690,16 @@ mod tests {
         assert_eq!(
             d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
             None,
-            "one Esc must not discard a query mid-typing"
+            "Esc leaves Insert without closing"
         );
         assert_eq!(d.input_mode(), InputMode::Normal);
         assert_eq!(d.query(), "c", "the query survives Esc");
-
-        assert_eq!(
-            d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
-            None,
-            "a second Esc clears rather than closing"
-        );
-        assert_eq!(d.query(), "", "the query is cleared");
-
         assert_eq!(
             d.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
             Some(TuiMsg::CloseDialog),
-            "a third Esc, with nothing left to clear, closes"
+            "one Normal-mode Esc closes even with a query"
         );
+        assert_eq!(d.query(), "c", "the query is not cleared first");
     }
 
     /// The reason the box needs a mode of its own: in Normal the gesture is

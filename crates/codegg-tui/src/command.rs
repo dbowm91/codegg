@@ -224,6 +224,7 @@ pub enum BuiltinSlashAction {
     /// arming is a mode the user must be able to see, name, and undo from
     /// the palette, and a key would give it none of those.
     SubagentSend,
+    Snippet,
 }
 
 /// Typed executable authority for a registry entry.
@@ -524,6 +525,8 @@ impl CommandRegistry {
                 .with_description("Switch theme (/theme, /theme list, /theme use <name>, /theme reload, /theme diagnostics)"),
             Command::new("/statusline", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::StatusLine))
                 .with_description("Choose which elements the status line shows (/statusline)"),
+            Command::new("/snippet", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Snippet))
+                .with_description("Manage and insert daemon-owned snippets"),
             Command::new("/help", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Help)).with_description("Help"),
             Command::new("/sessions", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Sessions))
                 // `resume` stays a session switcher — "pick a stored session
@@ -1024,8 +1027,8 @@ mod tests {
         // (`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`,
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
-        // 89 - 10 + 2 = 81. `/statusline` adds one more: 81 + 1 = 82.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 82);
+        // 89 - 10 + 2 = 81. `/statusline` adds one more: 81 + 1 = 82, and `/snippet` 83.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 83);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1256,7 +1259,7 @@ mod tests {
         // and `[Cc]ount is (\d+)`, and a `BuiltinSlashAction` **variant** count
         // is neither. That blind spot is not hypothetical — the document
         // historical prose carried 149 and later 156–158 counts without a
-        // source-backed variant assertion; the current total is 76.
+        // source-backed variant assertion; the current total is 77.
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let doc = manifest.join("../../architecture/command.md");
         let text = std::fs::read_to_string(&doc).expect("architecture/command.md must be readable");
@@ -1370,6 +1373,7 @@ mod tests {
             B::Shell,
             B::Plugin,
             B::Terminal,
+            B::Snippet,
         ]
     }
 

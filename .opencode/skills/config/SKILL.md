@@ -57,29 +57,14 @@ workspace-bound must NOT do that — thread an `ExecutionContext` instead
 - **`CONFIG_VERSION` is `"1"`** (`crates/codegg-config/src/schema.rs`) and `Config::migrate()`
   (`crates/codegg-config/src/schema.rs`) upgrades `"0"` → `"1"`. Do not bump it without a migration
   branch and a test.
-- **A new `Config` field is invisible until `merge_configs` handles it.**
-  `merge_configs` (`crates/codegg-config/src/paths.rs`) is an explicit whitelist, not a derived
-  merge: `merge_option!` for scalar/`Option` fields, then hand-written arms
-  for maps and nested structs. It is the **only** path from a parsed file to
-  `Config` — `Config::load` and `ConfigWatcher::reload_config` (`crates/codegg-config/src/watcher.rs`) both call it — so a field with no arm is dropped for
-  *every* layer, including a single config file. The setting then parses
-  cleanly and silently does nothing.
-  `scripts/check_config_merge_coverage.py` derives the struct's field set and
-  `merge_configs`' read set and fails when they differ; it runs in
-  `verify.sh quick` and CI. Adding a field still means adding a merge arm in
-  the same change, plus a `crates/codegg-config/src/paths.rs` test assertion pinning the intended
-  precedence. Match the existing strategy for the field's shape:
-  - all-`Option` section → a `merge(&mut self, other: &Self)` field-by-field
-    impl (twelve sections do this);
-  - section whose fields are **all non-`Option`** (`provider_connections`,
-    `deterministic_tools`) → whole-value replace, since serde bakes the
-    default into the struct and a `bool`/`usize` cannot be distinguished from
-    "explicitly set to the default";
-  - `security` is whole-value replace **with one carry-forward**: the later
-    layer's `gates.deny_critical_commands` survives when the later layer does
-    not set it (`crates/codegg-config/src/paths.rs`);
-  - within a field-by-field section, a **nested block replaces wholesale** —
-    a later `[scheduler.queue]` overrides the whole `queue` block.
+- **New `Config` fields need a merge arm.** `merge_configs` in
+  `crates/codegg-config/src/paths.rs` is explicit and is the only path from a
+  parsed file to `Config`; a missing arm silently drops the field even for one
+  layer. `Config::load` and `ConfigWatcher::reload_config` use it. Add a test
+  pinning precedence; `scripts/check_config_merge_coverage.py` checks fields
+  and strategies. Follow `architecture/config.md` for merge shapes.
+  `session_panel` is a whole-value exception despite its optional list; retain
+  `test_merge_configs_replaces_session_panel_sections_whole` in `paths.rs`.
 - **Inert-but-retained fields stay.** `[autoupdate]` (`crates/codegg-config/src/schema.rs`) is
   accepted and preserved but **nothing reads it**; `codegg upgrade` only runs
   on explicit invocation (see `architecture/upgrade.md`). It is deliberately
@@ -109,7 +94,8 @@ python3 scripts/check_config_merge_coverage.py --self-test # prove the guard is 
 Merge assertions live in the `crates/codegg-config/src/paths.rs` test module
 (`test_merge_configs_preserves_single_layer_sections`,
 `test_merge_configs_combines_optional_sections_field_by_field`,
-`test_merge_configs_replaces_default_backed_sections_whole`). Add to them
+`test_merge_configs_replaces_default_backed_sections_whole`,
+`test_merge_configs_replaces_session_panel_sections_whole`). Add to them
 when adding a field; the guard proves coverage, the test pins precedence.
 
 Storage-adjacent config tests belong with storage; see
@@ -125,4 +111,4 @@ Storage-adjacent config tests belong with storage; see
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-04 against `Config::session_panel` / `SessionPanelConfig` (`crates/codegg-config/src/schema.rs`), `merge_configs` / `test_merge_configs_replaces_session_panel_sections_whole` (`crates/codegg-config/src/paths.rs`), and `STRATEGY_TABLE` (`crates/codegg-config/src/provenance.rs`); see `architecture/config.md`.

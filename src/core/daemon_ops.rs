@@ -1,7 +1,7 @@
 //! `Ops` request family for `CoreDaemon`.
 
 use crate::error::AppError;
-use crate::protocol::core::{CoreRequest, CoreResponse};
+use crate::protocol::core::{CoreRequest, CoreResponse, SnippetErrorDto};
 use chrono::Utc;
 
 use super::daemon::CoreDaemon;
@@ -15,7 +15,7 @@ impl CoreDaemon {
         authority: codegg_core::transport_auth::RequestAuthorityContext,
         authz_decision: codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
-        let _ = (request_id, trusted_client_id, &authority, &authz_decision);
+        let _ = (trusted_client_id, &authority, &authz_decision);
         match request {
             CoreRequest::MemoryList { namespace } => {
                 let Some(memory_store) = self.deps.memory_store.clone() else {
@@ -396,6 +396,162 @@ impl CoreDaemon {
                     arbiter.request_interrupt();
                 }
                 Ok(CoreResponse::Ack)
+            }
+            CoreRequest::McpServersGet => {
+                let Some(runtime) = self.deps.search_runtime.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "mcp_unavailable".into(),
+                        message: "daemon MCP service is unavailable".into(),
+                    });
+                };
+                let Some(service) = runtime.mcp() else {
+                    return Ok(CoreResponse::Error {
+                        code: "mcp_unavailable".into(),
+                        message: "daemon MCP service is unavailable".into(),
+                    });
+                };
+                let service = service.read().await;
+                let (summaries, total_count) = service.server_summaries();
+                let servers = summaries
+                    .into_iter()
+                    .map(|server| crate::protocol::core::McpServerDto {
+                        name: server.name,
+                        origin: match server.origin {
+                            crate::mcp::McpServerOrigin::Configured => {
+                                crate::protocol::core::McpServerOriginDto::Configured
+                            }
+                            crate::mcp::McpServerOrigin::Plugin {
+                                plugin_id,
+                                plugin_version,
+                            } => crate::protocol::core::McpServerOriginDto::Plugin {
+                                plugin_id,
+                                plugin_version,
+                            },
+                        },
+                        status: match server.status {
+                            crate::mcp::McpServerStatus::Disabled => {
+                                crate::protocol::core::McpServerStatusDto::Disabled
+                            }
+                            crate::mcp::McpServerStatus::Disconnected => {
+                                crate::protocol::core::McpServerStatusDto::Disconnected
+                            }
+                            crate::mcp::McpServerStatus::Connecting => {
+                                crate::protocol::core::McpServerStatusDto::Connecting
+                            }
+                            crate::mcp::McpServerStatus::Connected => {
+                                crate::protocol::core::McpServerStatusDto::Connected
+                            }
+                            crate::mcp::McpServerStatus::Error(message) => {
+                                crate::protocol::core::McpServerStatusDto::Error(message)
+                            }
+                        },
+                        tool_count: server.tool_count,
+                    })
+                    .collect();
+                Ok(CoreResponse::McpServers {
+                    snapshot: crate::protocol::core::McpServerListDto {
+                        servers,
+                        total_count,
+                    },
+                })
+            }
+            CoreRequest::SnippetList => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(snippet_failure(SnippetErrorDto::Unavailable {
+                        message: "snippets unavailable".to_string(),
+                    }));
+                };
+                match codegg_core::storage::snippets::SnippetStore::new(pool)
+                    .list()
+                    .await
+                {
+                    Ok(snippets) => Ok(CoreResponse::SnippetList {
+                        snippets: snippets.into_iter().map(snippet_to_dto).collect(),
+                    }),
+                    Err(error) => Ok(snippet_failure(snippet_error_to_dto(error))),
+                }
+            }
+            CoreRequest::SnippetUpsert { request } => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(snippet_failure(SnippetErrorDto::Unavailable {
+                        message: "snippets unavailable".to_string(),
+                    }));
+                };
+                let input = codegg_core::storage::snippets::SnippetUpsert {
+                    id: request.id,
+                    description: request.description,
+                    command: request.command,
+                    tag: request.tag,
+                    output: request.output,
+                    folders: request.folders,
+                    favorite: request.favorite,
+                    request_id: Some(request_id.to_string()),
+                };
+                match codegg_core::storage::snippets::SnippetStore::new(pool)
+                    .upsert(input, request.expected_revision)
+                    .await
+                {
+                    Ok(snippet) => Ok(CoreResponse::SnippetUpsert {
+                        snippet: snippet_to_dto(snippet),
+                    }),
+                    Err(error) => Ok(snippet_failure(snippet_error_to_dto(error))),
+                }
+            }
+            CoreRequest::SnippetDelete { request } => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(snippet_failure(SnippetErrorDto::Unavailable {
+                        message: "snippets unavailable".to_string(),
+                    }));
+                };
+                match codegg_core::storage::snippets::SnippetStore::new(pool)
+                    .delete(&request.id, request.expected_revision)
+                    .await
+                {
+                    Ok(snippet) => Ok(CoreResponse::SnippetDelete {
+                        snippet: snippet_to_dto(snippet),
+                    }),
+                    Err(error) => Ok(snippet_failure(snippet_error_to_dto(error))),
+                }
+            }
+            CoreRequest::SnippetImport { request } => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(snippet_library_unavailable());
+                };
+                let store = codegg_core::storage::snippets::SnippetStore::new(pool);
+                match codegg_core::storage::snippets::interop::import_library(
+                    &store,
+                    std::path::Path::new(&request.path),
+                    &request.origin_library,
+                )
+                .await
+                {
+                    Ok(report) => Ok(CoreResponse::SnippetImport {
+                        report: snippet_import_report_to_dto(report),
+                    }),
+                    Err(error) => Ok(snippet_library_failure_dto(error)),
+                }
+            }
+            CoreRequest::SnippetExport { request } => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(snippet_library_unavailable());
+                };
+                let Some(checkouts) = self.snippet_checkout_roots().await else {
+                    return Ok(snippet_library_unavailable());
+                };
+                let store = codegg_core::storage::snippets::SnippetStore::new(pool);
+                match codegg_core::storage::snippets::interop::export_library(
+                    &store,
+                    std::path::Path::new(&request.path),
+                    request.overwrite,
+                    &checkouts,
+                )
+                .await
+                {
+                    Ok(report) => Ok(CoreResponse::SnippetExport {
+                        report: snippet_export_report_to_dto(report),
+                    }),
+                    Err(error) => Ok(snippet_library_failure_dto(error)),
+                }
             }
             // ── Approval / Sandbox / Policy ──
             //
@@ -833,6 +989,167 @@ impl CoreDaemon {
             }
         }
     }
+    async fn snippet_checkout_roots(&self) -> Option<Vec<std::path::PathBuf>> {
+        let records = self.workspaces.list(true).await.ok()?;
+        let mut roots: Vec<std::path::PathBuf> = records
+            .iter()
+            .filter(|record| record.target.is_local())
+            .map(|record| record.canonical_root.clone())
+            .collect();
+        roots.extend(
+            self.worktree_service
+                .list_authority_candidates()
+                .await
+                .ok()?
+                .into_iter()
+                .map(|record| record.path),
+        );
+        Some(roots)
+    }
+}
+
+fn snippet_failure(error: crate::protocol::core::SnippetErrorDto) -> CoreResponse {
+    CoreResponse::SnippetFailure { error }
+}
+
+fn snippet_to_dto(
+    snippet: codegg_core::storage::snippets::Snippet,
+) -> crate::protocol::core::SnippetDto {
+    crate::protocol::core::SnippetDto {
+        id: snippet.id,
+        description: snippet.description,
+        command: snippet.command,
+        tag: snippet.tag,
+        output: snippet.output,
+        folders: snippet.folders,
+        favorite: snippet.favorite,
+        created_at: snippet.created_at,
+        updated_at: snippet.updated_at,
+        device_id: snippet.device_id,
+        deleted: snippet.deleted,
+        revision: snippet.revision,
+    }
+}
+
+fn snippet_error_to_dto(
+    error: codegg_core::storage::snippets::SnippetError,
+) -> crate::protocol::core::SnippetErrorDto {
+    use crate::protocol::core::SnippetErrorDto as WireError;
+    use codegg_core::storage::snippets::SnippetError as StoreError;
+    match error {
+        StoreError::DescriptionBound { max_bytes } => WireError::DescriptionBound { max_bytes },
+        StoreError::CommandBound { max_bytes } => WireError::CommandBound { max_bytes },
+        StoreError::TagCountBound { max_tags } => WireError::TagCountBound { max_tags },
+        StoreError::TagBound { max_bytes } => WireError::TagBound { max_bytes },
+        StoreError::RecordCountBound { max_records } => WireError::RecordCountBound { max_records },
+        StoreError::TotalCommandBytesBound { max_bytes } => {
+            WireError::TotalCommandBytesBound { max_bytes }
+        }
+        StoreError::RevisionConflict {
+            id,
+            expected,
+            current,
+        } => WireError::RevisionConflict {
+            id,
+            expected,
+            current,
+        },
+        StoreError::CreateWithRevision => WireError::CreateWithRevision,
+        StoreError::RequestIdConflict => WireError::Unavailable {
+            message: "snippets unavailable".to_string(),
+        },
+        StoreError::RevisionOutOfRange => WireError::RevisionOutOfRange,
+        StoreError::RevisionExhausted => WireError::RevisionExhausted,
+        StoreError::NotFound { id } => WireError::NotFound { id },
+        StoreError::AlreadyDeleted { id } => WireError::AlreadyDeleted { id },
+        StoreError::AmbiguousDescription { description, ids } => {
+            WireError::AmbiguousDescription { description, ids }
+        }
+        StoreError::CorruptRecord(_) | StoreError::Database(_) | StoreError::Encoding(_) => {
+            WireError::Unavailable {
+                message: "snippets unavailable".to_string(),
+            }
+        }
+    }
+}
+
+const MAX_WIRE_REFUSAL_NAME_BYTES: usize = 256;
+const MAX_WIRE_REFUSAL_MESSAGE_BYTES: usize = 1024;
+const MAX_WIRE_LIBRARY_FAILURE_BYTES: usize = 1024;
+
+fn snippet_library_unavailable() -> CoreResponse {
+    CoreResponse::SnippetLibraryFailure {
+        code: "unavailable".to_string(),
+        message: "snippets unavailable".to_string(),
+    }
+}
+
+fn snippet_library_failure_dto(
+    error: codegg_core::storage::snippets::interop::InteropError,
+) -> CoreResponse {
+    use codegg_core::snippet_codec::CodecError;
+    use codegg_core::storage::snippets::interop::InteropError;
+    let code = match &error {
+        InteropError::MissingPath => "missing_path",
+        InteropError::RelativePath(_) => "relative_path",
+        InteropError::InsideCheckout { .. } => "inside_checkout",
+        InteropError::Codec(CodecError::Read { .. }) => "read",
+        InteropError::Codec(CodecError::InvalidToml { .. }) => "invalid_toml",
+        InteropError::Codec(CodecError::MixedContainer) => "mixed_container",
+        InteropError::Codec(CodecError::InvalidLibrary { .. }) => "invalid_library",
+        InteropError::Codec(CodecError::OverwriteRefused { .. }) => "overwrite_refused",
+        InteropError::Codec(CodecError::Write { .. }) => "write",
+        InteropError::Codec(CodecError::Serialize { .. }) => "serialize",
+        InteropError::Store(_) => "store",
+    };
+    CoreResponse::SnippetLibraryFailure {
+        code: code.to_string(),
+        message: bound_wire_text(error.to_string(), MAX_WIRE_LIBRARY_FAILURE_BYTES),
+    }
+}
+
+fn snippet_import_report_to_dto(
+    report: codegg_core::storage::snippets::interop::ImportReport,
+) -> crate::protocol::core::SnippetImportReportDto {
+    crate::protocol::core::SnippetImportReportDto {
+        path: report.path.display().to_string(),
+        imported: u32::try_from(report.imported).unwrap_or(u32::MAX),
+        skipped: u32::try_from(report.skipped).unwrap_or(u32::MAX),
+        refused: u32::try_from(report.refused_total).unwrap_or(u32::MAX),
+        refusals: report
+            .refusals
+            .into_iter()
+            .map(|refusal| crate::protocol::core::SnippetImportRefusalDto {
+                name: bound_wire_text(refusal.name, MAX_WIRE_REFUSAL_NAME_BYTES),
+                field: refusal.field.as_str().to_string(),
+                message: bound_wire_text(refusal.message, MAX_WIRE_REFUSAL_MESSAGE_BYTES),
+            })
+            .collect(),
+        omitted_refusals: u32::try_from(report.omitted_refusals).unwrap_or(u32::MAX),
+    }
+}
+
+fn snippet_export_report_to_dto(
+    report: codegg_core::storage::snippets::interop::ExportReport,
+) -> crate::protocol::core::SnippetExportReportDto {
+    crate::protocol::core::SnippetExportReportDto {
+        path: report.path.display().to_string(),
+        records: u32::try_from(report.records).unwrap_or(u32::MAX),
+        folders: u32::try_from(report.folders).unwrap_or(u32::MAX),
+    }
+}
+
+fn bound_wire_text(mut text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("...");
+    text
 }
 
 /// The effective-default preference projection for a principal that has no
@@ -1002,5 +1319,122 @@ fn execution_snapshot_to_dto(
         sandbox_enforcement: Some(enforcement),
         reviewer_available: reviewer.0,
         reviewer_detail: reviewer.1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codegg_core::snippet_codec::CodecError;
+    use codegg_core::storage::snippets::interop::{
+        ImportReport, InteropError, RefusedSnippet, ReportField,
+    };
+
+    fn code_and_message(response: CoreResponse) -> (String, String) {
+        let CoreResponse::SnippetLibraryFailure { code, message } = response else {
+            panic!("expected a library failure");
+        };
+        (code, message)
+    }
+
+    #[test]
+    fn every_library_failure_names_its_own_code() {
+        let cases = [
+            (
+                CodecError::Read {
+                    path: "/tmp/a".into(),
+                    detail: "missing".into(),
+                },
+                "read",
+            ),
+            (
+                CodecError::InvalidToml {
+                    detail: "bad".into(),
+                },
+                "invalid_toml",
+            ),
+            (CodecError::MixedContainer, "mixed_container"),
+            (
+                CodecError::InvalidLibrary {
+                    detail: "shape".into(),
+                },
+                "invalid_library",
+            ),
+            (
+                CodecError::OverwriteRefused {
+                    path: "/tmp/b".into(),
+                },
+                "overwrite_refused",
+            ),
+            (
+                CodecError::Write {
+                    path: "/tmp/c".into(),
+                    detail: "denied".into(),
+                },
+                "write",
+            ),
+            (
+                CodecError::Serialize {
+                    detail: "bad".into(),
+                },
+                "serialize",
+            ),
+        ];
+        for (error, expected) in cases {
+            let sentence = error.to_string();
+            let (code, message) =
+                code_and_message(snippet_library_failure_dto(InteropError::Codec(error)));
+            assert_eq!(code, expected);
+            assert_eq!(
+                message, sentence,
+                "a file-level sentence is carried verbatim"
+            );
+        }
+        let (code, message) =
+            code_and_message(snippet_library_failure_dto(InteropError::MissingPath));
+        assert_eq!(code, "missing_path");
+        assert!(message.contains("needs a file path"), "{message}");
+        let (code, _) = code_and_message(snippet_library_failure_dto(InteropError::RelativePath(
+            "/x".into(),
+        )));
+        assert_eq!(code, "relative_path");
+        let (code, _) =
+            code_and_message(snippet_library_failure_dto(InteropError::InsideCheckout {
+                path: "/x/y".into(),
+                root: "/x".into(),
+            }));
+        assert_eq!(code, "inside_checkout");
+    }
+
+    #[test]
+    fn a_wire_string_is_clamped_on_a_character_boundary() {
+        let exact = "a".repeat(8);
+        assert_eq!(bound_wire_text(exact.clone(), 8), exact);
+        let clamped = bound_wire_text("é".repeat(100), 9);
+        assert_eq!(clamped, "éééé...");
+    }
+
+    #[test]
+    fn a_report_clamps_each_row_and_keeps_exact_counts() {
+        let report = ImportReport {
+            path: "/tmp/lib.toml".into(),
+            imported: 1,
+            skipped: 0,
+            refused_total: 2,
+            refusals: vec![RefusedSnippet {
+                name: "n".repeat(400),
+                field: ReportField::Command,
+                message: "m".repeat(2000),
+            }],
+            omitted_refusals: 1,
+        };
+        let dto = snippet_import_report_to_dto(report);
+        assert_eq!(dto.path, "/tmp/lib.toml");
+        assert_eq!(dto.imported, 1);
+        assert_eq!(dto.refused, 2);
+        assert_eq!(dto.omitted_refusals, 1);
+        assert_eq!(dto.refusals[0].field, "command");
+        assert!(dto.refusals[0].name.len() <= MAX_WIRE_REFUSAL_NAME_BYTES + 3);
+        assert!(dto.refusals[0].message.len() <= MAX_WIRE_REFUSAL_MESSAGE_BYTES + 3);
     }
 }

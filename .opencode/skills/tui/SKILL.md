@@ -103,6 +103,12 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `with_dialog_mut`, or `with_component` helpers for updates; do not clone a component into
   `DialogState` and replace the mounted copy. `ui_state.dialog` is a derived compatibility
   discriminator, while `active_dialog_type()` controls modal lifecycle.
+- When changing a modal box, declare its Escape contract through
+  `Component::dialog_esc_disposition`; do not add a parallel host key table. Test Normal-mode
+  close, Insert-mode escape with retained input, the next Normal-mode close, and the rendered
+  mode badge from the state that handles the filter. For authorization boxes, assert the exact
+  existing outcome. Keep printable `q` as input data whenever an input state owns it; aliases must
+  not be the only exit.
 
 ## Other Invariants
 
@@ -631,4 +637,4 @@ widget output deterministic — no wall-clock times without injection seams.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848, and re-checked 2026-12-04 for the Escape contract against `crates/codegg-tui/src/components/component.rs::DialogEscDisposition` and `crates/codegg-tui/src/app/mod.rs::App::handle_dialog_key`; re-verify every symbol this skill names before relying on a line number.

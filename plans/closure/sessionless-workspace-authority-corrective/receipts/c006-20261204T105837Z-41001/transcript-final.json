@@ -1,0 +1,21 @@
+{
+  "captured_at": "2026-12-04T10:59:53.223161+00:00",
+  "rows": [
+    {
+      "markers": [
+        "C006_BEFORE_CLOSE",
+        "C006_DURING_CLOSE",
+        "C006_AFTER_REOPEN",
+        "C006_COMPLETE"
+      ],
+      "row": {
+        "data": "{\"id\":\"msg_a6045d998d1e4d72862954391f0f8a10_assistant\",\"session_id\":\"29907b69-0a18-43d2-a390-40fe0c1d75dd\",\"messageID\":\"msg_a6045d998d1e4d72862954391f0f8a10_assistant\",\"parts\":[{\"id\":\"msg_a6045d998d1e4d72862954391f0f8a10_assistant_0\",\"sessionID\":\"29907b69-0a18-43d2-a390-40fe0c1d75dd\",\"messageID\":\"msg_a6045d998d1e4d72862954391f0f8a10_assistant\",\"type\":\"text\",\"text\":\"C006_BEFORE_CLOSE C006_DURING_CLOSE C006_AFTER_REOPEN C006_COMPLETE\"}],\"role\":\"assistant\"}",
+        "id": "msg_a6045d998d1e4d72862954391f0f8a10_assistant",
+        "session_id": "29907b69-0a18-43d2-a390-40fe0c1d75dd",
+        "time_created": 1796381993173,
+        "time_updated": 1796381993173
+      },
+      "table": "message"
+    }
+  ]
+}

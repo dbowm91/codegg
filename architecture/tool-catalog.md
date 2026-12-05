@@ -49,6 +49,8 @@ An ordinary session: `ToolRegistryOptions::default()` with a resolved workspace 
 | `apply_patch` | Mutating | non_idempotent | no | visible |
 | `bash` | ShellExec | non_idempotent | no | visible |
 | `batch_fetch` | ReadOnly | non_idempotent | yes | visible |
+| `browser` | ReadOnly | non_idempotent | no | visible |
+| `browser_act` | Mutating | non_idempotent | no | visible |
 | `ci_watch` | ShellExec | non_idempotent | no | visible |
 | `codesearch` | ReadOnly | non_idempotent | yes | hidden (declared disclosure state is `hidden`) |
 | `command_preflight` | ReadOnly | read_only | no | visible |
@@ -153,6 +155,8 @@ The same session with the `lsp` and `security` domains configured as `disabled` 
 | `apply_patch` | Mutating | non_idempotent | no | visible |
 | `bash` | ShellExec | non_idempotent | no | visible |
 | `batch_fetch` | ReadOnly | non_idempotent | yes | visible |
+| `browser` | ReadOnly | non_idempotent | no | visible |
+| `browser_act` | Mutating | non_idempotent | no | visible |
 | `ci_watch` | ShellExec | non_idempotent | no | visible |
 | `codesearch` | ReadOnly | non_idempotent | yes | hidden (declared disclosure state is `hidden`) |
 | `command_preflight` | ReadOnly | read_only | no | visible |
@@ -215,7 +219,7 @@ The same session with the `lsp` and `security` domains configured as `disabled` 
 | `websearch` | ReadOnly | non_idempotent | no | visible |
 | `write` | Mutating | non_idempotent | no | visible |
 
-147 rows across 4 surfaces, 12 of them hidden.
+151 rows across 4 surfaces, 12 of them hidden.
 
 ## Non-claims
 

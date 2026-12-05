@@ -145,6 +145,9 @@ impl Default for TemplateDialog {
 }
 
 impl Component for TemplateDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
         match key.code {
             crossterm::event::KeyCode::Esc => Some(TuiMsg::CloseDialog),

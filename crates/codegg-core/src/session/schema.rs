@@ -326,6 +326,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 100 {
         migrate_and_record(pool, 100).await?;
     }
+    if current_version < 101 {
+        migrate_and_record(pool, 101).await?;
+    }
 
     Ok(())
 }
@@ -441,6 +444,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             98 => migrate_v98(&mut tx).await?,
             99 => migrate_v99(&mut tx).await?,
             100 => migrate_v100(&mut tx).await?,
+            101 => migrate_v101(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -696,6 +700,39 @@ async fn migrate_v100(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
             PRIMARY KEY (project_id, worktree_id, key)
         )
         "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+async fn migrate_v101(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS user_snippets (
+            id TEXT PRIMARY KEY,
+            description TEXT NOT NULL,
+            command TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            output TEXT NOT NULL,
+            folders TEXT NOT NULL,
+            favorite INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            device_id TEXT NOT NULL,
+            deleted INTEGER NOT NULL CHECK (deleted IN (0, 1)),
+            origin_library TEXT NOT NULL,
+            revision INTEGER NOT NULL CHECK (revision > 0),
+            request_id TEXT
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS user_snippets_request_id_unique ON user_snippets (request_id)",
     )
     .execute(&mut **tx)
     .await
@@ -4686,7 +4723,7 @@ mod migration_upgrade_tests {
             .expect("read the upgraded marker");
         assert_eq!(version, STORAGE_LAYOUT_VERSION as i64);
         assert_eq!(
-            version, 100,
+            version, STORAGE_LAYOUT_VERSION as i64,
             "the layout marker tracks the highest migration"
         );
 
@@ -4966,6 +5003,86 @@ mod migration_upgrade_tests {
                 .await
                 .expect("count migrated rows after second run");
         assert_eq!(count, 2);
+        pool.close().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn v100_snippet_store_migrates_and_reopens_with_all_fields() {
+        use crate::storage::snippets::{SnippetStore, SnippetUpsert};
+
+        let directory = tempfile::tempdir().expect("snippet migration fixture directory");
+        let path = directory.path().join("v100-snippets.db");
+        let pool = open_pool(&path).await;
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=100 {
+            migrate_and_record(&pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read pre-snippet marker");
+        assert_eq!(marker, 100);
+        pool.close().await;
+
+        let pool = open_pool(&path).await;
+        migrate(&pool)
+            .await
+            .expect("upgrade the reopened v100 database");
+        let snippet_tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user_snippets', 'user_snippet_totals') ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("list snippet tables after migration");
+        assert_eq!(snippet_tables, ["user_snippets"]);
+        let mut input = SnippetUpsert::new("compile", "echo <name=default>\n");
+        input.id = Some("legacy-id-verbatim".to_string());
+        input.tag = vec!["build".to_string(), "rust".to_string()];
+        input.output = "output is data".to_string();
+        input.folders = vec!["src".to_string()];
+        input.favorite = true;
+        let store = SnippetStore::new(pool.clone());
+        let created = store
+            .upsert(input, None)
+            .await
+            .expect("write migrated store");
+        assert_eq!(created.id, "legacy-id-verbatim");
+        assert_eq!(created.description, "compile");
+        assert_eq!(created.command, "echo <name=default>\n");
+        assert_eq!(created.tag, ["build", "rust"]);
+        assert_eq!(created.output, "output is data");
+        assert_eq!(created.folders, ["src"]);
+        assert!(created.favorite);
+        assert!(created.created_at > 0);
+        assert_eq!(created.updated_at, created.created_at);
+        assert_eq!(created.device_id, "");
+        assert!(!created.deleted);
+        assert_eq!(created.origin_library, "");
+        assert_eq!(created.revision, 1);
+        drop(store);
+        pool.close().await;
+
+        let pool = open_pool(&path).await;
+        migrate(&pool)
+            .await
+            .expect("reopening a v101 store is idempotent");
+        let reopened = SnippetStore::new(pool.clone())
+            .list()
+            .await
+            .expect("read snippet after restart");
+        assert_eq!(reopened, [created]);
+        let marker: i64 = sqlx::query_scalar("SELECT version FROM migration_version WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("read reopened marker");
+        assert_eq!(marker, STORAGE_LAYOUT_VERSION as i64);
         pool.close().await;
     }
 }

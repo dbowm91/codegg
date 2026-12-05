@@ -1,11 +1,10 @@
 //! The per-model reasoning capability record, its resolution, and the
 //! local admission policy that applies it (ADR-0050).
 //!
-//! The record itself is a schema type, so it lives in `codegg-config`
-//! (the crate both the configuration surface and the core profile share)
-//! and is re-exported here. This module owns the *policy* around it:
-//! how two records merge, how the effective capability for a model is
-//! resolved, and how a resolved selection is admitted or refused.
+//! The record itself is a schema type in `codegg-config`, re-exported
+//! here. This module owns the *policy* around it: how two records merge,
+//! how the effective capability for a model is resolved, and how a
+//! resolved selection is admitted or refused.
 //!
 //! Three properties are load-bearing here:
 //!
@@ -15,9 +14,8 @@
 //!   distinction into a refusal at admission time, not a fabricated
 //!   capability.
 //! * **The accepted-label set is CodeGG's.** The kernel's neutral
-//!   capability type is status-only — it carries no accepted-value list
-//!   and never validates a label — so the set lives in CodeGG's record
-//!   and the kernel supplies the per-dimension decision.
+//!   capability type is status-only — it never validates a label — so the
+//!   set lives in CodeGG's record and the kernel supplies the decision.
 //! * **Resolution is read-only.** Nothing here mutates the adapter
 //!   baseline, the configuration, or any in-flight turn state.
 
@@ -846,23 +844,22 @@ pub fn evaluate_reasoning_selection(
 /// That default is correct only where capability facts exist. CodeGG
 /// publishes a baseline for three adapter families (`anthropic`,
 /// `openai`, `minimax`); every other family — and every model the
-/// discovery overlay does not describe, which at this baseline is all of
-/// them, because the pinned upstream publishes no capability block —
-/// resolves to an all-`Unknown` record.
+/// discovery overlay does not describe, since the pinned upstream
+/// publishes no capability block — resolves to an all-`Unknown` record.
 ///
 /// A fail-closed default over that vacuum turned a *preference* into an
 /// admission condition: a persisted `Off` selection refused every turn on
 /// every model outside those three families, and an `Off` on MiniMax
-/// refused the turn because the model always reasons. Neither model saw a
-/// request, so the core product did not work at all.
+/// refused the turn. Neither model saw a request.
 ///
 /// The shipped policy separates the two questions the kernel asks:
 ///
 /// - **`unknown → Allow`.** No contract is not evidence of unsupported.
 ///   The selection is forwarded verbatim and the provider is the
-///   authority, exactly as an absent capability record means everywhere
-///   else in this workspace. Refusing here invents a fact nobody
-///   published.
+///   authority. Refusing here invents a fact nobody published. An
+///   **effort** choice is the exception: a label with no declared
+///   accepted set is dropped by the provider seam, because the accepted
+///   set is CodeGG's own record.
 /// - **`unsupported → WarnDrop`.** A declared `Unsupported` dimension is
 ///   a fact, so the preference is dropped — with a notice naming what was
 ///   dropped — and the turn still runs. Asking to think harder must not
@@ -1117,10 +1114,8 @@ mod tests {
             ReasoningCapabilityStatus::Unknown
         );
 
-        // The kernel's own default would turn "unknown" into a refusal.
-        // The shipped policy must not: no contract is evidence of
-        // unsupported, so the selection is forwarded and the provider is
-        // the authority.
+        // The record remains Unknown: a fact about the model, not an offer.
+        // With no accepted effort set, D1(a) drops the stored choice with a notice.
         let selection = ReasoningOverride::Effort {
             level: "high".to_string(),
         };
@@ -1131,8 +1126,14 @@ mod tests {
             &ReasoningCapabilityPolicy::default(),
         );
         assert!(
-            kernel_default.is_rejection(),
-            "the kernel default refuses an unknown dimension: {kernel_default:?}"
+            matches!(
+                kernel_default,
+                ReasoningCapabilityDecision::WarnDrop {
+                    dimension: dimension::EFFORT,
+                    ..
+                }
+            ),
+            "an unknown effort choice must be dropped, not forwarded or refused: {kernel_default:?}"
         );
         let shipped = evaluate(
             "some-model",
@@ -1140,10 +1141,20 @@ mod tests {
             &resolution.effective,
             &local_admission_policy(),
         );
+        assert!(
+            matches!(
+                shipped,
+                ReasoningCapabilityDecision::WarnDrop {
+                    dimension: dimension::EFFORT,
+                    ..
+                }
+            ),
+            "the shipped policy must drop an undeclared effort choice: {shipped:?}"
+        );
         assert_eq!(
-            shipped,
-            ReasoningCapabilityDecision::Allow,
-            "the shipped policy must forward an unknown dimension: {shipped:?}"
+            shipped.effective_selection(Some(&selection)),
+            None,
+            "a dropped effort choice must not reach the provider"
         );
     }
 
@@ -1231,20 +1242,38 @@ mod tests {
             other => panic!("expected a dropped dimension, got {other:?}"),
         }
 
-        // AllowWithWarning — reachable only under a policy that says so.
+        // AllowWithWarning remains reachable for an unknown non-effort
+        // dimension under a policy that says so. D1(a) applies only to
+        // effort labels, which have no record-backed offer here.
         let lenient = ReasoningCapabilityPolicy {
             unsupported: CapabilityDisposition::Allow,
             unknown: CapabilityDisposition::AllowWithWarning,
             mixed: CapabilityDisposition::WarnDrop,
         };
-        let uncertain = effort_record(ReasoningCapabilityStatus::Unknown, None);
+        let uncertain = ReasoningCapabilityRecord::default();
         let decision = evaluate("m", Some(&effort), &uncertain, &lenient);
         assert!(
             matches!(
                 decision,
-                ReasoningCapabilityDecision::AllowWithWarning { .. }
+                ReasoningCapabilityDecision::WarnDrop {
+                    dimension: dimension::EFFORT,
+                    ..
+                }
             ),
-            "{decision:?}"
+            "an unknown effort choice is dropped even under a lenient policy: {decision:?}"
+        );
+
+        let budget = ReasoningOverride::Budget { tokens: 2048 };
+        let budget_decision = evaluate("m", Some(&budget), &uncertain, &lenient);
+        assert!(
+            matches!(
+                budget_decision,
+                ReasoningCapabilityDecision::AllowWithWarning {
+                    dimension: dimension::BUDGET,
+                    ..
+                }
+            ),
+            "an unknown budget may proceed with a warning: {budget_decision:?}"
         );
 
         // These are the kernel's own defaults. The daemon does not use
@@ -1274,23 +1303,40 @@ mod tests {
         let unknown = ReasoningCapabilityRecord::default();
         for selection in [
             ReasoningOverride::Off,
-            ReasoningOverride::Effort {
-                level: "xhigh".to_string(),
-            },
             ReasoningOverride::Budget { tokens: 2048 },
         ] {
             let decision = evaluate("m", Some(&selection), &unknown, &policy);
             assert_eq!(
                 decision,
                 ReasoningCapabilityDecision::Allow,
-                "an unknown capability must forward {selection:?}: {decision:?}"
+                "an unknown non-effort dimension must follow the shipped policy: {decision:?}"
             );
             assert_eq!(
                 decision.effective_selection(Some(&selection)),
                 Some(selection.clone()),
-                "a forwarded selection must survive admission unchanged"
+                "a forwarded non-effort selection must survive admission unchanged"
             );
         }
+
+        let effort = ReasoningOverride::Effort {
+            level: "xhigh".to_string(),
+        };
+        let decision = evaluate("m", Some(&effort), &unknown, &policy);
+        assert!(
+            matches!(
+                decision,
+                ReasoningCapabilityDecision::WarnDrop {
+                    dimension: dimension::EFFORT,
+                    ..
+                }
+            ),
+            "an unknown effort choice must be dropped with a notice: {decision:?}"
+        );
+        assert_eq!(
+            decision.effective_selection(Some(&effort)),
+            None,
+            "an undeclared effort choice must not reach the provider"
+        );
 
         let unsupported = effort_record(ReasoningCapabilityStatus::Unsupported, None);
         let effort = ReasoningOverride::Effort {

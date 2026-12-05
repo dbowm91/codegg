@@ -1,0 +1,14 @@
+{
+  "captured_at": "2026-12-04T10:35:33.063854+00:00",
+  "database": "data/codegg/codegg.db",
+  "turn_admission_receipt": {
+    "accepted_at_ms": 1796380488169,
+    "principal_id": "local-owner",
+    "request_sha256": "b8e2ec3fff5b603f332764c9b7792d5738fdb3984b0482787c1a5c4d4d6acdda",
+    "session_id": "81ec5ba3-2b93-4184-9596-15e5f328c994",
+    "status": "failed",
+    "submission_id": "424238fd-c68e-406a-892d-f1cfd799674b",
+    "turn_id": "turn-4435eb58-8772-4185-a53c-05c948a0fc18",
+    "updated_at_ms": 1796380488171
+  }
+}

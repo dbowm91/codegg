@@ -67,7 +67,9 @@ fn render_delay_after(last_render: Option<Instant>, render_interval: Duration) -
 /// terminal — which is why a surface whose liveness depended on it could be
 /// declared working while the arm carrying it was dark.
 pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
-    if app.streaming_active || matches!(app.session_state.session_status, SessionStatus::Working) {
+    let interval = if app.streaming_active
+        || matches!(app.session_state.session_status, SessionStatus::Working)
+    {
         Some(if app.streaming_active {
             STREAM_RENDER_INTERVAL
         } else {
@@ -100,6 +102,16 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
         Some(EXIT_ARM_RENDER_INTERVAL)
     } else {
         None
+    };
+    match (
+        interval,
+        app.file_tree_coordinator
+            .file_change_refresh_delay(Instant::now()),
+    ) {
+        (Some(current), Some(refresh)) => Some(current.min(refresh)),
+        (Some(current), None) => Some(current),
+        (None, Some(refresh)) => Some(refresh),
+        (None, None) => None,
     }
 }
 
@@ -134,9 +146,12 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
             tracing::warn!("No TUI command channel prepared in app, creating one now");
             let (tx, rx) = mpsc::channel(app::TUI_CMD_CHANNEL_CAPACITY);
             app.tui_cmd_tx = Some(tx);
+            app.mark_tui_cmd_channel_ready();
             rx
         }
     };
+
+    app.reissue_pending_startup_work();
 
     let mut last_render: Option<Instant> = None;
     let mut needs_render = true;
@@ -481,6 +496,12 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                         );
                         needs_render = true;
                     }
+                }
+                if app_events::service_debounced_file_tree_refresh(
+                    app,
+                    std::time::Instant::now(),
+                ) {
+                    needs_render = true;
                 }
                 if app.check_turn_stall() {
                     needs_render = true;

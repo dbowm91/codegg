@@ -1,0 +1,2 @@
+daemon logging to /tmp/c006h-41001/.tui-test/c006-second-41001.log
+no active session; run `tui-test open` (or `tui-test run <program>`) first

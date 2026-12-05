@@ -189,12 +189,13 @@ adapter's aliases, transforms, and recovery policy.
 
 ## Reasoning Capability Record
 
-An adapter may declare what the model family accepts on the reasoning
+An adapter may declare what the model accepts on the reasoning
 dimensions: the accepted effort labels, whether reasoning can be turned
 off, whether a fixed thinking budget is accepted, and whether the model
 always reasons. The record is compiled into the binary and resolved per
-turn, so an unsupported selection is refused locally instead of being
-forwarded for the provider to reject.
+turn. An effort label is offered and sent only when this model record
+declares it; an undeclared stored label is dropped with a notice, and the
+turn proceeds on the model's default.
 
 ### The Record
 
@@ -212,14 +213,20 @@ so an **undeclared** dimension is `Unknown`, never `Unsupported`:
 
 `Unknown` is a claim about *knowledge*, not about the model: an undeclared
 dimension means "nobody has published a contract for this", which is not
-the same as "the model refuses this". The kernel's fail-closed policy is
-what turns that distinction into a refusal at admission time; the record
-never collapses the two states into each other.
+the same as "the model refuses this". The record never collapses the two
+states into each other. The daemon's shipped dispositions are described
+below; for effort, an absent accepted-label declaration never authorizes
+a label, and a stored choice is dropped with a notice instead of refusing
+the turn.
 
 The accepted-label set is never a fixed enumeration and never fabricated.
-A label is carried verbatim; a depth label is never converted into a
-token budget; a bound is never invented for a model whose maximum nobody
-has published.
+A label is offered and carried verbatim only when it appears in the
+resolved model record; an absent or unestablished effort axis offers no
+label. A stored label no longer declared is dropped with a notice before
+wire construction, not rewritten or refused. A depth label is never
+converted into a token budget; a bound is never invented for a model whose
+maximum nobody has published. The known-label convenience set is not a
+source of model offers.
 
 ### The Per-Model Record
 
@@ -293,7 +300,7 @@ and it is **not** the kernel's fail-closed default:
 
 | Dimension | Kernel default | Shipped | Why |
 |---|---|---|---|
-| `unknown` | `Reject` | `Allow` | No contract is not evidence of unsupported. The selection is forwarded verbatim and the provider is the authority — the same meaning an absent record has everywhere else in this workspace |
+| `unknown` | `Reject` | `Allow`, except an effort selection without a declared effort axis is `WarnDrop` | No contract is not evidence of unsupported, so an ordinary turn still proceeds. An effort label is sent only when the model record declares it; a stored label without that declaration is dropped and the model default applies. |
 | `unsupported` | `Reject` | `WarnDrop` | A declared `Unsupported` dimension is a fact, so the preference is dropped with a notice and the turn still runs |
 | `mixed` | `WarnDrop` | `WarnDrop` | The kernel's own disposition, retained |
 
@@ -353,20 +360,23 @@ adapter whose match wins for them.
 | `deepseek-v4-pro` | `supported` | `unknown` | `unsupported` | `high, max` |
 | `glm-5.3`, `glm-5.3-flash` | `supported` | `unknown` | `unsupported` | `low, high, max` |
 | `grok-4.7` | `supported` | `unknown` | `unsupported` | `low, medium, high, xhigh` |
+| `muse-spark-1.3-contributor`, `muse-spark-1.2-contributor` | `supported` | `unknown` | `unsupported` | `minimal, low, medium, high, xhigh` |
 | `gpt-6-luna`, `gpt-5.6-luna` | `supported` | `supported` | `unsupported` | `none, low, medium, high, xhigh, max` |
 | `hy3` | `supported` | `supported` | `unsupported` | `none, low, high` |
 | `hy4-preview` | `supported` | `supported` | `unsupported` | `none, high` |
 | `kimi-k3` | `supported` | `unknown` | `unsupported` | `max` |
 | `qwen3.8-max` | `supported` | `supported` | `supported` (max `262144`) | `low, medium, xhigh` |
 | `qwen3.7-plus` | `unknown` | `supported` | `supported` (max `262144`) | — |
+| `qwen3.8-flash` | `unsupported` | `supported` | `supported` | — |
 | `minimax-m3` | `unknown` | `supported` | `unsupported` | toggle only |
+| `mimo-v2.6-flash`, `mimo-v2.6-pro` | `unsupported` | `unknown` | `unsupported` | — |
 
 Three rules decided the mapping, and each one is a rule about the
 **wire**, not about the model:
 
-- **The published labels minus `"none"` are the effort ladder.** `"none"`
-  is the provider's spelling for "reasoning off", which is the *disable*
-  dimension, not an effort level.
+- **The catalog effort list is preserved verbatim and in order.** This includes
+  `"none"`, which also establishes `disable_status = "supported"`; the
+  generator does not strip it from `accepted_effort_labels`.
 - **The dimensions follow the wire surface the model resolves to.**
   `opencode_go` models resolve to Chat Completions and Responses, which
   carry an effort label and no thinking budget; a model whose surface
@@ -376,8 +386,30 @@ Three rules decided the mapping, and each one is a rule about the
   toggle nor `"none"`.** Nobody published whether the model can be turned
   off, which is not the same claim as "it cannot be".
 
-The provenance date of the catalog read is recorded in the asset itself,
-so a stale ladder is a visible fact rather than an invisible drift.
+The checked-in `crates/codegg-core/assets/model-adapters/opencode_go_catalog.json`
+contains the dated provider response, the reviewed wire-resolved IDs, and the
+selectable IDs defined as the intersection of catalog `type = "chat"` models
+and those wire routes. Run `python3 scripts/capture_model_adapters.py` to
+regenerate records offline, `--check` to detect drift without writing, and
+`--self-test` to exercise the generator's validation. `--refresh` is the
+explicit network-fetch path; it updates the capture before generation.
+
+Each asset header names the capture and its ISO date. Every generated table
+has `BEGIN/END GENERATED REASONING RECORD` markers and a source comment in
+this form:
+
+`# Source: YYYY-MM-DD opencode_go_catalog.json#model:<id>[,<id>...]/capabilities/reasoning`
+
+The model IDs are the exact catalog entries that share the generated record;
+the date identifies the checked-in capture, not the current live catalog.
+
+`scripts/capture_model_adapters.py --check` verifies the generated records
+against the captured catalog. `scripts/check_reasoning_offer_provenance.py`
+separately requires a dated source reference on every `accepted_effort_labels`
+record in `opencode_go.toml` and `opencode_go_deepseek.toml`, and uses
+`scripts/rust_test_scan.py` to ensure `an_unestablished_effort_axis_offers_no_effort_labels`
+remains present and not ignored. It does not recreate the offer rule in
+Python.
 
 ## Key Types & APIs
 
@@ -595,7 +627,19 @@ tool-call parsers, reasoning parsers, or auto-tool-choice settings.
 - [provider.md](provider.md) — provider trait and registry
 - [config.md](config.md) — the `[model_profile.<model>]` config schema
 
-## Source Verification
+## Source verification
+
+2026-12-04 — re-read `ReasoningCapabilityRecord::validate` in
+`crates/codegg-config/src/schema.rs`, `evaluate_reasoning_selection` in
+`crates/codegg-core/src/model_profile/capability.rs`, `reasoning_options` in
+`crates/codegg-protocol/src/provider.rs`, and the OpenCode Go records in
+`crates/codegg-core/assets/model-adapters/opencode_go.toml` and
+`opencode_go_deepseek.toml`.
+
+2026-12-04 — read `scripts/capture_model_adapters.py`, the dated
+`crates/codegg-core/assets/model-adapters/opencode_go_catalog.json` capture,
+and both generated OpenCode Go TOML assets to verify selectable-model coverage,
+record provenance, and the published effort-label mapping.
 
 Verified 2026-10-23 against
 `crates/codegg-core/src/model_profile/{adapter,resolve,types,policy}.rs`,

@@ -6,15 +6,30 @@ use ratatui::Frame;
 use std::sync::Arc;
 
 use crate::app::TuiMsg;
-use crate::components::component::{Component, DialogType};
+use crate::components::component::{Component, DialogEscDisposition, DialogType};
 use crate::components::hint_line::HintLine;
+use crate::components::list_filter::{KeyOutcome, ListFilter};
 use crate::components::section::{Section, SectionFrame};
+use crate::input::InputMode;
 use crate::theme::Theme;
 
-/// The verbs this box dispatches; `a` is armed only by `ProjectInit`.
-fn hint(info_type: &InfoType) -> HintLine {
+/// The verbs a **hosted** box dispatches, by mode.
+///
+/// `a` is armed only by `ProjectInit` and the filter ladder only by the Logs
+/// viewer. Insert is the filter's mode, so its row names the mode step and the
+/// text keys instead of movement: `j`/`k` are query characters there.
+fn hint(info_type: &InfoType, mode: InputMode) -> HintLine {
     let mut hint = HintLine::new();
+    if *info_type == InfoType::Logs && mode == InputMode::Insert {
+        hint.push_required("Esc", "normal")
+            .push("type", "filter")
+            .push("Bksp", "edit");
+        return hint;
+    }
     hint.push("j/k", "scroll");
+    if *info_type == InfoType::Logs {
+        hint.push("i", "filter");
+    }
     if *info_type == InfoType::ProjectInit {
         hint.push("a", "publish");
     }
@@ -53,7 +68,13 @@ pub struct InfoDialog {
     styled_lines: Option<Vec<Line<'static>>>,
     theme: Arc<Theme>,
     scroll: usize,
+    last_max_scroll: usize,
+    /// Body rows the last paint had, so a page key moves by one window.
+    last_visible_rows: usize,
     custom_footer: Option<HintLine>,
+    /// The shared filter. It is live only on the Logs viewer, whose rows are
+    /// lines a reader searches; every other InfoType is a report.
+    filter: ListFilter,
 }
 
 impl InfoDialog {
@@ -64,7 +85,10 @@ impl InfoDialog {
             styled_lines: None,
             theme,
             scroll: 0,
+            last_max_scroll: 0,
+            last_visible_rows: 0,
             custom_footer: None,
+            filter: ListFilter::new(),
         }
     }
 
@@ -72,24 +96,20 @@ impl InfoDialog {
         self.lines = lines;
         self.styled_lines = None;
         self.scroll = 0;
+        self.last_max_scroll = 0;
     }
 
     /// Set trusted, already interpreted presentation lines such as the local
     /// VT screen. This accepts ratatui styles, never raw terminal escapes.
-    /// Replace the content without discarding the reader's position.
     ///
-    /// The scroll offset is deliberately preserved and re-clamped rather than
-    /// reset. This dialog is refreshed on every completion and on every
-    /// forwarded keystroke, so a reset here means any scrolling a reader did
-    /// is silently undone by whatever arrives next — the offset the reader set
-    /// never survives to be used.
+    /// The scroll offset is preserved rather than reset: this dialog is
+    /// refreshed on every completion, so a reset would silently undo the
+    /// reader's scrolling. No clamp either — the render pass owns it.
     pub fn set_styled_content_preserving_scroll(&mut self, lines: Vec<Line<'static>>) {
         let scroll = self.scroll;
         self.set_styled_content(lines);
-        // No clamp here: `max_scroll` depends on the render width, which this
-        // widget cannot see, and the render pass already clamps `scroll` to
-        // the true maximum. Preserving the raw offset keeps `usize::MAX`, the
-        // "as far down as possible" sentinel, meaningful.
+        // Keep the raw offset: `usize::MAX` is the "as far down as possible"
+        // sentinel, and the render pass clamps it to the true maximum.
         self.scroll = scroll;
     }
 
@@ -97,11 +117,18 @@ impl InfoDialog {
         self.lines.clear();
         self.styled_lines = Some(lines);
         self.scroll = 0;
+        self.last_max_scroll = 0;
     }
 
     pub fn set_info_type(&mut self, info_type: InfoType) {
+        if self.info_type != info_type {
+            // A query names rows of one body. A different body would be
+            // filtered by a query its reader never typed for it.
+            self.filter = ListFilter::new();
+        }
         self.info_type = info_type;
         self.scroll = 0;
+        self.last_max_scroll = 0;
     }
 
     fn title(&self) -> &'static str {
@@ -149,12 +176,9 @@ impl InfoDialog {
     /// Scroll to the last content line. Used by append-only windows
     /// (`/logs`) whose newest entry is at the bottom.
     pub fn scroll_to_end(&mut self) {
-        // Scroll offsets are counted in *wrapped rows*, so the end position is
-        // not derivable from `lines.len()` without the render width. The
-        // render pass clamps `scroll` to the real maximum, so the sentinel is
-        // the correct way to express "as far down as possible"; clamping
-        // against the logical line count here left the final line off-screen
-        // whenever an earlier line wrapped.
+        // Counted in *wrapped rows*, so the end is not derivable from
+        // `lines.len()`; the render pass clamps this sentinel to the real
+        // maximum, which is what keeps the final wrapped row reachable.
         self.scroll = usize::MAX;
     }
 
@@ -166,18 +190,88 @@ impl InfoDialog {
         self.custom_footer = Some(footer);
     }
 
-    /// False for `/shell show`: its caller row names five keys (`i`/`a`/`r`/`k`/`e`)
-    /// whose **verbs** no arm of `handle_key` dispatches. `k` is not an
-    /// exception to that — it reaches the scroll arm and scrolls, which is why
-    /// the row was misleading rather than merely unsupported; the other four
-    /// are app-layer intents needing a shell-detail id this widget is never
-    /// handed.
+    /// False for `/shell show`: its caller row names five keys whose verbs no
+    /// arm of `handle_key` dispatches — four need a shell-detail id this widget
+    /// is never handed, and `k` only reaches the scroll arm.
     fn renders_caller_footer(&self) -> bool {
         self.info_type != InfoType::ShellShow
     }
 
     pub fn content_lines(&self) -> &[String] {
         &self.lines
+    }
+
+    /// The Logs viewer filters its own lines; every other InfoType is a
+    /// report, and a query over one is a different capability.
+    fn filterable(&self) -> bool {
+        self.info_type == InfoType::Logs
+    }
+
+    /// The query and the mode, so a caller can prove both survived a move.
+    pub fn filter_query(&self) -> &str {
+        self.filter.query()
+    }
+
+    pub fn filter_mode(&self) -> InputMode {
+        self.filter.mode()
+    }
+
+    /// True while the filter owns the keyboard.
+    fn filter_insert(&self) -> bool {
+        self.filterable() && self.filter.mode() == InputMode::Insert
+    }
+
+    /// Whether the query keeps one line. With no query the answer is `true`
+    /// without reading it, so an unfiltered box pays nothing per row.
+    fn keeps(&self, text: &str) -> bool {
+        !self.filter.filtering() || self.filter.matches(&[text])
+    }
+
+    /// The searchable text of a styled line: its spans, in order.
+    fn styled_text(line: &Line<'static>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    /// The logical lines, and how many of them the query keeps.
+    ///
+    /// The second number counts *authored* lines, not wrapped rows, because a
+    /// query matches a line: "n rows match" would name a unit nobody sees.
+    fn line_counts(&self) -> (usize, usize) {
+        match &self.styled_lines {
+            Some(lines) => (
+                lines.len(),
+                lines
+                    .iter()
+                    .filter(|line| self.keeps(&Self::styled_text(line)))
+                    .count(),
+            ),
+            None => (
+                self.lines.len(),
+                self.lines
+                    .iter()
+                    .filter(|line| self.keeps(line.as_str()))
+                    .count(),
+            ),
+        }
+    }
+
+    /// Move the viewport by `delta` wrapped rows, from the end sentinel when
+    /// one is stored. `j`/`k`, the arrows and the page keys share it so the
+    /// three cannot disagree about where "up from the end" is.
+    fn scroll_rows(&mut self, delta: isize) {
+        let amount = delta.unsigned_abs();
+        if delta < 0 {
+            self.scroll = if self.scroll == usize::MAX {
+                self.last_max_scroll.saturating_sub(amount)
+            } else {
+                self.scroll.saturating_sub(amount)
+            };
+        } else {
+            self.scroll = self.scroll.saturating_add(amount);
+        }
     }
 
     /// The rows this box's content asks for, before wrapping.
@@ -187,10 +281,12 @@ impl InfoDialog {
     /// deliberately does not wrap: a second measure of the content per frame
     /// is what the render-cost contract forbids.
     fn content_rows(&self) -> u16 {
-        let rows = match &self.styled_lines {
+        let mut rows = match &self.styled_lines {
             Some(lines) => lines.len(),
             None => self.lines.len(),
         };
+        // The filter row is chrome this body draws for itself.
+        rows += usize::from(self.filterable());
         if rows == 0 && self.empty_context_cost_usage() {
             1
         } else {
@@ -214,19 +310,11 @@ impl InfoDialog {
 
     /// Draw the body, with or without the chrome around it.
     ///
-    /// This is the **only** place the viewport is computed, and both render
-    /// paths go through it. That is structural rather than tidy, because the
-    /// viewport cannot be derived twice without being derived differently:
-    ///
-    /// - `handle_key`'s `Down`/`j` arm deliberately does not bound `scroll`,
-    ///   because a line that wraps occupies several rows and the reachable
-    ///   maximum is larger than `lines.len()`.
-    /// - `scroll_to_end` therefore stores a `usize::MAX` sentinel instead of an
-    ///   offset, for the same reason.
-    ///
-    /// The clamp is applied to the start index, never written back to
-    /// `self.scroll`: the sentinel has to outlive this call, because
-    /// `set_styled_content_preserving_scroll` restores it on every refresh.
+    /// This is the **only** place the viewport is computed, and both paths go
+    /// through it: `Down`/`j` leaves `scroll` unbounded because a wrapped line
+    /// costs several rows, so the maximum is not `lines.len()`. The clamp is
+    /// applied to the start index and never written back, because
+    /// `scroll_to_end`'s sentinel has to outlive the call.
     fn render_body(
         &mut self,
         frame: &mut Frame,
@@ -234,10 +322,10 @@ impl InfoDialog {
         theme: &Arc<Theme>,
         chrome: SectionFrame,
     ) {
-        // `para_area` is what the paragraph is handed; `text_area` is what it
-        // paints text into. The content box's section answers exactly the rect
-        // inside its edge, so the two are always the same rect.
-        let (para_area, text_area, status_area) = match chrome {
+        // `para_area` is what the paragraph is handed and what it paints text
+        // into: the content box's section answers exactly the rect inside its
+        // edge, so there is one rect here and not two.
+        let (para_area, status_area) = match chrome {
             SectionFrame::Owned => {
                 let chunks = Layout::vertical([
                     Constraint::Length(Section::owned_height(TITLE_ROWS)),
@@ -255,27 +343,21 @@ impl InfoDialog {
                 // edge is drawn below, once the hint knows whether there is a
                 // scroll position to report.
                 let text = Section::plain(theme).inner(chunks[1]);
-                (text, text, Some(chunks[1]))
+                (text, Some(chunks[1]))
             }
             SectionFrame::Hosted => {
-                // `area` is the host's **full** column rect, border cells
-                // included, so the body has to be inset by the frame before
-                // anything is drawn into it. The hosted arm of `Section` is
-                // that inset, and it writes no cell, so the host's edge is
-                // untouched. A zero-sized interior returns without painting:
-                // the host's chrome is already on screen, so the honest result
-                // is an empty column, not a panic.
+                // `area` is the host's **full** rect, so the body is inset by
+                // the hosted frame, which writes no cell: the host's edge is
+                // untouched. A zero-sized interior paints nothing rather than
+                // panicking; the host's chrome is already on screen.
                 let inner = Section::plain(theme)
                     .frame(SectionFrame::Hosted)
                     .draw(area, frame.buffer_mut());
                 if inner.width == 0 || inner.height == 0 {
                     return;
                 }
-                // One row is held back for the scroll indicator, and only when
-                // there is room for content as well. Reserving it
-                // unconditionally rather than only once there is something to
-                // report is what keeps `visible_lines` independent of whether
-                // the indicator renders — otherwise the viewport would depend
+                // One row is held back for the scroll indicator even when
+                // there is nothing to report, so the viewport does not depend
                 // on its own output.
                 if inner.height >= 2 {
                     let body = Rect {
@@ -287,37 +369,68 @@ impl InfoDialog {
                         height: 1,
                         ..inner
                     };
-                    (body, body, Some(status))
+                    (body, Some(status))
                 } else {
-                    (inner, inner, None)
+                    (inner, None)
                 }
             }
         };
 
-        let visible_lines = text_area.height as usize;
+        // The filter row is the filterable viewer's own: `i`, the query and
+        // the INS/NOR badge live there, and it costs one body row.
+        let (para_area, filter_area) = if self.filterable() && para_area.height > 0 {
+            let filter = Rect {
+                height: 1,
+                ..para_area
+            };
+            let body = Rect {
+                y: para_area.y.saturating_add(1),
+                height: para_area.height - 1,
+                ..para_area
+            };
+            (body, Some(filter))
+        } else {
+            (para_area, None)
+        };
+        let visible_lines = para_area.height as usize;
         // Long log lines must wrap rather than run off the right edge. The
         // rows are produced here instead of by `Paragraph::wrap` because
         // `line_count` is behind ratatui's unstable `rendered-line-info`
         // feature, so the scroll offset has to be counted against the same
         // wrapping this code performs — otherwise a wrapped line occupies
         // several rows while the offset advances by one.
-        let inner_width = text_area.width;
+        let inner_width = para_area.width;
+        let (all_lines, matched_lines) = self.line_counts();
         let display_lines: Vec<Line<'static>> = if self.empty_context_cost_usage() {
             vec![Line::from(Span::styled(
                 "—",
                 Style::default().fg(theme.muted).add_modifier(Modifier::DIM),
             ))]
+        } else if self.filter.filtering() && matched_lines == 0 {
+            // A filtered body with no match is not an empty body: the
+            // sentence says what was searched for and found none.
+            vec![Line::from(Span::styled(
+                format!("no lines match \"{}\"", self.filter.query().trim()),
+                Style::default().fg(theme.muted),
+            ))]
         } else if let Some(styled_lines) = &self.styled_lines {
-            styled_lines.clone()
+            styled_lines
+                .iter()
+                .filter(|line| self.keeps(&Self::styled_text(line)))
+                .cloned()
+                .collect()
         } else {
             self.lines
                 .iter()
+                .filter(|line| self.keeps(line.as_str()))
                 .flat_map(|s| crate::wrap::wrap_to_strings(s, inner_width))
                 .map(|row| Line::from(Span::styled(row, Style::default().fg(theme.foreground))))
                 .collect()
         };
         let total_lines = display_lines.len();
         let max_scroll = total_lines.saturating_sub(visible_lines);
+        self.last_max_scroll = max_scroll;
+        self.last_visible_rows = visible_lines;
 
         let start_idx = self.scroll.min(max_scroll);
         let end_idx = (start_idx + visible_lines).min(total_lines);
@@ -325,7 +438,25 @@ impl InfoDialog {
         let visible: Vec<Line> = display_lines[start_idx..end_idx].to_vec();
         let content_para = Paragraph::new(visible).style(Style::default().fg(theme.foreground));
 
-        let scroll_indicator = if total_lines > visible_lines {
+        // A filtered body is not the whole body, so the indicator names both
+        // units: wrapped rows for the position, authored lines for the match.
+        let scroll_indicator = if self.filter.filtering() {
+            let mut indicator = String::new();
+            if total_lines > visible_lines {
+                indicator.push_str(&format!(
+                    "Showing {}-{} of {} · ",
+                    start_idx + 1,
+                    end_idx,
+                    total_lines
+                ));
+            }
+            let noun = if all_lines == 1 { "line" } else { "lines" };
+            indicator.push_str(&format!(
+                "filtered: {} of {} {noun}",
+                matched_lines, all_lines
+            ));
+            Some(indicator)
+        } else if total_lines > visible_lines {
             Some(format!(
                 "Showing {}-{} of {}",
                 start_idx + 1,
@@ -336,6 +467,16 @@ impl InfoDialog {
             None
         };
 
+        if let Some(filter_area) = filter_area {
+            let row = match chrome {
+                SectionFrame::Owned => {
+                    self.filter
+                        .filter_row_with_badge_foreground(theme, "lines", theme.foreground)
+                }
+                SectionFrame::Hosted => self.filter.filter_row(theme, "lines"),
+            };
+            frame.render_widget(Paragraph::new(Line::from(row)), filter_area);
+        }
         match chrome {
             SectionFrame::Owned => {
                 let custom = if self.renders_caller_footer() {
@@ -345,29 +486,37 @@ impl InfoDialog {
                 };
                 let edge = status_area.expect("modal always has a content edge");
                 // One row, one producer, and the edge's **real** width is the
-                // budget: three things want the front of one line, and rendering
-                // unbounded let the frame clip mid-item instead, so the position
-                // vanished at 44 columns. `fit_parts` drops whole items from the
-                // end, so the order is the priority — the exit, then the
-                // position (the surface's documented must-show), then the verbs.
-                // The position and a caller footer are values, not verbs.
+                // budget: the exit first, then the position (the documented
+                // must-show), then the verbs; `fit_parts` drops whole items
+                // from the end, so the order is the priority.
                 let budget = usize::from(edge.width.saturating_sub(4)).max(1);
                 let mut hint = HintLine::new();
-                match (custom, &scroll_indicator) {
-                    (Some(custom), Some(indicator)) => {
-                        hint.push_line(custom).push(indicator, "");
-                    }
-                    (Some(custom), None) => {
+                match custom {
+                    Some(custom) => {
                         hint.push_line(custom);
+                        if let Some(indicator) = &scroll_indicator {
+                            hint.push(indicator, "");
+                        }
                     }
-                    (None, Some(indicator)) => {
-                        hint.push_required("Esc/Enter", "close")
-                            .push(indicator, "")
-                            .push("j/k", "scroll");
+                    // Typing: the exit rung is the mode step, `j`/`k` are
+                    // text, and `Enter` still closes.
+                    None if self.filter_insert() => {
+                        hint.push_required("Esc", "normal")
+                            .push("Enter", "close")
+                            .push("Bksp", "edit");
+                        if let Some(indicator) = &scroll_indicator {
+                            hint.push_required(indicator, "");
+                        }
                     }
-                    (None, None) => {
-                        hint.push_required("Esc/Enter", "close")
-                            .push("j/k", "scroll");
+                    None => {
+                        hint.push_required("Esc/Enter", "close");
+                        if self.filterable() {
+                            hint.push("i", "filter");
+                        }
+                        if let Some(indicator) = &scroll_indicator {
+                            hint.push_required(indicator, "");
+                        }
+                        hint.push("j/k", "scroll");
                     }
                 }
                 let hint_text = hint.render(budget);
@@ -395,6 +544,37 @@ impl InfoDialog {
 }
 
 impl Component for InfoDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        match self.info_type {
+            // Both states resolve Esc in the box's own reader: focused it
+            // leaves insert, viewing it closes or drops a selection. The host's
+            // close runs first otherwise; see `architecture/tui.md`.
+            InfoType::TerminalShow => DialogEscDisposition::PreserveInsert,
+            // The filter ladder owns the first Esc; the host's close owns the
+            // second, which is why the disposition follows the mode.
+            InfoType::Logs => {
+                if self.filter_insert() {
+                    DialogEscDisposition::PreserveInsert
+                } else {
+                    DialogEscDisposition::CloseInNormal
+                }
+            }
+            InfoType::Context
+            | InfoType::Cost
+            | InfoType::Usage
+            | InfoType::ShellShow
+            | InfoType::Stats
+            | InfoType::TaskList
+            | InfoType::GoalShow
+            | InfoType::MemoryResults
+            | InfoType::DoctorReport
+            | InfoType::Agents
+            | InfoType::Collaborators
+            | InfoType::Team
+            | InfoType::Control
+            | InfoType::ProjectInit => DialogEscDisposition::CloseInNormal,
+        }
+    }
     /// A viewer box states its line count, and never less than the legacy
     /// popup: its content changes while it is open, and a box that resized on
     /// every refresh would move under the reader's cursor.
@@ -404,20 +584,50 @@ impl Component for InfoDialog {
         crate::components::dialog_size::preferred_rows(available, rows)
     }
 
-    /// A plain viewer box: no composer, no live filter, no mode of its own,
-    /// so the panel host may resolve `Shift+←/→/↑/↓` as the docking gesture
-    /// before this dialog sees the key.
+    /// The Logs viewer owns a filter buffer, so it answers the docking
+    /// gesture itself in Normal mode; every other InfoType owns no buffer and
+    /// lets the host resolve the gesture for it.
     fn docks_as_viewer(&self) -> bool {
-        {
-            true
-        }
+        !self.filterable()
     }
     fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Option<TuiMsg> {
+        if self.filterable() {
+            // The gesture is the box's while it can be typed into: `Shift+L`
+            // is the letter `L` in Insert, and Normal is where it becomes the
+            // placement again.
+            if self.filter.mode() == InputMode::Normal {
+                if let Some(dir) = crate::panels::direction_of(key) {
+                    return Some(TuiMsg::MoveDirection(dir));
+                }
+            }
+            let before = self.filter.query().len();
+            let outcome = self.filter.handle_key(key);
+            if self.filter.query().len() != before {
+                // A new query is a new list: show it from its first row.
+                self.scroll = 0;
+                self.last_max_scroll = 0;
+            }
+            return match outcome {
+                // The ladder fell through Normal: the box's close.
+                KeyOutcome::Exit => Some(TuiMsg::CloseDialog),
+                KeyOutcome::Step(delta) => {
+                    self.scroll_rows(delta);
+                    None
+                }
+                KeyOutcome::Page(delta) => {
+                    let page = self.last_visible_rows as isize;
+                    self.scroll_rows(delta.saturating_mul(page));
+                    None
+                }
+                KeyOutcome::Handled if key.code == crossterm::event::KeyCode::Enter => {
+                    Some(TuiMsg::CloseDialog)
+                }
+                KeyOutcome::Handled => None,
+            };
+        }
         match key.code {
             crossterm::event::KeyCode::Up | crossterm::event::KeyCode::Char('k') => {
-                if self.scroll > 0 {
-                    self.scroll -= 1;
-                }
+                self.scroll_rows(-1);
                 None
             }
             crossterm::event::KeyCode::Down | crossterm::event::KeyCode::Char('j') => {
@@ -427,7 +637,7 @@ impl Component for InfoDialog {
                 // wrapped content unreachable. The render pass clamps
                 // `scroll` to the true maximum, and `saturating_add` keeps
                 // the `usize::MAX` sentinel from wrapping on repeat.
-                self.scroll = self.scroll.saturating_add(1);
+                self.scroll_rows(1);
                 None
             }
             crossterm::event::KeyCode::Char('a') if self.info_type == InfoType::ProjectInit => {
@@ -438,7 +648,6 @@ impl Component for InfoDialog {
             _ => None,
         }
     }
-
     fn update(&mut self, msg: TuiMsg) -> Option<TuiMsg> {
         match msg {
             TuiMsg::CloseDialog => Some(TuiMsg::CloseDialog),
@@ -446,45 +655,23 @@ impl Component for InfoDialog {
         }
     }
 
-    /// The verbs this box dispatches, for the panel host's status line.
-    ///
-    /// This is a claim about what a **hosted** box does, because the hosted
-    /// panel is the only surface that reads it. `handle_key` has two further
-    /// arms, and neither belongs here:
-    ///
-    /// - `Esc` means two different things in the two surfaces. It is the mode
-    ///   switch now, so it reaches a hosted panel rather than being claimed by
-    ///   the host, but in a column it leaves the widget's own mode instead of
-    ///   closing the box. Naming it here would teach that `Esc` closes the
-    ///   box, which is the one thing it does not do there.
-    /// - `Enter` does arrive, and closes nothing: docking *pops* the box off
-    ///   the modal stack, so `TuiMsg::CloseDialog` runs `close_dialog()` against
-    ///   an empty stack. `Shift+←` is the way back to a modal, and the host
-    ///   already says so next to this text.
-    ///
-    /// A caller-supplied footer is deliberately not reused: `/project-init`'s
-    /// `"a: publish   Esc: cancel"` describes the **modal** box, where `Esc`
-    /// really does close. `renders_caller_footer` covers `/shell show`.
-    ///
-    /// Per `InfoType` and not per `DialogType`: `ProjectInit` and `Team` share
-    /// `DialogType::Team` and therefore one panel, and only the first of the
-    /// two arms `a`.
+    /// The verbs this box dispatches, for the panel host's status line: a
+    /// claim about a **hosted** box. `Esc` is named only in Insert, where it is
+    /// the mode step; Normal-mode `Esc` closes modally and does nothing in a
+    /// column. `Enter` is never named, because docking pops the box off the
+    /// modal stack. Per `InfoType`, not `DialogType`: `ProjectInit` and `Team`
+    /// share one panel and only the first arms `a`.
     fn keymap_hint_line(&self) -> Option<HintLine> {
-        Some(hint(&self.info_type))
+        Some(hint(&self.info_type, self.filter.mode()))
     }
-
     fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         self.render_body(frame, area, theme, SectionFrame::Owned);
     }
 
-    /// The body alone, inside the frame the host already drew.
-    ///
-    /// `Component::render`'s three stacked bordered boxes overwrote the host's
-    /// border, its title and the `●` focus marker, which is why this seam
-    /// exists. What is left here is deliberately the *same routine* the modal
-    /// path uses rather than a second implementation of it: see
-    /// [`InfoDialog::render_body`] for why two clamps would not be one
-    /// implementation.
+    /// The body alone, inside the frame the host already drew: `render`'s three
+    /// stacked bordered boxes would overwrite the host's border, title and `●`
+    /// focus marker. Deliberately the *same* routine the modal path uses, so
+    /// there is one viewport computation rather than two.
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         self.render_body(frame, area, theme, SectionFrame::Hosted);
     }
@@ -552,9 +739,9 @@ mod tests {
         let (w, h) = (40u16, 12u16);
         // Geometry: the title box takes three rows and the content box the rest
         // of them, of which its border spends two. The verbs ride that border
-        // and cost no row, so every remaining row is a content row.
+        // and the filter row costs one more, so the body is what is left.
         let inner_width = (w - 2) as usize;
-        let visible_rows = (h - 3 - 2) as usize;
+        let visible_rows = (h - 3 - 2 - 1) as usize;
         // One token longer than every visible row together: clipping would
         // leave the tail rows empty, so a filled view is proof of wrapping
         // rather than of a token that happened to fit.
@@ -595,6 +782,25 @@ mod tests {
         assert!(
             rows.concat().contains("last"),
             "scrolled view must end at the last logical line"
+        );
+    }
+
+    #[test]
+    fn upward_scroll_moves_back_from_the_end_sentinel() {
+        let mut dialog = InfoDialog::new(Arc::new(Theme::dark()), InfoType::Logs, wrapped_body());
+        dialog.scroll_to_end();
+        let at_end = draw(&mut dialog, 44, 16, true).concat();
+        assert!(at_end.contains("LASTLINE"), "the reader starts at the tail");
+
+        let max_scroll = dialog.last_max_scroll;
+        assert!(max_scroll > 0, "the wrapped body has a scrollable extent");
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+
+        assert_eq!(dialog.scroll, max_scroll - 1);
+        let one_row_up = draw(&mut dialog, 44, 16, true).concat();
+        assert!(
+            !one_row_up.contains("LASTLINE"),
+            "one upward move leaves the last wrapped row behind"
         );
     }
 
@@ -799,7 +1005,7 @@ mod tests {
 
         assert_eq!(hint(InfoType::ProjectInit), "j/k scroll · a publish");
         assert_eq!(hint(InfoType::Team), "j/k scroll");
-        assert_eq!(hint(InfoType::Logs), "j/k scroll");
+        assert_eq!(hint(InfoType::Logs), "j/k scroll · i filter");
         assert_ne!(hint(InfoType::ProjectInit), hint(InfoType::Team));
     }
 
@@ -888,6 +1094,205 @@ mod tests {
             painted.contains("a publish · Esc cancel"),
             "the row must use the one separator, got {painted:?}"
         );
+    }
+
+    /// Type `text` into the filter from Normal and leave Insert again.
+    fn filter_to(dialog: &mut InfoDialog, text: &str) {
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        for ch in text.chars() {
+            dialog.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn the_logs_viewer_filters_its_lines_and_says_how_many_it_kept() {
+        let lines = vec![
+            "alpha kept".to_string(),
+            "zulu dropped".to_string(),
+            "alpha also kept".to_string(),
+        ];
+        let mut dialog = InfoDialog::new(Arc::new(Theme::dark()), InfoType::Logs, lines);
+        filter_to(&mut dialog, "alpha");
+        assert_eq!(dialog.filter_query(), "alpha");
+        assert_eq!(dialog.filter_mode(), InputMode::Normal);
+
+        let joined = draw(&mut dialog, 60, 14, true).concat();
+        assert!(joined.contains("alpha kept"), "{joined:?}");
+        assert!(joined.contains("alpha also kept"), "{joined:?}");
+        assert!(
+            !joined.contains("zulu dropped"),
+            "a filtered body must not paint the rows the query dropped: {joined:?}"
+        );
+        assert!(
+            joined.contains("filtered: 2 of 3 lines"),
+            "a filtered body must say how much of the body it is showing: {joined:?}"
+        );
+        assert!(
+            joined.contains("search alpha_"),
+            "the filter row must name the query: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_insert_before_it_exits_the_box() {
+        let mut dialog = InfoDialog::new(
+            Arc::new(Theme::dark()),
+            InfoType::Logs,
+            vec!["alpha".into()],
+        );
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert,
+            "the filter ladder owns the first Esc"
+        );
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            None,
+            "the first Esc steps the mode; it must not close the box"
+        );
+        assert_eq!(dialog.filter_mode(), InputMode::Normal);
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::CloseInNormal,
+            "the second Esc is the host's close"
+        );
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(TuiMsg::CloseDialog),
+            "the ladder fell through to the close it reports"
+        );
+    }
+
+    #[test]
+    fn the_terminal_box_yields_escape_to_its_own_reader_instead_of_the_host() {
+        // Neither of its two states is a filter mode, so the answer cannot vary.
+        let theme = Arc::new(Theme::dark());
+        let dialog = InfoDialog::new(
+            Arc::clone(&theme),
+            InfoType::TerminalShow,
+            vec!["pid 42 bash".into()],
+        );
+        assert_eq!(
+            dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert,
+            "the box's own reader resolves Esc, so the host must not close it"
+        );
+        let report = InfoDialog::new(Arc::clone(&theme), InfoType::Cost, vec!["$0.00".into()]);
+        assert_eq!(
+            report.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::CloseInNormal,
+            "a report is not a live reader and keeps the host's close"
+        );
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_says_so() {
+        let mut dialog = InfoDialog::new(
+            Arc::new(Theme::dark()),
+            InfoType::Logs,
+            vec!["alpha".into()],
+        );
+        filter_to(&mut dialog, "nothing");
+        let joined = draw(&mut dialog, 60, 14, true).concat();
+        assert!(
+            joined.contains("no lines match \"nothing\""),
+            "an empty filtered body states what it looked for: {joined:?}"
+        );
+        assert!(
+            joined.contains("filtered: 0 of 1 line"),
+            "the indicator must not present an empty filter result as the body: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn the_filter_row_and_the_footer_report_the_mode() {
+        let mut dialog = InfoDialog::new(
+            Arc::new(Theme::dark()),
+            InfoType::Logs,
+            vec!["alpha".into()],
+        );
+        let normal = draw(&mut dialog, 60, 14, false).concat();
+        assert!(
+            normal.contains("i to filter lines"),
+            "the box must say how to reach its filter: {normal:?}"
+        );
+        assert!(normal.contains("NOR"), "{normal:?}");
+        assert!(
+            normal.contains("i filter"),
+            "the footer must name the filter verb it dispatches: {normal:?}"
+        );
+        assert!(normal.contains("Esc/Enter close"), "{normal:?}");
+
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let insert = draw(&mut dialog, 60, 14, false).concat();
+        assert!(insert.contains("INS"), "{insert:?}");
+        assert!(insert.contains("type to filter lines"), "{insert:?}");
+        assert!(insert.contains("Esc normal"), "{insert:?}");
+        assert!(
+            !insert.contains("j/k scroll"),
+            "movement keys are text in Insert and must not be offered: {insert:?}"
+        );
+    }
+
+    #[test]
+    fn both_render_seams_paint_one_filtered_view_from_the_same_state() {
+        // A placement does not rebuild the box: the host adopts this instance
+        // and paints it through `render_in_panel`. One filtered body from one
+        // state is therefore what the move cannot change.
+        let filtered = || {
+            let lines = vec![
+                "(no notifications yet this session)".to_string(),
+                "kilo ONE".to_string(),
+                "zulu DROPPED".to_string(),
+                "kilo TWO".to_string(),
+            ];
+            let mut dialog = InfoDialog::new(Arc::new(Theme::dark()), InfoType::Logs, lines);
+            filter_to(&mut dialog, "kilo");
+            dialog
+        };
+        let kept = |rows: &[String]| -> Vec<String> {
+            rows.iter()
+                .filter_map(|row| {
+                    row.find("kilo ").map(|at| {
+                        row[at..]
+                            .trim_end_matches(|c: char| c == '│' || c.is_whitespace())
+                            .to_string()
+                    })
+                })
+                .collect()
+        };
+
+        let mut modal = filtered();
+        let mut hosted = filtered();
+        let modal_rows = draw(&mut modal, 60, 14, false);
+        let hosted_rows = draw(&mut hosted, 60, 14, true);
+
+        assert_eq!(
+            kept(&modal_rows),
+            kept(&hosted_rows),
+            "the two seams paint different kept rows:\n{}\n---\n{}",
+            modal_rows.join("\n"),
+            hosted_rows.join("\n")
+        );
+        assert_eq!(
+            kept(&modal_rows),
+            vec!["kilo ONE".to_string(), "kilo TWO".to_string()],
+            "the kept rows are the query's matches, in body order"
+        );
+        for (seam, rows) in [("modal", modal_rows), ("hosted", hosted_rows)] {
+            let joined = rows.concat();
+            assert!(joined.contains("search kilo_"), "{seam}: {joined:?}");
+            assert!(
+                !joined.contains("zulu DROPPED"),
+                "{seam} painted a dropped row: {joined:?}"
+            );
+            assert!(
+                joined.contains("filtered: 2 of 4 lines"),
+                "{seam}: {joined:?}"
+            );
+        }
     }
 }
 #[cfg(test)]

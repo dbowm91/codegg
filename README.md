@@ -38,6 +38,7 @@ The managed installer supports Linux and macOS, but currently has no release bun
 | [Providers](docs/providers.md) | Provider credentials, accounts, and model selection |
 | [TUI](docs/tui.md) | Projects, sessions, commands, panels, and keybindings |
 | [Tools](docs/tools.md) | Tool families and safety behavior |
+| [Browser](docs/browser.md) | Browser tools, egress behavior, screenshots, and install status |
 | [Agents and skills](docs/agents-skills.md) | Custom agents and instruction packages |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common startup, provider, permission, and integration issues |
 | [Daemon](docs/daemon.md) | Local daemon and transports |
@@ -56,3 +57,5 @@ CodeGG can modify files, run processes, operate Git, and contact configured serv
 ## Source verification
 
 Checked 2026-11-23 against the CLI definitions in `crates/codegg-cli/src/main.rs`, installer behavior in `install.sh`, and the GitHub release listing. The release listing was empty when checked.
+
+Updated 2026-12-04: added the new `docs/browser.md` guide to the guide index and verified the target exists.

@@ -286,6 +286,15 @@ impl App {
         if !self.editor_state.lsp.diagnostics.is_empty() {
             self.editor_state.lsp.diagnostics_stale = true;
         }
+        let active_session_id = self.active_session_id().map(str::to_owned);
+        let active_project_id = self.active_project_id().map(str::to_owned);
+        crate::commands::mcp_sidebar::refresh_for_session(self, active_session_id.clone(), true);
+        crate::commands::skills_sidebar::refresh_for_binding(
+            self,
+            active_session_id,
+            active_project_id,
+            true,
+        );
         crate::commands::primary_projection::bind_active_session(self);
     }
 

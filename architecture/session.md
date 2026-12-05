@@ -475,6 +475,32 @@ Measured insert cost: 157.7 µs per attempt — the mean of 20 inserts against
 an in-memory migrated SQLite store in a debug build. It is a measurement, not
 a guarantee.
 
+**Daemon-owned snippets (v101):**
+`user_snippets` stores the global snippet corpus. `SnippetStore` owns the row
+lifecycle and the revision compare-and-set writes. The live record and
+command-byte bounds are checked inside the serialized write transaction —
+the store opens it with `crate::storage::begin_immediate` — and a create is
+idempotent through its request id: a nullable `request_id` column with a
+unique index, so the first committed create owns that id and a retry returns
+the same row unchanged. The corpus is not a projection and is not replayed.
+See ADR-0081 and [storage-catalog.md](storage-catalog.md) for the schema.
+
+**Library bounds.** A record read from a snip-it library file is refused when its `command`
+exceeds 16 KiB of UTF-8 or carries a NUL, when it carries no `id`, or when it repeats an `id` an
+earlier accepted record in the same file already carries. A `description` longer than 256 bytes is
+stored verbatim: an admission bound is not an import bound. The store's totals (1000 live records,
+4 MiB of command bytes) are checked inside the `BEGIN IMMEDIATE` transaction that writes each
+imported record, so a record over a total is refused by name while its siblings are committed.
+
+**Semantic round trip.** `crates/codegg-core/src/snippet_codec.rs` reads and writes through this
+repository's `toml 0.8`, while snip-it's root uses `toml 1.1`. An export must re-import to the
+same record set — ids, tags, folders, timestamps, device ids and tombstones — and is never
+judged by byte identity.
+
+**Strict reader.** `snp 1.3.2` answers a file that mixes `[[Snippets]]` with `[[snippets]]`, and a
+file that is not valid TOML, with exit 0 and no output. This reader refuses both with a sentence.
+`output` is preserved as data and is never interpreted as `snp run`'s stdout destination.
+
 ### Column additions to session table
 
 The `session` table gains columns across multiple migrations:
@@ -977,3 +1003,23 @@ the `ORDER BY time_created ASC, id ASC` ordering, the `fork` newest-5000
 rule, the `append_batch` ordering contract, the queue C002 transaction
 narrative, and every test target named in the Testing section (all seven
 resolve to real test paths).
+
+Verified 2026-12-04 for the v101 snippet migration against
+`crates/codegg-core/src/session/schema.rs::migrate_v101` (the `user_snippets`
+table and its `user_snippets_request_id_unique` index),
+`crates/codegg-core/src/snippets/mod.rs::SnippetStore::upsert`,
+`SnippetStore::import_record` and the `crate::storage::begin_immediate`
+transaction each opens, `crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`,
+`docs/storage-table-owners.toml` and the generated
+`architecture/storage-catalog.md`. The v100 reopen test
+(`crates/codegg-core/src/session/schema.rs`) was not re-run for this note; the
+layout version and the owner row were re-checked in source.
+
+Verified 2026-12-04 for the snippet library bounds and the strict reader against
+`crates/codegg-core/src/snippet_codec.rs` (`MAX_COMMAND_BYTES`, `RefusalReason`,
+`read_library_str`), `crates/codegg-core/src/snippets/interop.rs` (`import_library`,
+`export_library`, `refuse_inside_checkout`) and
+`crates/codegg-core/src/snippets/mod.rs` (`SnippetStore::import_record`,
+`validate_input`, `MAX_SNIPPETS`, `MAX_TOTAL_COMMAND_BYTES`,
+`MAX_DESCRIPTION_BYTES`). The two TOML versions were read from the root `Cargo.toml`
+and from the pinned snip-it checkout's manifest.

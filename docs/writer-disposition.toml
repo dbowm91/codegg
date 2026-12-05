@@ -388,6 +388,64 @@ lifetime = "request-scoped write, durable artifact"
 kind = "managed-state"
 note = "Image generation performs NO filesystem effect: it is an external network request to the image API. The tool declares ToolCategory::Mutating, so it appears in the writer inventory, but it cannot touch a checkout; the restricted profile does not govern it."
 
+[[root]]
+id = "tool.browser"
+tool = "browser"
+path = "src/browser/tools.rs"
+surface = "model-tool"
+scope = "checkout-writer"
+disposition = "denied-process"
+denial_site = "src/tool/process_capability.rs"
+denial_markers = '("browser", ToolProcessCapability::Spawns(ProcessKind::ManagedProcess))'
+mediation = "process-gate"
+owner = "BrowserTool -> src/browser/session.rs"
+locator = "process-cwd of the pinned browser; its profile directory is managed state outside every checkout"
+lifetime = "persistent; a browser session outlives the request that opened it"
+kind = "process"
+note = "Drives a pinned browser process through the managed-process registry. Denied before launch under the restricted profile; the browser's own profile state lives outside every checkout."
+
+[[root]]
+id = "tool.browser_act"
+tool = "browser_act"
+path = "src/browser/tools.rs"
+surface = "model-tool"
+scope = "checkout-writer"
+disposition = "denied-process"
+denial_site = "src/tool/process_capability.rs"
+denial_markers = '("browser_act", ToolProcessCapability::Spawns(ProcessKind::ManagedProcess))'
+mediation = "process-gate"
+owner = "BrowserActTool -> src/browser/session.rs"
+locator = "process-cwd of the pinned browser; its profile directory is managed state outside every checkout"
+lifetime = "persistent; a browser session outlives the request that opened it"
+kind = "process"
+note = "Acts on a pinned browser process (navigate, click, type) through the managed-process registry. Denied before launch under the restricted profile; a page can drive a download, so the surface is a checkout writer until proven otherwise."
+
+[[root]]
+id = "module.browser_session"
+path = "src/browser/session.rs"
+surface = "model-tool"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "SESSIONS -> BrowserSession"
+locator = "the user-scoped browser profile root, outside every checkout"
+lifetime = "persistent; a browser session outlives the request that opened it"
+kind = "module"
+note = "The module behind the browser and browser_act tools. It owns the pinned browser's private profile directory under the user's local data directory, so the write is managed state outside every checkout and the checkout-writer profile does not govern it. The browser process itself is declared as a denied-process root on the tool rows above; the process-gate refuses the launch before any profile is created."
+
+[[root]]
+id = "module.browser_provision"
+path = "src/browser/provision.rs"
+surface = "process"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "BrowserCommand::install -> src/browser/provision.rs::install"
+locator = "the managed browser root under the user's local data directory (codegg/browser), outside every checkout"
+lifetime = "durable managed state; the pinned shell outlives the request that installed it"
+kind = "process"
+note = "The installer behind `codegg browser install`, which is user-invoked through the CLI and is not reachable by the model. It writes only under the managed browser root: it downloads the pinned Chrome for Testing archive with `curl`, verifies the pinned SHA-256 before extraction, extracts with `ditto`, and renames the result into place. The two child processes are the writers, which is why the surface is process-backed; every path they write is under the managed browser root, so the write is managed state outside every checkout and the checkout-writer profile does not govern it. The model-facing browser roots are declared on the tool rows above, and the browser session's profile root on the row above this one."
+
 # ---------------------------------------------------------------------------
 # Non-broker daemon, HTTP and project-state writer modules.
 #
@@ -725,6 +783,19 @@ kind = "module"
 note = "HTTP workspace routes that write project-local state inside the checkout. The workspace-create route asks the C004 gate before creating the directory, so a reserved checkout is not written into over HTTP."
 
 [[root]]
+id = "module.snippet_codec"
+path = "crates/codegg-core/src/snippet_codec.rs"
+surface = "daemon"
+scope = "checkout-writer"
+disposition = "fenced-or-denied"
+mediation = "none"
+owner = "SnippetCodec -> the daemon's snippet import/export entry points"
+locator = "a caller-supplied file path; the export path is not contained"
+lifetime = "request-scoped write of a user-named library file"
+kind = "module"
+note = "The snip-it codec reads a library file and writes one back at a caller-supplied path. The export path is not contained against the workspace root, so it can land inside a checkout; the row therefore records the writer as a checkout writer that must be fenced or refused. No fence exists on the codec itself: the mediation belongs to the daemon arm that resolves the export path. The import path only reads."
+
+[[root]]
 id = "module.python_script_source_store"
 path = "src/python_script/source_store.rs"
 surface = "project-state"
@@ -829,10 +900,10 @@ denial_site = "src/managed_process.rs"
 denial_markers = "c005-denial: managed-process-gate"
 mediation = "process-gate"
 owner = "ManagedProcessService"
-locator = "canonical_workdir from the tool's allowed paths, else the workspace root"
-lifetime = "request-scoped for the child, but a descendant that calls setsid escapes the process-group cleanup"
+locator = "canonical_workdir from the tool's allowed paths, else the workspace root; a persistent browser child uses the session's private profile directory instead"
+lifetime = "request-scoped for a finite child; a persistent browser child lives until the session closes or the idle reaper terminates it; a descendant that calls setsid escapes the process-group cleanup"
 kind = "process"
-note = "The single owner of every finite process writer: bash, terminal, formatter, the plugin runtime, the hook shell adapter and the human shell all launch through it."
+note = "The single owner of every finite process writer: bash, terminal, formatter, the plugin runtime, the hook shell adapter and the human shell all launch through it. It also owns the persistent browser child, which is launched through spawn_persistent and terminated on session close or by the browser idle reaper, with kill_on_drop as the fallback when the handle is dropped."
 
 [[root]]
 id = "module.scheduler_executors"

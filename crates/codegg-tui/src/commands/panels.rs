@@ -229,6 +229,11 @@ fn persist_panel_hotkeys(app: &mut App) {
 /// that loads asynchronously stays open as a modal instead — callers must
 /// not take panel focus behind it.
 pub(crate) fn select_panel(app: &mut App, id: SidePanelId) -> SelectOutcome {
+    if id == SidePanelId::Logs && app.pending_logs_view == Some(crate::app::LogsView::Notifications)
+    {
+        app.open_logs_window(crate::app::LogsView::All);
+        return SelectOutcome::BoxOpen;
+    }
     if id == SidePanelId::Chat {
         sync_chat_panel_project(app);
     }
@@ -1360,6 +1365,19 @@ pub(crate) fn sync_workspace_focus(app: &mut App) {
         crate::app::state::WorkspaceFocus::Composer
     };
     app.workspace_focus = focus;
+    if crate::commands::workspace_dashboard::is_workspace_view_active(app) {
+        if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+            if chat_focused {
+                dashboard.view.input_focus =
+                    crate::app::state::workspace_view::WorkspaceInputFocus::Panel;
+            } else if dashboard.view.input_focus
+                == crate::app::state::workspace_view::WorkspaceInputFocus::Panel
+            {
+                dashboard.view.input_focus =
+                    crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
+            }
+        }
+    }
 }
 
 /// Drop the chat panel's per-view state and unbind it.
@@ -1445,6 +1463,74 @@ mod tests {
             app.panel_host.hosted_panel_has_content(SidePanelId::Usage),
             Some(true),
             "the unrelated waiting panel must not adopt it"
+        );
+    }
+
+    #[test]
+    fn materializing_a_panel_does_not_reopen_a_box_already_on_screen() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.open_dialog(crate::app::Dialog::Context);
+        assert_eq!(app.dock_target(), Some(SidePanelId::Context));
+
+        assert_eq!(
+            select_panel(&mut app, SidePanelId::Usage),
+            SelectOutcome::Selected
+        );
+
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::Context,
+            "the existing box remains the only mounted box"
+        );
+        assert_eq!(app.dock_target(), Some(SidePanelId::Context));
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Usage),
+            Some(false),
+            "selecting Usage must not materialize a second box behind Context"
+        );
+    }
+
+    #[test]
+    fn pending_notifications_open_as_a_box_and_are_consumed_once() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.pending_logs_view = Some(crate::app::LogsView::Notifications);
+
+        let outcome = select_panel(&mut app, SidePanelId::Logs);
+
+        assert_eq!(outcome, SelectOutcome::BoxOpen);
+        assert_eq!(app.dock_target(), Some(SidePanelId::Logs));
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Logs),
+            Some(false),
+            "opening the box must not materialize the Logs panel"
+        );
+        assert_eq!(app.pending_logs_view, None, "the one-shot was consumed");
+
+        let mut body = Vec::new();
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                body = dialog.content_lines().to_vec();
+            });
+        assert!(
+            body.iter().any(|line| line.contains("== Notifications")),
+            "the mounted box shows the requested view: {body:?}"
+        );
+        assert!(
+            !body.iter().any(|line| line.starts_with("== Daemon log:")),
+            "the Notifications view must not include the daemon tail: {body:?}"
+        );
+
+        app.open_logs_window(crate::app::LogsView::All);
+        let mut next_body = Vec::new();
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                next_body = dialog.content_lines().to_vec();
+            });
+        assert!(
+            next_body
+                .iter()
+                .any(|line| line.starts_with("== Daemon log:")),
+            "a later Logs open uses its default view after the one-shot: {next_body:?}"
         );
     }
 }

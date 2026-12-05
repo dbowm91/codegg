@@ -60,6 +60,7 @@ url = { version = "2" }
 uuid = { version = "1", features = ["v4"] }
 async-trait = "0.1"
 futures-util = { version = "0.3" }
+chromiumoxide = { version = "0.9" }
 futures-executor = "0.3"
 tokio-util = { version = "0.7" }
 tempfile = "3"
@@ -84,6 +85,7 @@ http = "1"
 tokio-stream = { version = "0.1", features = ["sync"] }
 parking_lot = "0.12"
 bytes = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 proptest = "1"
 
 [workspace.lints.rust]
@@ -147,6 +149,10 @@ eggfetch-core = { workspace = true, features = ["http1", "tls-rustls", "json"] }
 # Async / Streams
 tokio-stream = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["sink"] }
+chromiumoxide.workspace = true
+# Media decoding for tool attachments: one authoritative version, decoders the
+# root package needs and no default feature set.
+image.workspace = true
 futures-executor.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
@@ -370,6 +376,8 @@ server = [
 ]
 lsp-test-support = ["egglsp/lsp-test-support"]
 lsp-real-server-tests = ["egglsp/lsp-real-server-tests"]
+# Opt-in live browser tests require a verified managed Chrome-for-Testing pin.
+browser-real-chrome-tests = []
 decision-runtime-sdm = ["dep:sdm-core", "dep:sdm-runtime"]
 # Test-only seams for the extracted TUI's unit tests; not enabled in shipped builds.
 tui-test-support = []
@@ -403,6 +411,11 @@ tui-test-support = []
 
 # Gated families: every member is gated on the same feature.
 [[test]]
+name = "browser_real_chrome"
+path = "tests/browser_real_chrome/mod.rs"
+required-features = ["browser-real-chrome-tests"]
+
+[[test]]
 name = "lsp_test_support"
 path = "tests/lsp_test_support/mod.rs"
 required-features = ["lsp-test-support"]
@@ -423,6 +436,14 @@ path = "tests/linux_git_test_support/mod.rs"
 required-features = ["linux-git-test-support"]
 
 # Ungated families.
+[[test]]
+name = "browser_surface"
+path = "tests/browser_surface/mod.rs"
+
+[[test]]
+name = "browser_review"
+path = "tests/browser_review/mod.rs"
+
 [[test]]
 name = "tool_programs"
 path = "tests/tool_programs/mod.rs"

@@ -759,6 +759,34 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::RefreshSessionState { session_id } => {
             start_refresh_session_state(app, session_id);
         }
+        TuiCommand::McpServersLoaded {
+            request_id,
+            session_id,
+            snapshot,
+        } => {
+            super::super::commands::mcp_sidebar::apply_mcp_servers_loaded(
+                app, request_id, session_id, snapshot,
+            );
+        }
+        TuiCommand::SnippetsLoaded { purpose, result } => {
+            super::super::commands::snippet::apply_snippets_loaded(app, purpose, result);
+        }
+        TuiCommand::SnippetWriteFinished { outcome } => {
+            super::super::commands::snippet::apply_write_finished(app, outcome);
+        }
+        TuiCommand::SnippetLibraryFinished { outcome } => {
+            super::super::commands::snippet::apply_library_finished(app, outcome);
+        }
+        TuiCommand::SkillCatalogueLoaded {
+            request_id,
+            session_id,
+            project_id,
+            catalogue,
+        } => {
+            super::super::commands::skills_sidebar::apply_skills_catalogue_loaded(
+                app, request_id, session_id, project_id, catalogue,
+            );
+        }
         TuiCommand::SpawnSubagent { agent_name, prompt } => {
             handle_spawn_subagent(app, agent_name, prompt);
         }

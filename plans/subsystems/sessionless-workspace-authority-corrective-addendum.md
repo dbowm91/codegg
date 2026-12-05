@@ -131,7 +131,7 @@ Dependencies: ADR-0080 accepted.
 
 Deliverable boundary: `crates/codegg-tui/src/command_route.rs`, `src/core/daemon_commands.rs`, and the tests that pin the refusal. No new protocol field, no storage change.
 
-User or operator value: the first-launch policy read, team list, task list and session list stop refusing in a directory the daemon has never seen.
+User or operator value: the first-launch policy read, team list and task list stop refusing in a directory the daemon has never seen. The sessions list is **not** this milestone's: it fails on a different route (see C002).
 
 Exit conditions: a unit test that the scope reads the tab when no session is attached; an integration test that the policy read succeeds with no session in a freshly registered directory; a negative test that an unbound tab still refuses with `run_store_unavailable` **and** a reason; a negative test that a session-scoped form with no session refuses with `no_session`; the existing `REFUSAL_RUN_STORE_UNAVAILABLE` pins green or rewritten with old and new expectations quoted.
 
@@ -141,15 +141,15 @@ Deferred work: sessionless terminal (C003); any change to registration.
 
 Class: capability
 
-Objective: with C001 landed, make the first-launch experience usable and truthful: the Files panel lists a freshly opened directory, and the Git block never reports an absence it did not probe.
+Objective: with C001 landed, make the first-launch experience usable and truthful: the Files panel lists a freshly opened directory, the Git block never reports an absence it did not probe, and the sessions list stops failing on its own route.
 
 Dependencies: C001 (hard).
 
-Deliverable boundary: `app/project_session.rs` (the loading latch), `app/render.rs::populate_session_panel`, `components/sidebar.rs` (the Git states), `commands/git_sidebar.rs` if the probe needs a root it does not get.
+Deliverable boundary: `app/project_session.rs` (the loading latch), `app/render.rs::populate_session_panel`, `components/sidebar.rs` (the Git states), `commands/git_sidebar.rs` if the probe needs a root it does not get, and `src/server/scope.rs::require_explicit_project` for the sessions-list route — the second finding ADR-0080 names, which no other milestone owns.
 
 User or operator value: opening CodeGG in a directory shows that directory's files and its real Git state, with no model in the loop.
 
-Exit conditions: a live receipt at 150x45 and 240x45 showing files listed and a truthful Git block in an unseen directory; the loading-latch cause named in the closure record; a test that an unprobed panel renders a "not yet known" state rather than "not a git repo"; the existing `sidebar_distinguishes_loading_failure_and_absence` test extended to drive the probe, not just set fields.
+Exit conditions: a live receipt at 150x45 and 240x45 showing files listed, a truthful Git block and a loaded sessions list in an unseen directory; the loading-latch cause named in the closure record; a test that an unprobed panel renders a "not yet known" state rather than "not a git repo"; the existing `sidebar_distinguishes_loading_failure_and_absence` test extended to drive the probe, not just set fields; the sessions-list route verified separately from the command route, so fixing one cannot be reported as fixing both.
 
 Deferred work: the interactive terminal (C003).
 
@@ -157,15 +157,15 @@ Deferred work: the interactive terminal (C003).
 
 Class: capability
 
-Objective: decide and, if sanctioned, implement terminal creation from a bound workspace with no session.
+Objective: implement terminal creation from a bound workspace with no session. The PTY is owned by the **workspace**, not by the chat session, so a terminal works in the launch directory without inventing a conversation.
 
-Dependencies: C001 (hard); **decision D2** (which authority owns the PTY when there is no session).
+Dependencies: C001 (hard); **decision D2 — answered 2026-12-04, option (b)**.
 
-Deliverable boundary: the decision record first; then the terminal resolver and its ownership. If D2 is answered "a session remains required", this milestone closes as "not pursued" with the reason recorded and the refusal rewritten to say so.
+Deliverable boundary: the decision record first; then the terminal resolver and its ownership. The resolver keys the PTY on the bound workspace's daemon-assigned identity rather than on a session, through the daemon. A session-owned terminal keeps its existing behaviour, and no session is created to obtain a PTY.
 
 User or operator value: a shell in the launch directory without inventing a conversation.
 
-Exit conditions: either a live receipt of a working shell with no session, or a recorded decision that the PTY stays session-owned, with the user-facing refusal made truthful either way.
+Exit conditions: a live receipt of a working shell with no session in a freshly registered directory; the decision record naming the workspace-keyed request and the daemon's serialization of attachments; a negative test that an unbound workspace refuses without spawning; a negative test that a detached PTY is not reported as attached.
 
 Deferred work: terminal multiplexing, persistence across restart.
 
@@ -177,11 +177,11 @@ Objective: the file tree follows the agent, and the readouts that can move do mo
 
 Dependencies: C001 (interface).
 
-Deliverable boundary: wire `AppEvent::FileChanged` to `file_tree::rebuild` (or a debounced equivalent) and to the changed-file rows; establish whether `AgentFinished` justifies one coarse rebuild; determine whether token/context readouts are turn-completion data by design and, if so, say so in the docs rather than implying continuous counters; resolve the sidebar diff-stat discrepancy before changing the row type.
+Deliverable boundary: wire `AppEvent::FileChanged` to `file_tree::rebuild` (or a debounced equivalent) and to the changed-file rows; establish whether `AgentFinished` justifies one coarse rebuild; determine whether token/context readouts are turn-completion data by design and, if so, say so in the docs rather than implying continuous counters; plumb the `+N/-M` counts into `ChangedFile` and render them on the session's changed-file rows, keeping the review dialog's existing diffstat (D3 answered 2026-12-04: **both**).
 
 User or operator value: a user watching a run sees the files it touched and the truth about what it spent.
 
-Exit conditions: a test that a `FileChanged` event causes a rebuild; a live receipt showing a tree updated by a tool call without a keypress; the diff-stat question answered with one of "already rendered", "plumb the counts", or "belongs to the review surface only", and the change made accordingly.
+Exit conditions: a test that a `FileChanged` event causes a rebuild; a live receipt showing a tree updated by a tool call without a keypress; the `+N/-M` counts rendered on the session's changed-file rows **as well as** in the review dialog, with both proven by a test.
 
 Deferred work: a filesystem watcher for out-of-band changes.
 
@@ -258,9 +258,9 @@ A tree rebuild per `FileChanged` can be expensive on a large repository; C004 me
 ## 10. Risks and decision points
 
 - **D1 — ADR-0080 — answered 2026-12-04.** The owner accepted the scope change as written. C001 is unblocked. C002 and C003 still may not be accepted before it lands, because their evidence would be measured against a different scope.
-- **D2 — Who owns the PTY without a session.** If the interactive terminal must stay session-owned, C003 is answered rather than implemented, and the refusal becomes the deliverable.
-- **D3 — Where a `+N/-M` belongs.** The review dialog already renders one. If the owner wants one on the session's changed-file rows, the counts must be plumbed into `ChangedFile`; if the review dialog is the right home, no change is needed. This is a product decision, not an engineering gap.
-- **Risk — the second refusal.** Fixing the command scope will not fix `require_explicit_project`. The two routes must be verified separately or the owner will report the same failure again.
+- **D2 — Who owns the PTY without a session — answered 2026-12-04, option (b).** The owner chose the **workspace-owned** PTY: a terminal opens in the bound workspace with no chat session. The daemon remains the execution owner (ADR-0052); the PTY is keyed on the workspace's daemon-assigned identity; no session is created to obtain one; and an existing session-owned terminal keeps its behaviour. C003 is therefore unblocked and implements the workspace-keyed branch rather than a refusal.
+- **D3 — Where a `+N/-M` belongs — answered 2026-12-04, option "both".** The owner chose **both**: the review dialog keeps the diffstat it already renders, and the session's changed-file rows also carry the counts. The counts are therefore plumbed into `ChangedFile` and rendered on those rows. C004 is unblocked and makes the change.
+- **Risk — the second refusal.** Fixing the command scope will not fix `require_explicit_project`. C002 owns that route and its exit conditions require it to be verified separately, or the owner will report the same failure again.
 
 ## 11. Completion definition
 
@@ -270,13 +270,17 @@ Closed when: a fresh directory launch shows no `run_store_unavailable` anywhere;
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| C001 scope authority | ready | — | — | none (ADR-0080 accepted 2026-12-04) |
-| C002 sessionless surfaces and Git truth | proposed | — | — | C001 |
-| C003 sessionless terminal | proposed | — | — | C001; decision D2 |
-| C004 live panel data | proposed | — | — | C001 (interface); D3 for the stat |
-| C005 resume transcript | proposed | — | — | C002 (soft) |
-| C006 background-run proof | ready | — | — | none |
+| C001 scope authority | ready | `plans/implementation/sessionless-workspace-authority-corrective/001-the-command-scope-names-the-bound-workspace.md` | — | none (ADR-0080 accepted 2026-12-04) |
+| C002 sessionless surfaces and Git truth | proposed | `plans/implementation/sessionless-workspace-authority-corrective/002-sessionless-surfaces-and-truthful-git.md` | — | C001 |
+| C003 sessionless terminal | proposed | `plans/implementation/sessionless-workspace-authority-corrective/003-the-terminal-without-a-chat-session.md` | — | C001; D2 answered 2026-12-04 — workspace-owned PTY, so C003 implements rather than refuses |
+| C004 live panel data | proposed | `plans/implementation/sessionless-workspace-authority-corrective/004-live-panel-data.md` | — | C001 (interface); D3 answered 2026-12-04 — counts in both the review dialog and the session rows |
+| C005 resume transcript | proposed | `plans/implementation/sessionless-workspace-authority-corrective/005-a-resumed-session-shows-its-transcript.md` | — | C002 (soft) |
+| C006 background-run proof | ready | `plans/implementation/sessionless-workspace-authority-corrective/006-proof-that-a-run-survives-the-tui.md` | — | none |
 
 ## Source verification
 
+2026-12-04 (owner decisions D2 and D3 recorded) — the owner's answers were taken verbatim from the questionnaire response: D2 = option (b), "PTY becomes workspace-owned — a terminal opens in the bound workspace with no chat session"; D3 = "both". The D2 consequence recorded above is architectural and is carried by milestone C003's decision record; nothing about the resolver, the daemon request surface or the `ChangedFile` type was re-read in this pass, so C003's and C004's work packages remain the first reading of those symbols.
+
 2026-12-04 — read against `feat-auto-20261128-eff72923` at `7ea5d47b7`, plus a live run of the installed 0.1.0 binary in an isolated lane. The symbols named here (`scope_for`, `command_workspace_root`, `bootstrap_launch_project_context`, `set_active_identities`, `populate_session_panel`, `require_explicit_project`, `file_tree::rebuild`, `apply_session_messages_loaded`) were read directly. The changed-file stat question is recorded as a discrepancy between two evidence passes and is deliberately not resolved here.
+
+2026-12-04 (milestone plans written, same branch at `1c40b84cb`) — re-read for C001–C006: `command_route.rs::scope_for` and its doc comment, `core/daemon_commands.rs::command_workspace_root` and both `REFUSAL_RUN_STORE_UNAVAILABLE` sites, `app/mod.rs::bootstrap_launch_project_context`, `ProjectTabs::set_active_identities`, `app/project_session.rs::project_execution_context`, `app/render.rs::populate_session_panel`, `components/sidebar.rs`'s "not a git repo" branch, `runtime/app_events.rs`'s `FileChanged` arm, `commands/file_tree.rs::rebuild`, both transcript load paths and `apply_session_messages_loaded`. **Not re-read this pass:** `src/server/scope.rs::require_explicit_project`, which C002 work package A reads before changing it; the Git probe's root source; and whether closing the TUI sends anything the daemon treats as a cancel (C006 work package A).

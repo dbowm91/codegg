@@ -1,0 +1,2 @@
+note: daemon for session 'c006-second-41001' is already running; verbose logging only applies to a freshly started daemon. Run `tui-test --session c006-second-41001 close` first, then retry with --verbose.
+no active session; run `tui-test open` (or `tui-test run <program>`) first

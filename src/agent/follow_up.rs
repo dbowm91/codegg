@@ -368,6 +368,7 @@ impl AgentLoop {
                     crate::agent::progress_recovery::ToolExecutionOutcome {
                         status: crate::agent::progress_recovery::ToolExecutionStatus::Denied,
                         model_text: reason.to_owned(),
+                        attachments: Vec::new(),
                     },
                 )
             })
@@ -635,7 +636,7 @@ impl AgentLoop {
                 self.lifecycle.set_phase(TurnPhase::ToolExecution);
                 let (deferred_peer_observations, fenced_results) =
                     self.fence_tool_batch_on_peer_update(&tool_calls);
-                let tool_results = match fenced_results {
+                let mut tool_results = match fenced_results {
                     Some(results) => results,
                     None => {
                         let advisor_context = self.advisor_batch_context(&request.messages);
@@ -667,6 +668,16 @@ impl AgentLoop {
                     request.messages.push(msg);
                 }
 
+                let media_capabilities = request
+                    .context
+                    .wire_policy
+                    .as_deref()
+                    .map(|policy| policy.media)
+                    .unwrap_or_default();
+                let (media_notices, media_parts) = self
+                    .prepare_tool_result_media(media_capabilities, &tool_calls, &mut tool_results)
+                    .await;
+
                 for (id, outcome) in &tool_results {
                     let tool_name = tool_calls
                         .iter()
@@ -674,8 +685,11 @@ impl AgentLoop {
                         .map(|tc| tc.name.to_string())
                         .unwrap_or_default();
                     let success = tool_outcome_is_success(outcome);
-                    let redacted_output =
-                        redact_local_paths(&outcome.model_text, &self.local_paths);
+                    let noticed_output = crate::agent::media::append_withheld_notice(
+                        &outcome.model_text,
+                        media_notices.get(id).map(String::as_str),
+                    );
+                    let redacted_output = redact_local_paths(&noticed_output, &self.local_paths);
                     crate::bus::global::GlobalEventBus::publish(AppEvent::ToolResult {
                         tool_id: id.clone(),
                         tool_name,
@@ -701,6 +715,9 @@ impl AgentLoop {
                     }
 
                     let redacted_content = redact_local_paths(content, &self.local_paths);
+                    let notice = media_notices.get(id).map(String::as_str);
+                    let artifact_text =
+                        crate::agent::media::append_withheld_notice(&redacted_content, notice);
 
                     let tool_name_str = tool_calls
                         .iter()
@@ -727,12 +744,12 @@ impl AgentLoop {
                                         kind: crate::context::ArtifactKind::ToolResult,
                                         created_at_ms: chrono::Utc::now().timestamp_millis(),
                                         content_hash: crate::context::compute_content_hash(
-                                            &redacted_content,
+                                            &artifact_text,
                                         ),
-                                        redacted_content: redacted_content.clone(),
-                                        raw_bytes_len: redacted_content.len(),
+                                        redacted_content: artifact_text.clone(),
+                                        raw_bytes_len: artifact_text.len(),
                                         estimated_tokens: crate::context::estimate_tokens(
-                                            &redacted_content,
+                                            &artifact_text,
                                         ),
                                     })
                                     .await;
@@ -770,7 +787,7 @@ impl AgentLoop {
                         .find(|tc| tc.id.as_str() == id.as_str())
                         .map(|tc| tc.arguments.to_string());
 
-                    let proj = crate::context::project_tool_output(
+                    let mut proj = crate::context::project_tool_output(
                         &tool_name_str,
                         tool_args.as_deref(),
                         &redacted_content,
@@ -778,6 +795,12 @@ impl AgentLoop {
                         effective_handle,
                         &self.services.projection_config,
                     );
+                    if let Some(notice) = notice {
+                        proj.model_text = crate::agent::media::append_withheld_notice(
+                            &proj.model_text,
+                            Some(notice),
+                        );
+                    }
 
                     self.context_ledger
                         .record_projection(&proj, effective_handle);
@@ -787,6 +810,10 @@ impl AgentLoop {
                         content: proj.model_text.into(),
                     };
                     request.messages.push(msg);
+                }
+                if let Some(media_message) = crate::agent::media::media_user_message(media_parts) {
+                    self.services.context_tracker.add_message(&media_message);
+                    request.messages.push(media_message);
                 }
 
                 // Preserve transcript causality: first record the completed

@@ -1,0 +1,1 @@
+timed out after 45s waiting for 'C006_BEFORE_CLOSE' to be visible

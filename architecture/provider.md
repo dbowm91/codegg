@@ -852,8 +852,12 @@ Tagged enum (`#[serde(tag = "role")]`): `System`, `User` (Vec<ContentPart>),
 
 ### ContentPart (`provider_core.rs:444`)
 
-Untagged enum: `Text { text }`, `Image { image_url }`, `Reasoning { text, visibility }`.
-`Reasoning` is `#[serde(skip)]` — never serialized on the wire. Max 256KB.
+Untagged enum: `Text { text }`, `Image { image_url }`, `Audio { data, media_type }`,
+`Document { data, media_type, name }`, and `Reasoning { text, visibility }`.
+`Reasoning.text` is `#[serde(skip)]` — never serialized on the wire. Max 256KB.
+Image, audio and document parts are gated by the request’s resolved
+`ProviderWirePolicy.media` before provider encoding; encoder support alone does
+not establish model capability.
 
 ### ChatEvent (`provider_core.rs:491`)
 
@@ -1309,12 +1313,16 @@ later wins:
 selection is a free-form label, not a level on a closed enum: a vendor label
 such as `xhigh`, `max`, `none` or `default` is selectable and is carried
 verbatim from the selection to the provider wire. Nothing normalizes,
-lower-cases, translates, or folds a label onto a fixed level set. The four
-labels in `codegg_protocol::core::KNOWN_REASONING_EFFORT_LABELS`
-(`minimal`, `low`, `medium`, `high`) are a **convenience set** used only for
-the frontend's fallback cycling order when no per-model capability record is
-available; they are not a model's option set and they do not constrain what a
-label may be.
+lower-cases, translates, or folds a label onto a fixed level set. The labels in `codegg_protocol::core::KNOWN_REASONING_EFFORT_LABELS` are a
+convenience vocabulary, not an offer source. `reasoning_options` offers an
+effort label only when the model's accepted-label record declares it; a
+missing or unestablished effort axis offers no effort labels.
+
+The offer's provenance and test link are guarded by
+`scripts/check_reasoning_offer_provenance.py`: every declared effort-label
+record in the captured OpenCode Go adapters needs a per-record source date
+and reference, and the unestablished-axis offer test must remain active. The
+guard checks evidence, not the offer policy itself.
 
 **The daemon owns the durable selection.** The effective selection for a turn
 is resolved as **explicit turn override ▸ persisted principal preference ▸
@@ -1448,11 +1456,11 @@ and `ReasoningCapabilityPolicy`, and produces exactly one of:
 | `AllowWithWarning` | The selection proceeds with a recorded uncertainty notice. |
 | `Allow` | The selection proceeds unchanged. |
 
-The kernel's default policy is **fail-closed** — `unsupported → Reject`,
-`unknown → Reject`, `mixed → WarnDrop` — and that is the disposition set
-ADR-0050 decided. The consequence is deliberate: a selection on a
-dimension nobody has published a contract for is refused at admission
-rather than forwarded optimistically.
+The kernel's default policy is **fail-closed**, but the daemon ships its
+own `local_admission_policy()` instead (see
+[model-adapters.md](model-adapters.md)). In particular, a stored effort
+selection with no accepted-label declaration is dropped with a notice, not
+refused; the model's default applies and the turn proceeds.
 
 The kernel's neutral capability type is **status-only**: it carries no
 accepted-label list and never validates a label. The accepted-label set
@@ -1507,11 +1515,10 @@ capability record and the surface have to be read together:
 
 Two consequences follow. A model whose family is reached over the
 **Anthropic-compatible** surface cannot carry an effort label at all, so
-an effort selection on such a route produces no reasoning field. And a
-surface that cannot express a dimension makes the selection *silent*, not
-*wrong* — which is exactly why an unsupported selection is refused
-locally, with a typed error naming the model and the dimension, instead of
-being forwarded for the provider to ignore.
+an effort selection on such a route produces no reasoning field. A model
+record that does not declare a selected effort label also prevents that
+label from reaching the provider; under the shipped policy the choice is
+dropped with a notice and the turn proceeds on the model's default.
 
 ### The frontend option surface (M004)
 
@@ -1531,15 +1538,15 @@ The rules are one per dimension:
 - **Always-reasons** — a model that always reasons is offered **no** off
   switch, and the command says why instead of appearing broken.
 
-With **no** capability at all, the derivation falls back to the known-label
-ladder and sets `fallback = true`. The ladder is a convenience vocabulary, not
-a statement about the model, so a surface that shows it says so — it must not
-present the ladder as the model's options.
+With **no** capability, or with an effort axis that is not established, the
+derivation offers no effort label. The model's default remains available,
+and `fallback = true` is retained only as a compatibility/provenance marker;
+it never carries the known-label vocabulary. A stored effort selection that
+the resolved record does not declare is dropped with a notice before a
+provider request is built, so the turn proceeds on the model's default.
 
 The result is always a **subset** of what the capability permits. The
-derivation can only narrow; it can never widen a model's options, because a
-frontend that offers a choice the model refuses produces exactly the failure
-this subsystem exists to remove.
+derivation can only narrow; it can never widen a model's options.
 
 The capability travels to the frontend on the model DTOs
 (`ProviderModelDto.reasoning_capability`, `SelectedModelDto.reasoning_capability`),
@@ -2072,6 +2079,56 @@ bash scripts/check_provider_connections_m4_coverage.sh
 bash scripts/check_provider_connections_tombstone_compat.sh
 ```
 
+## Model media capability resolution
+
+`MediaCapabilities` is the per-model, per-request record for image, audio, video and document input. Each axis is `Supported`, `Unsupported` or `Unknown`; `Unknown` is not false and, like `Unsupported`, withholds media. `MediaCapabilities::default` is unknown on every axis.
+
+`media_capability::resolve` is the sole precedence function, applied independently to each axis:
+
+1. An explicit `ModelConfig.capabilities` boolean wins: true is supported, false is unsupported, and an absent axis does not override lower sources.
+2. The reviewed `CATALOG` entry is next. An exact provider entry takes priority over an any-provider entry; the longest matching model prefix wins within that provider scope.
+3. A positive discovered image fact is used only when available. `ModelInfo::image_discovery` maps `supports_vision = true` to `Some(true)`; false becomes no fact and cannot claim unsupported.
+4. Otherwise the axis remains unknown.
+
+The turn runtime carries the result on `ProviderWirePolicy.media` in `ProviderRequestContext`. It does not call `Provider::models` during turn admission. The selected model reaches the turn as a record rather than as a catalogue call: `src/core/daemon_turns.rs` reads the durable session selection (`SessionSelectionDto::Selected`) and hands the selected model's row to `crate::agent::turn_runtime::TurnRunInput::selected_model_info`, which `assign_turn_media_capabilities` reads for the discovery fact. A selection is therefore not itself a discovery fact: the fact is present only when the selected row carries a positive vision capability, and a selection without one leaves the axis `Unknown` exactly as an unselected session does.
+
+The reviewed catalog claims image support only for the recorded Anthropic Claude 3/4, OpenAI GPT-4o, Google Gemini, and Bedrock Anthropic Claude 3/4 prefixes. The OpenAI text-davinci prefix is explicitly no-media. Every other registered provider has an unknown fallback entry. Audio, video and document remain unknown in the reviewed catalog; encoder availability does not itself claim a model capability. The request media gate still withholds each part until the resolved per-model `Supported` axis is set.
+
+Tool media reaches providers through the shared media path. `BrowserTool::run`
+in `src/browser/tools.rs` returns screenshots as `ToolAttachment` values in
+`StructuredToolResult.attachments` (`src/tool/backend.rs`). The attachment is
+named `browser-screenshot.png`, uses `image/png`, and is rejected above
+`MAX_SCREENSHOT_BYTES` (8 MiB). The browser tool does not select a provider or
+mutate provider history itself.
+
+The agent media path in `src/agent/media.rs::prepare_tool_attachments` prepares
+each attachment, stores its bytes and metadata through `ContextArtifactStore`,
+then adds a shared `ContentPart::Image` only when the resolved image capability
+is `Supported`. Disabled artifact storage, invalid input, or an unsupported or
+unknown media capability withholds the image and records a text notice; when an
+artifact was stored, the notice includes its `ctx://tool/...` handle. Provider
+adapters consume the shared content part and own provider-specific encoding.
+
+The screenshot result text omits the browser control endpoint. The endpoint is
+private session state in `src/browser/session.rs` and is not a provider
+selection input.
+
+## Provider media encoding
+
+`media_bounds::MEDIA_BOUNDS` is the provider-family encoding and per-part ceiling table. Each accepted part is gated by the resolved per-model `ProviderWirePolicy.media` record before serialization. Its effective per-part ceiling is the smaller of the P002 attachment cap (16,777,216 bytes) and the family limit. Gemini additionally checks the sum of inline parts, text and system content against its 20,000,000-byte request budget.
+
+| Family | Image | Document | Audio | Video |
+|---|---|---|---|---|
+| Anthropic Messages | base64 image, 10,000,000 bytes | PDF, 16,777,216 bytes | refused | refused |
+| Bedrock Converse | image block, 5,000,000 bytes | document block, 16,777,216 bytes | refused | refused |
+| OpenAI Chat Completions | `image_url`, 16,777,216 bytes | refused | WAV/MP3 `input_audio`, 16,777,216 bytes | refused |
+| OpenAI Responses | `input_image`, 16,777,216 bytes | `input_file`, 16,777,216 bytes | WAV/MP3 `input_audio`, 16,777,216 bytes | refused |
+| Gemini | `inline_data`, 16,777,216 bytes | `inline_data`, 16,777,216 bytes | `inline_data`, 16,777,216 bytes | `video/*` `inline_data`, 16,777,216 bytes |
+
+OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` and a WAV/MP3 `format`, as described in the [Chat audio guide](https://platform.openai.com/docs/guides/audio/what-modalities-are-supported-by-gpt-4o-audio-preview) and [Responses API reference](https://platform.openai.com/docs/api-reference/responses). A media type or family/kind the encoder cannot represent returns `media_capability_mismatch`; a part over its effective limit returns `media_too_large`. Neither path silently drops a part.
+
+`MediaSource` remains unchanged: audio and documents carry their media type and payload; video remains a document carrying a `video/*` type. The Chat and Responses audio adapters replace internal text markers only after the shared kernel has encoded the rest of the request; Gemini uses its inline-data member. These adapters do not change the canonical media fields.
+
 ## Related Docs
 
 - [core.md](core.md) — core facade and transport adapters
@@ -2082,7 +2139,35 @@ bash scripts/check_provider_connections_tombstone_compat.sh
 - [retry.md](retry.md) — the bounded retry chain the provider turn consumes
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
-## Source Verification
+## Source verification
+
+Verified 2026-12-04 for media resolution against `MediaCapabilities`, `MediaSupport`, `CATALOG` and `resolve` in `crates/codegg-providers/src/media_capability.rs`; `ProviderWirePolicy` and `ModelInfo::image_discovery` in `crates/codegg-providers/src/provider_core.rs`; `ModelConfig.capabilities` in `crates/codegg-config/src/schema.rs`; and `assign_turn_media_capabilities` in `src/agent/turn_runtime.rs`.
+
+Verified 2026-12-04 for provider media encoding against `MEDIA_BOUNDS`, `effective_media_limit`, `validate_request_media` and `provider_media_bodies_match_stored_golden_fixtures` in `crates/codegg-providers/src/media_bounds.rs`; `encode_openai_chat`, `encode_openai_responses`, `encode_gemini` and `prepare_audio_request` in `crates/codegg-providers/src/wire.rs`; `BedrockProvider::build_body` in `crates/codegg-providers/src/bedrock.rs`; and `GoogleProvider::try_build_body` in `crates/codegg-providers/src/google.rs`.
+
+Verified 2026-12-04 against `reasoning_options` and `ReasoningOptionSet` in
+`crates/codegg-protocol/src/provider.rs`, `apply_reasoning_capability_policy`
+and `wire_intent` in `crates/codegg-providers/src/capability.rs`, and
+`evaluate_reasoning_selection` and `local_admission_policy` in
+`crates/codegg-core/src/model_profile/capability.rs`.
+
+Verified 2026-12-04 against `ContentPart` and `ProviderWirePolicy` in
+`crates/codegg-providers/src/provider_core.rs`, and `validate_request_media`
+and `MEDIA_BOUNDS` in `crates/codegg-providers/src/media_bounds.rs`.
+
+Verified 2026-12-04 for the selected-model discovery fact and its
+absence against `SessionSelectionDto` in `crates/codegg-protocol/src/provider.rs`,
+the selection read and `crate::provider::ModelInfo` construction in
+`src/core/daemon_turns.rs`, `TurnRunInput::selected_model_info` and
+`assign_turn_media_capabilities` in `src/agent/turn_runtime.rs`, and
+`ModelInfo::image_discovery` in `crates/codegg-providers/src/provider_core.rs`.
+
+Verified 2026-12-04 for the tool-media attachment boundary against
+`BrowserTool::run` and `MAX_SCREENSHOT_BYTES` in `src/browser/tools.rs`,
+`ToolAttachment` and `StructuredToolResult::attachments` in
+`src/tool/backend.rs`, `prepare_tool_attachments` and
+`append_withheld_notice` in `src/agent/media.rs`, and `BrowserSession` in
+`src/browser/session.rs`.
 
 Verified 2026-10-23 against `crates/codegg-providers/src/provider_core.rs`,
 `auth_types.rs`, `error.rs`, `setup_catalog.rs`, `provider_profile.rs`,

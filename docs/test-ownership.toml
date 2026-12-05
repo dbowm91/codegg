@@ -765,6 +765,13 @@ member = "codegg-cli"
 paths = ["crates/codegg-cli/src/main.rs", "crates/codegg-cli/tests/node.rs"]
 targets = ["node"]
 
+# The browser session, egress, managed-binary, and tool-registration surface.
+[[groups]]
+id = "root_browser_surface"
+member = "codegg"
+paths = ["src/browser/**"]
+targets = ["browser_surface", "browser_real_chrome", "browser_review"]
+
 # The root package's catch-all: the remaining top-level source paths, and the
 # root library test target. A change to a root source file that no precise
 # group claims is attributed here rather than dropped.
@@ -980,6 +987,17 @@ targets = [
   "phase6_regression",
   "real_server_smoke",
 ]
+
+# ---------------------------------------------------------------------
+# `codegg-providers` coverage groups
+# ---------------------------------------------------------------------
+
+# The provider-catalog capture and exact selectable-model profile check.
+[[groups]]
+id = "opencode_go_capture"
+member = "codegg-providers"
+paths = ["crates/codegg-providers/tests/opencode_go_capture.rs"]
+targets = ["opencode_go_capture"]
 
 # ---------------------------------------------------------------------
 # Dependency edges — the direction the path rules do not capture

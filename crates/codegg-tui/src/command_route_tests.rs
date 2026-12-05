@@ -26,7 +26,7 @@ use codegg_core::command_catalog::{the_catalog, CommandKind};
 use tokio::sync::mpsc;
 
 use crate::app::{App, TuiMsg};
-use crate::command_route::{route_for, CommandRoute};
+use crate::command_route::{route_for, scope_for, CommandRoute};
 use codegg::core::CoreClient;
 use codegg::error::AppError;
 use codegg::protocol::core::{
@@ -808,6 +808,46 @@ fn app_with_project(recorder: Arc<RecordingClient>) -> App {
     app
 }
 
+#[test]
+fn sessionless_command_scope_uses_the_active_tab_binding() {
+    let mut app = app_with_recorder(Arc::new(RecordingClient::default()));
+    app.project_tabs.set_active_identities(
+        Some("tab-project".to_string()),
+        Some("tab-workspace".to_string()),
+        None,
+    );
+
+    assert_eq!(
+        scope_for(&app),
+        CommandCatalogScopeDto {
+            project_id: "tab-project".to_string(),
+            workspace_id: "tab-workspace".to_string(),
+            session_id: None,
+        },
+        "a sessionless command must use the daemon binding on the active tab"
+    );
+}
+
+#[test]
+fn attached_session_binding_and_identity_take_precedence_over_the_tab() {
+    let mut app = app_with_project(Arc::new(RecordingClient::default()));
+    app.project_tabs.set_active_identities(
+        Some("other-project".to_string()),
+        Some("other-workspace".to_string()),
+        Some("other-session".to_string()),
+    );
+
+    assert_eq!(
+        scope_for(&app),
+        CommandCatalogScopeDto {
+            project_id: "project-1".to_string(),
+            workspace_id: "workspace-1".to_string(),
+            session_id: Some("session-1".to_string()),
+        },
+        "an attached session's durable binding must win when the tab disagrees"
+    );
+}
+
 /// The policy reads are executed by the daemon, and neither carries a
 /// session.
 ///
@@ -1222,9 +1262,9 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
             }
         }
     }
-    // The count moved from 63 to 64 because `/statusline` and `/advisor`
-    // each added a frontend form; it stays pinned so a lost route cannot hide.
-    assert_eq!(checked, 64, "64 forms are frontend effects");
+    // Pinned so a lost route cannot hide: a form whose kind flips to
+    // `DaemonEffect` leaves the loop early, and a dropped form is never seen.
+    assert_eq!(checked, 70, "70 forms are frontend effects");
 }
 
 // ── The projection consumption ─────────────────────────────────────────────

@@ -21,17 +21,16 @@
 //!   `x` selects the cursor's whole line and grows one line per press, `d`
 //!   deletes the selection, `space+y` yanks to the clipboard, and `C` clears.
 //!   `i` takes the PTY — or starts a shell when there is none to
-//!   take, since a terminal panel that refuses focus leaves nowhere to type
-//!   and nothing to fix it with. Esc drops a selection before it leaves. The
-//!   directional gesture is claimed by the host before it reaches here.
-//!   Selection needs a history buffer to select *from*, so the emulator keeps
+//!   take, since a terminal panel that refuses focus leaves nowhere to type.
+//!   Esc drops a selection before it leaves. The directional gesture is
+//!   claimed by the host before it reaches here. Selection needs a history
+//!   buffer to select *from*, so the emulator keeps
 //!   `TERMINAL_SCROLLBACK_LINES` rows rather than only the live screen.
 //!
 //!   The `v`/`x` split is the shared state machine's rule, not this file's:
 //!   `x` is an *action* (repeat to add a line) and `v` is a *mode* (movement
 //!   extends). `d` is an *operator* and consumes what it acted on, so a bare
-//!   `d` is a no-op rather than a fallback. `C` rather than `d` for clear is
-//!   what frees `d` to mean delete.
+//!   `d` is a no-op; `C` frees `d` to mean delete.
 //! * **INS** — the PTY owns the keyboard. Every key is mapped by
 //!   [`map_key`] and gated by `classify_focused`; `Esc` leaves, `Ctrl+]` sends
 //!   a literal escape to the child.
@@ -43,9 +42,8 @@
 //!
 //! The PTY is sized to the body rect this panel actually has, queued through
 //! `queue_resize` and drained by `flush_terminal_resize`. Sizing it from the
-//! outer terminal instead — which is what `terminal_viewport_size` does for the
-//! initial box — leaves the program wrapping to columns this column cannot
-//! show, so the reader sees the left edge of a much wider screen.
+//! outer terminal instead leaves the program wrapping to columns this column
+//! cannot show, so the reader sees the left edge of a much wider screen.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -53,7 +51,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Paragraph, Widget},
+    widgets::{Paragraph, Widget, Wrap},
 };
 
 use crate::app::TuiMsg;
@@ -205,18 +203,22 @@ impl SidePanel for TerminalPanel {
         if inner.height == 0 || inner.width == 0 {
             return;
         }
+        // The three bands: header, screen, status.
         let rows = Layout::vertical([
-            Constraint::Length(1), // header
-            Constraint::Min(1),    // screen
-            Constraint::Length(1), // status
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
         ])
         .split(inner);
 
         let Some(handle) = self.handle.clone() else {
+            // A *why*, never a command: the panel states that this workspace
+            // has no terminal rather than naming a key; the hint row owns it.
             Paragraph::new(Line::from(Span::styled(
-                " press i for a shell",
+                " no terminal attached to this workspace",
                 Style::default().fg(theme.muted),
             )))
+            .wrap(Wrap { trim: true })
             .render(rows[1], buf);
             return;
         };
@@ -242,9 +244,10 @@ impl SidePanel for TerminalPanel {
         {
             Some(lines) if !lines.is_empty() => Paragraph::new(lines).render(rows[1], buf),
             _ => Paragraph::new(Line::from(Span::styled(
-                " no output — press i to type",
+                " no output yet",
                 Style::default().fg(theme.muted),
             )))
+            .wrap(Wrap { trim: true })
             .render(rows[1], buf),
         }
         Paragraph::new(self.status(ctx, &theme)).render(rows[2], buf);
@@ -382,27 +385,15 @@ impl SidePanel for TerminalPanel {
     }
 
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {
-        // Unfocused: `None`.
-        //
-        // Nothing is lost. The panel's own chrome still says a terminal is
-        // docked and which one, the `[TERM]` badge names the destination, and
-        // the row comes back the moment the panel takes the keyboard again.
-        // See `SidePanelHost::composer_hints` for why this panel — a *bespoke*
-        // one — declines while a hosted `/files` panel still advertises.
-        if !hints.focused {
+        // Unfocused: `None`. Nothing is lost: the panel's own chrome still
+        // says a terminal is docked and which one, and the row comes back the
+        // moment the panel takes the keyboard again. See
+        // `SidePanelHost::composer_hints` for why this bespoke panel declines
+        // while a hosted `/files` panel still advertises.
+        if !hints.focused || self.handle.is_none() {
             return None;
         }
-        Some(if self.handle.is_none() {
-            HintLine::new()
-                .push("TERM", "")
-                .push("i", "start a shell")
-                .push("v", "chars")
-                .push("x", "lines")
-                .push("d", "delete")
-                .push("space+y", "copy")
-                .push("C", "clear")
-                .render(0)
-        } else if hints.input_mode == InputMode::Insert {
+        Some(if hints.input_mode == InputMode::Insert {
             HintLine::new()
                 .push("TERM", "")
                 .push("INS typing to the shell", "")
@@ -475,11 +466,12 @@ mod tests {
     /// Both modes are claimed from here, and neither depends on the view's own
     /// focus flag — the derived mode is the answer, not `is_focused`.
     #[test]
-    fn the_panel_describes_its_verbs_while_it_holds_the_keyboard() {
+    fn the_panel_advertises_verbs_only_after_a_terminal_attaches() {
         let mut panel = TerminalPanel::default();
-        assert!(
-            panel.composer_hints(&hints(true)).is_some(),
-            "a focused panel with no terminal must still name `i`"
+        assert_eq!(
+            panel.composer_hints(&hints(true)),
+            None,
+            "selection starts shell creation, so the empty panel must not ask for a key"
         );
         panel.show(Some("t-1"));
 

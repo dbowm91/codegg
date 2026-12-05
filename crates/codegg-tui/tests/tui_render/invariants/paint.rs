@@ -67,6 +67,10 @@ pub fn paint_is_confined(frame: &Frame, inner: Rect) -> Result<(), String> {
 struct PaintsOneCellTooWide;
 
 impl Component for PaintsOneCellTooWide {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }
@@ -92,6 +96,10 @@ impl Component for PaintsOneCellTooWide {
 struct PaintsNothing;
 
 impl Component for PaintsNothing {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         None
     }

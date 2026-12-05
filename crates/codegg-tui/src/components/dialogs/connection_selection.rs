@@ -257,6 +257,9 @@ fn connection_row_label(connection: &ProviderConnectionSummaryDto) -> String {
 }
 
 impl Component for ConnectionSelectionDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<crate::app::TuiMsg> {
         // While the catalog is loading the dialog renders only the
         // "Loading connections and models…" placeholder, so there is nothing

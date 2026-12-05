@@ -17,12 +17,16 @@
 pub mod immediate;
 pub mod paths;
 pub mod preferences;
+#[path = "../snippets/mod.rs"]
+pub mod snippets;
 pub mod worktree_preference;
 pub use immediate::{begin_immediate, ImmediateWrite};
 pub use paths::DaemonPaths;
 pub use preferences::{
-    parse_statusline_segments, UserPreferences, KEY_MODEL_LAST_USED, KEY_STATUSLINE_SEGMENTS,
-    KEY_THEME_ACTIVE, MAX_STATUSLINE_SEGMENTS, MAX_STATUSLINE_VALUE_LEN,
+    parse_session_panel_sections, parse_statusline_segments, UserPreferences, KEY_MODEL_LAST_USED,
+    KEY_SESSION_PANEL_SECTIONS, KEY_STATUSLINE_SEGMENTS, KEY_THEME_ACTIVE,
+    MAX_SESSION_PANEL_SECTIONS, MAX_SESSION_PANEL_VALUE_LEN, MAX_STATUSLINE_SEGMENTS,
+    MAX_STATUSLINE_VALUE_LEN,
 };
 pub use worktree_preference::{
     validate_worktree_preference_key, WorktreePreference, WorktreePreferences,
@@ -65,8 +69,8 @@ use crate::error::StorageError;
 ///
 /// Adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-/// Migration markers: R001 v96, v97, v98, v99, v100.
-pub const STORAGE_LAYOUT_VERSION: u32 = 100;
+/// Migration markers: R001 v96, v97, v98, v99, v100; snippets v101.
+pub const STORAGE_LAYOUT_VERSION: u32 = 101;
 
 pub struct Database {
     pool: SqlitePool,

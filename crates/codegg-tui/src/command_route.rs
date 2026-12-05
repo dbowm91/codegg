@@ -197,22 +197,38 @@ pub fn route_for(command_id: &str, form: &str) -> CommandRoute {
 
 /// The scope a command acts in.
 ///
-/// The TUI learns the project and the workspace from the attached session's
-/// canonical binding. A command the user runs with no session attached has
-/// no project or workspace to name, and the scope says so with empty
-/// identities: the daemon then refuses the command with a typed reason
-/// rather than acting on a project the caller did not name. The session is
-/// the caller's selection, so it travels in the scope.
+/// Without an attached session, the active tab supplies the daemon-assigned
+/// project and workspace identities. An attached session keeps its own
+/// binding and session id; if that binding disagrees with the active tab, the
+/// session wins and the mismatch is logged rather than silently choosing.
 pub fn scope_for(app: &crate::app::App) -> CommandCatalogScopeDto {
     let session = app.session_state.session.as_ref();
-    CommandCatalogScopeDto {
-        project_id: session
-            .map(|session| session.project_id.clone())
-            .unwrap_or_default(),
-        workspace_id: session
-            .and_then(|session| session.workspace_id.clone())
-            .unwrap_or_default(),
-        session_id: session.map(|session| session.id.clone()),
+    let tab = app.project_tabs.active();
+    if let Some(session) = session {
+        if tab.is_some_and(|tab| {
+            tab.project_id.as_deref() != Some(session.project_id.as_str())
+                || tab.workspace_id.as_deref() != session.workspace_id.as_deref()
+        }) {
+            tracing::warn!(
+                session_id = %session.id,
+                "attached session binding differs from the active project tab; using the session binding for command scope"
+            );
+        }
+        CommandCatalogScopeDto {
+            project_id: session.project_id.clone(),
+            workspace_id: session.workspace_id.clone().unwrap_or_default(),
+            session_id: Some(session.id.clone()),
+        }
+    } else {
+        CommandCatalogScopeDto {
+            project_id: tab
+                .and_then(|tab| tab.project_id.clone())
+                .unwrap_or_default(),
+            workspace_id: tab
+                .and_then(|tab| tab.workspace_id.clone())
+                .unwrap_or_default(),
+            session_id: None,
+        }
     }
 }
 

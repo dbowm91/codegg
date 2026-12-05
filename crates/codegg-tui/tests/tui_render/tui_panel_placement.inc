@@ -799,10 +799,9 @@ fn the_manager_opens_in_normal_and_only_types_in_insert() {
     );
 }
 
-/// `Esc` walks out one step at a time — Insert → Normal → clear → close — so
-/// one press never discards a query the user is midway through typing.
+/// Insert Esc leaves the query intact; the next Normal Esc closes the box.
 #[test]
-fn escape_leaves_insert_before_it_clears_or_closes() {
+fn escape_leaves_insert_then_closes_with_the_query() {
     let mut app = test_app();
     open_manager(&mut app);
     app.on_key(plain('i'));
@@ -817,19 +816,17 @@ fn escape_leaves_insert_before_it_clears_or_closes() {
     );
     assert!(
         app.focus_manager.has_dialog(DialogType::PanelManager),
-        "with the filter intact — that is where the directional lives"
+        "Insert Esc retains the filter while leaving Insert"
     );
-
-    app.on_key(esc);
     assert!(
-        app.focus_manager.has_dialog(DialogType::PanelManager),
-        "a second Esc clears the filter rather than closing"
+        manager_text(&mut app).contains("search a"),
+        "Insert Esc keeps the entered query"
     );
 
     app.on_key(esc);
     assert!(
         !app.focus_manager.has_dialog(DialogType::PanelManager),
-        "a third Esc, with nothing left to clear, closes"
+        "Normal Esc closes the box in one press without a clear step"
     );
 }
 

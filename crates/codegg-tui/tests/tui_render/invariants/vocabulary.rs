@@ -376,7 +376,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("GoalShow", "j/k scroll"),
     ("MemoryResults", "j/k scroll"),
     ("DoctorReport", "j/k scroll"),
-    ("Logs", "j/k scroll"),
+    ("Logs", "j/k scroll · i filter"),
     ("Collaborators", "j/k scroll"),
     ("Team", "j/k scroll"),
     ("Control", "j/k scroll"),

@@ -1,5 +1,7 @@
 use crate::app::state::session::{ChangedFile, DiffStatsState, GitSidebarInfo, GitSidebarState};
 use crate::app::state::tasks::is_live_state;
+use crate::components::session_sections::SessionPanelSelection;
+use crate::components::session_vitals::SessionVitals;
 use codegg::session::events::AgentPlan;
 use codegg::session::Session;
 use codegg_protocol::projection::dto::{AgentTreeNodeProjection, AgentTreeStatus};
@@ -55,6 +57,7 @@ pub enum SidebarFocusTarget {
     AgentRun(String),
     AgentTreeNode(u64),
     Convergence(String),
+    Snippet(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +76,7 @@ pub enum SidebarActivation {
     /// different answers on different rows.
     InspectSubagent(String),
     InspectJob(String),
+    InsertSnippet(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +91,7 @@ pub enum HoveredElement {
     AgentRun(String),
     AgentTreeNode(u64),
     Convergence(String),
+    Snippet(String),
     None,
 }
 
@@ -121,6 +126,12 @@ pub struct SidebarAgentRun {
     pub result_commit: Option<String>,
     pub attention_required: bool,
     pub progress: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarSnippet {
+    pub id: String,
+    pub title: String,
 }
 
 /// Compact bounded convergence state for the sidebar.
@@ -198,11 +209,66 @@ pub struct SidebarJob {
 /// never silently reads as a complete one.
 pub const MAX_SIDEBAR_SUBAGENT_ROWS: usize = 16;
 pub const MAX_SIDEBAR_JOB_ROWS: usize = 12;
+pub const MAX_SIDEBAR_MCP_ROWS: usize = 64;
+pub const MAX_SIDEBAR_SKILL_ROWS: usize = 12;
 pub const MAX_SIDEBAR_RUN_GROUPS: usize = 16;
+
+fn mcp_status_label(status: &codegg_protocol::core::McpServerStatusDto) -> String {
+    match status {
+        codegg_protocol::core::McpServerStatusDto::Disabled => "disabled".into(),
+        codegg_protocol::core::McpServerStatusDto::Disconnected => "disconnected".into(),
+        codegg_protocol::core::McpServerStatusDto::Connecting => "connecting".into(),
+        codegg_protocol::core::McpServerStatusDto::Connected => "connected".into(),
+        codegg_protocol::core::McpServerStatusDto::Error(message) => {
+            format!("error: {}", clean_inline_text(message, 80))
+        }
+    }
+}
+
+fn mcp_origin_label(origin: &codegg_protocol::core::McpServerOriginDto) -> String {
+    match origin {
+        codegg_protocol::core::McpServerOriginDto::Configured => "configured".into(),
+        codegg_protocol::core::McpServerOriginDto::Plugin {
+            plugin_id,
+            plugin_version,
+        } => format!(
+            "plugin {}@{}",
+            clean_inline_text(plugin_id, 32),
+            clean_inline_text(plugin_version, 24)
+        ),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidebarSkill {
+    name: String,
+    source: String,
+    description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SidebarSnippetState {
+    Unknown,
+    Loading,
+    Loaded,
+    Unavailable(String),
+}
+
+fn skill_source_label(source: codegg_protocol::skill::SkillSourceDto) -> &'static str {
+    match source {
+        codegg_protocol::skill::SkillSourceDto::Project => "project",
+        codegg_protocol::skill::SkillSourceDto::Global => "global",
+        codegg_protocol::skill::SkillSourceDto::Plugin => "plugin",
+        codegg_protocol::skill::SkillSourceDto::Configured => "configured",
+        codegg_protocol::skill::SkillSourceDto::Native => "native",
+    }
+}
 
 pub struct SidebarWidget {
     pub theme: Arc<Theme>,
     pub session: Option<Session>,
+    session_vitals: SessionVitals,
+    sections: SessionPanelSelection,
     live_work_status: Option<SidebarLiveWorkStatus>,
     pub agent: String,
     pub provider: String,
@@ -218,12 +284,23 @@ pub struct SidebarWidget {
     pub subagent_total: usize,
     /// Total job count before [`MAX_SIDEBAR_JOB_ROWS`] truncation.
     pub job_total: usize,
-    pub mcp_servers: Vec<(String, String)>,
+    pub mcp_servers: Vec<codegg_protocol::core::McpServerDto>,
+    mcp_server_total: Option<usize>,
+    skills: Vec<SidebarSkill>,
+    skill_total: Option<usize>,
+    mcp_request_session_id: Option<String>,
+    mcp_request_id: Option<String>,
+    skills_request_session_id: Option<String>,
+    skills_request_project_id: Option<String>,
+    skills_request_id: Option<String>,
+    snippets: Vec<SidebarSnippet>,
+    snippets_state: SidebarSnippetState,
     pub file_changes: Vec<SidebarFileChange>,
     pub git_branch: Option<String>,
-    /// Whether a git probe is currently in flight. Distinguishes "we have
-    /// not looked yet" from "we looked and there is no repository".
+    /// Whether a git probe is currently in flight.
     pub git_loading: bool,
+    /// A completed probe found no repository.
+    pub git_repository_absent: bool,
     /// Last probe failure, surfaced instead of being collapsed into
     /// "not a git repo".
     pub git_error: Option<String>,
@@ -293,7 +370,6 @@ pub struct SidebarPopulationInputs<'a> {
     pub agent: &'a str,
     pub provider: &'a str,
     pub model: &'a str,
-    pub mcp_servers: &'a [(String, String)],
     pub file_changes: &'a [ChangedFile],
     /// The cached git state, or `None` when there is no session to show.
     pub git: Option<&'a GitSidebarState>,
@@ -320,6 +396,8 @@ impl SidebarWidget {
         Self {
             theme,
             session: None,
+            session_vitals: SessionVitals::default(),
+            sections: SessionPanelSelection::default(),
             live_work_status: None,
             agent: String::new(),
             provider: String::new(),
@@ -330,9 +408,20 @@ impl SidebarWidget {
             subagent_total: 0,
             job_total: 0,
             mcp_servers: Vec::new(),
+            mcp_server_total: None,
+            skills: Vec::new(),
+            skill_total: None,
+            mcp_request_session_id: None,
+            mcp_request_id: None,
+            skills_request_session_id: None,
+            skills_request_project_id: None,
+            skills_request_id: None,
+            snippets: Vec::new(),
+            snippets_state: SidebarSnippetState::Unknown,
             file_changes: Vec::new(),
             git_branch: None,
             git_loading: false,
+            git_repository_absent: false,
             git_error: None,
             git_dirty: false,
             git_staged_count: 0,
@@ -375,6 +464,18 @@ impl SidebarWidget {
 
     pub fn set_session(&mut self, session: &Session) {
         self.session = Some(session.clone());
+    }
+
+    pub fn set_session_vitals(&mut self, vitals: SessionVitals) {
+        self.session_vitals = vitals;
+    }
+
+    pub fn set_sections(&mut self, sections: SessionPanelSelection) {
+        self.sections = sections;
+    }
+
+    pub fn sections(&self) -> &SessionPanelSelection {
+        &self.sections
     }
 
     pub fn set_agent(&mut self, agent: &str) {
@@ -448,8 +549,113 @@ impl SidebarWidget {
         self.job_total.saturating_sub(self.jobs.len())
     }
 
-    pub fn set_mcp_servers(&mut self, servers: Vec<(String, String)>) {
-        self.mcp_servers = servers;
+    pub fn set_mcp_servers(&mut self, snapshot: Option<codegg_protocol::core::McpServerListDto>) {
+        match snapshot {
+            Some(snapshot) => {
+                self.mcp_server_total = Some(snapshot.total_count.max(snapshot.servers.len()));
+                self.mcp_servers = snapshot
+                    .servers
+                    .into_iter()
+                    .take(MAX_SIDEBAR_MCP_ROWS)
+                    .collect();
+            }
+            None => {
+                self.mcp_server_total = None;
+                self.mcp_servers.clear();
+            }
+        }
+        self.rows_changed();
+    }
+
+    pub fn set_skills_catalogue(
+        &mut self,
+        catalogue: Option<codegg_protocol::skill::SkillCatalogueDto>,
+    ) {
+        let (total, skills) = match catalogue {
+            Some(catalogue) => {
+                let total = catalogue.total.max(catalogue.skills.len());
+                let skills = catalogue
+                    .skills
+                    .into_iter()
+                    .take(MAX_SIDEBAR_SKILL_ROWS)
+                    .map(|skill| SidebarSkill {
+                        name: skill.name,
+                        source: skill_source_label(skill.source).to_string(),
+                        description: skill.description,
+                    })
+                    .collect();
+                (Some(total), skills)
+            }
+            None => (None, Vec::new()),
+        };
+        if self.skill_total != total || self.skills != skills {
+            self.skill_total = total;
+            self.skills = skills;
+            self.rows_changed();
+        }
+    }
+
+    pub(crate) fn skills_catalogue_read_is_for_binding(
+        &self,
+        session_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> bool {
+        self.skills_request_session_id.as_deref() == session_id
+            && self.skills_request_project_id.as_deref() == project_id
+    }
+
+    pub(crate) fn begin_skills_catalogue_read(
+        &mut self,
+        session_id: Option<String>,
+        project_id: Option<String>,
+        request_id: String,
+    ) {
+        self.skills_request_session_id = session_id;
+        self.skills_request_project_id = project_id;
+        self.skills_request_id = Some(request_id);
+        self.set_skills_catalogue(None);
+    }
+
+    pub(crate) fn apply_skills_catalogue_read(
+        &mut self,
+        session_id: &str,
+        project_id: &str,
+        request_id: &str,
+        catalogue: Option<codegg_protocol::skill::SkillCatalogueDto>,
+    ) -> bool {
+        if self.skills_request_session_id.as_deref() != Some(session_id)
+            || self.skills_request_project_id.as_deref() != Some(project_id)
+            || self.skills_request_id.as_deref() != Some(request_id)
+        {
+            return false;
+        }
+        self.set_skills_catalogue(catalogue.filter(|catalogue| catalogue.project_id == project_id));
+        true
+    }
+
+    pub(crate) fn mcp_read_is_for_session(&self, session_id: Option<&str>) -> bool {
+        self.mcp_request_session_id.as_deref() == session_id
+    }
+
+    pub(crate) fn begin_mcp_server_read(&mut self, session_id: Option<String>, request_id: String) {
+        self.mcp_request_session_id = session_id;
+        self.mcp_request_id = Some(request_id);
+        self.set_mcp_servers(None);
+    }
+
+    pub(crate) fn apply_mcp_server_read(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        snapshot: Option<codegg_protocol::core::McpServerListDto>,
+    ) -> bool {
+        if self.mcp_request_session_id.as_deref() != Some(session_id)
+            || self.mcp_request_id.as_deref() != Some(request_id)
+        {
+            return false;
+        }
+        self.set_mcp_servers(snapshot);
+        true
     }
 
     pub fn set_file_changes(&mut self, changes: Vec<SidebarFileChange>) {
@@ -462,6 +668,10 @@ impl SidebarWidget {
     pub fn set_git_status(&mut self, loading: bool, error: Option<String>) {
         self.git_loading = loading;
         self.git_error = error;
+    }
+
+    pub fn set_git_repository_absent(&mut self, absent: bool) {
+        self.git_repository_absent = absent;
     }
 
     pub fn set_git_info(&mut self, info: GitSidebarInfo) {
@@ -561,7 +771,6 @@ impl SidebarWidget {
             && self.agent == inputs.agent
             && self.model == inputs.model
             && self.provider == inputs.provider
-            && self.mcp_servers.as_slice() == inputs.mcp_servers
             && self.file_changes_match(inputs.file_changes)
             && self.git_matches(inputs.git, inputs.git_fallback_root)
             && self.goal.as_deref() == inputs.goal
@@ -602,10 +811,17 @@ impl SidebarWidget {
                 && self.git_ahead.is_none()
                 && self.git_behind.is_none()
                 && !self.git_loading
+                && !self.git_repository_absent
                 && self.git_error.is_none();
         };
         let root = git.root.as_deref().or(fallback_root);
+        let repository_absent = git.last_refreshed.is_some()
+            && git.root.is_none()
+            && git.branch.is_none()
+            && !git.loading
+            && git.error.is_none();
         self.project_root.as_deref() == root
+            && self.git_repository_absent == repository_absent
             && self.git_branch.as_deref() == git.branch.as_deref()
             && self.git_dirty == git.dirty
             && self.git_staged_count == git.staged_count
@@ -676,6 +892,7 @@ impl SidebarWidget {
             SidebarFocusTarget::AgentRun(id) => HoveredElement::AgentRun(id.clone()),
             SidebarFocusTarget::AgentTreeNode(id) => HoveredElement::AgentTreeNode(*id),
             SidebarFocusTarget::Convergence(id) => HoveredElement::Convergence(id.clone()),
+            SidebarFocusTarget::Snippet(id) => HoveredElement::Snippet(id.clone()),
         };
         let Some(line) = self
             .line_targets()
@@ -697,6 +914,37 @@ impl SidebarWidget {
         self.convergences = convergences;
     }
 
+    pub fn set_snippets_loading(&mut self) {
+        self.snippets_state = SidebarSnippetState::Loading;
+    }
+
+    pub fn set_snippets(&mut self, snippets: Vec<SidebarSnippet>) {
+        self.snippets = snippets;
+        self.snippets_state = SidebarSnippetState::Loaded;
+    }
+
+    pub fn set_snippets_unavailable(&mut self, reason: String) {
+        self.snippets.clear();
+        self.snippets_state = SidebarSnippetState::Unavailable(reason);
+    }
+
+    pub fn snippets(&self) -> &[SidebarSnippet] {
+        &self.snippets
+    }
+
+    pub fn snippets_unavailable(&self) -> Option<&str> {
+        match &self.snippets_state {
+            SidebarSnippetState::Unavailable(reason) => Some(reason),
+            SidebarSnippetState::Unknown
+            | SidebarSnippetState::Loading
+            | SidebarSnippetState::Loaded => None,
+        }
+    }
+
+    pub fn snippets_loading(&self) -> bool {
+        matches!(&self.snippets_state, SidebarSnippetState::Loading)
+    }
+
     pub fn toggle_focused(&mut self) {
         match self.activate_focused() {
             SidebarActivation::ToggleSection => {
@@ -712,7 +960,8 @@ impl SidebarWidget {
             SidebarActivation::None
             | SidebarActivation::InspectRun(_)
             | SidebarActivation::InspectSubagent(_)
-            | SidebarActivation::InspectJob(_) => {}
+            | SidebarActivation::InspectJob(_)
+            | SidebarActivation::InsertSnippet(_) => {}
         }
         self.reconcile_focus();
     }
@@ -803,6 +1052,13 @@ impl SidebarWidget {
                 SidebarActivation::InspectSubagent(task_id)
             }
             Some(SidebarFocusTarget::Job(job_id)) => SidebarActivation::InspectJob(job_id),
+            Some(SidebarFocusTarget::Snippet(id)) => SidebarActivation::InsertSnippet(
+                self.snippets
+                    .iter()
+                    .find(|snippet| snippet.id == id)
+                    .map(|snippet| snippet.title.clone())
+                    .unwrap_or(id),
+            ),
             Some(SidebarFocusTarget::McpServer(_))
             | Some(SidebarFocusTarget::FileChange(_))
             | Some(SidebarFocusTarget::ToolProgram(_))
@@ -832,7 +1088,7 @@ impl SidebarWidget {
         {
             targets.push(SidebarFocusTarget::Section(SidebarSection::Plan));
         }
-        if !self.todos.is_empty() {
+        if !self.todos.is_empty() || self.sections.contains_id("todos") {
             // The **header** is focusable — Enter folds and unfolds the section.
             // The rows are not: a todo row's activation was
             // `SidebarActivation::None`, so the highlight landed on a row with
@@ -840,7 +1096,7 @@ impl SidebarWidget {
             // them. The mouse map still resolves them (see `line_targets`).
             targets.push(SidebarFocusTarget::Section(SidebarSection::Todos));
         }
-        if !self.subagents.is_empty() {
+        if !self.subagents.is_empty() || self.sections.contains_id("subagents") {
             targets.push(SidebarFocusTarget::Section(SidebarSection::Subagents));
             if !self.subagents_collapsed {
                 targets.extend(
@@ -850,7 +1106,7 @@ impl SidebarWidget {
                 );
             }
         }
-        if !self.jobs.is_empty() {
+        if !self.jobs.is_empty() || self.sections.contains_id("jobs") {
             targets.push(SidebarFocusTarget::Section(SidebarSection::Jobs));
             if !self.jobs_collapsed {
                 targets.extend(
@@ -860,7 +1116,7 @@ impl SidebarWidget {
                 );
             }
         }
-        if !self.mcp_servers.is_empty() {
+        if self.sections.contains_id("mcp") && !self.mcp_servers.is_empty() {
             targets.extend((0..self.mcp_servers.len()).map(SidebarFocusTarget::McpServer));
         }
         if !self.file_changes.is_empty() {
@@ -905,6 +1161,15 @@ impl SidebarWidget {
                         .map(|item| SidebarFocusTarget::Convergence(item.convergence_id.clone())),
                 );
             }
+        }
+        if self.sections.contains_id("snippets")
+            && matches!(&self.snippets_state, SidebarSnippetState::Loaded)
+        {
+            targets.extend(
+                self.snippets
+                    .iter()
+                    .map(|snippet| SidebarFocusTarget::Snippet(snippet.id.clone())),
+            );
         }
         targets
     }
@@ -959,6 +1224,7 @@ impl SidebarWidget {
     fn hovered_to_focus(hovered: &HoveredElement) -> Option<SidebarFocusTarget> {
         match hovered {
             HoveredElement::Section(section) => Some(SidebarFocusTarget::Section(*section)),
+            HoveredElement::Snippet(id) => Some(SidebarFocusTarget::Snippet(id.clone())),
             // A todo row is not a focus target, so a hovered todo must resolve
             // to something that **is** one — the section header that owns the
             // todo rows. Resolving it to `None` would be worse than either:
@@ -1186,6 +1452,16 @@ impl SidebarWidget {
 
     fn line_targets(&self) -> Vec<HoveredElement> {
         let mut targets = Vec::new();
+        let vitals_rows = self
+            .session_vitals
+            .paint(&self.theme, &self.sections, 1)
+            .len();
+        if vitals_rows > 0 {
+            targets.extend(std::iter::repeat_with(|| HoveredElement::None).take(vitals_rows + 1));
+        }
+        let pinned_rows = targets.len();
+        let mut section_ranges = Vec::new();
+        let session_start = targets.len();
 
         targets.push(HoveredElement::None);
         if self.session.is_some() {
@@ -1205,8 +1481,10 @@ impl SidebarWidget {
         if self.live_work_status.is_some() {
             targets.push(HoveredElement::None);
         }
+        section_ranges.push(("session", session_start, targets.len()));
 
         targets.push(HoveredElement::None);
+        let git_start = targets.len();
         targets.push(HoveredElement::None);
         targets.push(HoveredElement::None);
         if self.git_branch.is_some() && self.git_dirty {
@@ -1223,49 +1501,65 @@ impl SidebarWidget {
         if self.git_branch.is_some() && (self.git_ahead.is_some() || self.git_behind.is_some()) {
             targets.push(HoveredElement::None);
         }
+        section_ranges.push(("git", git_start, targets.len()));
 
         targets.push(HoveredElement::None);
+        let config_start = targets.len();
         targets.push(HoveredElement::None);
         targets.push(HoveredElement::None);
         if !self.provider.is_empty() {
             targets.push(HoveredElement::None);
         }
         targets.push(HoveredElement::None);
+        section_ranges.push(("config", config_start, targets.len()));
 
         if self.goal.is_some() {
             targets.push(HoveredElement::None);
+            let goal_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::Goal));
             if !self.goal_collapsed {
                 targets.push(HoveredElement::None);
             }
+            section_ranges.push(("goal", goal_start, targets.len()));
         }
 
         if let Some(ref plan) = self.plan {
             if !plan.items.is_empty() {
                 targets.push(HoveredElement::None);
+                let plan_start = targets.len();
                 targets.push(HoveredElement::Section(SidebarSection::Plan));
                 if !self.plan_collapsed {
                     for _ in &plan.items {
                         targets.push(HoveredElement::None);
                     }
                 }
+                section_ranges.push(("plan", plan_start, targets.len()));
             }
         }
 
-        if !self.todos.is_empty() {
+        if !self.todos.is_empty() || self.sections.contains_id("todos") {
             targets.push(HoveredElement::None);
+            let todos_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::Todos));
             if !self.todos_collapsed {
+                if self.todos.is_empty() {
+                    targets.push(HoveredElement::None);
+                }
                 for i in 0..self.todos.len() {
                     targets.push(HoveredElement::Todo(i));
                 }
             }
+            section_ranges.push(("todos", todos_start, targets.len()));
         }
 
-        if !self.subagents.is_empty() {
+        if !self.subagents.is_empty() || self.sections.contains_id("subagents") {
             targets.push(HoveredElement::None);
+            let subagents_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::Subagents));
             if !self.subagents_collapsed {
+                if self.subagent_total == 0 {
+                    targets.push(HoveredElement::None);
+                }
                 for row in &self.subagents {
                     targets.push(HoveredElement::Subagent(row.identity_key().to_string()));
                 }
@@ -1273,12 +1567,17 @@ impl SidebarWidget {
                     targets.push(HoveredElement::None);
                 }
             }
+            section_ranges.push(("subagents", subagents_start, targets.len()));
         }
 
-        if !self.jobs.is_empty() {
+        if !self.jobs.is_empty() || self.sections.contains_id("jobs") {
             targets.push(HoveredElement::None);
+            let jobs_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::Jobs));
             if !self.jobs_collapsed {
+                if self.job_total == 0 {
+                    targets.push(HoveredElement::None);
+                }
                 for job in &self.jobs {
                     targets.push(HoveredElement::Job(job.job_id.clone()));
                 }
@@ -1286,28 +1585,75 @@ impl SidebarWidget {
                     targets.push(HoveredElement::None);
                 }
             }
+            section_ranges.push(("jobs", jobs_start, targets.len()));
         }
 
-        if !self.mcp_servers.is_empty() {
+        if self.sections.contains_id("mcp") {
             targets.push(HoveredElement::None);
+            let mcp_start = targets.len();
             targets.push(HoveredElement::None);
-            for i in 0..self.mcp_servers.len() {
-                targets.push(HoveredElement::McpServer(i));
+            if self.mcp_servers.is_empty() {
+                targets.push(HoveredElement::None);
+            } else {
+                for i in 0..self.mcp_servers.len() {
+                    targets.push(HoveredElement::McpServer(i));
+                }
             }
+            section_ranges.push(("mcp", mcp_start, targets.len()));
+        }
+
+        if self.sections.contains_id("snippets") {
+            targets.push(HoveredElement::None);
+            let snippets_start = targets.len();
+            targets.push(HoveredElement::None);
+            if !matches!(&self.snippets_state, SidebarSnippetState::Loaded)
+                || self.snippets.is_empty()
+            {
+                targets.push(HoveredElement::None);
+            } else {
+                for snippet in &self.snippets {
+                    targets.push(HoveredElement::Snippet(snippet.id.clone()));
+                }
+            }
+            section_ranges.push(("snippets", snippets_start, targets.len()));
+        }
+
+        if self.sections.contains_id("skills") {
+            targets.push(HoveredElement::None);
+            let skills_start = targets.len();
+            targets.push(HoveredElement::None);
+            match self.skill_total {
+                None | Some(0) => targets.push(HoveredElement::None),
+                Some(_) => {
+                    for skill in &self.skills {
+                        targets.push(HoveredElement::None);
+                        if !skill.description.is_empty() {
+                            targets.push(HoveredElement::None);
+                        }
+                    }
+                    if self.skill_total.unwrap_or_default() > self.skills.len() {
+                        targets.push(HoveredElement::None);
+                    }
+                }
+            }
+            section_ranges.push(("skills", skills_start, targets.len()));
         }
 
         if !self.file_changes.is_empty() {
             targets.push(HoveredElement::None);
+            let file_changes_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::FileChanges));
             if !self.file_changes_collapsed {
                 for i in 0..self.file_changes.len() {
                     targets.push(HoveredElement::FileChange(i));
                 }
             }
+            section_ranges.push(("file-changes", file_changes_start, targets.len()));
         }
 
         if !self.tool_programs.is_empty() {
             targets.push(HoveredElement::None);
+            let tool_programs_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::ToolPrograms));
             if !self.tool_programs_collapsed {
                 targets.extend(
@@ -1316,13 +1662,23 @@ impl SidebarWidget {
                         .map(|program| HoveredElement::ToolProgram(program.program_id.clone())),
                 );
             }
+            section_ranges.push(("tool-programs", tool_programs_start, targets.len()));
         }
 
         if !self.agent_tree.is_empty() || !self.agent_runs.is_empty() || !self.run_groups.is_empty()
         {
             targets.push(HoveredElement::None);
+            let agent_runs_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::AgentRuns));
             if !self.agent_runs_collapsed {
+                for group in &self.run_groups {
+                    let rows = 1
+                        + group.workstream_claims.len().min(8)
+                        + usize::from(group.workstream_claims.len() > 8)
+                        + group.workstream_dependencies.len().min(8)
+                        + usize::from(group.workstream_dependencies.len() > 8);
+                    targets.extend(std::iter::repeat_with(|| HoveredElement::None).take(rows));
+                }
                 if !self.agent_tree.is_empty() {
                     targets.extend(
                         self.visible_agent_tree_rows()
@@ -1335,10 +1691,12 @@ impl SidebarWidget {
                         .map(|run| HoveredElement::AgentRun(run.run_id.clone())),
                 );
             }
+            section_ranges.push(("agent-runs", agent_runs_start, targets.len()));
         }
 
         if !self.convergences.is_empty() {
             targets.push(HoveredElement::None);
+            let convergences_start = targets.len();
             targets.push(HoveredElement::Section(SidebarSection::Convergences));
             if !self.convergences_collapsed {
                 for convergence in &self.convergences {
@@ -1347,16 +1705,34 @@ impl SidebarWidget {
                     ));
                 }
             }
+            section_ranges.push(("convergences", convergences_start, targets.len()));
         }
 
-        targets
+        order_sidebar_rows(
+            &targets[..pinned_rows],
+            &targets,
+            &section_ranges,
+            &self.sections,
+            HoveredElement::None,
+        )
     }
 
     fn content_lines(&self, area_width: u16) -> Vec<Line<'static>> {
         crate::render_cost::count_sidebar_line_build();
         let mut lines = Vec::new();
+        let mut section_ranges = Vec::new();
         let width = area_width as usize;
 
+        let vitals = self
+            .session_vitals
+            .paint(&self.theme, &self.sections, area_width);
+        if !vitals.is_empty() {
+            lines.extend(vitals);
+            lines.push(Line::from(""));
+        }
+        let pinned_rows = lines.len();
+
+        let session_start = lines.len();
         if let Some(sess) = &self.session {
             let title = clean_inline_text(&sess.title, width);
             lines.push(Line::from(Span::styled(
@@ -1394,8 +1770,15 @@ impl SidebarWidget {
         }
 
         lines.push(Line::from(""));
+        section_ranges.push(("session", session_start, lines.len() - 1));
+        let git_start = lines.len();
         lines.push(self.section_header(" Git "));
-        if let Some(ref branch) = self.git_branch {
+        let git_branch = if self.git_loading || self.git_error.is_some() {
+            None
+        } else {
+            self.git_branch.as_ref()
+        };
+        if let Some(branch) = git_branch {
             lines.push(Line::from(vec![
                 Span::styled("branch: ", Style::default().fg(self.theme.muted)),
                 Span::raw(clean_inline_text(branch, width.saturating_sub(10))),
@@ -1456,14 +1839,21 @@ impl SidebarWidget {
                 format!("git: {}", detail.trim()),
                 Style::default().fg(self.theme.warning),
             )));
+        } else if self.git_repository_absent {
+            lines.push(Line::from(Span::styled(
+                "git: not a git repo",
+                Style::default().fg(self.theme.muted),
+            )));
         } else {
             lines.push(Line::from(Span::styled(
-                "not a git repo",
+                "git: not checked",
                 Style::default().fg(self.theme.muted),
             )));
         }
 
         lines.push(Line::from(""));
+        section_ranges.push(("git", git_start, lines.len() - 1));
+        let config_start = lines.len();
         lines.push(self.section_header(" Config "));
         lines.push(Line::from(vec![
             Span::styled("agent: ", Style::default().fg(self.theme.muted)),
@@ -1480,7 +1870,9 @@ impl SidebarWidget {
             Span::styled("model: ", Style::default().fg(self.theme.muted)),
             Span::raw(clean_inline_text(model_short, width.saturating_sub(9))),
         ]));
+        section_ranges.push(("config", config_start, lines.len()));
 
+        let goal_start = lines.len() + 1;
         if self.goal.is_some() {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
@@ -1498,6 +1890,10 @@ impl SidebarWidget {
             }
         }
 
+        if self.goal.is_some() {
+            section_ranges.push(("goal", goal_start, lines.len()));
+        }
+        let plan_start = lines.len() + 1;
         if let Some(ref plan) = self.plan {
             if !plan.items.is_empty() {
                 lines.push(Line::from(""));
@@ -1537,7 +1933,15 @@ impl SidebarWidget {
             }
         }
 
-        if !self.todos.is_empty() {
+        if self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| !plan.items.is_empty())
+        {
+            section_ranges.push(("plan", plan_start, lines.len()));
+        }
+        let todos_start = lines.len() + 1;
+        if !self.todos.is_empty() || self.sections.contains_id("todos") {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
                 &format!(" Todos ({}) ", self.todos.len()),
@@ -1545,6 +1949,9 @@ impl SidebarWidget {
                 SidebarSection::Todos,
             ));
             if !self.todos_collapsed {
+                if self.todos.is_empty() {
+                    lines.push(Line::from("  No todos"));
+                }
                 for todo in &self.todos {
                     let status_icon = match todo.status.as_str() {
                         "completed" => "[x]",
@@ -1562,7 +1969,11 @@ impl SidebarWidget {
             }
         }
 
-        if !self.subagents.is_empty() {
+        if !self.todos.is_empty() || self.sections.contains_id("todos") {
+            section_ranges.push(("todos", todos_start, lines.len()));
+        }
+        let subagents_start = lines.len() + 1;
+        if !self.subagents.is_empty() || self.sections.contains_id("subagents") {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
                 &format!(" Subagents ({}) ", self.subagent_total),
@@ -1570,6 +1981,9 @@ impl SidebarWidget {
                 SidebarSection::Subagents,
             ));
             if !self.subagents_collapsed {
+                if self.subagent_total == 0 {
+                    lines.push(Line::from("  No subagents"));
+                }
                 for row in &self.subagents {
                     let (icon, style) = self.subagent_glyph(&row.status);
                     let target = SidebarFocusTarget::Subagent(row.identity_key().to_string());
@@ -1600,7 +2014,11 @@ impl SidebarWidget {
             }
         }
 
-        if !self.jobs.is_empty() {
+        if !self.subagents.is_empty() || self.sections.contains_id("subagents") {
+            section_ranges.push(("subagents", subagents_start, lines.len()));
+        }
+        let jobs_start = lines.len() + 1;
+        if !self.jobs.is_empty() || self.sections.contains_id("jobs") {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
                 &format!(" Jobs ({}) ", self.job_total),
@@ -1608,6 +2026,9 @@ impl SidebarWidget {
                 SidebarSection::Jobs,
             ));
             if !self.jobs_collapsed {
+                if self.job_total == 0 {
+                    lines.push(Line::from("  No jobs"));
+                }
                 for job in &self.jobs {
                     let (icon, style) = self.job_glyph(job);
                     let target = SidebarFocusTarget::Job(job.job_id.clone());
@@ -1637,29 +2058,179 @@ impl SidebarWidget {
             }
         }
 
-        if !self.mcp_servers.is_empty() {
+        if !self.jobs.is_empty() || self.sections.contains_id("jobs") {
+            section_ranges.push(("jobs", jobs_start, lines.len()));
+        }
+        let mcp_start = lines.len() + 1;
+        if self.sections.contains_id("mcp") {
             lines.push(Line::from(""));
-            lines.push(self.section_header(" MCP Servers "));
-            for (name, status) in &self.mcp_servers {
-                let dot = match status.as_str() {
-                    "connected" => "*",
-                    "connecting" => "~",
-                    "error" => "!",
-                    _ => "-",
+            if self.mcp_servers.is_empty() {
+                lines.push(self.section_header(" MCP Servers "));
+                let message = if self.mcp_server_total == Some(0) {
+                    "  No MCP servers"
+                } else {
+                    "  MCP servers unavailable"
                 };
-                let dot_style = match status.as_str() {
-                    "connected" => Style::default().fg(self.theme.success),
-                    "connecting" => Style::default().fg(self.theme.warning),
-                    "error" => Style::default().fg(self.theme.error),
-                    _ => Style::default().fg(self.theme.muted),
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{dot} "), dot_style),
-                    Span::raw(clean_inline_text(name, width.saturating_sub(4))),
-                ]));
+                lines.push(Line::from(Span::styled(
+                    message,
+                    Style::default().fg(self.theme.muted),
+                )));
+            } else {
+                lines.push(
+                    self.section_header(&format!(" MCP Servers ({}) ", self.mcp_servers.len())),
+                );
+                for server in &self.mcp_servers {
+                    let (dot, dot_style) = match &server.status {
+                        codegg_protocol::core::McpServerStatusDto::Connected => {
+                            ("*", Style::default().fg(self.theme.success))
+                        }
+                        codegg_protocol::core::McpServerStatusDto::Connecting => {
+                            ("~", Style::default().fg(self.theme.warning))
+                        }
+                        codegg_protocol::core::McpServerStatusDto::Error(_) => {
+                            ("!", Style::default().fg(self.theme.error))
+                        }
+                        codegg_protocol::core::McpServerStatusDto::Disabled
+                        | codegg_protocol::core::McpServerStatusDto::Disconnected => {
+                            ("-", Style::default().fg(self.theme.muted))
+                        }
+                    };
+                    let row = format!(
+                        "{} · {} · {} · {} tools",
+                        clean_inline_text(&server.name, 32),
+                        mcp_status_label(&server.status),
+                        mcp_origin_label(&server.origin),
+                        server.tool_count
+                    );
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{dot} "), dot_style),
+                        Span::raw(clean_inline_text(&row, width.saturating_sub(4))),
+                    ]));
+                }
+                let hidden = self
+                    .mcp_server_total
+                    .unwrap_or(self.mcp_servers.len())
+                    .saturating_sub(self.mcp_servers.len());
+                if hidden > 0 {
+                    lines.push(Line::from(Span::styled(
+                        format!("  … {hidden} not shown"),
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
             }
+            section_ranges.push(("mcp", mcp_start, lines.len()));
         }
 
+        let snippets_start = lines.len() + 1;
+        if self.sections.contains_id("snippets") {
+            lines.push(Line::from(""));
+            match &self.snippets_state {
+                SidebarSnippetState::Unknown | SidebarSnippetState::Loading => {
+                    lines.push(self.section_header(" Snippets "));
+                    let message = if matches!(&self.snippets_state, SidebarSnippetState::Loading) {
+                        "  Loading snippets…"
+                    } else {
+                        "  Snippets not loaded"
+                    };
+                    lines.push(Line::from(Span::styled(
+                        message,
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
+                SidebarSnippetState::Unavailable(reason) => {
+                    lines.push(self.section_header(" Snippets "));
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "  {}: {}",
+                            crate::components::dialogs::snippet::SNIPPETS_UNAVAILABLE,
+                            clean_inline_text(reason, width.saturating_sub(24))
+                        ),
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
+                SidebarSnippetState::Loaded if self.snippets.is_empty() => {
+                    lines.push(self.section_header(" Snippets "));
+                    lines.push(Line::from(Span::styled(
+                        "  No snippets",
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
+                SidebarSnippetState::Loaded => {
+                    lines.push(
+                        self.section_header(&format!(" Snippets ({}) ", self.snippets.len())),
+                    );
+                    for snippet in &self.snippets {
+                        let target = SidebarFocusTarget::Snippet(snippet.id.clone());
+                        lines.push(self.with_row_style(
+                            Line::from(vec![
+                                Span::styled("  ", Style::default()),
+                                Span::raw(clean_inline_text(
+                                    &snippet.title,
+                                    width.saturating_sub(6),
+                                )),
+                            ]),
+                            &target,
+                        ));
+                    }
+                }
+            }
+            section_ranges.push(("snippets", snippets_start, lines.len()));
+        }
+        let skills_start = lines.len() + 1;
+        if self.sections.contains_id("skills") {
+            lines.push(Line::from(""));
+            match self.skill_total {
+                None => {
+                    lines.push(self.section_header(" Skills "));
+                    lines.push(Line::from(Span::styled(
+                        "  Skills unavailable",
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
+                Some(0) => {
+                    lines.push(self.section_header(" Skills "));
+                    lines.push(Line::from(Span::styled(
+                        "  No skills",
+                        Style::default().fg(self.theme.muted),
+                    )));
+                }
+                Some(_) => {
+                    lines.push(self.section_header(&format!(" Skills ({}) ", self.skills.len())));
+                    for skill in &self.skills {
+                        let row = format!(
+                            "  [{}] {}",
+                            skill.source,
+                            clean_inline_text(
+                                &skill.name,
+                                width.saturating_sub(skill.source.len() + 5)
+                            )
+                        );
+                        lines.push(Line::from(Span::raw(clean_inline_text(&row, width))));
+                        if !skill.description.is_empty() {
+                            lines.push(Line::from(Span::styled(
+                                format!(
+                                    "    {}",
+                                    clean_inline_text(&skill.description, width.saturating_sub(4))
+                                ),
+                                Style::default().fg(self.theme.muted),
+                            )));
+                        }
+                    }
+                    let hidden = self
+                        .skill_total
+                        .unwrap_or_default()
+                        .saturating_sub(self.skills.len());
+                    if hidden > 0 {
+                        lines.push(Line::from(Span::styled(
+                            format!("  … {hidden} not shown"),
+                            Style::default().fg(self.theme.muted),
+                        )));
+                    }
+                }
+            }
+            section_ranges.push(("skills", skills_start, lines.len()));
+        }
+        let file_changes_start = lines.len() + 1;
         if !self.file_changes.is_empty() {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
@@ -1722,6 +2293,10 @@ impl SidebarWidget {
             }
         }
 
+        if !self.file_changes.is_empty() {
+            section_ranges.push(("file-changes", file_changes_start, lines.len()));
+        }
+        let tool_programs_start = lines.len() + 1;
         if !self.tool_programs.is_empty() {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
@@ -1761,6 +2336,10 @@ impl SidebarWidget {
             }
         }
 
+        if !self.tool_programs.is_empty() {
+            section_ranges.push(("tool-programs", tool_programs_start, lines.len()));
+        }
+        let agent_runs_start = lines.len() + 1;
         if !self.agent_tree.is_empty() || !self.agent_runs.is_empty() || !self.run_groups.is_empty()
         {
             lines.push(Line::from(""));
@@ -1963,6 +2542,11 @@ impl SidebarWidget {
             }
         }
 
+        if !self.agent_tree.is_empty() || !self.agent_runs.is_empty() || !self.run_groups.is_empty()
+        {
+            section_ranges.push(("agent-runs", agent_runs_start, lines.len()));
+        }
+        let convergences_start = lines.len() + 1;
         if !self.convergences.is_empty() {
             lines.push(Line::from(""));
             lines.push(self.collapsible_header_for(
@@ -2018,8 +2602,17 @@ impl SidebarWidget {
                 }
             }
         }
+        if !self.convergences.is_empty() {
+            section_ranges.push(("convergences", convergences_start, lines.len()));
+        }
 
-        lines
+        order_sidebar_rows(
+            &lines[..pinned_rows],
+            &lines,
+            &section_ranges,
+            &self.sections,
+            Line::from(""),
+        )
     }
 
     fn get_tooltip_for_hover(&self) -> String {
@@ -2066,7 +2659,15 @@ impl SidebarWidget {
             HoveredElement::McpServer(idx) => self
                 .mcp_servers
                 .get(*idx)
-                .map(|(name, status)| format!("MCP Server: {} ({})", name, status))
+                .map(|server| {
+                    format!(
+                        "MCP Server: {} ({}, {}, {} tools)",
+                        clean_inline_text(&server.name, 64),
+                        mcp_status_label(&server.status),
+                        mcp_origin_label(&server.origin),
+                        server.tool_count
+                    )
+                })
                 .unwrap_or_default(),
             HoveredElement::FileChange(idx) => self
                 .file_changes
@@ -2118,6 +2719,17 @@ impl SidebarWidget {
                 .iter()
                 .find(|item| &item.convergence_id == id)
                 .map(|item| format!("Convergence: {} ({})", id, item.status))
+                .unwrap_or_default(),
+            HoveredElement::Snippet(id) => self
+                .snippets
+                .iter()
+                .find(|snippet| &snippet.id == id)
+                .map(|snippet| {
+                    format!(
+                        "Snippet: {} — Enter to insert",
+                        clean_inline_text(&snippet.title, 64)
+                    )
+                })
                 .unwrap_or_default(),
             HoveredElement::None => String::new(),
         }
@@ -2201,6 +2813,35 @@ impl SidebarWidget {
     }
 }
 
+fn order_sidebar_rows<T: Clone>(
+    pinned: &[T],
+    rows: &[T],
+    ranges: &[(&'static str, usize, usize)],
+    selection: &SessionPanelSelection,
+    separator: T,
+) -> Vec<T> {
+    let mut ordered = pinned.to_vec();
+    let mut has_section = false;
+    for id in selection.ids() {
+        let section = id.as_str();
+        if section == "vitals" {
+            continue;
+        }
+        let Some((_, start, end)) = ranges.iter().find(|(name, _, _)| *name == section) else {
+            continue;
+        };
+        if start >= end || *end > rows.len() {
+            continue;
+        }
+        if has_section {
+            ordered.push(separator.clone());
+        }
+        ordered.extend_from_slice(&rows[*start..*end]);
+        has_section = true;
+    }
+    ordered
+}
+
 impl Default for SidebarWidget {
     fn default() -> Self {
         Self::new(Arc::new(Theme::dark()))
@@ -2231,7 +2872,7 @@ impl SidebarWidget {
         // One build of the line model serves the paragraph, the scroll clamp
         // and the scrollbar's extent. `max_scroll` used to rebuild the whole
         // model for the clamp and again for the scrollbar's presence guard.
-        let lines = self.content_lines(area.width);
+        let lines = self.content_lines(inner.width);
         let content_len = lines.len();
         let viewport_height = inner.height as usize;
         let max_scroll = content_len.saturating_sub(viewport_height);
@@ -2369,15 +3010,17 @@ mod tests {
             node(3, Some(2), AgentTreeStatus::Failed),
         ]);
 
-        assert_eq!(sidebar.focus_targets().len(), 4);
+        assert_eq!(sidebar.focus_targets().len(), 7);
         sidebar.focus_sidebar();
-        sidebar.focus_next();
+        for _ in 0..4 {
+            sidebar.focus_next();
+        }
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::AgentTreeNode(1))
         );
         sidebar.toggle_focused();
-        assert_eq!(sidebar.focus_targets().len(), 2);
+        assert_eq!(sidebar.focus_targets().len(), 5);
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::AgentTreeNode(1))
@@ -2412,8 +3055,9 @@ mod tests {
             node(2, Some(1), AgentTreeStatus::Running),
         ]);
         sidebar.focus_sidebar();
-        sidebar.focus_next();
-        sidebar.focus_next();
+        for _ in 0..5 {
+            sidebar.focus_next();
+        }
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::AgentTreeNode(2))
@@ -2432,7 +3076,9 @@ mod tests {
         sidebar.set_agent_runs(vec![run("run-7", "7")]);
         sidebar.set_agent_tree(vec![node(7, None, AgentTreeStatus::Completed)]);
         sidebar.focus_sidebar();
-        sidebar.focus_next();
+        for _ in 0..4 {
+            sidebar.focus_next();
+        }
         assert_eq!(
             sidebar.activate_focused(),
             SidebarActivation::InspectRun("run-7".to_string())
@@ -2451,12 +3097,12 @@ mod tests {
         sidebar.set_agent_tree(vec![node(7, None, AgentTreeStatus::Completed)]);
         sidebar.set_subagents(vec![subagent("7", "Sally", "explore", "running")]);
         sidebar.focus_sidebar();
-        // Section(Subagents) -> Subagent("7") -> Section(AgentRuns) ->
+        // Todos -> Subagents -> Subagent("7") -> Jobs -> AgentRuns ->
         // AgentTreeNode(7); the new section was added above the tree and must
         // not have changed what the tree rows resolve to.
-        sidebar.focus_next();
-        sidebar.focus_next();
-        sidebar.focus_next();
+        for _ in 0..5 {
+            sidebar.focus_next();
+        }
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::AgentTreeNode(7))
@@ -2724,13 +3370,13 @@ mod tests {
     }
 
     #[test]
-    fn with_no_todos_the_other_sections_focus_list_is_unchanged() {
+    fn with_no_todos_the_empty_header_precedes_other_focus_rows() {
         let mut sidebar = SidebarWidget::default();
         sidebar.set_subagents(vec![subagent("t1", "Sally", "explore", "running")]);
         sidebar.set_jobs(vec![job("j1", "test", "cargo test", "running", None)]);
         sidebar.focus_sidebar();
 
-        let walk: Vec<SidebarFocusTarget> = (0..4)
+        let walk: Vec<SidebarFocusTarget> = (0..5)
             .map(|_| {
                 let target = sidebar.focused_target().cloned();
                 sidebar.focus_next();
@@ -2740,6 +3386,7 @@ mod tests {
         assert_eq!(
             walk,
             vec![
+                SidebarFocusTarget::Section(SidebarSection::Todos),
                 SidebarFocusTarget::Section(SidebarSection::Subagents),
                 SidebarFocusTarget::Subagent("t1".to_string()),
                 SidebarFocusTarget::Section(SidebarSection::Jobs),
@@ -2794,15 +3441,20 @@ mod tests {
         assert_eq!(from_click, SidebarActivation::InspectSubagent("42".into()));
     }
 
-    /// The panel never renders a row absent from the snapshot.
+    /// Default-selected empty sections remain visible without inventing rows.
     #[test]
-    fn empty_sections_contribute_no_header_and_no_rows() {
+    fn selected_empty_sections_keep_headers_without_rows() {
         let sidebar = SidebarWidget::default();
         let targets = sidebar.line_targets();
+        assert!(targets
+            .iter()
+            .any(|target| matches!(target, HoveredElement::Section(SidebarSection::Subagents))));
+        assert!(targets
+            .iter()
+            .any(|target| matches!(target, HoveredElement::Section(SidebarSection::Jobs))));
         assert!(!targets
             .iter()
-            .any(|target| matches!(target, HoveredElement::Section(section)
-                    if matches!(section, SidebarSection::Subagents | SidebarSection::Jobs))));
+            .any(|target| matches!(target, HoveredElement::Subagent(_) | HoveredElement::Job(_))));
         assert!(sidebar.focus_targets().iter().all(|target| !matches!(
             target,
             SidebarFocusTarget::Subagent(_) | SidebarFocusTarget::Job(_)
@@ -2876,8 +3528,9 @@ mod tests {
             job("j2", "build", "second", "running", None),
         ]);
         sidebar.focus_sidebar();
-        sidebar.focus_next();
-        sidebar.focus_next();
+        for _ in 0..4 {
+            sidebar.focus_next();
+        }
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::Job("j2".to_string()))
@@ -2900,8 +3553,9 @@ mod tests {
         let mut sidebar = SidebarWidget::default();
         sidebar.set_subagents(vec![subagent("t1", "Sally", "explore", "running")]);
         sidebar.focus_sidebar();
-        // `focus_sidebar` lands on the section header itself; stepping down
-        // first would leave the cursor on a row that has nothing to fold.
+        sidebar.focus_next();
+        // The selected empty Todos header precedes Subagents; the section
+        // header itself is still the target that folds its rows.
         assert_eq!(
             sidebar.focused_target(),
             Some(&SidebarFocusTarget::Section(SidebarSection::Subagents))
@@ -2909,7 +3563,11 @@ mod tests {
         sidebar.toggle_focused();
         assert_eq!(
             sidebar.focus_targets(),
-            vec![SidebarFocusTarget::Section(SidebarSection::Subagents)]
+            vec![
+                SidebarFocusTarget::Section(SidebarSection::Todos),
+                SidebarFocusTarget::Section(SidebarSection::Subagents),
+                SidebarFocusTarget::Section(SidebarSection::Jobs),
+            ]
         );
         // The header line still renders; only the body is gone.
         assert!(sidebar_text(&sidebar, 60).contains("Subagents (1)"));
@@ -2951,6 +3609,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_panel_selection_filters_and_orders_rendered_sections_and_hit_targets() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_session_vitals(SessionVitals {
+            status: Some("ready".to_string()),
+            session_id: Some("session-1".to_string()),
+            ..SessionVitals::default()
+        });
+        sidebar.set_goal(Some("goal-marker".to_string()));
+        sidebar.set_todos(vec![todo("todo-marker")]);
+        sidebar.set_sections(SessionPanelSelection::from_ids(&[
+            "todos".to_string(),
+            "goal".to_string(),
+        ]));
+
+        let lines = sidebar.content_lines(60);
+        let targets = sidebar.line_targets();
+        assert_eq!(targets.len(), lines.len());
+        let todo_header = lines
+            .iter()
+            .position(|line| line.to_string().contains("Todos (1)"))
+            .expect("selected Todos section renders");
+        let goal_header = lines
+            .iter()
+            .position(|line| line.to_string().contains("Goal"))
+            .expect("selected Goal section renders");
+        assert!(todo_header < goal_header, "configured order is preserved");
+        assert_eq!(
+            targets[todo_header],
+            HoveredElement::Section(SidebarSection::Todos)
+        );
+        assert_eq!(
+            targets[goal_header],
+            HoveredElement::Section(SidebarSection::Goal)
+        );
+        let text = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("VITALS"));
+        assert!(text.contains("todo-marker"));
+        assert!(text.contains("goal-marker"));
+        assert!(!text.contains(" Git "));
+        assert!(!text.contains(" Config "));
+        assert!(!text.contains("no session"));
+    }
+
     fn subagent(task_id: &str, name: &str, agent: &str, status: &str) -> SidebarSubagent {
         SidebarSubagent {
             task_id: task_id.to_string(),
@@ -2986,7 +3692,307 @@ mod tests {
         }
     }
 
-    /// Flatten the rendered lines to plain text for substring assertions.
+    #[test]
+    fn mcp_header_count_matches_bounded_rows_and_reports_the_remainder() {
+        for count in [1, 3, MAX_SIDEBAR_MCP_ROWS + 6] {
+            let servers = (0..count)
+                .map(|index| {
+                    mcp_server(
+                        &format!("server-{index}"),
+                        codegg_protocol::core::McpServerStatusDto::Connected,
+                        codegg_protocol::core::McpServerOriginDto::Configured,
+                    )
+                })
+                .collect();
+            let mut sidebar = SidebarWidget::default();
+            sidebar.set_mcp_servers(Some(codegg_protocol::core::McpServerListDto {
+                servers,
+                total_count: count,
+            }));
+            let lines = sidebar.content_lines(240);
+            let visible = count.min(MAX_SIDEBAR_MCP_ROWS);
+            let text = lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let rendered_rows = lines
+                .iter()
+                .filter(|line| line.to_string().contains(" tools"))
+                .count();
+
+            assert!(text.contains(&format!("MCP Servers ({visible})")), "{text}");
+            assert_eq!(rendered_rows, visible, "{text}");
+            if count > visible {
+                assert!(text.contains(&format!("… {} not shown", count - visible)));
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_rows_show_reported_status_origin_and_error_text() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_mcp_servers(Some(codegg_protocol::core::McpServerListDto {
+            servers: vec![
+                mcp_server(
+                    "offline",
+                    codegg_protocol::core::McpServerStatusDto::Disconnected,
+                    codegg_protocol::core::McpServerOriginDto::Configured,
+                ),
+                mcp_server(
+                    "plugin-server",
+                    codegg_protocol::core::McpServerStatusDto::Error("timeout detail".into()),
+                    codegg_protocol::core::McpServerOriginDto::Plugin {
+                        plugin_id: "mcp-plugin".into(),
+                        plugin_version: "1.2".into(),
+                    },
+                ),
+            ],
+            total_count: 2,
+        }));
+        let text = sidebar_text(&sidebar, 240);
+
+        assert!(text.contains("offline · disconnected · configured"));
+        assert!(text.contains("error: timeout detail"));
+        assert!(text.contains("plugin mcp-plugin@1.2"));
+        assert!(!text.contains("disconnected detail"));
+    }
+
+    #[test]
+    fn mcp_absence_is_not_reported_as_a_zero_count() {
+        let unavailable = sidebar_text(&SidebarWidget::default(), 100);
+        assert!(unavailable.contains("MCP servers unavailable"));
+        assert!(!unavailable.contains("MCP Servers (0)"));
+
+        let mut empty = SidebarWidget::default();
+        empty.set_mcp_servers(Some(codegg_protocol::core::McpServerListDto::default()));
+        let empty_text = sidebar_text(&empty, 100);
+        assert!(empty_text.contains("No MCP servers"));
+        assert!(!empty_text.contains("MCP Servers (0)"));
+    }
+
+    #[test]
+    fn stale_mcp_completions_are_dropped_after_a_session_switch() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.begin_mcp_server_read(Some("session-old".into()), "request-old".into());
+        sidebar.begin_mcp_server_read(Some("session-new".into()), "request-new".into());
+
+        assert!(!sidebar.apply_mcp_server_read(
+            "session-old",
+            "request-old",
+            Some(codegg_protocol::core::McpServerListDto {
+                servers: vec![mcp_server(
+                    "stale",
+                    codegg_protocol::core::McpServerStatusDto::Connected,
+                    codegg_protocol::core::McpServerOriginDto::Configured,
+                )],
+                total_count: 1,
+            }),
+        ));
+        assert!(sidebar.mcp_servers.is_empty());
+        assert!(sidebar.mcp_server_total.is_none());
+        assert!(sidebar.apply_mcp_server_read("session-new", "request-new", None));
+        assert!(sidebar.mcp_servers.is_empty());
+    }
+
+    fn skill_summary(
+        name: &str,
+        source: codegg_protocol::skill::SkillSourceDto,
+        description: &str,
+    ) -> codegg_protocol::skill::SkillSummaryDto {
+        codegg_protocol::skill::SkillSummaryDto {
+            name: name.into(),
+            description: description.into(),
+            source,
+            content_digest: "digest".into(),
+            resource_count: 0,
+        }
+    }
+
+    #[test]
+    fn git_rendering_distinguishes_unchecked_loading_failure_and_cached_branch() {
+        let mut sidebar = SidebarWidget::default();
+        let unchecked = sidebar_text(&sidebar, 100);
+        assert!(unchecked.contains("git: not checked"), "{unchecked}");
+        assert!(!unchecked.contains("not a git repo"), "{unchecked}");
+
+        sidebar.set_git_repository_absent(true);
+        let absent = sidebar_text(&sidebar, 100);
+        assert!(absent.contains("git: not a git repo"), "{absent}");
+        sidebar.set_git_repository_absent(false);
+
+        sidebar.git_branch = Some("cached-main".to_string());
+        sidebar.set_git_status(true, None);
+        let loading = sidebar_text(&sidebar, 100);
+        assert!(loading.contains("checking git…"), "{loading}");
+        assert!(!loading.contains("cached-main"), "{loading}");
+
+        sidebar.set_git_status(false, Some("git probe timed out".to_string()));
+        let failed = sidebar_text(&sidebar, 100);
+        assert!(failed.contains("git: git probe timed out"), "{failed}");
+        assert!(!failed.contains("cached-main"), "{failed}");
+
+        sidebar.set_git_status(false, None);
+        let loaded = sidebar_text(&sidebar, 100);
+        assert!(loaded.contains("branch: cached-main"), "{loaded}");
+    }
+
+    #[test]
+    fn snippets_distinguish_unknown_loading_unavailable_and_verified_empty() {
+        let mut sidebar = SidebarWidget::default();
+        let unknown = sidebar_text(&sidebar, 100);
+        assert!(unknown.contains("Snippets not loaded"), "{unknown}");
+        assert!(!unknown.contains("No snippets"), "{unknown}");
+
+        sidebar.set_snippets_loading();
+        let loading = sidebar_text(&sidebar, 100);
+        assert!(loading.contains("Loading snippets…"), "{loading}");
+        assert!(!loading.contains("No snippets"), "{loading}");
+
+        sidebar.set_snippets_unavailable("offline".to_string());
+        let unavailable = sidebar_text(&sidebar, 100);
+        assert!(
+            unavailable.contains("snippets unavailable: offline"),
+            "{unavailable}"
+        );
+        assert!(!unavailable.contains("No snippets"), "{unavailable}");
+
+        sidebar.set_snippets(Vec::new());
+        let empty = sidebar_text(&sidebar, 100);
+        assert!(empty.contains("No snippets"), "{empty}");
+        assert!(!empty.contains("Snippets unavailable"), "{empty}");
+    }
+
+    #[test]
+    fn skills_distinguish_unavailable_from_an_authoritative_empty_catalogue() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_skills_catalogue(None);
+        let unavailable = sidebar_text(&sidebar, 100);
+        assert!(unavailable.contains("Skills unavailable"));
+        assert!(!unavailable.contains("Skills (0)"));
+        assert!(!unavailable.contains("No skills"));
+
+        sidebar.set_skills_catalogue(Some(codegg_protocol::skill::SkillCatalogueDto {
+            project_id: "project-a".into(),
+            skills: Vec::new(),
+            total: 0,
+            truncated: false,
+        }));
+        let empty_text = sidebar_text(&sidebar, 100);
+        assert!(empty_text.contains("No skills"));
+        assert!(!empty_text.contains("Skills (0)"));
+    }
+
+    #[test]
+    fn skills_are_bounded_and_render_daemon_sources_and_descriptions() {
+        let sources = [
+            codegg_protocol::skill::SkillSourceDto::Project,
+            codegg_protocol::skill::SkillSourceDto::Global,
+            codegg_protocol::skill::SkillSourceDto::Plugin,
+            codegg_protocol::skill::SkillSourceDto::Configured,
+            codegg_protocol::skill::SkillSourceDto::Native,
+        ];
+        let skills = (0..MAX_SIDEBAR_SKILL_ROWS + 3)
+            .map(|index| {
+                skill_summary(
+                    &format!("skill-{index}"),
+                    sources[index % sources.len()],
+                    if index == 0 { "Daemon description" } else { "" },
+                )
+            })
+            .collect();
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_skills_catalogue(Some(codegg_protocol::skill::SkillCatalogueDto {
+            project_id: "project-a".into(),
+            skills,
+            total: MAX_SIDEBAR_SKILL_ROWS + 3,
+            truncated: true,
+        }));
+
+        let text = sidebar_text(&sidebar, 100);
+        assert!(
+            text.contains(&format!("Skills ({MAX_SIDEBAR_SKILL_ROWS})")),
+            "{text}"
+        );
+        for source in ["project", "global", "plugin", "configured", "native"] {
+            assert!(text.contains(&format!("[{source}]")), "{text}");
+        }
+        assert!(text.contains("Daemon description"), "{text}");
+        assert!(text.contains("… 3 not shown"), "{text}");
+        assert_eq!(
+            sidebar.line_targets().len(),
+            sidebar.content_lines(100).len()
+        );
+    }
+
+    #[test]
+    fn stale_skill_catalogue_completions_are_dropped_after_a_binding_change() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.begin_skills_catalogue_read(
+            Some("session-old".into()),
+            Some("project-old".into()),
+            "request-old".into(),
+        );
+        sidebar.begin_skills_catalogue_read(
+            Some("session-new".into()),
+            Some("project-new".into()),
+            "request-new".into(),
+        );
+
+        assert!(!sidebar.apply_skills_catalogue_read(
+            "session-old",
+            "project-old",
+            "request-old",
+            Some(codegg_protocol::skill::SkillCatalogueDto {
+                project_id: "project-old".into(),
+                skills: vec![skill_summary(
+                    "stale",
+                    codegg_protocol::skill::SkillSourceDto::Project,
+                    "",
+                )],
+                total: 1,
+                truncated: false,
+            }),
+        ));
+        let text = sidebar_text(&sidebar, 100);
+        assert!(text.contains("Skills unavailable"), "{text}");
+        assert!(!text.contains("stale"), "{text}");
+        assert!(sidebar.apply_skills_catalogue_read(
+            "session-new",
+            "project-new",
+            "request-new",
+            None,
+        ));
+    }
+
+    #[test]
+    fn empty_subagent_and_job_rows_only_claim_empty_when_totals_are_zero() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_todos(Vec::new());
+        sidebar.set_subagents_with_total(Vec::new(), 1);
+        sidebar.set_jobs_with_total(Vec::new(), 1);
+        let text = sidebar_text(&sidebar, 100);
+        assert!(text.contains("Todos (0)"), "{text}");
+        assert!(text.contains("No todos"), "{text}");
+        assert!(text.contains("Subagents (1)"), "{text}");
+        assert!(text.contains("Jobs (1)"), "{text}");
+        assert!(!text.contains("No subagents"), "{text}");
+        assert!(!text.contains("No jobs"), "{text}");
+    }
+
+    fn mcp_server(
+        name: &str,
+        status: codegg_protocol::core::McpServerStatusDto,
+        origin: codegg_protocol::core::McpServerOriginDto,
+    ) -> codegg_protocol::core::McpServerDto {
+        codegg_protocol::core::McpServerDto {
+            name: name.into(),
+            origin,
+            status,
+            tool_count: 2,
+        }
+    }
+
     fn sidebar_text(sidebar: &SidebarWidget, width: u16) -> String {
         sidebar
             .content_lines(width)

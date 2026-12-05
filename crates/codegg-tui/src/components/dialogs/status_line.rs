@@ -165,6 +165,11 @@ impl StatusLineDialog {
         self.highlight = next.clamp(0, len as isize - 1) as usize;
     }
 
+    fn page(&mut self, delta: isize) {
+        let amount = self.visible_rows.max(1) as isize;
+        self.step(delta.saturating_mul(amount));
+    }
+
     /// Toggle the highlighted element. Returns false when the row is pinned.
     fn toggle_highlighted(&mut self) -> bool {
         match self.highlighted() {
@@ -283,6 +288,9 @@ impl StatusLineDialog {
 }
 
 impl Component for StatusLineDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::PreserveInsert
+    }
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         let code = key.code;
         match self.filter.handle_key(key) {
@@ -294,7 +302,10 @@ impl Component for StatusLineDialog {
                 self.step(delta);
                 None
             }
-            KeyOutcome::Page(_) => None,
+            KeyOutcome::Page(delta) => {
+                self.page(delta);
+                None
+            }
             KeyOutcome::Handled => {
                 // Enter means commit in both modes: the filter does not own it.
                 if code == KeyCode::Enter {
@@ -521,6 +532,27 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn control_u_and_control_d_page_the_rendered_status_line_list() {
+        let mut dialog = dialog();
+        let _ = render(&mut dialog, 90, 18);
+
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        let down = screen(&render(&mut dialog, 90, 18));
+        assert!(
+            !down.contains("▸ · Status"),
+            "Ctrl+D must move the visible highlight past the first row: {down}"
+        );
+
+        dialog.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        let up = screen(&render(&mut dialog, 90, 18));
+        assert!(
+            up.contains("▸ · Status"),
+            "Ctrl+U must page the visible highlight back to the first row: {up}"
+        );
+        assert_ne!(up, down, "Ctrl+U must move the visible list window");
     }
 
     #[test]

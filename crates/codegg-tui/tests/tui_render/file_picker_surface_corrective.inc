@@ -463,6 +463,10 @@ fn a_stale_listing_completion_does_not_refresh_a_surface() {
 /// A surface the refresh must not reach: it is not a `/files` box.
 struct OtherSurface;
 impl codegg_tui::components::component::Component for OtherSurface {
+    fn dialog_esc_disposition(&self) -> codegg_tui::components::component::DialogEscDisposition {
+        codegg_tui::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<codegg_tui::app::TuiMsg> {
         None
     }

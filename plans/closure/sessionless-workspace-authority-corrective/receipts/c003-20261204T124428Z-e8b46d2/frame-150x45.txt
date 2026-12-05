@@ -1,0 +1,45 @@
+┌ Terminal ● ────────────────┐┌─────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│ aa6e4bb7-1e1f-42ef-9407-a28││                                                                                         │ Session                    │
+│                            ││                                         codegg                                          │no session                  │
+│The default interactive shel││                                                                                         │                            │
+│To update your account to us││                                 Type a prompt to begin                                  │ Git                        │
+│For more details, please vis││                                                                                         │not a git repo              │
+│bash-3.2$ printf 'C003_WORK ││                   /new new session · Ctrl+L change model · /help help                   │                            │
+│>                           ││                                                                                         │ Config                     │
+│bash-3.2$                   ││                                                                                         │agent: build                │
+│bash-3.2$ echo C003_WORK    ││                                                                                         │model:                      │
+│bash-3.2$ iecho C003_WORK   ││                                                                                         │                            │
+│bash-3.2$ echo C003_WORKecho││                                                                                         │                            │
+│_C003_OK                    ││                                                                                         │                            │
+│C003_WORKecho_C003_OK       ││                                                                                         │                            │
+│bash-3.2$ echo C003_WORK    ││                                                                                         │                            │
+│bash-3.2$ echo OK           ││                                                                                         │                            │
+│OK                          ││                                                                                         │                            │
+│bash-3.2$ echo FRE          ││                                                                                         │                            │
+│bash-3.2$ echo Z9           ││                                                                                         │                            │
+│Z9                          ││                                                                                         │                            │
+│bash-3.2$                   ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││                                                                                         │                            │
+│                            ││ ▌ TERM · INS typing to the shell · Esc read · Ctrl+] literal esc                        │                            │
+│                            ││[INS] [build][TERMINAL]  ❯                                                               │                            │
+│                            ││Ask anything…                                                                            │                            │
+│                            ││                                                                                         │                            │
+│ aa6e4bb7-1e1f-42ef-9407-a28││ idle   workspace  build  default                                                  ↓0 ↑0 │                            │
+└────────────────────────────┘└─────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

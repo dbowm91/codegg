@@ -58,6 +58,9 @@ impl ProjectPickerDialog {
 }
 
 impl Component for ProjectPickerDialog {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::PreserveInsert
+    }
     fn preferred_area(&self, available: Rect) -> Rect {
         Self::picker_area(available)
     }

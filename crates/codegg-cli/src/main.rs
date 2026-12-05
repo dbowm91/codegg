@@ -301,6 +301,14 @@ struct Cli {
 }
 
 #[derive(Subcommand, Clone, Debug)]
+enum BrowserCommand {
+    #[command(about = "Install the verified managed browser binary.")]
+    Install,
+    #[command(about = "Show configured, system, and managed browser candidates.")]
+    Status,
+}
+
+#[derive(Subcommand, Clone, Debug)]
 enum Commands {
     /// Run offline tool-selection advisor benchmarks and diagnostics
     ToolAdvisor {
@@ -367,6 +375,11 @@ enum Commands {
     },
     /// Upgrade codegg to latest version
     Upgrade,
+    #[command(about = "Install or inspect the managed browser runtime.")]
+    Browser {
+        #[command(subcommand)]
+        command: BrowserCommand,
+    },
     /// Start the HTTP server
     #[cfg(feature = "server")]
     Server {
@@ -1338,6 +1351,28 @@ mod edit_command_tests {
     }
 
     #[test]
+    fn browser_install_and_status_subcommands_parse() {
+        use clap::Parser;
+
+        let install =
+            Cli::try_parse_from(["codegg", "browser", "install"]).expect("browser install parses");
+        assert!(matches!(
+            install.command,
+            Some(Commands::Browser {
+                command: BrowserCommand::Install
+            })
+        ));
+        let status =
+            Cli::try_parse_from(["codegg", "browser", "status"]).expect("browser status parses");
+        assert!(matches!(
+            status.command,
+            Some(Commands::Browser {
+                command: BrowserCommand::Status
+            })
+        ));
+    }
+
+    #[test]
     fn edit_subcommand_parses_and_rejects_conflicting_targets() {
         use clap::Parser;
         let cli = Cli::try_parse_from(["codegg", "edit", "--editor", "hx"]).expect("edit parses");
@@ -2192,6 +2227,20 @@ async fn main() -> Result<(), AppError> {
             Commands::Export { id, output } => cmd_export(id, output.as_deref()).await?,
             Commands::Import { file } => cmd_import(file).await?,
             Commands::Upgrade => cmd_upgrade().await?,
+            Commands::Browser { command } => match command {
+                BrowserCommand::Install => {
+                    let path = codegg::tool::browser::provision::install()
+                        .map_err(|message| AppError::Other(anyhow::anyhow!(message)))?;
+                    println!("Installed managed browser at {}", path.display());
+                }
+                BrowserCommand::Status => {
+                    let config = Config::load_or_default();
+                    println!(
+                        "{}",
+                        codegg::tool::browser::provision::status(config.browser.as_ref()).report()
+                    );
+                }
+            },
             #[cfg(feature = "server")]
             Commands::Server {
                 host,
@@ -4668,12 +4717,19 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
         // StandaloneInproc mode (explicit --standalone). Build a local core
         // backed by the SQLite pool and stores we initialized above. The
         // singleton daemon is not involved.
-        Arc::new(codegg::core::InprocCoreClient::new(
+        let (daemon_search_runtime, _search_report) =
+            codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
+        let mut deps = codegg::core::runtime_deps::CoreRuntimeDeps::new(
+            pool.clone(),
             app.subagent_pool.clone(),
             memory_store.as_ref().cloned(),
-            pool.clone(),
+        );
+        if let Some(service) = lsp_service.clone() {
+            deps = deps.with_lsp_service(service);
+        }
+        Arc::new(codegg::core::InprocCoreClient::with_deps(
+            deps.with_search_runtime(daemon_search_runtime),
             config.clone(),
-            lsp_service.clone(),
         ))
     };
     // as one unit so the subscription can never be skipped. In
@@ -5293,6 +5349,8 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
     )
     .await;
     let subagent_pool = Arc::new(subagent_pool);
+    let (daemon_search_runtime, _search_report) =
+        codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
     let daemon_id = format!("codegg-{}", &uuid::Uuid::new_v4().to_string()[..8]);
     let daemon = Arc::new(codegg::core::daemon::CoreDaemon::with_deps_and_identity(
         codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
@@ -5300,6 +5358,7 @@ async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) {
             Some(subagent_pool),
             memory_store,
         )
+        .with_search_runtime(daemon_search_runtime)
         .with_lsp_service(
             codegg::lsp::configured_service(&config).unwrap_or_else(|error| {
                 eprintln!("Invalid LSP process admission configuration: {error}");
@@ -5480,11 +5539,14 @@ async fn run_core_stdio() -> Result<(), AppError> {
     )
     .await;
     let subagent_pool = Arc::new(subagent_pool);
+    let (daemon_search_runtime, _search_report) =
+        codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
     let deps = codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
         pool.clone(),
         Some(subagent_pool),
         memory_store,
     )
+    .with_search_runtime(daemon_search_runtime)
     .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
         AppError::Other(anyhow::anyhow!(
             "invalid LSP process admission configuration: {error}"
@@ -5597,12 +5659,15 @@ async fn cmd_server(host: &str, port: u16, standalone_core: bool) -> Result<(), 
     )
     .await;
     let subagent_pool = Arc::new(subagent_pool);
+    let (daemon_search_runtime, _search_report) =
+        codegg::search_backend::bootstrap::bootstrap_search_runtime(&config).await;
     let daemon = Arc::new(codegg::core::daemon::CoreDaemon::with_deps(
         codegg::core::runtime_deps::CoreRuntimeDeps::with_jobs(
             pool,
             Some(subagent_pool),
             memory_store,
         )
+        .with_search_runtime(daemon_search_runtime)
         .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
             AppError::Other(anyhow::anyhow!(
                 "invalid LSP process admission configuration: {error}"

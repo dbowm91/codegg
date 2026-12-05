@@ -1188,4 +1188,64 @@ mod tests {
         let second = CoreDaemon::with_deps(deps);
         assert!(Arc::ptr_eq(&second.workspace_services, &supplied));
     }
+
+    #[tokio::test]
+    async fn mcp_servers_get_reports_attached_empty_and_missing_services_distinctly() {
+        let request = |id: &str| {
+            crate::core::new_request(
+                id.to_string(),
+                crate::protocol::core::CoreRequest::McpServersGet,
+            )
+        };
+        let runtime = |service: crate::mcp::McpService| {
+            crate::core::runtime_deps::CoreRuntimeDeps::new(None, None, None).with_search_runtime(
+                crate::search_backend::SearchRuntimeContext::new(
+                    crate::config::schema::SearchConfig::default(),
+                )
+                .with_mcp(Arc::new(tokio::sync::RwLock::new(service))),
+            )
+        };
+
+        let mut service = crate::mcp::McpService::new();
+        let handler = |_: &str, _: serde_json::Value| -> Result<String, crate::error::McpError> {
+            Ok("ok".to_string())
+        };
+        service.register_mock_server("daemon-owned", Vec::new(), Box::new(handler));
+        let populated = CoreDaemon::with_deps(runtime(service));
+        let listed = populated
+            .handle_request(request("mcp-servers-attached"))
+            .await
+            .expect("mcp servers read");
+        let crate::protocol::core::CoreResponse::McpServers { snapshot } = listed else {
+            panic!("expected the daemon's MCP server list, got {listed:?}");
+        };
+        assert_eq!(snapshot.total_count, 1);
+        assert_eq!(snapshot.servers.len(), 1);
+        assert_eq!(snapshot.servers[0].name, "daemon-owned");
+        assert_eq!(
+            snapshot.servers[0].status,
+            crate::protocol::core::McpServerStatusDto::Connected
+        );
+
+        let empty = CoreDaemon::with_deps(runtime(crate::mcp::McpService::new()));
+        let none_listed = empty
+            .handle_request(request("mcp-servers-empty"))
+            .await
+            .expect("empty mcp servers read");
+        let crate::protocol::core::CoreResponse::McpServers { snapshot } = none_listed else {
+            panic!("expected the authoritative empty list, got {none_listed:?}");
+        };
+        assert!(snapshot.servers.is_empty());
+        assert_eq!(snapshot.total_count, 0);
+
+        let unattached = CoreDaemon::new(None, None, None);
+        let refused = unattached
+            .handle_request(request("mcp-servers-unattached"))
+            .await
+            .expect("mcp servers refusal");
+        let crate::protocol::core::CoreResponse::Error { code, .. } = refused else {
+            panic!("expected mcp_unavailable, got {refused:?}");
+        };
+        assert_eq!(code, "mcp_unavailable");
+    }
 }

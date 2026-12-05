@@ -59,9 +59,9 @@ impl HostPanel {
         Self { id, widget }
     }
 
-    /// Host an explicit placeholder describing this panel's current state.
+    /// Allocate an unrequested hosted slot. Selection supplies its state before display.
     pub fn placeholder(id: SidePanelId) -> Self {
-        Self::new(id, Box::new(Placeholder::new(id)))
+        Self::new(id, Box::new(Placeholder::new(id, None)))
     }
 
     /// Record what happened when the manager last tried to fill this panel.
@@ -74,7 +74,7 @@ impl HostPanel {
             return;
         }
         if let Some(placeholder) = self.widget.as_any_mut().downcast_mut::<Placeholder>() {
-            placeholder.state = state;
+            placeholder.state = Some(state);
         }
     }
 
@@ -91,7 +91,7 @@ impl HostPanel {
         self.widget
             .as_any()
             .downcast_ref::<Placeholder>()
-            .map(|placeholder| &placeholder.state)
+            .and_then(|placeholder| placeholder.state.as_ref())
     }
 
     /// Hand the mounted component of an open box to this panel.
@@ -202,16 +202,12 @@ impl SidePanel for HostPanel {
     }
 }
 
-/// What a hosted panel is showing while nothing has been adopted into it.
+/// State recorded by the manager while a panel has no adopted box.
 ///
-/// The manager sets this when it tries to fill a panel, so the column can say
-/// what actually happened instead of asserting that nothing is loaded. It is
-/// deliberately a **state**, never an instruction.
+/// This is an input to the presentation body: an unrequested/idle panel is
+/// not a state the panel may render.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaceholderState {
-    /// Nothing has been committed to this panel yet, so there is nothing to
-    /// report beyond the fact that it is empty.
-    Idle,
     /// A load started; the box opens through its own completion path.
     Loading,
     /// The panel cannot act without something the manager cannot supply.
@@ -221,87 +217,91 @@ pub enum PlaceholderState {
     /// user looks at the column again.
     Cannot(&'static str),
     /// The load finished and the honest answer is that there is nothing to
-    /// show. Distinct from Idle (nothing was asked for) and from Cannot (the
-    /// panel would act if it could): an empty answer is an answer, and a panel
-    /// that kept saying "Loading" after one arrived was telling the user to
-    /// wait for a reply already delivered.
+    /// show within this named scope.
     Empty(&'static str),
-    /// The load failed. Owned rather than a static label because the reason is
-    /// the daemon's own words — a code and a message — and replacing them with
-    /// a generic label would hide which refusal happened.
+    /// The load failed. The reason is the daemon's own words — a code and a
+    /// message — so the presentation must retain which refusal happened.
     Failed(String),
+}
+
+/// The only body states a hosted panel can render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanelBody {
+    /// A materialization attempt is in flight.
+    Loading,
+    /// A completed load returned no data in this scope.
+    Empty { scope: &'static str },
+    /// Loading was refused or failed, with the reason preserved.
+    Failed { reason: String },
 }
 
 /// What is mounted when a panel has no adopted box.
 ///
-/// Named rather than inferred: a panel that is empty because nothing has been
-/// docked into it must say so, because the alternative — an empty bordered box
-/// — is indistinguishable from a rendering bug.
+/// The manager supplies an explicit state; the renderer never infers that an
+/// absent widget means the panel is empty. An empty bordered box would be
+/// indistinguishable from a rendering bug.
 pub struct Placeholder {
     id: SidePanelId,
-    state: PlaceholderState,
+    state: Option<PlaceholderState>,
 }
 
 impl Placeholder {
-    fn new(id: SidePanelId) -> Self {
-        Self {
-            id,
-            state: PlaceholderState::Idle,
-        }
+    fn new(id: SidePanelId, state: Option<PlaceholderState>) -> Self {
+        Self { id, state }
     }
 
     /// Headline plus explanation, in that order.
-    fn lines(&self) -> Vec<ratatui::text::Line<'static>> {
+    fn lines(&self) -> Option<Vec<ratatui::text::Line<'static>>> {
+        let body = match self.state.as_ref()? {
+            PlaceholderState::Loading => PanelBody::Loading,
+            PlaceholderState::Cannot(reason) => PanelBody::Failed {
+                reason: (*reason).to_string(),
+            },
+            PlaceholderState::Empty(scope) => PanelBody::Empty { scope },
+            PlaceholderState::Failed(reason) => PanelBody::Failed {
+                reason: reason.clone(),
+            },
+        };
         let bold = Style::default().add_modifier(ratatui::style::Modifier::BOLD);
-        match &self.state {
-            // A one-line state that describes the panel. The walk can
-            // select every one of these, so the body may not be a call to
-            // action about some *other* surface.
-            PlaceholderState::Idle => vec![
-                ratatui::text::Line::from(""),
-                ratatui::text::Line::from(format!("{} has nothing to show yet.", self.id.label()))
-                    .style(bold),
-                ratatui::text::Line::from(self.id.hint()),
-            ],
-            PlaceholderState::Loading => vec![
+        Some(match body {
+            PanelBody::Loading => vec![
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(format!("Loading {}…", self.id.label())).style(bold),
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from("It opens here when it arrives."),
             ],
-            PlaceholderState::Cannot(reason) => vec![
-                ratatui::text::Line::from(""),
-                ratatui::text::Line::from(format!("{} can't open here.", self.id.label()))
-                    .style(bold),
-                ratatui::text::Line::from(""),
-                ratatui::text::Line::from(*reason),
-            ],
-            PlaceholderState::Empty(reason) => vec![
+            PanelBody::Empty { scope } => vec![
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from("Nothing to show.").style(bold),
                 ratatui::text::Line::from(""),
-                ratatui::text::Line::from(*reason),
+                ratatui::text::Line::from(scope),
             ],
-            PlaceholderState::Failed(reason) => vec![
+            PanelBody::Failed { reason } => vec![
                 ratatui::text::Line::from(""),
                 ratatui::text::Line::from(format!("{} couldn't load.", self.id.label()))
                     .style(bold),
                 ratatui::text::Line::from(""),
-                ratatui::text::Line::from(reason.clone()),
+                ratatui::text::Line::from(reason),
             ],
-        }
+        })
     }
 
     /// The body both render paths share. The difference is only who owns the
     /// border: the host owns it in a column, the widget owns it standalone.
-    fn body(&self) -> Paragraph<'static> {
-        Paragraph::new(self.lines())
-            .alignment(ratatui::layout::Alignment::Center)
-            .wrap(Wrap { trim: true })
+    fn body(&self) -> Option<Paragraph<'static>> {
+        self.lines().map(|lines| {
+            Paragraph::new(lines)
+                .alignment(ratatui::layout::Alignment::Center)
+                .wrap(Wrap { trim: true })
+        })
     }
 }
 
 impl Component for Placeholder {
+    fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
+        crate::components::component::DialogEscDisposition::CloseInNormal
+    }
+
     fn handle_key(&mut self, _key: KeyEvent) -> Option<TuiMsg> {
         // Nothing to act on. The host consumes the key either way.
         None
@@ -315,12 +315,17 @@ impl Component for Placeholder {
         // Standalone path only: a placeholder is never mounted as a modal
         // (`dialog_type` is `None`), so this exists to keep the component total
         // rather than to be a supported surface.
-        let body = self.body().block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.border)),
+        let Some(body) = self.body() else {
+            return;
+        };
+        frame.render_widget(
+            body.block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border)),
+            ),
+            area,
         );
-        frame.render_widget(body, area);
     }
 
     /// The host has already painted a border, a title, and the `●` focus
@@ -333,7 +338,9 @@ impl Component for Placeholder {
         if inner.width == 0 || inner.height == 0 {
             return;
         }
-        frame.render_widget(self.body(), inner);
+        if let Some(body) = self.body() {
+            frame.render_widget(body, inner);
+        }
     }
 
     fn dialog_type(&self) -> DialogType {
@@ -394,12 +401,12 @@ mod tests {
     #[test]
     fn a_hosted_placeholder_keeps_the_panel_title_and_focus_dot() {
         for state in [
-            PlaceholderState::Idle,
             PlaceholderState::Loading,
-            PlaceholderState::Cannot("nothing to show yet"),
+            PlaceholderState::Empty("the current workspace has no files"),
+            PlaceholderState::Cannot("no active session"),
+            PlaceholderState::Failed("permission denied".to_string()),
         ] {
-            let mut placeholder = Placeholder::new(SidePanelId::Files);
-            placeholder.state = state.clone();
+            let mut placeholder = Placeholder::new(SidePanelId::Files, Some(state.clone()));
             let text = rendered(&mut placeholder, SidePanelId::Files.label(), true);
             assert!(
                 text.contains("Files ●"),
@@ -427,12 +434,12 @@ mod tests {
         ];
         for (id, loader) in cases {
             for state in [
-                PlaceholderState::Idle,
                 PlaceholderState::Loading,
-                PlaceholderState::Cannot("nothing to show yet"),
+                PlaceholderState::Empty("the current workspace has no files"),
+                PlaceholderState::Cannot("no active session"),
+                PlaceholderState::Failed("workspace closed".to_string()),
             ] {
-                let mut placeholder = Placeholder::new(id);
-                placeholder.state = state.clone();
+                let mut placeholder = Placeholder::new(id, Some(state.clone()));
                 let text = rendered(&mut placeholder, "x", false);
                 assert!(
                     !text.contains("Shift+←"),
@@ -450,25 +457,49 @@ mod tests {
         }
     }
 
-    /// A panel whose load is running is not an empty panel, and one that
-    /// cannot act says why. Both were "No X loaded" while the toast said
-    /// "Loading…" — the two halves of the same selection disagreeing on screen.
+    /// A body names loading, empty within a scope, or failure with its reason.
     #[test]
     fn a_declared_state_is_described_rather_than_denied() {
-        let mut loading = Placeholder::new(SidePanelId::Goal);
-        loading.state = PlaceholderState::Loading;
-        let text = rendered(&mut loading, SidePanelId::Goal.label(), false);
+        let mut loading = Placeholder::new(SidePanelId::Goal, Some(PlaceholderState::Loading));
+        let loading_text = rendered(&mut loading, SidePanelId::Goal.label(), false);
         assert!(
-            text.contains("Loading Goal"),
-            "a load in flight must read as a load in flight, got {text:?}"
+            loading_text.contains("Loading Goal"),
+            "a load in flight must read as a load in flight, got {loading_text:?}"
         );
 
-        let mut blocked = Placeholder::new(SidePanelId::Memory);
-        blocked.state = PlaceholderState::Cannot("memory search needs a query");
-        let text = rendered(&mut blocked, SidePanelId::Memory.label(), false);
-        assert!(
-            text.contains("memory search needs a query"),
-            "a panel that cannot act must say why, got {text:?}"
+        let mut empty = Placeholder::new(
+            SidePanelId::Files,
+            Some(PlaceholderState::Empty(
+                "No files in the current workspace.",
+            )),
         );
+        let empty_text = rendered(&mut empty, SidePanelId::Files.label(), false);
+        assert!(empty_text.contains("Nothing to show."));
+        assert!(empty_text.contains("No files in the current workspace."));
+
+        let mut failed = Placeholder::new(
+            SidePanelId::Memory,
+            Some(PlaceholderState::Failed(
+                "memory store unavailable".to_string(),
+            )),
+        );
+        let failed_text = rendered(&mut failed, SidePanelId::Memory.label(), false);
+        assert!(failed_text.contains("Memory couldn't load."));
+        assert!(failed_text.contains("memory store unavailable"));
+
+        let mut cannot = Placeholder::new(
+            SidePanelId::Memory,
+            Some(PlaceholderState::Cannot("memory search needs a query")),
+        );
+        let cannot_text = rendered(&mut cannot, SidePanelId::Memory.label(), false);
+        assert!(cannot_text.contains("Memory couldn't load."));
+        assert!(cannot_text.contains("memory search needs a query"));
+
+        for text in [loading_text, empty_text, failed_text, cannot_text] {
+            assert!(
+                !text.contains("has nothing to show yet"),
+                "a panel may not assert an absence it did not establish, got {text:?}"
+            );
+        }
     }
 }
