@@ -1500,6 +1500,10 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             // so the fetched selection was discarded and the status line
             // kept showing a manifest-sourced model — the UI and the
             // provider could silently disagree.
+            let mut catalog_model_ids = models
+                .iter()
+                .map(|model| model.model_id.clone())
+                .collect::<Vec<_>>();
             if error.is_none() {
                 if let Some(selection) = selection.as_ref() {
                     // The capability rides on the model-resolution response.
@@ -1510,6 +1514,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         model, ..
                     } = selection
                     {
+                        catalog_model_ids.push(model.model_id.clone());
                         app.record_reasoning_capability(
                             model.model_id.as_str(),
                             model.reasoning_capability.clone(),
@@ -1528,6 +1533,30 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     );
                 }
             }
+
+            let capability_snapshot = app.ui_state.reasoning_capabilities.clone();
+            app.dialog_state
+                .model_dialog
+                .set_capabilities(capability_snapshot.clone());
+            if error.is_some() {
+                app.dialog_state.model_dialog.set_capabilities_failed();
+            } else {
+                app.dialog_state
+                    .model_dialog
+                    .set_capabilities_loaded(catalog_model_ids.clone());
+            }
+            app.focus_manager
+                .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                    crate::components::component::DialogType::Model,
+                    |dialog| {
+                        dialog.set_capabilities(capability_snapshot);
+                        if error.is_some() {
+                            dialog.set_capabilities_failed();
+                        } else {
+                            dialog.set_capabilities_loaded(catalog_model_ids);
+                        }
+                    },
+                );
 
             let Some(dialog) = app.dialog_state.connection_selection_dialog.as_mut() else {
                 return;
@@ -3515,6 +3544,79 @@ mod stale_completion_tests {
                 .iter()
                 .any(|toast| toast.message.contains("stale plugin completion")),
             "a completion for a moved tab/session/view must not be applied"
+        );
+    }
+
+    #[tokio::test]
+    async fn mounted_model_dialog_repaints_when_published_levels_arrive() {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::model::ModelDialog;
+        use codegg_protocol::provider::{
+            ReasoningCapabilityAxis, ReasoningCapabilityDto, SelectedModelDto,
+        };
+
+        let mut app = App::new_for_testing("/tmp".into());
+        let model = "opencode_go/deepseek-v4.1-flash";
+        let mut dialog = ModelDialog::new(app.ui_state.theme.clone());
+        dialog.set_models(vec![model.to_string()]);
+        dialog.set_current(model);
+        dialog.initialize_selection();
+        app.focus_manager.push(Box::new(dialog));
+
+        let capability = ReasoningCapabilityDto {
+            effort: ReasoningCapabilityAxis::Supported,
+            accepted_effort_labels: vec!["low".into(), "high".into(), "max".into()],
+            ..ReasoningCapabilityDto::default()
+        };
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::SessionSelectionLoaded {
+                session_id: "session-model-capability".into(),
+                selection: None,
+                connections: Vec::new(),
+                models: vec![SelectedModelDto {
+                    connection_id: "connection".into(),
+                    model_id: "deepseek-v4.1-flash".into(),
+                    model_name: "DeepSeek V4.1 Flash".into(),
+                    context_window: 128_000,
+                    max_output_tokens: None,
+                    supports_tools: true,
+                    supports_vision: false,
+                    catalog_revision: "catalog-1".into(),
+                    reasoning_capability: Some(capability),
+                }],
+                focused_connection_id: Some("connection".into()),
+                error: None,
+            },
+        )
+        .await;
+
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the mounted model dialog");
+        let buffer = terminal.backend().buffer();
+        let text = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            app.focus_manager.has_dialog(DialogType::Model),
+            "the capability completion updates the already mounted box"
+        );
+        assert!(
+            text.contains("max"),
+            "the mounted row must repaint with the daemon's exact max label:\n{text}"
+        );
+        assert!(
+            !text.contains("fallback"),
+            "a row with published levels must no longer paint a fallback:\n{text}"
         );
     }
 }

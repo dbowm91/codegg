@@ -355,25 +355,27 @@ impl App {
         self.focus_manager.push(Box::new(dialog));
     }
 
-    /// Ask the daemon for the model list and the per-model reasoning
-    /// capabilities the `/models` box renders, reusing the session-selection
-    /// load — no new request and no protocol change.
-    ///
-    /// The box paints from a snapshot of the map taken when it opens, so the
-    /// map must be complete *before* that snapshot.
+    /// Reuse the session-selection load to acquire published model metadata.
     fn ensure_model_capabilities(&mut self) {
-        let Some(session_id) = self.session_state.session.as_ref().map(|s| s.id.clone()) else {
-            return;
-        };
         let complete = !self.agent_state.models.is_empty()
             && self.agent_state.models.iter().all(|model| {
-                self.ui_state
-                    .reasoning_capabilities
-                    .contains_key(crate::components::dialogs::model::bare_model_id(model))
+                let model_id = crate::components::dialogs::model::bare_model_id(model);
+                self.ui_state.reasoning_capabilities.contains_key(model_id)
+                    || self
+                        .dialog_state
+                        .model_dialog
+                        .has_capability_catalog_entry(model_id)
             });
         if complete {
             return;
         }
+        let Some(session_id) = self.session_state.session.as_ref().map(|s| s.id.clone()) else {
+            self.dialog_state
+                .model_dialog
+                .set_capabilities_without_session();
+            return;
+        };
+        self.dialog_state.model_dialog.set_capabilities_loading();
         self.enqueue_tui_command(crate::app::TuiCommand::SessionSelectionLoad {
             session_id,
             focus_connection_id: None,

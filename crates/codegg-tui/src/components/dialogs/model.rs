@@ -1,7 +1,7 @@
 #![allow(clippy::collapsible_match)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ratatui::layout::Rect;
@@ -51,6 +51,16 @@ pub struct CustomModel {
     pub base_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CapabilityCatalogState {
+    #[default]
+    Unrequested,
+    Loading,
+    Loaded,
+    NoSession,
+    Failed,
+}
+
 pub struct ModelDialog {
     pub theme: Arc<Theme>,
     pub models: Vec<String>,
@@ -71,6 +81,8 @@ pub struct ModelDialog {
     /// Normal navigates; Insert types into the filter.
     pub mode: InputMode,
     capabilities: HashMap<String, ReasoningCapabilityDto>,
+    capability_models_loaded: HashSet<String>,
+    capability_state: CapabilityCatalogState,
     current_level: ReasoningMode,
     /// A level picked for a model that is not running yet.
     pending_levels: HashMap<String, ReasoningMode>,
@@ -100,6 +112,8 @@ impl Clone for ModelDialog {
             visible_height: self.visible_height,
             mode: self.mode,
             capabilities: self.capabilities.clone(),
+            capability_models_loaded: self.capability_models_loaded.clone(),
+            capability_state: self.capability_state,
             current_level: self.current_level.clone(),
             pending_levels: self.pending_levels.clone(),
             target: self.target,
@@ -138,6 +152,8 @@ impl ModelDialog {
             visible_height: 10,
             mode: InputMode::Normal,
             capabilities: HashMap::new(),
+            capability_models_loaded: HashSet::new(),
+            capability_state: CapabilityCatalogState::Unrequested,
             current_level: ReasoningMode::Inherit,
             pending_levels: HashMap::new(),
             target: ModelTarget::Session,
@@ -188,6 +204,28 @@ impl ModelDialog {
         self.capabilities = capabilities;
     }
 
+    pub fn set_capabilities_loading(&mut self) {
+        self.capability_state = CapabilityCatalogState::Loading;
+    }
+
+    pub fn set_capabilities_without_session(&mut self) {
+        self.capability_state = CapabilityCatalogState::NoSession;
+    }
+
+    pub fn set_capabilities_failed(&mut self) {
+        self.capability_state = CapabilityCatalogState::Failed;
+    }
+
+    pub fn set_capabilities_loaded(&mut self, models: impl IntoIterator<Item = String>) {
+        self.capability_models_loaded
+            .extend(models.into_iter().map(|model| bare_model_id(&model).to_string()));
+        self.capability_state = CapabilityCatalogState::Loaded;
+    }
+
+    pub fn has_capability_catalog_entry(&self, model_id: &str) -> bool {
+        self.capability_models_loaded.contains(bare_model_id(model_id))
+    }
+
     pub fn set_current_level(&mut self, level: ReasoningMode) {
         self.current_level = level;
     }
@@ -231,6 +269,9 @@ impl ModelDialog {
     /// Move within the highlighted model's ladder by `delta` steps, wrapping.
     pub fn cycle_level(&mut self, delta: isize) -> Option<ReasoningMode> {
         let model = self.selected()?;
+        if !self.capabilities.contains_key(bare_model_id(&model)) {
+            return None;
+        }
         let ladder = self.ladder(&model).options;
         if ladder.is_empty() {
             return None;
@@ -287,7 +328,27 @@ impl ModelDialog {
         theme: &Arc<Theme>,
         row_selected: bool,
     ) -> Vec<Span<'static>> {
-        let set = self.ladder(model);
+        let bare = bare_model_id(model);
+        let Some(capability) = self.capabilities.get(bare) else {
+            let message = if self.capability_models_loaded.contains(bare) {
+                "no reasoning capability published"
+            } else {
+                match self.capability_state {
+                    CapabilityCatalogState::Loading => "reasoning capabilities loading",
+                    CapabilityCatalogState::NoSession => {
+                        "reasoning capabilities unavailable: no active session"
+                    }
+                    CapabilityCatalogState::Failed => "reasoning capabilities unavailable",
+                    CapabilityCatalogState::Unrequested => "reasoning capabilities not loaded",
+                    CapabilityCatalogState::Loaded => "reasoning capability not returned",
+                }
+            };
+            return vec![Span::styled(
+                format!("  {message}"),
+                Style::default().fg(theme.muted),
+            )];
+        };
+        let set = reasoning_options(Some(capability));
         let active = self.level_for(model);
         let mut spans = vec![Span::styled("  ", Style::default().fg(theme.muted))];
         for (index, option) in set.options.iter().enumerate() {
@@ -2313,6 +2374,62 @@ mod mode_and_level_tests {
         }
     }
 
+    #[test]
+    fn deepseek_flash_max_renders_and_survives_the_durable_override_mapping() {
+        let model = "opencode_go/deepseek-v4.1-flash";
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.models = vec![model.to_string()];
+        dialog.set_capabilities(HashMap::from([(
+            "deepseek-v4.1-flash".to_string(),
+            capability(&["low", "high", "max"]),
+        )]));
+        dialog.update_cache();
+        dialog.initialize_selection();
+
+        let set = dialog.ladder(model);
+        assert!(
+            !set.fallback,
+            "the daemon-published ladder is not a fallback"
+        );
+        assert_eq!(effort_labels(&set), vec!["low", "high", "max"]);
+        let text = render_to_text(&mut dialog, 140, 20);
+        let row = text
+            .lines()
+            .find(|line| line.contains("deepseek-v4.1-flash"))
+            .expect("the model row is rendered");
+        assert!(
+            row.contains("max"),
+            "the exact vendor label is visible: {row:?}"
+        );
+        assert!(
+            !row.contains("fallback"),
+            "the declared model row must not be marked as a fallback: {row:?}"
+        );
+
+        for _ in 0..3 {
+            dialog.handle_key(key(KeyCode::Right));
+        }
+        let msg = dialog.handle_key(key(KeyCode::Enter));
+        let Some(TuiMsg::SelectModel {
+            model: selected,
+            reasoning,
+            ..
+        }) = msg
+        else {
+            panic!("expected a model selection, got {msg:?}");
+        };
+        assert_eq!(selected, model);
+        let reasoning = reasoning.expect("max travels with the selected model");
+        assert_eq!(reasoning, ReasoningMode::Effort("max".to_string()));
+        assert_eq!(
+            crate::commands::reasoning::override_for(&reasoning),
+            Some(codegg_protocol::core::ReasoningOverride::Effort {
+                level: "max".to_string(),
+            }),
+            "the exact open label reaches the shape used by durable selection"
+        );
+    }
+
     /// The effort labels in an option set, in the derivation's order.
     fn effort_labels(set: &ReasoningOptionSet) -> Vec<&str> {
         set.options
@@ -2324,8 +2441,7 @@ mod mode_and_level_tests {
             .collect()
     }
 
-    /// An absent capability leaves effort unknown: the row offers the
-    /// model default and disable, but no effort levels.
+    /// An absent payload is named explicitly and offers no guessed choices.
     #[test]
     fn an_absent_capability_renders_no_effort_levels() {
         let mut dialog = dialog();
@@ -2333,6 +2449,7 @@ mod mode_and_level_tests {
             dialog.capabilities.is_empty(),
             "the fixture must start with no published capability"
         );
+        dialog.set_capabilities_loaded(["anthropic/claude".to_string()]);
 
         let set = dialog.ladder("anthropic/claude");
         assert!(
@@ -2354,13 +2471,17 @@ mod mode_and_level_tests {
             .find(|line| line.contains("claude"))
             .expect("the model row is rendered");
         assert!(
-            row.contains("default · off · fallback"),
-            "the rendered row offers only the default and off, with no effort level: {row:?}"
+            row.contains("no reasoning capability published"),
+            "the row names the missing payload instead of borrowing a ladder: {row:?}"
+        );
+        assert!(
+            !row.contains("default · off"),
+            "an unpublished ladder must not be offered: {row:?}"
         );
         assert_eq!(
             dialog.cycle_level(1),
-            Some(ReasoningMode::Off),
-            "the picker cannot select an undeclared effort level"
+            None,
+            "the picker cannot select a level the daemon did not publish"
         );
     }
 
@@ -2530,8 +2651,8 @@ mod mode_and_level_tests {
             "the footer names the level gesture:\n{text}"
         );
         assert!(
-            text.contains("fallback"),
-            "a row with no published capability says its ladder is a fallback:\n{text}"
+            text.contains("reasoning capabilities not loaded"),
+            "a row without catalog metadata does not borrow another ladder:\n{text}"
         );
         assert!(
             !text.contains('—'),
