@@ -99,15 +99,18 @@ impl SessionVitals {
             width,
             false,
         ));
-        if let Some(last_turn_age) = self.last_turn_age.as_deref() {
-            lines.push(aligned_line(
-                "LAST TURN",
-                Some(last_turn_age),
-                theme,
-                width,
-                true,
-            ));
-        }
+        let last_turn_age = self
+            .last_turn_age
+            .as_deref()
+            .filter(|age| !age.is_empty())
+            .unwrap_or("–");
+        lines.push(aligned_line(
+            "LAST TURN",
+            Some(last_turn_age),
+            theme,
+            width,
+            true,
+        ));
 
         if let Some(context) = &self.context {
             let summary = format!(
@@ -186,13 +189,6 @@ impl SessionVitals {
                 format_token_count(cache.read_tokens),
                 format_token_count(cache.new_tokens),
             ),
-            None if self
-                .context
-                .as_ref()
-                .is_some_and(|context| context.used == 0) =>
-            {
-                ("0".to_string(), "0".to_string())
-            }
             None => ("–".to_string(), "–".to_string()),
         };
         lines.push(single_line(
@@ -431,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn fresh_session_uses_real_zeroes_and_dashes_without_inventing_percentages() {
+    fn fresh_session_shows_zero_context_and_unavailable_turn_metrics() {
         let mut vitals = SessionVitals {
             status: Some("idle".to_string()),
             session_id: Some("0123456789".to_string()),
@@ -453,7 +449,12 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("0% 0/272k")));
         let context = rows.iter().position(|row| row.contains("CONTEXT")).unwrap();
         assert!(rows[context + 1].chars().all(|ch| ch == '░'));
-        assert!(rows.iter().any(|row| row.contains("– tok/s")));
+        assert!(rows
+            .iter()
+            .any(|row| row.contains("LAST TURN") && row.contains("–")));
+        assert!(rows
+            .iter()
+            .any(|row| row.contains("SPEED (TURN)") && row.contains("– tok/s")));
         assert!(rows.iter().any(|row| row == "–"));
         assert!(rows
             .iter()
@@ -461,7 +462,7 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("–% hit · idle –")));
         assert!(rows
             .iter()
-            .any(|row| row.contains("read 0 · write – · new 0")));
+            .any(|row| row.contains("read – · write – · new –")));
     }
 
     #[test]

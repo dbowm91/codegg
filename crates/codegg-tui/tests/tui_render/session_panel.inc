@@ -130,6 +130,33 @@ fn vitals_render_at_100_60_and_40_columns() {
 }
 
 #[test]
+fn session_panel_renders_unavailable_turn_vitals_explicitly() {
+    let mut sidebar = SidebarWidget::default();
+    sidebar.set_session_vitals(SessionVitals {
+        status: Some("ready".to_string()),
+        session_id: Some("session-1".to_string()),
+        context: Some(ContextVitals {
+            used: 0,
+            limit: 1_000,
+            percentage: "0%".to_string(),
+        }),
+        ..SessionVitals::default()
+    });
+
+    let text = render_sidebar(&sidebar, 100, 45).join("\n");
+    for fact in [
+        "LAST TURN",
+        "SPEED (TURN)",
+        "– tok/s",
+        "avg – · peak – · out –",
+        "–% hit · idle –",
+        "read – · write – · new –",
+    ] {
+        assert!(text.contains(fact), "missing {fact:?}: {text}");
+    }
+}
+
+#[test]
 fn selected_sections_paint_only_in_configured_order_after_pinned_vitals() {
     let mut sidebar = SidebarWidget::default();
     sidebar.set_session_vitals(SessionVitals {
@@ -154,8 +181,8 @@ fn selected_sections_paint_only_in_configured_order_after_pinned_vitals() {
 
     let text = render_sidebar(&sidebar, 100, 45).join("\n");
     let todo = text.find("Todos (1)").expect("Todos section");
-    let git = text.find(" Git " ).expect("selected Git section");
-    let config = text.find(" Config " ).expect("selected Config section");
+    let git = text.find(" Git ").expect("selected Git section");
+    let config = text.find(" Config ").expect("selected Config section");
     let goal = text.find("Goal").expect("Goal section");
     assert!(
         todo < git && git < config && config < goal,
