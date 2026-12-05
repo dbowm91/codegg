@@ -85,6 +85,24 @@ The roadmap's M005 row and `plans/registry.md` are updated by the workstream clo
 
 None for this milestone. The two follow-ups it recorded are owned elsewhere: M003 holds the doctor refusal's stale-completion tests, and the research containment stop belongs to M003's own record.
 
+## Correction — 2026-12-05
+
+The banner decision above is superseded by a reported product defect. The old text, quoted verbatim:
+
+> So the transient banner is a strip now. `FrameClaims::toast_rows` states the claim and `ToastManager::rows_for(width)` measures it, both from the same `toast_height` derivation the painter uses, so the claim and the paint cannot disagree. `FramePlan::toast` is carved after the deliverable card and immediately above the input box, and `App::render` paints into that rect — the fixed `Rect { x: width − 60, y: 2, … }` overlay is gone.
+
+and the §13 row it supported:
+
+> | The transient banner does not overlap text beneath it at any width | `FramePlan::toast` is a reserved strip above the input box; `App::render` paints only into it. The plan's tiling test asserts `plan.toast` is disjoint from `plan.viewport` and `plan.prompt` across the size and claim matrix, and `transient_toast_does_not_splice_the_home_placeholder` renders 80x24 and finds the whole placeholder. | **Pass** |
+
+The reported defect: the banner "expand[s] the black row and should display in upper right, on top of panels", and was additionally unseen by earlier passes because the default theme was red on black.
+
+The new contract:
+
+> `TuiLayout::plan_frame` publishes the banner as a floating overlay in `FramePlan::toast` — flush to the frame's right edge, starting at the transcript's first row — and `App::render` paints the manager only there. It takes no row from the composer and cannot move the transcript floor: the overlay is bounded by the transcript it covers, painted after the panels so it floats over a docked column, and before the dialog so a modal still wins.
+
+The tests this reverses, and what replaced them, are quoted assertion by assertion in the commit that made the change (`494cb870d`). Nothing in this record above is rewritten: the strip was the correct reading of M005's own criterion, and the criterion is what changed.
+
 ## Source verification
 
 Verified 2026-12-03 against M005 §§6, 10, 13–16, the current `layout.rs`/`toast.rs`/`app/render.rs`/`section.rs`/`task_view.rs` sources, the render member's observed counts, `docs/toast-disposition.toml`, `docs/comment-budget.toml` after re-banking, and the banked receipt paths. The §14 banner stop recorded by the earlier pass is superseded with the reason stated above. No receipt-lane run is claimed for W6.
