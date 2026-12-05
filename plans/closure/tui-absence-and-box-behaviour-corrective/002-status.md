@@ -1,6 +1,6 @@
 # TUI Absence and Box Behaviour Milestone B002 — Closure Status
 
-Status: **conditionally closed** — every receipt §15 names now exists, captured from a binary built out of this worktree, and the two previously red render assertions pass on current source. One condition stays open and it belongs to another owner: §15’s "rewritten tests with old and new expectations quoted in the commit message" cannot be produced by a task forbidden to commit. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+Status: **closed** — every receipt §15 names exists, captured from a binary built out of this worktree; the two previously red render assertions pass on current source; and §15’s “rewritten tests with old and new expectations quoted in the commit message” is discharged by the landing commit 7f116a0, whose message quotes every changed expectation line in the milestone’s nine files, old and new, under the heading “B002 section 15: the rewritten test expectations, old and new”. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
 
 Source implementation plan:
 
@@ -18,6 +18,16 @@ New text:
 > Status: **conditionally closed** — every receipt §15 names now exists, captured from a binary built out of this worktree, and the two previously red render assertions pass on current source. One condition stays open and it belongs to another owner: §15’s "rewritten tests with old and new expectations quoted in the commit message" cannot be produced by a task forbidden to commit. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
 
 Reason: §13 criterion 7’s `quick` gate was the orchestrator’s check and it is discharged by that run’s `quick` tier. §15’s requirement that the rewritten tests quote the old and new expectations in the commit message still belongs to a task that is forbidden to commit, so the milestone stays conditionally closed.
+
+### Status correction 2026-12-05 — §15’s commit-message condition is discharged by the landing commit
+
+Old text:
+> Status: **conditionally closed** — every receipt §15 names now exists, captured from a binary built out of this worktree, and the two previously red render assertions pass on current source. One condition stays open and it belongs to another owner: §15’s "rewritten tests with old and new expectations quoted in the commit message" cannot be produced by a task forbidden to commit. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+New text:
+> Status: **closed** — every receipt §15 names exists, captured from a binary built out of this worktree; the two previously red render assertions pass on current source; and §15’s “rewritten tests with old and new expectations quoted in the commit message” is discharged by the landing commit 7f116a0, whose message quotes every changed expectation line in the milestone’s nine files, old and new, under the heading “B002 section 15: the rewritten test expectations, old and new”. The orchestrator’s `scripts/verify.sh quick` gate (§13 criterion 7) is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree.
+
+Reason: The landing commit exists and its message carries the §15 evidence: every changed expectation line in the milestone’s nine files is quoted old and new. The condition was never a defect; it was work for an owner permitted to commit.
 
 ## 1. Result
 
@@ -163,3 +173,6 @@ Checked 2026-12-04 against the B002 implementation plan; Component::dialog_esc_d
 
 
 2026-12-05 (orchestrator closure pass) — the orchestrator's gate ran on this tree. `CARGO_BUILD_JOBS=2 scripts/verify.sh full` runs `run_quick` first, and that tier exited 0: rustfmt, the generated-asset checks, every guard in `run_guards()` and `cargo check --workspace --all-targets --locked` all passed, and the run printed `==> Quick verification passed.`. The later stages of the same run passed as well: `cargo clippy --workspace --all-targets --locked -- -D warnings` exited 0, the sandbox-helper build exited 0, and `cargo nextest run --workspace --locked --profile ci` ran 18,727 tests with 18,727 passed (1 leaky) and 12 skipped. The run's last stage, the bounded feature pass, exited 100 on two tests in `codegg::lsp_test_support::lsp_completion_trajectory`; both fail identically at the baseline commit `1c40b84cb`, whose `src/core/daemon_documents.rs` already publishes the didOpen on its own task and reports `lsp_degraded: false`, so that stage was red before this work and is not red because of it. The gate's `quick` tier is discharged; the record's own condition, named in the status paragraph above, is not, and it is stated there verbatim. 
+
+
+2026-12-05 (orchestrator commit pass) — the five lines were committed. The landing commit `7f116a0` ("Close the five corrective lines") carries this milestone, and its message quotes the rewritten expectations §15 asks for: `crates/codegg-tui/src/components/dialogs/files.rs`, `panel_manager.rs`, `task_view.rs`, `theme.rs` and `crates/codegg-tui/src/components/list_filter.rs`, each old and new, plus the statement that `queue.rs`, `keybind.rs`, `panels/mod.rs` and `tui_theme_source_of_truth.inc` changed wiring rather than an expectation. The gate evidence in that message is the real result: the quick tier exited 0, clippy exited 0, and the `ci`-profile workspace sweep passed 18,727 of 18,727 tests; the bounded feature pass exits 100 on two LSP tests that fail identically at baseline `1c40b84cb`.
