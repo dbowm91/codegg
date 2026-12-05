@@ -11,6 +11,8 @@ use codegg::protocol::core::{
     SnippetDeleteDto, SnippetErrorDto, SnippetExportDto, SnippetImportDto, SnippetUpsertDto,
 };
 
+const SNIPPET_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SnippetIntent {
     Refresh,
@@ -283,13 +285,20 @@ pub fn start_list(app: &mut App, purpose: SnippetListPurpose) {
         TuiTaskKind::Command,
         "snippets_list",
         async move {
-            let result = match core_client.list_snippets(request_id).await {
-                Ok(SnippetClientResult::Success(snippets)) => {
+            let result =
+                tokio::time::timeout(SNIPPET_LIST_TIMEOUT, core_client.list_snippets(request_id))
+                    .await;
+            let result = match result {
+                Ok(Ok(SnippetClientResult::Success(snippets))) => {
                     Ok(snippets.iter().map(SnippetRecord::from_dto).collect())
                 }
-                Ok(SnippetClientResult::Refused(error)) => Err(describe_refusal(&error)),
-                Ok(SnippetClientResult::Unavailable { message, .. }) => Err(message),
-                Err(error) => Err(error.to_string()),
+                Ok(Ok(SnippetClientResult::Refused(error))) => Err(describe_refusal(&error)),
+                Ok(Ok(SnippetClientResult::Unavailable { message, .. })) => Err(message),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err(format!(
+                    "snippet list request timed out after {} seconds",
+                    SNIPPET_LIST_TIMEOUT.as_secs()
+                )),
             };
             Some(TuiCommand::SnippetsLoaded { purpose, result })
         },
@@ -745,6 +754,13 @@ mod tests {
 
     fn app() -> App {
         App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned())
+    }
+
+    fn rendered_sidebar(app: &App) -> String {
+        let area = ratatui::layout::Rect::new(0, 0, 100, 80);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        ratatui::widgets::Widget::render(&app.sidebar, area, &mut buffer);
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
     }
 
     struct OfflineClient;
@@ -1252,6 +1268,118 @@ mod tests {
                 "a failure must not be reported as an empty corpus"
             );
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unanswered_snippet_list_resolves_to_unavailable() {
+        struct UnansweredClient;
+
+        #[async_trait::async_trait]
+        impl codegg::core::CoreClient for UnansweredClient {
+            async fn request(
+                &self,
+                request: codegg::protocol::core::RequestEnvelope<
+                    codegg::protocol::core::CoreRequest,
+                >,
+            ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+                assert!(matches!(
+                    request.payload,
+                    codegg::protocol::core::CoreRequest::SnippetList
+                ));
+                std::future::pending().await
+            }
+
+            fn subscribe(
+                &self,
+            ) -> tokio::sync::mpsc::Receiver<
+                codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+            > {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                rx
+            }
+        }
+
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let mut app = app();
+        app.tui_cmd_tx = Some(tx);
+        app.tui_cmd_rx = Some(rx);
+        app.core_client = Some(std::sync::Arc::new(UnansweredClient));
+
+        dispatch_snippet(&mut app, "");
+        assert!(app.sidebar.snippets_loading());
+        assert!(matches!(
+            app.focus_manager
+                .dialog_mut_any::<SnippetDialog>()
+                .unwrap()
+                .state(),
+            crate::components::dialogs::snippet::SnippetListState::Reading
+        ));
+
+        let completion = tokio::time::timeout(
+            SNIPPET_LIST_TIMEOUT + std::time::Duration::from_secs(1),
+            app.tui_cmd_rx.as_mut().unwrap().recv(),
+        )
+        .await
+        .expect("an unanswered request still produces a bounded completion")
+        .expect("the TUI command receiver remains open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        let expected = format!(
+            "snippet list request timed out after {} seconds",
+            SNIPPET_LIST_TIMEOUT.as_secs()
+        );
+        assert_eq!(app.sidebar.snippets_unavailable(), Some(expected.as_str()));
+        assert!(!app.sidebar.snippets_loading());
+        let rendered = rendered_sidebar(&app);
+        assert!(rendered.contains("snippets unavailable"), "{rendered}");
+        assert!(rendered.contains(&expected), "{rendered}");
+        assert!(matches!(
+            app.focus_manager.dialog_mut_any::<SnippetDialog>().unwrap().state(),
+            crate::components::dialogs::snippet::SnippetListState::Unavailable(reason)
+                if reason == &expected
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_snippet_list_response_renders_the_box_and_sidebar_rows() {
+        let client = std::sync::Arc::new(SnippetListClient::new(
+            "Weekly report",
+            "deploy <name=prod>",
+        ));
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let mut app = app();
+        app.tui_cmd_tx = Some(tx);
+        app.tui_cmd_rx = Some(rx);
+        app.core_client = Some(client.clone());
+
+        dispatch_snippet(&mut app, "");
+        let completion = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            app.tui_cmd_rx.as_mut().unwrap().recv(),
+        )
+        .await
+        .expect("the successful list request completes")
+        .expect("the TUI command receiver remains open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        assert_eq!(
+            client.list_calls.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            app.focus_manager
+                .dialog_mut_any::<SnippetDialog>()
+                .unwrap()
+                .state(),
+            &crate::components::dialogs::snippet::SnippetListState::Ready(vec![record(
+                "snippet-1",
+                "Weekly report",
+                "deploy <name=prod>"
+            )])
+        );
+        let rendered = rendered_sidebar(&app);
+        assert!(rendered.contains("Snippets (1)"), "{rendered}");
+        assert!(rendered.contains("Weekly report"), "{rendered}");
     }
 
     #[tokio::test(flavor = "current_thread")]
