@@ -58,6 +58,8 @@ Canonical direction remains in:
 | Agent media and browser control | active — six milestones; P001–P004 closed, P005 and P006 conditionally closed on the one credential-bound screenshot-to-model description while every local browser and review gate is evidenced; ADR-0082 and ADR-0083 accepted 2026-12-04; D1–D3 answered 2026-12-04 | `plans/subsystems/agent-media-and-browser-roadmap.md` | P001 a per-model media capability record that resolves once per turn |
 | Closure evidence completion corrective | active — eleven milestones: E001, E002, E004, E006 and E007 closed; E003 and E005 conditionally closed, with E008–E011 registered as ready to close those conditions and P004's live gates | `plans/subsystems/closure-evidence-completion-corrective-addendum.md` | E008 projection checkpoint delivery |
 
+| Agent harness capability and output clarity corrective | ready | plans/implementation/agent-harness-capability-corrective/001-verified-tool-outcomes-and-output-bounds.md | F1 typed denial source; F6-F9 bounded tool output and disclosed fallback filters |
+
 ## Active subsystem roadmaps
 
 | Subsystem | Status | Roadmap | Current milestone | Dependencies or blockers |
