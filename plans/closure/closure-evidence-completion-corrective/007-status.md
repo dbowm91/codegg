@@ -57,6 +57,22 @@ The condition is a plan-wording condition, not missing evidence: closing it need
 
 2026-12-05: the owner chose that amendment (E011's branch (i)). The plan's §8 now carries Correction 1 quoting the superseded sentences and §2's criterion 1 row reads Met; the amendment and its quotes are recorded in Correction 1 at the end of this record. The conversion branch itself is still not claimed as exercised.
 
+### Correction 2 (2026-12-05) — E007's two source attributions
+
+The §5 sentence carried, verbatim:
+
+> `crates/codegg-tui/src/commands/sessions.rs::dto_to_message` converts by a serde round-trip, and `crates/codegg-protocol/src/projection/dto.rs::PartData` is structurally identical to the domain `PartData`.
+
+For `dto_to_message`, the corrected attribution is:
+
+> The conversion is defined at `crates/codegg-core/src/protocol_conversions.rs::dto_to_message`; `crates/codegg-tui/src/commands/sessions.rs` calls `dtos_to_messages`.
+
+For `PartData`, the corrected attribution is:
+
+> `crates/codegg-protocol/src/dto.rs::PartData` is structurally identical to the domain `PartData`.
+
+`crates/codegg-protocol/src/projection/dto.rs` does not define `PartData`; this citation correction changes no conversion claim or criterion result.
+
 ## 6. Records updated
 
 - `plans/closure/sessionless-workspace-authority-corrective/005-status.md` gained a dated evidence note naming the six cases and stating which producer the sixth uses.
@@ -92,4 +108,4 @@ The plan's own `### Correction 1` under §8 records why the superseded wording n
 
 ## Source verification
 
-Verified 2026-12-05 against `crates/codegg-tui/src/commands/sessions.rs` (`start_load_session_messages`, `transcript_load_error_message`, `dto_to_message`), `crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`, `src/core/daemon.rs::note_client_disconnected` and `a_client_disconnect_leaves_a_running_job_running`, `crates/codegg-protocol/src/projection/dto.rs::PartData`, `scripts/codegg_run_survives_tui.py`, and the `run-survival` dispatch in `scripts/verify.sh`. The command results in §3 were run on this tree.
+Verified 2026-12-05 against `crates/codegg-tui/src/commands/sessions.rs` (`start_load_session_messages`, `transcript_load_error_message`, `dto_to_message`), `crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`, `src/core/daemon.rs::note_client_disconnected` and `a_client_disconnect_leaves_a_running_job_running`, `crates/codegg-protocol/src/projection/dto.rs::PartData`, `scripts/codegg_run_survives_tui.py`, and the `run-survival` dispatch in `scripts/verify.sh`. The command results in §3 were run on this tree. 2026-12-05 (citation re-check): re-read the definition `crates/codegg-core/src/protocol_conversions.rs::dto_to_message`, confirmed `crates/codegg-tui/src/commands/sessions.rs` calls `dtos_to_messages`, re-read `crates/codegg-protocol/src/dto.rs::PartData`, and confirmed `crates/codegg-protocol/src/projection/dto.rs` contains no `PartData` definition.

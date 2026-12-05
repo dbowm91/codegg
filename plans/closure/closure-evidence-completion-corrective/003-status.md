@@ -64,6 +64,18 @@ So the condition is one of two things, and this milestone could not distinguish 
 
 The reducer fix is necessary under either reading and sufficient under the first. A future lane that records `active_snapshot()` at frame time settles it. The record does not claim the rows would have painted.
 
+### Correction 1 (2026-12-05) — E003 definition and caller attribution
+
+The §5 sentence carried, verbatim:
+
+> In the lane, that snapshot came from an attach that happened after the turn completed, and `src/core/daemon_projection.rs::projection_snapshot_for_session` builds it from the durable projection events a session has, not from a replay checkpoint.
+
+The corrected sentence is:
+
+> In the lane, that snapshot came from an attach that happened after the turn completed, and `src/core/daemon_refresh.rs::projection_snapshot_for_session` (definition) builds it from the durable projection events a session has, not from a replay checkpoint; `src/core/daemon_projection.rs` calls that function.
+
+No projection behavior or closure finding changes with this citation correction.
+
 ## 6. The three renamed regressions
 
 Under the constraint that a test is never narrowed or removed, each replacement is quoted against its predecessor.
@@ -90,4 +102,4 @@ Each rename is also recorded in the owning closure record's dated note: `plans/c
 
 ## Source verification
 
-Verified 2026-12-05 against `crates/codegg-protocol/src/projection/reducer.rs`'s `TurnCompleted` arm, `crates/codegg-tui/src/app/render.rs::build_session_vitals` and `turn_completed_projection_envelope_populates_session_vitals`, `crates/codegg-tui/src/components/session_vitals.rs::SessionVitals::paint`, `crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers` and `mcp_server_list`, `crates/codegg-tui/src/app/commands.rs`, `crates/codegg-tui/src/app/state/session.rs`, `crates/codegg-tui/src/components/dialogs/mcp.rs`, `crates/codegg-tui/src/commands/appearance.rs`, `src/core/daemon_projection.rs::projection_snapshot_for_session`, `crates/codegg-core/src/projection_replay/store.rs::write_checkpoint`, and the P001 receipt JSON named in §2. The command results in §4 are this session's own runs on this tree.
+Verified 2026-12-05 against `crates/codegg-protocol/src/projection/reducer.rs`'s `TurnCompleted` arm, `crates/codegg-tui/src/app/render.rs::build_session_vitals` and `turn_completed_projection_envelope_populates_session_vitals`, `crates/codegg-tui/src/components/session_vitals.rs::SessionVitals::paint`, `crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers` and `mcp_server_list`, `crates/codegg-tui/src/app/commands.rs`, `crates/codegg-tui/src/app/state/session.rs`, `crates/codegg-tui/src/components/dialogs/mcp.rs`, `crates/codegg-tui/src/commands/appearance.rs`, `src/core/daemon_projection.rs::projection_snapshot_for_session`, `crates/codegg-core/src/projection_replay/store.rs::write_checkpoint`, and the P001 receipt JSON named in §2. The command results in §4 are this session's own runs on this tree. 2026-12-05 (citation re-check): re-read the definition `src/core/daemon_refresh.rs::projection_snapshot_for_session` and confirmed its caller in `src/core/daemon_projection.rs`.
