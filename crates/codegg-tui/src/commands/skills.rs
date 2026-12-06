@@ -3,6 +3,10 @@
 use crate::app::App;
 use crate::commands::close_command_mode;
 
+/// Rows the report will paint. The listing is capped at twelve skills of two
+/// rows each, so this only bites on a report that grew unexpectedly.
+const MAX_SKILL_REPORT_ROWS: usize = 64;
+
 pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
     let query = argument.chars().take(128).collect::<String>();
     let report = if let Some(snapshot) = app.agent_state.snapshot.as_deref() {
@@ -22,7 +26,7 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
                     .take(12)
                     .map(|skill| {
                         format!(
-                            "{} [{}:{} depth {}] ({} shadowed)",
+                            "▸ {} · {}\nrank {} · depth {} · {} shadowed",
                             skill.name,
                             skill.source_kind.directory_name(),
                             skill.precedence_rank,
@@ -31,16 +35,18 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
                         )
                     })
                     .collect::<Vec<_>>()
-                    .join("; ");
+                    .join("\n\n");
                 let remaining = registry.effective.len().saturating_sub(12);
                 if remaining > 0 {
-                    entries.push_str(&format!("; {remaining} more (inspect with /skill <name>)"));
+                    entries.push_str(&format!(
+                        "\n\n{remaining} more · /skill <name> inspects one by name"
+                    ));
                 }
                 entries
             }
         } else if let Some(skill) = registry.get(&query) {
             format!(
-                "{} — {}; source: {} (rank {}, depth {}); {} resources; shadowed: {}",
+                "▸ {}\n{}\nsource: {} · rank {} · depth {} · {} resources · shadowed: {}",
                 skill.name,
                 skill.description,
                 skill.source_kind.directory_name(),
@@ -57,7 +63,7 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
         } else {
             format!("No effective skill named '{query}'")
         };
-        format!("{result}; {skipped} invalid candidates. Use /reload to refresh.")
+        format!("{result}\n\n{skipped} invalid candidates · /reload refreshes")
     } else if let Some((total, skills)) = app.sidebar.skill_catalogue() {
         if query.is_empty() {
             if skills.is_empty() {
@@ -66,18 +72,20 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
                 let mut entries = skills
                     .iter()
                     .map(|skill| {
-                        format!("{} [{}] ({})", skill.name, skill.source, skill.description)
+                        format!("▸ {} · {}\n{}", skill.name, skill.source, skill.description)
                     })
                     .collect::<Vec<_>>()
-                    .join("; ");
+                    .join("\n\n");
                 let remaining = total.saturating_sub(skills.len());
                 if remaining > 0 {
-                    entries.push_str(&format!("; {remaining} more (inspect with /skill <name>)"));
+                    entries.push_str(&format!(
+                        "\n\n{remaining} more · /skill <name> inspects one by name"
+                    ));
                 }
-                format!("Skills ({total} total): {entries}")
+                format!("Skills ({total} total)\n\n{entries}")
             }
         } else if let Some(skill) = skills.iter().find(|skill| skill.name == query) {
-            format!("{} [{}] ({})", skill.name, skill.source, skill.description)
+            format!("▸ {} · {}\n{}", skill.name, skill.source, skill.description)
         } else {
             format!("No effective skill named '{query}'")
         }
@@ -85,10 +93,18 @@ pub(crate) fn dispatch_skills(app: &mut App, argument: &str) {
         crate::commands::skills_sidebar::start_skills_catalogue_read(app, true);
         "Skills catalogue is loading; run /skill again.".to_string()
     };
-    let bounded: String = report.chars().take(2048).collect();
-    app.open_info_dialog(
+    // One row per fact. Joining every skill into one paragraph is what made
+    // this report unreadable; the box already wraps and scrolls rows.
+    let rows: Vec<String> = report
+        .lines()
+        .take(MAX_SKILL_REPORT_ROWS)
+        .map(str::to_string)
+        .collect();
+    // A `Stats` box for docking and plumbing; a skills report to its reader.
+    app.open_titled_info_dialog(
         crate::components::dialogs::info::InfoType::Stats,
-        vec![bounded],
+        Some(" Skills ".to_string()),
+        rows,
     );
     close_command_mode(app);
 }
@@ -119,6 +135,14 @@ mod tests {
         app
     }
 
+    fn info_title(app: &mut App) -> String {
+        app.focus_manager
+            .dialog_mut_any::<crate::components::dialogs::info::InfoDialog>()
+            .expect("/skill opens its info dialog")
+            .title()
+            .to_string()
+    }
+
     fn info_text(app: &mut App) -> String {
         app.focus_manager
             .dialog_mut_any::<crate::components::dialogs::info::InfoDialog>()
@@ -134,12 +158,11 @@ mod tests {
 
         dispatch_skills(&mut app, "");
 
+        assert_eq!(info_title(&mut app), " Skills ");
         let text = info_text(&mut app);
-        assert!(
-            text.contains("guide [project] (Builds a project)"),
-            "{text}"
-        );
-        assert!(text.contains("3 total"), "{text}");
+        assert!(text.contains("▸ guide · project"), "{text}");
+        assert!(text.contains("Builds a project"), "{text}");
+        assert!(text.contains("Skills (3 total)"), "{text}");
         assert!(
             !text.contains("No active asset snapshot is available"),
             "{text}"
@@ -148,11 +171,9 @@ mod tests {
         let mut app = catalogue_app();
         dispatch_skills(&mut app, "guide");
         let text = info_text(&mut app);
-        assert!(
-            text.contains("guide [project] (Builds a project)"),
-            "{text}"
-        );
-        assert!(!text.contains("3 total"), "{text}");
+        assert!(text.contains("▸ guide · project"), "{text}");
+        assert!(text.contains("Builds a project"), "{text}");
+        assert!(!text.contains("Skills ("), "{text}");
 
         let mut app = catalogue_app();
         dispatch_skills(&mut app, "missing");

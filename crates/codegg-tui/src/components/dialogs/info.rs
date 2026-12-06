@@ -13,11 +13,10 @@ use crate::components::section::{Section, SectionFrame};
 use crate::input::InputMode;
 use crate::theme::Theme;
 
-/// The verbs a **hosted** box dispatches, by mode.
-///
-/// `a` is armed only by `ProjectInit` and the filter ladder only by the Logs
-/// viewer. Insert is the filter's mode, so its row names the mode step and the
-/// text keys instead of movement: `j`/`k` are query characters there.
+/// The verbs a **hosted** box dispatches, by mode: `a` is armed only by
+/// `ProjectInit` and the filter ladder only by the Logs viewer. Insert is the
+/// filter's mode, so its row names the mode step and the text keys instead of
+/// movement: `j`/`k` are query characters there.
 fn hint(info_type: &InfoType, mode: InputMode) -> HintLine {
     let mut hint = HintLine::new();
     if *info_type == InfoType::Logs && mode == InputMode::Insert {
@@ -72,6 +71,8 @@ pub struct InfoDialog {
     /// Body rows the last paint had, so a page key moves by one window.
     last_visible_rows: usize,
     custom_footer: Option<HintLine>,
+    /// A caller-named report label; the plumbing type names it otherwise.
+    custom_title: Option<String>,
     /// The shared filter. It is live only on the Logs viewer, whose rows are
     /// lines a reader searches; every other InfoType is a report.
     filter: ListFilter,
@@ -88,6 +89,7 @@ impl InfoDialog {
             last_max_scroll: 0,
             last_visible_rows: 0,
             custom_footer: None,
+            custom_title: None,
             filter: ListFilter::new(),
         }
     }
@@ -99,12 +101,10 @@ impl InfoDialog {
         self.last_max_scroll = 0;
     }
 
-    /// Set trusted, already interpreted presentation lines such as the local
-    /// VT screen. This accepts ratatui styles, never raw terminal escapes.
-    ///
-    /// The scroll offset is preserved rather than reset: this dialog is
-    /// refreshed on every completion, so a reset would silently undo the
-    /// reader's scrolling. No clamp either — the render pass owns it.
+    /// Set trusted presentation lines such as the local VT screen: ratatui
+    /// styles, never raw terminal escapes. The scroll offset is preserved
+    /// rather than reset, so a completing refresh cannot undo the reader's
+    /// scrolling. No clamp either — the render pass owns it.
     pub fn set_styled_content_preserving_scroll(&mut self, lines: Vec<Line<'static>>) {
         let scroll = self.scroll;
         self.set_styled_content(lines);
@@ -131,7 +131,10 @@ impl InfoDialog {
         self.last_max_scroll = 0;
     }
 
-    fn title(&self) -> &'static str {
+    pub(crate) fn title(&self) -> &str {
+        if let Some(title) = self.custom_title.as_deref() {
+            return title;
+        }
         match self.info_type {
             InfoType::Context => " Context ",
             InfoType::Cost => " Cost ",
@@ -188,6 +191,16 @@ impl InfoDialog {
 
     pub fn set_custom_footer(&mut self, footer: HintLine) {
         self.custom_footer = Some(footer);
+    }
+
+    /// The reader-facing name of the report. The plumbing type decides where
+    /// the box docks; this decides what its top edge calls it.
+    pub fn set_custom_title(&mut self, title: Option<String>) {
+        self.custom_title = title;
+    }
+
+    pub fn custom_title(&self) -> Option<&str> {
+        self.custom_title.as_deref()
     }
 
     /// False for `/shell show`: its caller row names five keys whose verbs no
@@ -308,13 +321,12 @@ impl InfoDialog {
         self.info_type.clone()
     }
 
-    /// Draw the body, with or without the chrome around it.
-    ///
-    /// This is the **only** place the viewport is computed, and both paths go
-    /// through it: `Down`/`j` leaves `scroll` unbounded because a wrapped line
-    /// costs several rows, so the maximum is not `lines.len()`. The clamp is
-    /// applied to the start index and never written back, because
-    /// `scroll_to_end`'s sentinel has to outlive the call.
+    /// Draw the body, with or without the chrome around it: the **only** place
+    /// the viewport is computed, and both paths go through it. `Down`/`j`
+    /// leaves `scroll` unbounded because a wrapped line costs several rows, so
+    /// the maximum is not `lines.len()`. The clamp is applied to the start
+    /// index and never written back, because `scroll_to_end`'s sentinel has to
+    /// outlive the call.
     fn render_body(
         &mut self,
         frame: &mut Frame,
@@ -1094,6 +1106,19 @@ mod tests {
             painted.contains("a publish · Esc cancel"),
             "the row must use the one separator, got {painted:?}"
         );
+    }
+    #[test]
+    fn a_caller_title_replaces_the_shared_type_label() {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog =
+            InfoDialog::new(Arc::clone(&theme), InfoType::Stats, vec!["row".to_string()]);
+        assert_eq!(dialog.title(), " TUI Stats ");
+
+        dialog.set_custom_title(Some(" Skills ".to_string()));
+        assert_eq!(dialog.title(), " Skills ");
+
+        dialog.set_custom_title(None);
+        assert_eq!(dialog.title(), " TUI Stats ");
     }
 
     /// Type `text` into the filter from Normal and leave Insert again.

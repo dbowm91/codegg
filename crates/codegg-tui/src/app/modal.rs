@@ -72,8 +72,20 @@ impl App {
         info_type: crate::components::dialogs::info::InfoType,
         lines: Vec<String>,
     ) {
+        self.open_titled_info_dialog(info_type, None, lines);
+    }
+
+    /// Open a report under a name of its own. The plumbing type still decides
+    /// where the box docks; `title` decides what its reader sees at the top.
+    pub(crate) fn open_titled_info_dialog(
+        &mut self,
+        info_type: crate::components::dialogs::info::InfoType,
+        title: Option<String>,
+        lines: Vec<String>,
+    ) {
         use crate::components::dialogs::info::InfoDialog;
-        let dialog = InfoDialog::new(Arc::clone(&self.ui_state.theme), info_type, lines);
+        let mut dialog = InfoDialog::new(Arc::clone(&self.ui_state.theme), info_type, lines);
+        dialog.set_custom_title(title);
         let dialog_type = dialog.dialog_type_for_info_type();
         if self.focus_manager.dialog_mut_any::<InfoDialog>().is_some() {
             let _ = self
@@ -82,6 +94,7 @@ impl App {
                 .map(|live| {
                     live.set_info_type(dialog.info_type());
                     live.set_content(dialog.content_lines().to_vec());
+                    live.set_custom_title(dialog.custom_title().map(str::to_string));
                     live.set_theme(&self.ui_state.theme);
                 });
             self.ui_state.dialog = Dialog::from(dialog_type);
