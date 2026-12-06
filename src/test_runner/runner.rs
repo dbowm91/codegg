@@ -799,7 +799,12 @@ fn build_report(
 ) -> TestReport {
     let (status, exit_code, timeout) = match result {
         SupervisorResult::Completed { exit_code } => {
-            let status = if *exit_code == Some(0) {
+            let status = if *exit_code == Some(0)
+                && parse_state.is_no_tests()
+                && !parse_state.toolchain_shim_seen
+            {
+                TestStatus::NoTests
+            } else if *exit_code == Some(0) {
                 TestStatus::Passed
             } else {
                 TestStatus::Failed
@@ -940,8 +945,10 @@ fn build_summary(parse_state: &TestParseState, exit_code: Option<i32>) -> String
         return "environment error: dispatched `cargo` resolved to a rustup shim; no tests ran"
             .into();
     }
-    if parse_state.tests_seen == 0 && parse_state.tests_passed == 0 && parse_state.tests_failed == 0
-    {
+    let no_test_counters = parse_state.tests_seen == 0
+        && parse_state.tests_passed == 0
+        && parse_state.tests_failed == 0;
+    if parse_state.is_no_tests() || (no_test_counters && exit_code != Some(0)) {
         // A10: a vacuous run is not green — it is `no_tests`, so the agent
         // does not mistake 0 tests for a pass.
         return match exit_code {
@@ -1073,7 +1080,7 @@ async fn persist_to_run_store(
     use codegg_core::run_store::*;
 
     let status = match report.status {
-        TestStatus::Passed => RunStatus::Complete,
+        TestStatus::Passed | TestStatus::NoTests => RunStatus::Complete,
         TestStatus::Failed => RunStatus::Failed,
         TestStatus::TimedOut => RunStatus::TimedOut,
         TestStatus::Error => RunStatus::Failed,
@@ -1293,6 +1300,10 @@ mod tests {
             .unwrap()
             .into_report();
         assert_eq!(result.status, TestStatus::Passed);
+        assert!(
+            !result.summary.starts_with("no_tests:"),
+            "unrecognized generic output is not evidence of no selected tests"
+        );
         assert_eq!(result.exit_code, Some(0));
         assert!(result.log_dir.is_some());
         assert!(result.stdout_log.is_some());
@@ -1571,7 +1582,10 @@ mod tests {
     fn build_summary_no_tests_exits() {
         // A3: a vacuous run is `no_tests`, never "completed successfully" —
         // the summary prefix is what the `test` tool marker keys on.
-        let state = TestParseState::default();
+        let state = TestParseState {
+            language: Some(crate::test_runner::types::TestLanguage::Rust),
+            ..TestParseState::default()
+        };
         assert!(state.is_no_tests());
         assert_eq!(
             build_summary(&state, Some(0)),
@@ -1590,8 +1604,12 @@ mod tests {
     async fn vacuous_run_threads_no_tests_flag() {
         let dir = temp_dir_with_files("no-tests-flag", &[]);
         let resolved = ResolvedTestCommand {
-            language: crate::test_runner::types::TestLanguage::Generic,
-            argv: vec!["true".into()],
+            language: crate::test_runner::types::TestLanguage::Rust,
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf 'running 0 tests\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'".into(),
+            ],
             cwd: dir.path().to_path_buf(),
             scope_label: "test".into(),
         };
@@ -1614,6 +1632,16 @@ mod tests {
             delegated.report().summary.starts_with("no_tests:"),
             "vacuous summary must carry the prefix, got: {}",
             delegated.report().summary
+        );
+        assert_ne!(
+            delegated.report().status,
+            TestStatus::Passed,
+            "zero-test report status must not be Passed"
+        );
+        let report_json = serde_json::to_value(delegated.report()).expect("report JSON");
+        assert_eq!(
+            report_json["status"], "no_tests",
+            "zero-test report.json must use the existing no_tests status"
         );
     }
 

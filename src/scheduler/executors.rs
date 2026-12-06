@@ -201,7 +201,8 @@ impl JobExecutor for TestJobExecutor {
         match result {
             Ok(delegated) => {
                 let status = match delegated.report().status {
-                    crate::test_runner::types::TestStatus::Passed => ExecutorStatus::Completed,
+                    crate::test_runner::types::TestStatus::Passed
+                    | crate::test_runner::types::TestStatus::NoTests => ExecutorStatus::Completed,
                     crate::test_runner::types::TestStatus::Failed => ExecutorStatus::Failed,
                     crate::test_runner::types::TestStatus::TimedOut => ExecutorStatus::TimedOut,
                     crate::test_runner::types::TestStatus::Cancelled => ExecutorStatus::Cancelled,

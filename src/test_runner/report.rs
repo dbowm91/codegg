@@ -20,6 +20,7 @@ pub fn format_test_report_with_cap(report: &TestReport, max_report_bytes: usize)
 
     let status_str = match report.status {
         TestStatus::Passed => "Test run passed.",
+        TestStatus::NoTests => "No tests selected.",
         TestStatus::Failed => "Test run failed.",
         TestStatus::TimedOut => "Test run timed out.",
         TestStatus::Cancelled => "Test run cancelled.",
@@ -277,6 +278,17 @@ mod tests {
         assert!(!text.contains("Failure class:"));
         assert!(!text.contains("Primary failures"));
         assert!(text.contains("Summary:\n2 passed, 1 failed"));
+    }
+
+    #[test]
+    fn no_tests_report_does_not_claim_a_pass() {
+        let mut report = base_report(TestStatus::NoTests);
+        report.summary = "no_tests: 0 tests selected (not a pass)".into();
+        let text = format_test_report(&report);
+        assert!(
+            text.starts_with("No tests selected."),
+            "zero-test report headline must equal No tests selected.; got: {text}"
+        );
     }
 
     #[test]
