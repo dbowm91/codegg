@@ -310,7 +310,7 @@ fn sample_summary(samples: &[u64]) -> (String, String) {
         .sum::<u128>();
     let count = samples.len() as u128;
     let tenths = (total * 10 + count / 2) / count;
-    let average = if tenths % 10 == 0 {
+    let average = if tenths.is_multiple_of(10) {
         (tenths / 10).to_string()
     } else {
         format!("{}.{}", tenths / 10, tenths % 10)

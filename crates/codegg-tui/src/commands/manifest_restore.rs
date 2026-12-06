@@ -430,8 +430,10 @@ mod launch_override_tests {
             project_id: "restored-project".into(),
             archived: false,
         });
-        let mut manifest = TuiWorkspaceManifest::default();
-        manifest.active_project_id = Some("restored-project".into());
+        let mut manifest = TuiWorkspaceManifest {
+            active_project_id: Some("restored-project".into()),
+            ..Default::default()
+        };
         manifest.ordered_tabs.push(PersistedProjectTab {
             project_id: Some("restored-project".into()),
             workspace_id: Some("restored-workspace".into()),

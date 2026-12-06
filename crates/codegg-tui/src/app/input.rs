@@ -1396,8 +1396,10 @@ mod select_session_activation_tests {
         app.tui_cmd_tx = Some(tx);
         app.open_dialog(Dialog::Session);
         let cancelled_before = app.task_registry.cancelled_count();
-        let mut session = Session::default();
-        session.id = "s-activation".to_string();
+        let session = Session {
+            id: "s-activation".to_string(),
+            ..Default::default()
+        };
 
         app.process_msg(TuiMsg::SelectSession(Box::new(session)));
 
