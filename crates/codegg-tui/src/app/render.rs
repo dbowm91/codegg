@@ -3628,11 +3628,10 @@ impl App {
 
     /// Populate the Session panel, once per frame and only when it moved.
     ///
-    /// The population step is a copy of the projection and of the session's
-    /// own sidebar-visible state. It runs when **either** the projection
-    /// revision **or** one of those session-derived inputs differs from what
-    /// the sidebar already holds. A frame that changed neither does no work;
-    /// a projection that arrives is always reflected, because its
+    /// The population copies the projection and the session's own
+    /// sidebar-visible state. It runs when **either** the projection revision
+    /// **or** one of those session-derived inputs differs from what the sidebar
+    /// already holds, so a projection that arrives is always reflected: its
     /// `(stream_id, event_seq)` is the first half of the test.
     fn populate_session_panel_if_needed(&mut self) {
         if self.sidebar_projection_is_current() && self.sidebar_inputs_are_current() {
@@ -3673,6 +3672,7 @@ impl App {
             .split('/')
             .next()
             .unwrap_or("");
+        let thinking = self.ui_state.reasoning_mode.detail();
         let derived = &self.session_state_derived;
         let git = Some(&self.session_state.git_sidebar);
         let git_fallback_root = session
@@ -3687,6 +3687,7 @@ impl App {
             agent: &current_agent.name,
             provider,
             model: &self.agent_state.current_model,
+            thinking: session.map(|_| thinking.as_str()),
             file_changes: &self.session_state.changed_files,
             git,
             git_fallback_root: git_fallback_root.as_deref(),
@@ -3733,10 +3734,8 @@ impl App {
         // One focus reconciliation for the whole population, rather than one
         // per row setter.
         self.sidebar.begin_population();
-        // The Workspace route no longer forces this panel. It selects the
-        // Chat panel through the host instead (see
-        // `workspace_dashboard::open_workspace`), which keeps the previous
-        // behaviour while leaving the choice switchable on every route.
+        // The Workspace route selects the Chat panel through the host instead
+        // (see `workspace_dashboard::open_workspace`); this one stays switchable.
         let project_scope = self.active_project_id().map(str::to_string);
         self.sidebar.set_project_scope(project_scope.as_deref());
         if let Some(ref sess) = self.session_state.session {
@@ -4681,6 +4680,37 @@ mod session_panel_vitals_tests {
     use crate::components::session_vitals::{CacheVitals, ContextVitals, SessionVitals};
     use codegg::protocol::core::ReasoningMode;
     use std::collections::VecDeque;
+
+    /// The panel's cached rows must not outlive a reasoning change: the footer
+    /// paints the new level at once, so the panel cannot keep the previous one.
+    #[test]
+    fn a_reasoning_change_invalidates_the_panels_population_cache() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-reasoning-panel".to_string(),
+            ..Default::default()
+        });
+        app.agent_state.current_model = "opencode_zen/big-pickle".to_string();
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("high".to_string());
+        app.populate_session_panel();
+        assert!(
+            app.sidebar_inputs_are_current(),
+            "the population must leave the gate satisfied, or this test proves nothing"
+        );
+
+        app.ui_state.reasoning_mode = ReasoningMode::Effort("max".to_string());
+        assert!(
+            !app.sidebar_inputs_are_current(),
+            "a reasoning change must invalidate the cached panel rows"
+        );
+
+        app.populate_session_panel();
+        assert_eq!(
+            app.sidebar.session_vitals().thinking.as_deref(),
+            Some("max"),
+            "the panel must repaint the level the footer shows"
+        );
+    }
 
     #[test]
     fn no_session_has_no_panel_vitals() {

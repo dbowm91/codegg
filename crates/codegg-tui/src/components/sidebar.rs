@@ -354,15 +354,17 @@ pub enum SidebarLiveWorkStatus {
 ///
 /// Every field is borrowed, so [`SidebarWidget::population_is_current`] can
 /// answer "would the population change anything?" without cloning what it
-/// exists to clone. The projection-derived sections are not listed: they share
-/// one snapshot and the frame gates them on its `(stream_id, event_seq)`
-/// revision, so an arriving snapshot is always reflected.
+/// exists to clone. The projection-derived sections are absent: one snapshot
+/// backs them, gated on its `(stream_id, event_seq)`.
 pub struct SidebarPopulationInputs<'a> {
     pub project_scope: Option<&'a str>,
     pub session: Option<&'a Session>,
     pub agent: &'a str,
     pub provider: &'a str,
     pub model: &'a str,
+    /// The reasoning label the vitals row paints, `None` with no session. A
+    /// `/reasoning` answer arrives on a core event, never a projection revision.
+    pub thinking: Option<&'a str>,
     pub file_changes: &'a [ChangedFile],
     /// The cached git state, or `None` when there is no session to show.
     pub git: Option<&'a GitSidebarState>,
@@ -461,6 +463,10 @@ impl SidebarWidget {
 
     pub fn set_session_vitals(&mut self, vitals: SessionVitals) {
         self.session_vitals = vitals;
+    }
+
+    pub fn session_vitals(&self) -> &SessionVitals {
+        &self.session_vitals
     }
 
     pub fn set_sections(&mut self, sections: SessionPanelSelection) {
@@ -757,13 +763,11 @@ impl SidebarWidget {
         }
     }
 
-    /// Whether populating from `inputs` would change anything this widget
-    /// renders.
+    /// Whether populating from `inputs` would change anything this widget renders.
     ///
-    /// Equality here means the population is a no-op, so a frame whose
-    /// inputs did not move can skip it entirely. Anything that differs —
-    /// however it got here — forces the population, so the gate cannot drop
-    /// an update it did not account for.
+    /// Equality means the population is a no-op, so a frame whose inputs did not
+    /// move can skip it, and anything that differs forces it — the gate cannot
+    /// drop an update it did not account for.
     pub fn population_is_current(&self, inputs: &SidebarPopulationInputs<'_>) -> bool {
         self.scope_project_id.as_deref() == inputs.project_scope
             && match inputs.session {
@@ -775,6 +779,10 @@ impl SidebarWidget {
             && self.agent == inputs.agent
             && self.model == inputs.model
             && self.provider == inputs.provider
+            && match inputs.thinking {
+                Some(thinking) => self.session_vitals.thinking.as_deref() == Some(thinking),
+                None => true,
+            }
             && self.file_changes_match(inputs.file_changes)
             && self.git_matches(inputs.git, inputs.git_fallback_root)
             && self.goal.as_deref() == inputs.goal

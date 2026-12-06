@@ -38,7 +38,7 @@ use ratatui::layout::Rect;
 use ratatui::Terminal;
 
 /// One `J` moves Todos below Subagents in the current default selection.
-const REORDERED: &str = "vitals,session,goal,plan,subagents,todos,jobs,mcp,skills,\
+const REORDERED: &str = "vitals,goal,plan,subagents,todos,jobs,mcp,skills,\
                          snippets,file-changes,tool-programs,agent-runs,convergences";
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -386,15 +386,17 @@ fn reordering_an_unselected_row_refuses_with_a_rendered_reason() {
 fn enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order() {
     let mut app = test_app();
     open_editor(&mut app);
-    // Select Todos after Vitals, Session, Goal and Plan.
-    for _ in 0..4 {
-        app.on_key(plain('j'));
+    // Filter to the row the gesture reorders, so the move is the assertion.
+    app.on_key(plain('i'));
+    for ch in "todos".chars() {
+        app.on_key(plain(ch));
     }
+    app.on_key(key(KeyCode::Esc, KeyModifiers::NONE));
     app.on_key(key(KeyCode::Char('J'), KeyModifiers::SHIFT));
 
     assert_eq!(
         app.sidebar.sections().stored(),
-        "vitals,session,goal,plan,subagents,todos,jobs,mcp,skills,\
+        "vitals,goal,plan,subagents,todos,jobs,mcp,skills,\
          snippets,file-changes,tool-programs,agent-runs,convergences",
         "the live preview must already carry the gesture's order before Enter"
     );

@@ -40,7 +40,7 @@ pub const SPECS: &[SectionSpec] = &[
         id: SectionId("session"),
         label: "Session",
         required: false,
-        default_on: true,
+        default_on: false,
     },
     SectionSpec {
         id: SectionId("git"),
@@ -252,8 +252,8 @@ mod tests {
     }
 
     #[test]
-    fn git_and_config_are_off_by_default_but_remain_selectable() {
-        for id in ["git", "config"] {
+    fn git_config_and_session_are_off_by_default_but_remain_selectable() {
+        for id in ["git", "config", "session"] {
             let spec = SPECS
                 .iter()
                 .find(|spec| spec.id.as_str() == id)
