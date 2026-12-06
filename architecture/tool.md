@@ -481,7 +481,7 @@ advertised):
 | **read** | Core | `read.rs` | Read file contents with line numbers. Images/PDFs as base64. |
 | **write** | Core | `write.rs` | Create or overwrite files with auto-formatting. |
 | **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies. |
-| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); results are canonical paths. |
+| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); sorted canonical-path pages default to 200 results (max 1000), cap output at 16 KiB, and use zero-based `offset`/`next_offset` continuation. |
 | **grep** | Core | `grep.rs` | Regex content search with bounded workers and path-ordered output. |
 | **list** | Core | `list.rs` | Directory tree listing, limited to 300 files. |
 | **task** | Core | `task.rs` | Spawn subagents. Supports spawn/get actions. |
@@ -1309,3 +1309,7 @@ tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards
 its inner tool's name. Re-measure with `python3 scripts/measure_overview_counts.py`;
 the method and the correction history are in
 [count_audit_history.md](count_audit_history.md).
+
+## Source verification
+
+2026-12-05 — checked `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`; sorted matches use zero-based `offset`, default `limit` to 200 (clamped to 1–1000), cap output at 16 KiB, and provide `next_offset` when a page has more results.

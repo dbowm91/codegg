@@ -13,6 +13,10 @@ use crate::tool::{Tool, ToolCategory};
 
 const MAX_PATTERN_SIZE: usize = 4096;
 const MAX_WALK_ENTRIES: usize = 100_000;
+const DEFAULT_PAGE_LIMIT: usize = 200;
+const MAX_PAGE_LIMIT: usize = 1_000;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024;
+const PAGE_FOOTER_RESERVE: usize = 768;
 
 pub struct GlobTool {
     allowed_root: PathBuf,
@@ -51,7 +55,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "Find files matching a glob pattern. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Always pass `path` as the search root (the 100k-entry cap applies to the root, so a narrow `path` makes `include_ignored` work)."
+        "Find files matching a glob pattern. Results are sorted and returned in bounded pages (`offset` is zero-based; `limit` defaults to 200, max 1000; each response is capped at 16 KiB). Use the returned `next_offset` to continue. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Always pass `path` as the search root (the 100k-entry cap applies to the root, so a narrow `path` makes `include_ignored` work)."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -69,6 +73,17 @@ impl Tool for GlobTool {
                 "include_ignored": {
                     "type": "boolean",
                     "description": "Include gitignored files (default false; read sees ignored files, discovery skips them unless include_ignored:true)"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Zero-based index into sorted matches; use next_offset to continue"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Maximum matches in this page (default 200, maximum 1000)"
                 }
             },
             "required": ["pattern"]
@@ -126,6 +141,10 @@ impl Tool for GlobTool {
             .get("include_ignored")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let offset = crate::tool::util::json_usize(&input["offset"]).unwrap_or(0);
+        let limit = crate::tool::util::json_usize(&input["limit"])
+            .unwrap_or(DEFAULT_PAGE_LIMIT)
+            .clamp(1, MAX_PAGE_LIMIT);
 
         let allowed_root = self.allowed_root.clone();
         let unrestricted = self.unrestricted;
@@ -256,18 +275,88 @@ impl Tool for GlobTool {
                 Ok(msg)
             }
         } else {
-            let mut result = format!("[{} files", sorted_matches.len());
-            if truncated {
-                result.push_str(&format!(" (truncated at {} entries)", MAX_WALK_ENTRIES));
-            }
-            if let Some(error) = walk_error {
-                result.push_str(&format!(" (scan warning: {error})"));
-            }
-            result.push_str("]\n\n");
-            result.push_str(&sorted_matches.join("\n"));
-            Ok(result)
+            Ok(render_glob_page(
+                &sorted_matches,
+                offset,
+                limit,
+                truncated,
+                walk_error.as_deref(),
+            ))
         }
     }
+}
+
+fn render_glob_page(
+    matches: &[String],
+    offset: usize,
+    limit: usize,
+    scan_truncated: bool,
+    scan_warning: Option<&str>,
+) -> String {
+    let total = matches.len();
+    let start = offset.min(total);
+    let end = offset.saturating_add(limit).min(total);
+    let mut output = format!(
+        "[glob matches_seen={total} offset={offset} limit={limit} scan_truncated={scan_truncated}]\n\n"
+    );
+    let mut next_offset = start;
+    let mut byte_truncated = false;
+
+    for (index, path) in matches.iter().enumerate().skip(start).take(end - start) {
+        let available = MAX_OUTPUT_BYTES.saturating_sub(output.len() + PAGE_FOOTER_RESERVE + 1);
+        if path.len() > available {
+            const SUFFIX: &str = " [path truncated]";
+            let prefix = utf8_prefix(path, available.saturating_sub(SUFFIX.len()));
+            if prefix.is_empty() {
+                byte_truncated = true;
+                break;
+            }
+            output.push_str(prefix);
+            output.push_str(SUFFIX);
+            output.push('\n');
+            next_offset = index + 1;
+            byte_truncated = true;
+            break;
+        }
+        output.push_str(path);
+        output.push('\n');
+        next_offset = index + 1;
+    }
+
+    let more_matches = next_offset < total;
+    if more_matches || byte_truncated {
+        output.push_str(&format!(
+            "\n... [truncated: true; next_offset={next_offset}; use offset={next_offset} to continue]"
+        ));
+    } else if scan_truncated {
+        output.push_str(&format!(
+            "\n[truncated: true; scan incomplete after {MAX_WALK_ENTRIES} entries; narrow path]"
+        ));
+    } else {
+        output.push_str("\n[truncated: false]");
+    }
+    if scan_truncated && (more_matches || byte_truncated) {
+        output.push_str(&format!(
+            "\n[scan incomplete: reached {MAX_WALK_ENTRIES} entries; narrow path for exhaustive results]"
+        ));
+    }
+    if let Some(warning) = scan_warning {
+        output.push_str("\n[scan warning: ");
+        output.push_str(utf8_prefix(warning, 256));
+        output.push(']');
+    }
+    if start == total && total > 0 {
+        output.push_str(&format!("\nNo matches at or after offset={offset}."));
+    }
+    output
+}
+
+fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
 }
 
 /// Best-effort count of matches visible only when ignored files are included.
@@ -349,5 +438,58 @@ mod tests {
             .await
             .expect("glob should match workspace-relative path");
         assert!(result.contains("verify.sh"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn glob_pages_sorted_matches_with_a_resumable_offset() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        for name in ["c.txt", "a.txt", "b.txt"] {
+            std::fs::write(temp.path().join(name), name).expect("fixture");
+        }
+        let tool = GlobTool::new().with_allowed_root(temp.path().to_path_buf());
+        let first = tool
+            .execute(json!({
+                "pattern": "*.txt",
+                "path": temp.path().to_string_lossy(),
+                "limit": 1
+            }))
+            .await
+            .expect("first page");
+        assert!(first.contains("a.txt"), "{first}");
+        assert!(!first.contains("b.txt"), "{first}");
+        assert!(first.contains("next_offset=1"), "{first}");
+
+        let second = tool
+            .execute(json!({
+                "pattern": "*.txt",
+                "path": temp.path().to_string_lossy(),
+                "offset": 1,
+                "limit": 1
+            }))
+            .await
+            .expect("second page");
+        assert!(second.contains("b.txt"), "{second}");
+        assert!(!second.contains("a.txt"), "{second}");
+        assert!(second.contains("next_offset=2"), "{second}");
+    }
+
+    #[test]
+    fn glob_page_respects_byte_cap_and_reports_continuation() {
+        let matches = (0..100)
+            .map(|index| format!("{}-{index}", "a".repeat(300)))
+            .collect::<Vec<_>>();
+        let output = render_glob_page(&matches, 0, 100, false, None);
+        assert!(output.len() <= MAX_OUTPUT_BYTES, "{} bytes", output.len());
+        assert!(output.contains("truncated: true"), "{output}");
+        assert!(output.contains("next_offset="), "{output}");
+    }
+
+    #[test]
+    fn glob_scan_cap_is_never_reported_as_complete() {
+        let output = render_glob_page(&["a.txt".to_string()], 0, 10, true, None);
+        assert!(output.contains("truncated: true"), "{output}");
+        assert!(!output.contains("truncated: false"), "{output}");
+        assert!(output.contains("scan incomplete"), "{output}");
+        assert!(!output.contains("next_offset="), "{output}");
     }
 }
