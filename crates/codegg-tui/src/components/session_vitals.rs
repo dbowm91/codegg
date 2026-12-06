@@ -33,6 +33,8 @@ pub struct SpeedVitals {
 pub struct SessionVitals {
     pub status: Option<String>,
     pub last_turn_age: Option<String>,
+    /// How long the running turn has been going; None when nothing runs.
+    pub running_for: Option<String>,
     pub session_id: Option<String>,
     pub session_name: Option<String>,
     pub model: Option<String>,
@@ -176,9 +178,17 @@ impl SessionVitals {
             .as_deref()
             .filter(|age| !age.is_empty())
             .unwrap_or("–");
+        let since = match self
+            .running_for
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            Some(running) => format!("run {running}"),
+            None => format!("idle {idle}"),
+        };
         lines.push(aligned_line(
             "CACHE",
-            Some(&format!("{hit} · idle {idle}")),
+            Some(&format!("{hit} · {since}")),
             theme,
             width,
             true,
@@ -361,6 +371,7 @@ mod tests {
         SessionVitals {
             status: Some("Working".to_string()),
             last_turn_age: Some("2m ago".to_string()),
+            running_for: None,
             session_id: Some("session-1234".to_string()),
             session_name: Some("Session title".to_string()),
             model: Some("big-pickle".to_string()),

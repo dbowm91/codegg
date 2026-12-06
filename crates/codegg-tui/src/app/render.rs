@@ -135,6 +135,27 @@ fn readable_on(
     }
 }
 
+/// Whether a turn has stopped.
+fn is_terminal(status: codegg_protocol::projection::dto::TurnStatus) -> bool {
+    use codegg_protocol::projection::dto::TurnStatus;
+    matches!(
+        status,
+        TurnStatus::Completed | TurnStatus::Failed | TurnStatus::Cancelled
+    )
+}
+
+/// Tokens per second over a completed turn, when its window is long enough to
+/// mean anything: a late start report leaves a divide-by-nothing.
+fn turn_rate(output: u64, elapsed_ms: i64) -> Option<u64> {
+    const RATE_WINDOW_MS: i64 = 100;
+    if elapsed_ms < RATE_WINDOW_MS {
+        return None;
+    }
+    let elapsed_ms = u128::try_from(elapsed_ms).ok()?;
+    let tokens_per_second = (u128::from(output) * 1_000 + elapsed_ms / 2) / elapsed_ms;
+    u64::try_from(tokens_per_second).ok()
+}
+
 impl App {
     pub fn render(&mut self, frame: &mut Frame) {
         // Adopt a finished asynchronous box into the panel that is
@@ -476,11 +497,8 @@ impl App {
     /// Apply the live text selection over the finished frame, then retain
     /// the frame so a drag can later be resolved to real text.
     ///
-    /// The buffer is retained **only while a selection is live**. Its one
-    /// reader, [`Self::copy_selection_to_clipboard`],
-    /// returns early with no selection, so a copy made on every other frame
-    /// is work no interaction can spend — and `clear_selection` drops the
-    /// copy when the interaction ends.
+    /// The buffer is retained only while a selection is live: its one reader
+    /// returns early without one, and `clear_selection` drops the copy.
     ///
     /// This runs last, after every overlay (dialogs, completions, toasts),
     /// so a selection reads as a single continuous band over the whole
@@ -778,14 +796,9 @@ impl App {
         frame.render_widget(paragraph, area);
     }
 
-    /// Draw the left border on the reserved 1-column strip and the
-    /// four corner cells that connect it with the header's bottom
-    /// border (top edge) and the reserved bottom edge (bottom edge).
-    /// The header supplies the top horizontal line via its own
-    /// `Borders::BOTTOM`, and the bottom horizontal line is painted
-    /// later by `finish_render` — the corners here are what make the
-    /// three sides look like a single connected frame instead of three
-    /// disjoint segments.
+    /// Draw the left border on the reserved 1-column strip and the four corner
+    /// cells that join it to the header's bottom border and the reserved bottom
+    /// edge. The corners are what make three sides look like one frame.
     ///
     /// `bottom_edge_area` is the row carved off for that bottom line,
     /// so the lower corners are anchored on the edge itself. They used
@@ -3406,15 +3419,9 @@ impl App {
                 format!("{}d", seconds / 86_400)
             }
         };
-        let turn_rate = |turn: &TurnProjection| {
+        let rate_of = |turn: &TurnProjection| {
             let output = u64::try_from(turn.output_tokens?).ok()?;
-            let elapsed_ms = turn.updated_at.checked_sub(turn.started_at)?;
-            if elapsed_ms <= 0 {
-                return None;
-            }
-            let elapsed_ms = u128::try_from(elapsed_ms).ok()?;
-            let tokens_per_second = (u128::from(output) * 1_000 + elapsed_ms / 2) / elapsed_ms;
-            u64::try_from(tokens_per_second).ok()
+            turn_rate(output, turn.updated_at.checked_sub(turn.started_at)?)
         };
 
         let snapshot = self
@@ -3426,6 +3433,12 @@ impl App {
                 .active_turn
                 .as_ref()
                 .or_else(|| snapshot.recent_turns.front())
+        });
+        // A running turn reports no usage until it completes, so read the last
+        // turn that did rather than claiming the run spent nothing.
+        let active_turn = current_turn.filter(|turn| !is_terminal(turn.status));
+        let metrics_turn = current_turn.filter(|turn| {
+            is_terminal(turn.status) || turn.output_tokens.is_some_and(|tokens| tokens > 0)
         });
         let projected_last_completed = snapshot.and_then(|snapshot| {
             snapshot
@@ -3449,8 +3462,11 @@ impl App {
                     fallback_timestamp_ms.is_some_and(|timestamp| timestamp >= projected.updated_at)
                 }
             });
-        let use_fallback_metrics = fallback_is_latest
-            && !current_turn.is_some_and(|turn| turn.status == TurnStatus::Active);
+        // A running turn says nothing about what it spent, so the locally
+        // measured last turn is the only data there is.
+        let current_turn_reports_usage =
+            current_turn.is_some_and(|turn| turn.output_tokens.is_some_and(|tokens| tokens > 0));
+        let use_fallback_metrics = fallback_is_latest && !current_turn_reports_usage;
         let status = match self.build_status_summary().status {
             crate::components::status_segments::StatusKind::Idle => "idle".to_string(),
             crate::components::status_segments::StatusKind::Working => "working".to_string(),
@@ -3486,10 +3502,11 @@ impl App {
         };
         let session_id = (!session.id.is_empty()).then(|| session.id.chars().take(8).collect());
         let session_name = (!session.title.is_empty()).then(|| session.title.clone());
+        let metrics_turn = metrics_turn.or(projected_last_completed);
         let output_tokens = if use_fallback_metrics {
             fallback_turn.and_then(|turn| turn.output_tokens)
         } else {
-            current_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok())
+            metrics_turn.and_then(|turn| u64::try_from(turn.output_tokens?).ok())
         };
         let last_turn_age = if fallback_is_latest {
             fallback_timestamp_ms.map(age)
@@ -3498,7 +3515,7 @@ impl App {
                 .filter(|turn| turn.updated_at > 0)
                 .map(|turn| age(turn.updated_at))
         };
-        let context_limit = current_turn
+        let context_limit = metrics_turn
             .and_then(|turn| turn.context_limit)
             .map(|limit| limit as u64)
             .or_else(|| {
@@ -3527,7 +3544,7 @@ impl App {
                 })
             })
         } else {
-            current_turn.and_then(|turn| {
+            metrics_turn.and_then(|turn| {
                 let input = u64::try_from(turn.input_tokens?).ok()?;
                 let read_tokens = u64::try_from(turn.cached_tokens?).ok()?;
                 (input > 0).then(|| CacheVitals {
@@ -3539,33 +3556,26 @@ impl App {
                 })
             })
         };
-        let mut samples = if fallback_is_latest {
-            fallback_turn
+        let mut samples = snapshot
+            .map(|snapshot| {
+                snapshot
+                    .recent_turns
+                    .iter()
+                    .filter(|turn| turn.status == TurnStatus::Completed)
+                    .take(24)
+                    .filter_map(rate_of)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if samples.is_empty() {
+            samples = fallback_turn
                 .and_then(|turn| {
                     let output = turn.output_tokens?;
-                    let elapsed_ns = turn.elapsed?.as_nanos();
-                    (elapsed_ns > 0).then(|| {
-                        u64::try_from(
-                            (u128::from(output) * 1_000_000_000 + elapsed_ns / 2) / elapsed_ns,
-                        )
-                        .ok()
-                    })?
+                    turn_rate(output, i64::try_from(turn.elapsed?.as_millis()).ok()?)
                 })
                 .into_iter()
-                .collect::<Vec<_>>()
-        } else {
-            snapshot
-                .map(|snapshot| {
-                    snapshot
-                        .recent_turns
-                        .iter()
-                        .filter(|turn| turn.status == TurnStatus::Completed)
-                        .take(24)
-                        .filter_map(turn_rate)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
+                .collect();
+        }
         samples.reverse();
         let speed = samples
             .last()
@@ -3575,9 +3585,28 @@ impl App {
                 samples,
             });
 
+        // A lane can run a turn the projection never carries.
+        let local_run_start = self
+            .session_state
+            .turn_vitals_start
+            .as_ref()
+            .filter(|start| {
+                self.session_state.active_turn_id.as_deref() == Some(start.turn_id.as_str())
+            })
+            .map(|start| start.started_at.elapsed());
+        let running_for = active_turn
+            .filter(|turn| turn.started_at > 0)
+            .map(|turn| age(turn.started_at))
+            .or_else(|| {
+                local_run_start.map(|elapsed| {
+                    let elapsed_secs = i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX);
+                    age(now.saturating_sub(elapsed_secs) * 1_000)
+                })
+            });
         SessionVitals {
             status: Some(status),
             last_turn_age,
+            running_for,
             session_id,
             session_name,
             model,
@@ -4949,8 +4978,11 @@ mod session_panel_vitals_tests {
         assert!(vitals.speed.is_none());
     }
 
-    #[tokio::test]
-    async fn turn_completed_projection_envelope_populates_session_vitals() {
+    fn app_with_one_completed_turn() -> (
+        App,
+        codegg::protocol::projection::replay::ProjectionSubscriptionId,
+        codegg::protocol::projection::replay::ProjectionStreamId,
+    ) {
         use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
         use codegg::protocol::projection::event::{ProjectionEnvelope, ProjectionEvent};
         use codegg::protocol::projection::replay::{
@@ -5005,7 +5037,7 @@ mod session_panel_vitals_tests {
             ProjectionEvent::TurnStarted {
                 turn: TurnProjection {
                     turn_id: "turn-1".to_string(),
-                    status: TurnStatus::Active,
+                    status: TurnStatus::Starting,
                     started_at: started_at_ms,
                     updated_at: started_at_ms,
                     stop_reason: None,
@@ -5065,6 +5097,70 @@ mod session_panel_vitals_tests {
             }
         ));
 
+        (app, subscription_id, stream_id)
+    }
+
+    #[test]
+    fn a_window_below_a_tenth_of_a_second_yields_no_rate() {
+        assert_eq!(turn_rate(18, 2), None, "a 2ms window printed 43940 tok/s");
+        assert_eq!(turn_rate(18, 99), None, "99ms is still timer noise");
+        assert_eq!(
+            turn_rate(18, 100),
+            Some(180),
+            "a tenth of a second is a window"
+        );
+        assert_eq!(
+            turn_rate(5, 700),
+            Some(7),
+            "a fast turn still reports a rate"
+        );
+        assert_eq!(turn_rate(18, 2_000), Some(9), "the honest ratio survives");
+    }
+
+    #[test]
+    fn a_run_without_a_projection_turn_still_reports_its_age() {
+        use crate::app::state::session::TurnVitalsStart;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-run-age".to_string(),
+            ..Default::default()
+        });
+        app.session_state.active_turn_id = Some("turn-local".to_string());
+        app.session_state.turn_vitals_start = Some(TurnVitalsStart {
+            session_id: "session-run-age".to_string(),
+            turn_id: "turn-local".to_string(),
+            started_at: std::time::Instant::now() - std::time::Duration::from_secs(90),
+        });
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.running_for.as_deref(),
+            Some("1m"),
+            "90s of run reads as 1m"
+        );
+        assert!(vitals.speed.is_none(), "nothing has reported a rate yet");
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("CACHE") && line.contains("run 1m")),
+            "the cache row must not claim idle while the turn runs"
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_completed_projection_envelope_populates_session_vitals() {
+        let (app, _, _) = app_with_one_completed_turn();
         let vitals = app.build_session_vitals();
         assert_eq!(vitals.last_turn_age.as_deref(), Some("2h"));
         assert_eq!(vitals.session_name.as_deref(), Some("Panel title"));
@@ -5104,6 +5200,95 @@ mod session_panel_vitals_tests {
         assert!(rendered
             .iter()
             .any(|line| line.contains("SPEED (TURN)") && line.contains("9 tok/s")));
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("avg 9 · peak 9 · out 18")));
+    }
+
+    /// A started turn reports no usage, so its rows keep the last turn that did.
+    #[tokio::test]
+    async fn a_running_turn_keeps_the_last_reported_metrics_and_marks_the_run() {
+        use codegg::protocol::projection::dto::{TurnProjection, TurnStatus};
+        use codegg::protocol::projection::event::{ProjectionEnvelope, ProjectionEvent};
+
+        let (mut app, subscription_id, stream_id) = app_with_one_completed_turn();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock is after the Unix epoch")
+            .as_millis() as i64;
+        let started = ProjectionEnvelope::session_event(
+            3,
+            now_ms,
+            "session-123456",
+            Some("turn-2".into()),
+            ProjectionEvent::TurnStarted {
+                turn: TurnProjection {
+                    turn_id: "turn-2".to_string(),
+                    status: TurnStatus::Starting,
+                    started_at: now_ms,
+                    updated_at: now_ms,
+                    stop_reason: None,
+                    error: None,
+                    messages: VecDeque::new(),
+                    tools: VecDeque::new(),
+                    pending_permissions: VecDeque::new(),
+                    pending_questions: VecDeque::new(),
+                    agent_tree: VecDeque::new(),
+                    subagent_count: 0,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    context_limit: None,
+                },
+            },
+        );
+        assert!(matches!(
+            app.apply_projection_envelope_on_stream(
+                &subscription_id,
+                &stream_id,
+                "session-vitals-tab",
+                started,
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Applied {
+                last_seq: 3
+            }
+        ));
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.output_tokens,
+            Some(18),
+            "the running turn reported nothing, so the last reported turn supplies the count"
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.hit_percentage),
+            Some(25)
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
+        assert!(
+            vitals.running_for.is_some(),
+            "a running turn reports its age"
+        );
+
+        let rendered = vitals
+            .paint(
+                &app.ui_state.theme,
+                &crate::components::session_sections::SessionPanelSelection::default(),
+                80,
+            )
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.contains("CACHE") && line.contains("25% hit · run 0s")),
+            "the cache row must say the turn is running, not idle"
+        );
         assert!(rendered
             .iter()
             .any(|line| line.contains("avg 9 · peak 9 · out 18")));

@@ -16,6 +16,7 @@ fn full_vitals() -> SessionVitals {
     SessionVitals {
         status: Some("ready".to_string()),
         last_turn_age: Some("5s".to_string()),
+        running_for: None,
         session_id: Some("session-1".to_string()),
         session_name: Some("Session name".to_string()),
         model: Some("model-x".to_string()),
