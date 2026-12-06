@@ -9,11 +9,10 @@
 //! frontend changed the selection first, the daemon's value wins and the
 //! local display is corrected.
 //!
-//! The option set comes from the daemon's model-resolution response, which
-//! carries the model's effective capability. A model with no published
-//! capability — and a peer that predates the capability entirely — yields
-//! the known-label fallback, and the command says that it is a fallback
-//! rather than presenting the ladder as the model's full option set.
+//! The option set comes from the model-resolution response's effective
+//! capability. A model that publishes none — or a peer that predates the
+//! capability — yields the known-label fallback, which the command reports
+//! as a fallback rather than as the model's full option set.
 
 use codegg_protocol::core::{ReasoningMode, ReasoningOverride, RuntimePreferenceDto};
 
@@ -342,30 +341,30 @@ pub(crate) fn apply_preference_loaded(
 }
 
 pub(crate) fn dispatch_reasoning(app: &mut App) {
-    // The option set is the **model's**, not a static ladder:
-    // the labels the capability publishes, in its own order, a
-    // disable only when the model permits one, and a budget only
-    // when it lies inside the model's bounds. Distinct from
-    // `/thinking`, which only toggles whether reasoning text is
-    // rendered; this one changes what the model is asked to do.
+    // The option set is the **model's**, not a static ladder: the labels the
+    // capability publishes, in its own order, a disable only when the model
+    // permits one, a budget only inside its bounds. Distinct from `/thinking`,
+    // which only toggles whether reasoning text is rendered.
     //
     // The daemon owns the selection, so it needs somewhere to store it.
     if app.core_client.is_none() {
         report_preference_unavailable(app);
         return;
     }
+    // Ask again: the startup probe can run before a session exists.
+    if app.current_reasoning_capability().is_none() && app.active_session_id().is_some() {
+        app.ui_state.capability_requested_for = None;
+        app.ensure_current_model_capability();
+    }
     let options = crate::commands::reasoning::option_set(app);
     let previous = app.ui_state.reasoning_mode.clone();
     let next = crate::commands::reasoning::next_mode(&previous, &options);
-    // The display moves immediately so the command feels
-    // responsive; the daemon's response corrects it when the two
-    // differ, and a refusal puts the daemon's last known value
-    // back.
+    // The display moves immediately; the daemon's response corrects it when
+    // the two differ, and a refusal puts the daemon's last known value back.
     app.ui_state.reasoning_mode = next.clone();
     let detail = next.detail();
-    // Selecting an effort or budget on a provider whose adapter
-    // deletes `reasoning_effort` is silently ignored. Warn instead
-    // of letting the control look broken.
+    // An effort on a provider whose adapter deletes `reasoning_effort` is
+    // silently ignored; warn instead of letting the control look broken.
     let strips = next.requests_reasoning() && app.selected_provider_strips_reasoning();
     let mut message = format!("Extended thinking: {detail}");
     if let Some(note) = crate::commands::reasoning::option_note(&options) {
@@ -812,6 +811,34 @@ mod tests {
         );
     }
 
+    /// A press asks for a ladder it does not have, once a session can answer.
+    #[tokio::test]
+    async fn a_press_asks_about_an_unknown_ladder_when_a_session_is_bound() {
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::Ack);
+        let (mut app, _rx) = app_with_daemon(Arc::clone(&daemon));
+        app.agent_state.current_model = "opencode_go/deepseek-v4.1-flash".to_string();
+        app.project_tabs.set_active_identities(
+            Some("project-a".to_string()),
+            Some("workspace-a".to_string()),
+            Some("session-a".to_string()),
+        );
+        // The startup probe already spent its one ask.
+        app.ui_state.capability_requested_for = Some("deepseek-v4.1-flash".to_string());
+
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+
+        for _ in 0..200 {
+            if *daemon.model_refreshes.lock().expect("refresh lock") == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            *daemon.model_refreshes.lock().expect("refresh lock"),
+            1,
+            "the press must re-ask for a ladder it does not have"
+        );
+    }
     /// A model that publishes nothing is asked about once: re-asking would
     /// repeat forever, since the answer is the same absence.
     #[tokio::test]
