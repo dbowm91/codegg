@@ -110,6 +110,11 @@ STATUS_SEGMENTS = TUI_SRC / "components" / "status_segments.rs"
 # the guard says so instead of accepting it silently.
 FRAME_TABLE_EXEMPTIONS = {
     (TUI_SRC / "components" / "messages.rs", "TOOL_SPINNER_FRAMES"): 8,
+    # `context_meter` fills a bar from a block pair: `█` for the used share and
+    # `░` for the remainder. It is one static line whose width is the value, so
+    # there is no frame to advance. The pair is recorded because the block
+    # family is also how animation frames are drawn, not because this is one.
+    (TUI_SRC / "components" / "session_vitals.rs", None): 2,
 }
 
 # Braille (U+2800..U+28FF) and block elements (U+2580..U+259F) are the
