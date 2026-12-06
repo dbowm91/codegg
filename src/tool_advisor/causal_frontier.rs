@@ -6637,9 +6637,8 @@ mod tests {
             historical_schemas.insert(tool.to_string(), schema);
         }
 
-        // The discovery tools gained a gitignore-aware `include_ignored`
-        // switch after the frozen set; remove that later property from their
-        // historical schemas.
+        // The discovery tools gained a gitignore-aware `include_ignored` switch
+        // after the frozen set; remove that later property from their schemas.
         for tool in ["glob", "grep", "list"] {
             let mut schema = match historical_schemas.remove(tool) {
                 Some(schema) => schema,
@@ -6662,10 +6661,54 @@ mod tests {
             historical_schemas.insert(tool.to_string(), schema);
         }
 
+        // Bounded result paging also postdates the frozen set; strip its fields.
+        for (tool, offset_description, limit_description) in [
+            (
+                "glob",
+                "Zero-based index into sorted matches; use next_offset to continue",
+                "Maximum matches in this page (default 200, maximum 1000)",
+            ),
+            (
+                "grep",
+                "Zero-based offset into rendered result lines, including context; use next_offset to continue",
+                "Maximum rendered lines in this page (default 200, maximum 1000)",
+            ),
+        ] {
+            let mut schema = match historical_schemas.remove(tool) {
+                Some(schema) => schema,
+                None => registry
+                    .get(tool)
+                    .unwrap_or_else(|| panic!("{tool} tool remains registered"))
+                    .parameters(),
+            };
+            let props = schema["properties"]
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("{tool} properties remain declared"));
+            assert_eq!(
+                props.remove("offset"),
+                Some(serde_json::json!({
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": offset_description
+                })),
+                "unexpected post-M003 {tool}.offset property"
+            );
+            assert_eq!(
+                props.remove("limit"),
+                Some(serde_json::json!({
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": limit_description
+                })),
+                "unexpected post-M003 {tool}.limit property"
+            );
+            historical_schemas.insert(tool.to_string(), schema);
+        }
+
         // Agentfindings operability added write modes / large-overwrite
-        // confirmation and commit dry-run after the frozen set. Strip those live
-        // fields and restore the frozen content description so the receipt
-        // fingerprint stays immutable.
+        // confirmation and commit dry-run after the frozen set; strip those fields
+        // and restore the frozen content description so the receipt stays immutable.
         {
             let mut write_schema = registry
                 .get("write")
