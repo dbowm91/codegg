@@ -480,7 +480,7 @@ advertised):
 | **verify** | Core | `verify.rs` | Bounded Cargo `check`/`build`/`lint`/`typecheck`/`format_check`/`auto` facade delegating through `BashTool`. Takes no command/package/path field. |
 | **read** | Core | `read.rs` | Read file contents with line numbers. Images/PDFs as base64. |
 | **write** | Core | `write.rs` | Create or overwrite files with auto-formatting. |
-| **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies. |
+| **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies; success labels the affected span as matched lines, separately from old/new line counts. |
 | **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); sorted canonical-path pages default to 200 results (max 1000), cap output at 16 KiB, and use zero-based `offset`/`next_offset` continuation. |
 | **grep** | Core | `grep.rs` | Regex content search with bounded workers and path-ordered output; rendered lines (including context) page by zero-based `offset`/`next_offset` with default limit 200 (max 1000) and a 16 KiB output cap. Internal walk/result caps are reported separately from page continuation. |
 | **list** | Core | `list.rs` | Directory tree listing, limited to 300 files. |
@@ -1312,4 +1312,4 @@ the method and the correction history are in
 
 ## Source verification
 
-2026-12-05 — checked `src/tool/grep.rs::GrepTool::execute` and `render_grep_page`, `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`, plus `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; grep and glob use bounded zero-based pages, and the local tree discloses active ignore filters and honors `include_ignored` without treating filtering as truncation.
+2026-12-05 — checked `src/tool/grep.rs::GrepTool::execute` and `render_grep_page`, `src/tool/edit.rs::EditTool::execute`, `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`, plus `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; grep and glob use bounded zero-based pages, edit labels the affected span as matched lines, and the local tree discloses active ignore filters and honors `include_ignored` without treating filtering as truncation.

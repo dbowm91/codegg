@@ -319,7 +319,7 @@ impl EditTool {
         let preview = grouped_preview(&old_content, &new_content, &path_str);
         let preview = truncate_preview(preview, 4000);
         let mut output = format!(
-            "Edited {} via {} at lines {}-{} ({} -> {} lines)\n\n{}",
+            "Edited {} via {} (matched lines {}-{}; {} -> {} lines)\n\n{}",
             path_display,
             strategy,
             start_line,
@@ -921,7 +921,8 @@ fn find_similar_block(content: &str, old_string: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped_preview, try_edit};
+    use super::{grouped_preview, try_edit, EditTool};
+    use crate::tool::Tool;
 
     #[test]
     fn exact_match_replaces_only_the_first_duplicate() {
@@ -955,6 +956,28 @@ mod tests {
         let outcome = try_edit("a\nb\nc\n", "b", "B").expect("single must succeed");
         assert_eq!(outcome.result, "a\nB\nc\n");
         assert_eq!((outcome.start_line, outcome.end_line), (2, 2));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn success_labels_matched_span_separately_from_line_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("edit.txt");
+        std::fs::write(&path, "one\nold\nmiddle\nthree\n").unwrap();
+        let tool = EditTool::new().with_allowed_root(directory.path().to_path_buf());
+
+        let output = tool
+            .execute(serde_json::json!({
+                "path": path.to_string_lossy().into_owned(),
+                "old_string": "old\nmiddle",
+                "new_string": "new"
+            }))
+            .await
+            .unwrap();
+
+        assert!(
+            output.contains("(matched lines 2-3; 2 -> 1 lines)"),
+            "{output}"
+        );
     }
 
     #[test]
