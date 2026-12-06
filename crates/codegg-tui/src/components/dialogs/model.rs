@@ -217,13 +217,17 @@ impl ModelDialog {
     }
 
     pub fn set_capabilities_loaded(&mut self, models: impl IntoIterator<Item = String>) {
-        self.capability_models_loaded
-            .extend(models.into_iter().map(|model| bare_model_id(&model).to_string()));
+        self.capability_models_loaded.extend(
+            models
+                .into_iter()
+                .map(|model| bare_model_id(&model).to_string()),
+        );
         self.capability_state = CapabilityCatalogState::Loaded;
     }
 
     pub fn has_capability_catalog_entry(&self, model_id: &str) -> bool {
-        self.capability_models_loaded.contains(bare_model_id(model_id))
+        self.capability_models_loaded
+            .contains(bare_model_id(model_id))
     }
 
     pub fn set_current_level(&mut self, level: ReasoningMode) {
