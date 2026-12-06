@@ -813,11 +813,9 @@ pub fn push_event(
             ) =>
             {
                 let _ = err;
-                // The shared accumulator latches `terminal` on *any* push error and
-                // drops its in-flight calls, including the benign dialects tolerated
-                // above. Swallowing the error while leaving that state behind would let
-                // one tolerated event reject every genuine tool call still to come, so
-                // rebuild the accumulator and let the rest of the stream decode.
+                // The accumulator latches `terminal` on any push error and drops its
+                // in-flight calls, so rebuild it rather than reject every tool call
+                // still to come in this stream.
                 *accumulator = CanonicalToolCallAccumulator::new();
                 Vec::new()
             }
@@ -869,6 +867,8 @@ pub struct SharedStreamDecoder {
     terminal: bool,
     finish_reason: Option<String>,
     usage: Option<eggpool_wire::ir::CanonicalUsage>,
+    /// Counts read off a frame the shared decoder does not treat as usage.
+    observed_tokens: Option<TokenUsage>,
     raw_sse_frame: Vec<u8>,
     reported_allowance_micros: Option<u64>,
     /// Content-block indices that opened a tool call in this stream.
@@ -907,6 +907,7 @@ impl SharedStreamDecoder {
             terminal: false,
             finish_reason: None,
             usage: None,
+            observed_tokens: None,
             raw_sse_frame: Vec::new(),
             reported_allowance_micros: None,
             tool_call_indices: BTreeSet::new(),
@@ -964,11 +965,10 @@ impl SharedStreamDecoder {
             )
         })?;
         if self.terminal {
-            let mut reported_usage = self
-                .usage
-                .as_ref()
-                .map(|usage| token_usage(usage, self.reported_allowance_micros))
-                .unwrap_or_default();
+            let mut reported_usage = match self.usage.as_ref() {
+                Some(usage) => token_usage(usage, self.reported_allowance_micros),
+                None => self.observed_tokens.clone().unwrap_or_default(),
+            };
             reported_usage.provider_allowance_micros = self.reported_allowance_micros;
             output.push(ChatEvent::Finish {
                 stop_reason: self
@@ -1012,14 +1012,21 @@ impl SharedStreamDecoder {
         let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&data) else {
             return;
         };
-        let Some(allowance) = frame
-            .get("usage")
-            .or_else(|| {
-                frame
-                    .get("response")
-                    .and_then(|response| response.get("usage"))
-            })
-            .and_then(|usage| usage.get("opencode"))
+        let Some(usage) = frame.get("usage").or_else(|| {
+            frame
+                .get("response")
+                .and_then(|response| response.get("usage"))
+        }) else {
+            return;
+        };
+        // The counts ride on whichever frame carried them. The shared decoder
+        // surfaces usage only from a usage-only frame, so a gateway that
+        // attaches usage to the finish frame is read here instead.
+        if let Some(tokens) = observed_token_usage(usage) {
+            self.observed_tokens = Some(tokens);
+        }
+        let Some(allowance) = usage
+            .get("opencode")
             .and_then(|opencode| opencode.get("allowance"))
             .and_then(serde_json::Value::as_f64)
             .filter(|allowance| allowance.is_finite() && *allowance >= 0.0)
@@ -1053,20 +1060,14 @@ impl SharedStreamDecoder {
                 }
                 continue;
             }
-            // An Anthropic upstream closes with `message_delta` and then `message_stop`,
-            // and the shared decoder decodes BOTH to a single canonical `ResponseComplete`.
-            // The tool-call accumulator treats a second terminal event as post-terminal
-            // corruption ("canonical events arrived after terminal completion"), so a
-            // perfectly normal Anthropic turn failed at the very end of every stream.
-            // Fold the duplicate terminator here; the accumulator still sees the first
-            // one, which is what flushes completed tool calls.
+            // An Anthropic upstream closes with `message_delta` then `message_stop`,
+            // and the decoder maps both to one `ResponseComplete`. A second terminal
+            // event reads as post-terminal corruption, so fold it here.
             let duplicate_terminator =
                 event.event_type == CanonicalEventType::ResponseComplete && self.terminal;
-            // Chat upstreams repeat `"id": ""` / `"name": ""` on every
-            // continuation fragment instead of omitting the keys. The shared
-            // decoder reads presence, so each continuation looks like a fresh
-            // tool-call start with no usable identity and the turn is rejected
-            // as corrupt. Repair before the accumulator sees any of it.
+            // Chat upstreams repeat `"id": ""` / `"name": ""` on every continuation
+            // fragment, which the shared decoder reads as a fresh tool call with no
+            // identity. Repair it before the accumulator sees any of it.
             let mut owned = event.clone();
             let forwards = self.repair_chat_identity(&mut owned);
             let event = &owned;
@@ -1075,15 +1076,10 @@ impl SharedStreamDecoder {
                     self.tool_call_indices.insert(index);
                 }
             }
-            // An Anthropic stream closes every content block with `ContentStop`, text
-            // and reasoning blocks included, but only a boundary for a block that opened
-            // a tool call describes one. A text block's index has no tool-call identity,
-            // so handing it to the accumulator answers `MissingIdentity` — and the shared
-            // accumulator latches `terminal` on *any* push error, which poisons every
-            // later tool call in the same turn with "canonical events arrived after
-            // terminal completion". In practice that failed every OpenCode Go turn whose
-            // model narrates before it calls a tool, because the narration block closed
-            // first. Route only genuine tool-call boundaries into the accumulator.
+            // `ContentStop` closes text and reasoning blocks too, but only a block
+            // that opened a tool call is a boundary. A text block's index has no
+            // tool-call identity, and the accumulator latches `terminal` on any push
+            // error, poisoning every later call in the turn.
             let closes_a_tool_call = match event.event_type {
                 CanonicalEventType::ContentStop => {
                     event.call_id.is_some()
@@ -1432,6 +1428,39 @@ fn presence<T>(value: Option<T>) -> eggpool_wire::ir::Presence<T> {
     )
 }
 
+/// Token counts carried by a wire `usage` object, when it reports any.
+/// Absent counts stay absent rather than becoming a turn that spent nothing.
+fn observed_token_usage(usage: &serde_json::Value) -> Option<TokenUsage> {
+    let count = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_u64)
+            .map(|value| value.min(usize::MAX as u64) as usize)
+    };
+    let input = count(usage.get("prompt_tokens"));
+    let output = count(usage.get("completion_tokens"));
+    let total = count(usage.get("total_tokens"));
+    if input.is_none() && output.is_none() && total.is_none() {
+        return None;
+    }
+    Some(TokenUsage {
+        input_tokens: input.unwrap_or_default(),
+        output_tokens: output.unwrap_or_default(),
+        total_tokens: total.unwrap_or_default(),
+        reasoning_tokens: count(
+            usage
+                .get("completion_tokens_details")
+                .and_then(|details| details.get("reasoning_tokens")),
+        )
+        .unwrap_or_default(),
+        cached_tokens: count(
+            usage
+                .get("prompt_tokens_details")
+                .and_then(|details| details.get("cached_tokens")),
+        ),
+        provider_allowance_micros: None,
+    })
+}
+
 fn token_usage(
     usage: &eggpool_wire::ir::CanonicalUsage,
     provider_allowance_micros: Option<u64>,
@@ -1468,6 +1497,39 @@ mod tests {
             .extend_from_slice(b"data: {\"usage\":{\"opencode\":{\"allowance\":-1}}}\n\n");
         decoder.observe_billing_frame();
         assert_eq!(decoder.reported_allowance_micros, Some(1_234_567));
+    }
+
+    /// The OpenCode Go gateway reports usage on the frame that carries the
+    /// finish reason, not a separate usage-only frame. Losing it there makes
+    /// every usage consumer report zeros for a turn that really spent tokens.
+    #[test]
+    fn finish_frame_usage_reaches_the_finish_event() {
+        let mut decoder =
+            SharedStreamDecoder::new(eggpool_wire::codec::StreamAdapterKind::OpenaiChatSse);
+        decoder
+            .push(b"data: {\"id\":\"gw-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"content\":\"hi\"}}]}\n\n")
+            .expect("content frame decodes");
+        decoder
+            .push(b"data: {\"id\":\"gw-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":32,\"completion_tokens\":15,\"total_tokens\":47,\"prompt_tokens_details\":{\"cached_tokens\":4},\"cost\":0,\"opencode\":{\"allowance\":0.00000828}}}\n\n")
+            .expect("finish frame decodes");
+        decoder
+            .push(b"data: [DONE]\n\n")
+            .expect("terminal frame decodes");
+        let events = decoder.finish().expect("stream finalizes");
+        let usage = events
+            .iter()
+            .find_map(|event| match event {
+                ChatEvent::Finish { usage, .. } => Some(usage.clone()),
+                _ => None,
+            })
+            .expect("the stream ends with a finish event");
+        assert_eq!(
+            usage.input_tokens, 32,
+            "prompt tokens are carried, not zero"
+        );
+        assert_eq!(usage.output_tokens, 15, "completion tokens are carried");
+        assert_eq!(usage.total_tokens, 47, "the reported total is carried");
+        assert_eq!(usage.cached_tokens, Some(4), "the cache split is carried");
     }
     use std::sync::Arc;
 
