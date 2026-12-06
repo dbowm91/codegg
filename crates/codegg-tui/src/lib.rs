@@ -2451,18 +2451,23 @@ mod async_cmd_tests {
         assert_eq!(app.dialog_state.permission_queue.len(), 1);
     }
 
-    /// `CoreEvent::PermissionPending` carries no arguments, so an approval that
-    /// crossed the daemon used to render "No additional details" — you cannot
-    /// meaningfully approve a command you cannot read. The transcript already
-    /// holds them.
+    /// `CoreEvent::PermissionPending` carries no arguments, so a unique unresolved
+    /// transcript call is the only safe source for the command being approved.
     #[test]
-    fn a_reopened_approval_shows_the_command_it_is_about() {
+    fn a_reopened_approval_shows_the_command_of_a_running_tool_call() {
         let mut app = make_test_app();
         app.messages_state.messages.add_tool_call(
             "call-1".into(),
             "bash".into(),
             serde_json::json!({ "command": "rm -rf build" }),
         );
+        let call = &mut app.messages_state.messages.messages[0].parts[0];
+        match call {
+            crate::components::messages::MsgPart::ToolCall { status, .. } => {
+                *status = codegg::session::message::ToolStatus::Running;
+            }
+            _ => panic!("the fixture must contain the bash tool call"),
+        }
         app.show_permission_dialog("perm-1".into(), approval("bash", None));
 
         let dialog = app
@@ -2480,6 +2485,69 @@ mod async_cmd_tests {
             command,
             Some("rm -rf build"),
             "the dialog must carry the command being approved"
+        );
+    }
+
+    #[test]
+    fn missing_permission_arguments_render_an_honest_fallback() {
+        let mut app = make_test_app();
+        app.show_permission_dialog("perm-missing-args".into(), approval("bash", None));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 45))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the permission dialog");
+        let buffer = terminal.backend().buffer();
+        let text: String = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            text.contains("Arguments unavailable"),
+            "permission dialog must explain when arguments cannot be recovered"
+        );
+        assert!(
+            text.contains("bash"),
+            "the fallback must name the requested tool"
+        );
+        assert!(
+            text.contains("perm-missing-args"),
+            "the fallback must identify the permission request"
+        );
+        assert!(
+            text.contains("no unique unresolved bash call"),
+            "the fallback must explain that transcript recovery was ambiguous or absent"
+        );
+    }
+
+    #[test]
+    fn a_permission_fallback_does_not_guess_between_unresolved_calls() {
+        let mut app = make_test_app();
+        app.messages_state.messages.add_tool_call(
+            "call-1".into(),
+            "bash".into(),
+            serde_json::json!({ "command": "first command" }),
+        );
+        app.messages_state.messages.add_tool_call(
+            "call-2".into(),
+            "bash".into(),
+            serde_json::json!({ "command": "second command" }),
+        );
+        app.show_permission_dialog("perm-ambiguous".into(), approval("bash", None));
+
+        let dialog = app
+            .dialog_state
+            .permission_dialog
+            .as_ref()
+            .expect("the approval must be on screen");
+        assert!(
+            dialog.request.args.is_none(),
+            "a same-tool ambiguity must not guess which command is being approved"
         );
     }
 

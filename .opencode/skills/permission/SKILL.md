@@ -121,6 +121,8 @@ layers still apply on top and can only narrow further.
   human directly. It is scoped to `write`, because the edit family cannot
   write into a scratch root. See `architecture/permission.md`.
 
+- No guessed approval args or mode switch; see `architecture/permission.md`.
+
 ## The Automatic Reviewer
 
 `ApprovalMode::Automatic` routes through
@@ -196,4 +198,4 @@ New `#[tokio::test]`s default to `current_thread`; use
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+2026-12-06: `App::mount_permission_dialog` in `crates/codegg-tui/src/app/mod.rs`

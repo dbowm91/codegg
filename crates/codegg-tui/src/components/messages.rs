@@ -1565,28 +1565,35 @@ impl MessagesWidget {
         })
     }
 
-    /// Most recent recorded arguments for an unresolved `tool` call.
-    pub fn latest_pending_tool_arguments(&self, tool: &str) -> Option<serde_json::Value> {
-        self.messages
+    /// Arguments for the only unresolved call to `tool`, if that identity is unambiguous.
+    pub fn unique_unresolved_tool_arguments(&self, tool: &str) -> Option<serde_json::Value> {
+        let mut unresolved = self
+            .messages
             .iter()
-            .rev()
             .flat_map(|msg| msg.parts.iter())
-            .find_map(|part| match part {
+            .filter_map(|part| match part {
                 MsgPart::ToolCall {
                     name,
                     input,
                     status,
                     ..
-                } if name == tool && matches!(status, ToolStatus::Pending) => {
-                    let trimmed = input.trim();
-                    if trimmed.is_empty() {
-                        None
-                    } else {
-                        serde_json::from_str(trimmed).ok()
-                    }
+                } if name == tool
+                    && matches!(status, ToolStatus::Pending | ToolStatus::Running) =>
+                {
+                    Some(input.as_str())
                 }
                 _ => None,
-            })
+            });
+        let input = unresolved.next()?;
+        if unresolved.next().is_some() {
+            return None;
+        }
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            serde_json::from_str(trimmed).ok()
+        }
     }
 
     pub fn clear(&mut self) {

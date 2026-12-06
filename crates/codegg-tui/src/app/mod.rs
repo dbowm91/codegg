@@ -12652,8 +12652,9 @@ impl App {
             // a real decision.
             request.args = self.tool_arguments_for(&request.tool);
         }
-        self.dialog_state.permission_dialog = Some(PermissionDialog::new(
+        self.dialog_state.permission_dialog = Some(PermissionDialog::new_with_request_id(
             request,
+            Some(perm_id.clone()),
             Arc::clone(&self.ui_state.theme),
         ));
         self.dialog_state.permission_perm_id = Some(perm_id);
@@ -12661,12 +12662,11 @@ impl App {
         self.sync_pending_permission_markers();
     }
 
-    /// Most recent recorded arguments for an unresolved `tool` call, so a
-    /// reopened approval shows the command rather than nothing.
+    /// Recover arguments only when one unresolved call matches the requested tool.
     fn tool_arguments_for(&self, tool: &str) -> Option<serde_json::Value> {
         self.messages_state
             .messages
-            .latest_pending_tool_arguments(tool)
+            .unique_unresolved_tool_arguments(tool)
     }
 
     /// Return an unanswered dialog's request to the queue instead of dropping
@@ -16877,6 +16877,46 @@ mod policy_selector_route_tests {
         );
         app.on_key(key(crossterm::event::KeyCode::Char('0')));
         assert!(app.dialog_state.permission_dialog.is_some());
+    }
+
+    #[test]
+    fn permission_dialog_answers_from_the_settled_insert_mode() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.ui_state.vim_mode = true;
+        app.ui_state.bindings = crate::input::build_bindings(None, true);
+        app.on_key(key(crossterm::event::KeyCode::Char('i')));
+        assert_eq!(app.composer_input_mode(), crate::input::InputMode::Insert);
+
+        app.show_permission_dialog(
+            "perm-insert".into(),
+            codegg::permission::PermissionRequest {
+                tool: "bash".into(),
+                path: None,
+                args: Some(serde_json::json!({ "command": "safe command" })),
+            },
+        );
+        assert_eq!(
+            app.composer_input_mode(),
+            crate::input::InputMode::Insert,
+            "opening the modal must preserve the settled composer mode"
+        );
+        let prompt_before = app.prompt_state.prompt.get_text().to_owned();
+        app.on_key(key(crossterm::event::KeyCode::Char('y')));
+
+        assert!(
+            app.dialog_state.permission_dialog.is_none(),
+            "the mounted permission modal must consume y without requiring Esc first"
+        );
+        assert_eq!(
+            app.composer_input_mode(),
+            crate::input::InputMode::Insert,
+            "answering the modal must leave the composer in Insert mode"
+        );
+        assert_eq!(
+            app.prompt_state.prompt.get_text(),
+            prompt_before,
+            "the permission answer must not become composer text"
+        );
     }
 }
 

@@ -23,6 +23,7 @@ const DENY_ONCE_CHOICE: usize = 2;
 #[derive(Clone)]
 pub struct PermissionDialog {
     pub request: PermissionRequest,
+    pub request_id: Option<String>,
     pub selected_option: usize,
     pub theme: Arc<Theme>,
     pub confirm_persistent: bool,
@@ -37,12 +38,21 @@ pub struct PermissionDialog {
 
 impl PermissionDialog {
     pub fn new(request: PermissionRequest, theme: Arc<Theme>) -> Self {
+        Self::new_with_request_id(request, None, theme)
+    }
+
+    pub fn new_with_request_id(
+        request: PermissionRequest,
+        request_id: Option<String>,
+        theme: Arc<Theme>,
+    ) -> Self {
         let risk = classify_tool_risk(
             &request.tool,
             request.args.as_ref().unwrap_or(&serde_json::Value::Null),
         );
         Self {
             request,
+            request_id,
             selected_option: 0,
             theme,
             confirm_persistent: false,
@@ -256,7 +266,39 @@ impl PermissionDialog {
             _ => {}
         }
 
-        if details.is_empty() {
+        if self.request.args.is_none() {
+            let request_id = self
+                .request_id
+                .as_deref()
+                .map(crate::wrap::normalize_inline)
+                .unwrap_or_else(|| "unknown".to_string());
+            let mut chars = request_id.chars();
+            let bounded_id = chars.by_ref().take(80).collect::<String>();
+            let request_id = if chars.next().is_some() {
+                format!("{bounded_id}…")
+            } else {
+                bounded_id
+            };
+            let width = inner.width.saturating_sub(4).max(16);
+            let identity = format!(
+                "Arguments unavailable for {} (request {}).",
+                self.request.tool, request_id
+            );
+            details.extend(
+                crate::wrap::wrap_to_strings(&identity, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, Style::default().fg(theme.warning)))),
+            );
+            let explanation = format!(
+                "PermissionPending omitted args; no unique unresolved {} call matched in transcript.",
+                self.request.tool
+            );
+            details.extend(
+                crate::wrap::wrap_to_strings(&explanation, width)
+                    .into_iter()
+                    .map(|row| Line::from(Span::styled(row, Style::default().fg(theme.muted)))),
+            );
+        } else if details.is_empty() {
             details.push(Line::from(Span::styled(
                 "No additional details",
                 Style::default().fg(theme.muted),

@@ -638,8 +638,13 @@ timed out denied. The close path mirrors it — `close_dialog`'s
 still mounted at close time was dismissed *unanswered*. Every answer path
 therefore clears the dialog fields **before** calling `close_dialog()`, or it
 requeues the request it has just answered. **`CoreEvent::PermissionPending`
-carries no `args`**, so `mount_permission_dialog` recovers them from the
-transcript: approving a command you cannot read is not a decision.
+carries no `args`**, so `mount_permission_dialog` recovers them only when
+exactly one unresolved transcript call has the same tool name and is
+`Pending` or `Running` (`ToolCallStarted` marks it `Running` before permission
+evaluation). A missing or ambiguous match is never guessed: the dialog names
+the tool and permission request id and explains that the event omitted args
+and no unique transcript call matched. The mounted dialog owns answer keys
+even while the composer is in Insert mode; no Escape-to-Normal step is needed.
 
 ### Registration-Before-Publish Pattern
 
@@ -971,3 +976,7 @@ left it.
   `runtime_preferences` v58 table, and
   `canonical_permission_store_path()`'s `CODEGG_PERMISSIONS_PATH`
   override with `~/.config/codegg/permissions.json` as the default.
+
+## Source verification
+
+Verified 2026-12-06 against `ToolBatch::check_tool_permission`, `App::mount_permission_dialog`, `MessagesWidget::unique_unresolved_tool_arguments`, `PermissionDialog::render`, and `App::on_key`.
