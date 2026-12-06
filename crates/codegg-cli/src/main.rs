@@ -4570,12 +4570,10 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
 
     // The config must be threaded in, not re-derived: `App::with_config(.., None)`
     // leaves `cfg` empty, and every field it seeds from `cfg` — most visibly
-    // `theme.name` — then silently falls back to a hardcoded default. That is
-    // why a theme change applied in the UI came back as `cyber-red` on the next
-    // launch even though `persist_theme_selection` had correctly written
-    // `theme.name` into the config file. This also makes `vim_mode`,
-    // `keybinds`, `watcher` and the shell settings honour the config instead of
-    // their defaults.
+    // `theme.name` — falls back to a hardcoded default, so a UI theme change came
+    // back as `cyber-red` on the next launch despite `persist_theme_selection`
+    // writing `theme.name` correctly. `vim_mode`, `keybinds`, `watcher` and the
+    // shell settings likewise honour the config instead of their defaults.
     let mut app = tui::App::with_config(project_dir.clone(), Some(&config));
     if let Some(ref ss) = session_store {
         app.set_session_store(Arc::clone(ss));
@@ -4585,6 +4583,12 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     }
     if let Some(ref up) = user_prefs {
         app.set_preferences(up.clone());
+    }
+    // A model named by config or `-m` is the model to run: `set_models` adopts
+    // the catalog's first entry when nothing is selected, so without this seed
+    // provider iteration order decides and the configured model is ignored.
+    if let Some(model) = cli.model.as_ref().or(config.model.as_ref()) {
+        app.agent_state.current_model = model.clone();
     }
     app.set_models(model_ids.clone());
     // Lets the `/research` command reach the network under the same
@@ -4976,13 +4980,10 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     // (chat, files, agents, models) resolves its binding through the active
     // session, so opening CodeGG in a folder and having to press Ctrl+N before
     // any of them respond reads as a broken install rather than a missing
-    // keystroke.
-    //
-    // The inproc branch above has no plain-launch case — it only acted for an
-    // explicit `--fork`/`--session`/`--continue` — so `--standalone` reached
-    // the event loop with no session at all. This closes that gap for every
-    // mode, and is a no-op whenever a session is already bound, which keeps
-    // the explicit-id paths exactly as they were.
+    // keystroke. The inproc branch had no plain-launch case — it only acted for
+    // an explicit `--fork`/`--session`/`--continue` — so `--standalone` reached
+    // the event loop with no session at all; this is a no-op whenever one is
+    // already bound, which keeps the explicit-id paths exactly as they were.
     if !cli.no_session {
         app.ensure_launch_session();
     }
