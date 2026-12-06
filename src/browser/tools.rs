@@ -404,17 +404,30 @@ impl ReviewSettings {
     }
 }
 
-fn record_viewport_report(
-    name: &str,
+struct ViewportCapture<'a> {
+    name: &'a str,
     width: u32,
     height: u32,
     overflow: CheckOutcome,
     offenders: Vec<ElementRect>,
     diagnostics: PageDiagnostics,
     bytes: Vec<u8>,
+}
+
+fn record_viewport_report(
+    capture: ViewportCapture<'_>,
     reports: &mut Vec<ViewportReport>,
     attachments: &mut Vec<ToolAttachment>,
 ) -> Option<String> {
+    let ViewportCapture {
+        name,
+        width,
+        height,
+        overflow,
+        offenders,
+        diagnostics,
+        bytes,
+    } = capture;
     if attachments.len() >= MAX_REVIEW_ATTACHMENTS {
         let reason =
             format!("the screenshot attachment cap of {MAX_REVIEW_ATTACHMENTS} was reached");
@@ -558,13 +571,15 @@ impl BrowserTool {
                 )));
             }
             if let Some(notice) = record_viewport_report(
-                name,
-                width,
-                height,
-                outcome,
-                offenders,
-                diagnostics,
-                bytes,
+                ViewportCapture {
+                    name,
+                    width,
+                    height,
+                    overflow: outcome,
+                    offenders,
+                    diagnostics,
+                    bytes,
+                },
                 &mut reports,
                 &mut attachments,
             ) {
@@ -1234,17 +1249,19 @@ mod tests {
 
         for (index, name) in names.iter().enumerate() {
             let notice = record_viewport_report(
-                name,
-                400 + index as u32,
-                800,
-                CheckOutcome::Pass,
-                Vec::new(),
-                PageDiagnostics {
-                    console_errors: 0,
-                    console_samples: Vec::new(),
-                    failed_requests: Vec::new(),
+                ViewportCapture {
+                    name,
+                    width: 400 + index as u32,
+                    height: 800,
+                    overflow: CheckOutcome::Pass,
+                    offenders: Vec::new(),
+                    diagnostics: PageDiagnostics {
+                        console_errors: 0,
+                        console_samples: Vec::new(),
+                        failed_requests: Vec::new(),
+                    },
+                    bytes: vec![index as u8],
                 },
-                vec![index as u8],
                 &mut reports,
                 &mut attachments,
             );
@@ -1296,7 +1313,7 @@ mod tests {
                 .expect_err("invalid viewport input is refused before browser access")
                 .to_string();
             assert!(error.contains(expected), "{error}");
-            assert!(session::inspect_test_session(session_id).await.is_none());
+            assert!(session::control_port(session_id).await.is_none());
         }
     }
 

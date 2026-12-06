@@ -263,7 +263,7 @@ pub(crate) async fn control_port(session_id: &str) -> Option<u16> {
     port
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "browser-real-chrome-tests"))]
 #[derive(Debug, Clone)]
 pub(crate) struct TestSessionState {
     pub profile_path: Option<std::path::PathBuf>,
@@ -271,7 +271,7 @@ pub(crate) struct TestSessionState {
     pub control_port: Option<u16>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "browser-real-chrome-tests"))]
 pub(crate) async fn inspect_test_session(session_id: &str) -> Option<TestSessionState> {
     let session = { SESSIONS.lock().await.get(session_id).cloned() }?;
     let state = session.lock().await;

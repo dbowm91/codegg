@@ -3,8 +3,8 @@ use std::io::Read;
 
 #[cfg(test)]
 std::thread_local! {
-    static MANAGED_ROOT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = std::cell::RefCell::new(None);
-    static INSTALL_CALL_COUNT: std::cell::Cell<usize> = std::cell::Cell::new(0);
+    static MANAGED_ROOT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static INSTALL_CALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
