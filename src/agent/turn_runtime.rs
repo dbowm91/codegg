@@ -2319,6 +2319,7 @@ mod media_capability_turn_tests {
             supports_tools: false,
             supports_vision,
             variants: Vec::new(),
+            reasoning_capability: None,
         }
     }
 

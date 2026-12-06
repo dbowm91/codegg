@@ -610,13 +610,14 @@ pub struct ModelInfo {
     pub context_window: usize,
     pub max_output_tokens: Option<usize>,
     pub supports_tools: bool,
-    /// Legacy discovery boolean; false means no image fact was advertised.
     pub supports_vision: bool,
     pub variants: Vec<ModelVariant>,
+    /// The contract this model's own `/models` entry published; not a refusal.
+    pub reasoning_capability: Option<codegg_config::schema::ReasoningCapabilityRecord>,
 }
 
 impl ModelInfo {
-    /// Returns only a positive image discovery fact; false remains unknown.
+    /// Only a positive image discovery fact; false remains unknown.
     pub fn image_discovery(&self) -> Option<bool> {
         self.supports_vision.then_some(true)
     }
@@ -2008,6 +2009,7 @@ mod tests {
             supports_tools: true,
             supports_vision: false,
             variants: vec![],
+            reasoning_capability: None,
         };
         assert_eq!(info.id, "gpt-4");
         assert!(info.supports_tools);

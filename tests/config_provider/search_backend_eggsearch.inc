@@ -182,6 +182,7 @@ mod real_build_tool_definitions_tests {
                 id: "stub/model".to_string(),
                 name: "Stub Model".to_string(),
                 provider: "stub".to_string(),
+                reasoning_capability: None,
                 context_window: 4096,
                 max_output_tokens: Some(2048),
                 supports_tools: true,

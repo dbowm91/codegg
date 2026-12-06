@@ -73,6 +73,7 @@ impl Provider for CatalogProvider {
             id: format!("{}/model", self.id),
             name: "Test Model".to_string(),
             provider: self.id.clone(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,

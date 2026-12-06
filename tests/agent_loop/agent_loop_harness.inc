@@ -356,6 +356,7 @@ impl Provider for PeerEvidenceDuringStreamProvider {
             id: "test/model".into(),
             name: "Test Model".into(),
             provider: "test".into(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,
@@ -1714,6 +1715,7 @@ impl Provider for DeferredSchemaRejectingProvider {
             id: "test/model".into(),
             name: "Test Model".into(),
             provider: "anthropic".into(),
+            reasoning_capability: None,
             context_window: 4096,
             max_output_tokens: Some(2048),
             supports_tools: true,
@@ -3785,6 +3787,7 @@ impl Provider for RetryThenSuccessProvider {
             supports_tools: true,
             supports_vision: false,
             variants: vec![],
+            reasoning_capability: None,
         }])
     }
 }
@@ -4221,6 +4224,7 @@ impl Provider for FollowUpProvider {
             supports_tools: true,
             supports_vision: false,
             variants: vec![],
+            reasoning_capability: None,
         }])
     }
 }
@@ -5511,6 +5515,7 @@ impl Provider for RequestRecordingProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: "recording/recording-model".to_string(),
+            reasoning_capability: None,
             name: "Recording Model".to_string(),
             provider: "recording".to_string(),
             context_window: 4096,
@@ -5565,6 +5570,7 @@ impl Provider for DeterministicSubagentProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: "deterministic-subagent/subagent-model".to_string(),
+            reasoning_capability: None,
             name: "Subagent Model".to_string(),
             provider: "deterministic-subagent".to_string(),
             context_window: 4096,

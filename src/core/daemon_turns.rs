@@ -439,6 +439,9 @@ impl CoreDaemon {
                             supports_tools: model.supports_tools,
                             supports_vision: model.supports_vision,
                             variants: Vec::new(),
+                            // The durable selection carries the resolved
+                            // record, not this model's published one.
+                            reasoning_capability: None,
                         });
                         // Remember the exact selected revision so the
                         // turn's terminal inference outcome can feed
@@ -1505,8 +1508,7 @@ impl CoreDaemon {
                 let config = super::load_config_or_default();
                 let mut registry = crate::provider::ProviderRegistry::new();
                 // A live connection is the authority for its own provider, so
-                // the picker sees what a turn would use; without it a rotated
-                // provider vanishes from `/models` as a permanently empty list.
+                // the picker sees what a turn would use.
                 let locators =
                     crate::core::session_selection::pool_connection_credential_locators(&pool)
                         .await;
@@ -1521,15 +1523,11 @@ impl CoreDaemon {
                 )
                 .with_pool(pool);
                 let models = discovery.refresh(&registry).await;
-                // Rides with the id, because the picker draws this list.
-                let mut model_ids: Vec<String> = Vec::with_capacity(models.len());
+                let resolved =
+                    crate::core::session_selection::discovered_model_capabilities(&config, &models);
+                let mut model_ids: Vec<String> = Vec::with_capacity(resolved.len());
                 let mut capabilities = serde_json::Map::new();
-                for model in &models {
-                    let name = format!("{}/{}", model.provider, model.id);
-                    let capability =
-                        crate::core::session_selection::reasoning_capability_dto_for_model(
-                            &config, &name,
-                        );
+                for (name, capability) in resolved {
                     capabilities.insert(
                         name.clone(),
                         serde_json::to_value(capability).unwrap_or(serde_json::Value::Null),

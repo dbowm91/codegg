@@ -226,6 +226,9 @@ impl ModelDiscoveryService {
                 supports_tools: m.supports_tools,
                 supports_vision: m.supports_vision,
                 variants: m.variants,
+                // The cache persists no contract, so a cache hit declares
+                // nothing and the compiled baseline stands.
+                reasoning_capability: None,
             })
             .collect()
     }

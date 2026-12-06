@@ -1637,12 +1637,16 @@ on each model, for example `deepseek-v4.1-flash` = `low, high, max` — so at
 a Zen deployment the overlay **does** have a live source. The upstream
 `control_contract.accepted_efforts` shape remains unimplemented.
 
-**The install site is still the integrator's.** A retained overlay narrows
-nothing until something installs it, and by the narrowing rule above it can
-never *establish* a dimension the effective record leaves `Unknown`. Today
-the level a frontend offers comes from the compiled baseline, carried to the
-picker on the models catalog payload; the retained overlay is recorded and
-revision-scoped, and is not yet applied.
+**Where it is installed.** `ModelInfo.reasoning_capability` carries the
+record the same `/models` body published for that model, so it needs no
+second fetch: `openai_compatible`'s discovery fill it from
+`parse_compatible_models_response_with_overlays`, and
+`discovered_model_capabilities` narrows each model's compiled baseline with
+it before the catalog payload is answered. It can never *establish* a
+dimension the effective record leaves `Unknown`, so a deployment publishing
+a contract for a model CodeGG has no baseline for still yields nothing —
+that is the narrowing rule, not a missing install. A cache hit carries no
+record, and the baseline stands.
 
 ### Reasoning intent at the wire boundary
 
@@ -2172,16 +2176,20 @@ and `wire_intent` in `crates/codegg-providers/src/capability.rs`, and
 `evaluate_reasoning_selection` and `local_admission_policy` in
 `crates/codegg-core/src/model_profile/capability.rs`.
 
-Verified 2026-12-06 for the catalog-payload contract and the third overlay
-shape against `reasoning_capability_dto_for_model` in
-`src/core/session_selection.rs`, the `ModelsRefresh` arm in
-`src/core/daemon_turns.rs`, `SnapshotModels`/`UpdateModels` handling in
-`crates/codegg-tui/src/runtime/command_dispatch.rs`, and
-`OVERLAY_REASONING_PATHS`, `parse_reasoning_overlay` and
-`parse_overlay_labels` in `crates/codegg-providers/src/eggpool.rs`. The
-published shape was read live from `GET /zen/go/v1/models` on
-`opencode.ai`, whose `capabilities.reasoning.effort` arrays name the same
-ladders the compiled capture records.
+Verified 2026-12-06 for the catalog-payload contract, the third overlay
+shape and its install against `reasoning_capability_dto_for_model`,
+`reasoning_capability_dto_with_overlay` and `discovered_model_capabilities`
+in `src/core/session_selection.rs`; the `ModelsRefresh` arm in
+`src/core/daemon_turns.rs`; `ModelInfo.reasoning_capability` in
+`crates/codegg-providers/src/provider_core.rs`; the discovery fill in
+`crates/codegg-providers/src/openai_compatible.rs`;
+`OVERLAY_REASONING_PATHS`, `parse_reasoning_overlay`,
+`parse_compatible_models_response_with_overlays` and `parse_overlay_labels`
+in `crates/codegg-providers/src/eggpool.rs`; and `UpdateModels` in
+`crates/codegg-tui/src/runtime/command_dispatch.rs`. The published shape was
+read live from `GET /zen/go/v1/models` on `opencode.ai`, whose
+`capabilities.reasoning.effort` arrays name the same ladders the compiled
+capture records.
 
 Verified 2026-12-04 against `ContentPart` and `ProviderWirePolicy` in
 `crates/codegg-providers/src/provider_core.rs`, and `validate_request_media`

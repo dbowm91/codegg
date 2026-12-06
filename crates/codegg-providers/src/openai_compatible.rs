@@ -755,10 +755,11 @@ impl Provider for OpenAiCompatibleProvider {
             Err(_) => return discovery_failed(&self.id, endpoint.required, models),
         };
 
-        let discovered = match crate::eggpool::parse_compatible_models_response(&body, &options) {
-            Ok(summaries) => summaries,
-            Err(_) => return discovery_failed(&self.id, endpoint.required, models),
-        };
+        let (discovered, capabilities) =
+            match crate::eggpool::parse_compatible_models_response_with_overlays(&body, &options) {
+                Ok(parsed) => parsed,
+                Err(_) => return discovery_failed(&self.id, endpoint.required, models),
+            };
 
         for summary in discovered {
             if !models.iter().any(|m| m.id == summary.id) {
@@ -766,21 +767,19 @@ impl Provider for OpenAiCompatibleProvider {
                     id: summary.id.clone(),
                     name: summary.name,
                     provider: self.id.clone(),
-                    // A `/models` response advertises an id and a display name,
-                    // not capabilities. Every field below therefore means
-                    // "not advertised by discovery" rather than a capability
-                    // CodeGG invented. `ModelInfo` types these as `bool`/`usize`
-                    // rather than `Option`, so "unknown" cannot be expressed
-                    // directly; `false` and `0` are the honest encoding and match
-                    // the existing unknown-model placeholder used by session
-                    // selection. Nothing in the runtime gates tool definitions on
-                    // `supports_tools`, so these fields are display and
-                    // persistence metadata only.
+                    // These mean "not advertised by discovery", never a
+                    // capability CodeGG invented: `ModelInfo` types them as
+                    // `bool`/`usize`, so "unknown" is encoded as `false`/`0`,
+                    // matching the unknown-model placeholder selection uses.
                     context_window: 0,
                     max_output_tokens: None,
                     supports_tools: false,
                     supports_vision: false,
                     variants: Vec::new(),
+                    // Searched by id, so the contract reaches its own model.
+                    reasoning_capability: capabilities
+                        .for_model(&summary.id)
+                        .map(|overlay| overlay.record().clone()),
                 });
             }
         }
@@ -1245,6 +1244,7 @@ mod tests {
             supports_tools: true,
             supports_vision: false,
             variants: Vec::new(),
+            reasoning_capability: None,
         }
     }
 
@@ -1307,5 +1307,45 @@ mod tests {
 
     fn ids_of(models: &[ModelInfo]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    /// The contract a catalog entry published must reach that entry, or the
+    /// resolution has nothing to narrow with and the live source is dead.
+    #[tokio::test]
+    async fn a_published_contract_rides_the_model_that_declared_it() {
+        use crate::Provider as _;
+        let (url, server) = spawn_models_server(
+            200,
+            r#"{"data":[{"id":"flash","name":"Flash","capabilities":{"reasoning":{"supported":true,"effort":["high","max"]}}},{"id":"plain"}]}"#.to_string(),
+        );
+        let provider = models_provider(&url, Vec::new());
+        let models = provider.models().await.expect("models");
+        server.join().expect("models server joins");
+
+        let flash = models
+            .iter()
+            .find(|m| m.id == "flash")
+            .expect("the published model is listed");
+        let record = flash
+            .reasoning_capability
+            .as_ref()
+            .expect("the published contract is retained");
+        assert_eq!(
+            record.accepted_effort_labels.as_deref(),
+            Some(&["high".to_string(), "max".to_string()][..])
+        );
+        assert_eq!(
+            record.effort_status,
+            codegg_config::schema::ReasoningCapabilityStatus::Supported
+        );
+
+        let plain = models
+            .iter()
+            .find(|m| m.id == "plain")
+            .expect("the silent model is listed");
+        assert!(
+            plain.reasoning_capability.is_none(),
+            "a model that declared no contract retains none"
+        );
     }
 }

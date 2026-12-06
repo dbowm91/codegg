@@ -71,6 +71,7 @@ mod tests {
         async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
             Ok(vec![ModelInfo {
                 id: format!("{}/model", self.id),
+                reasoning_capability: None,
                 name: "Test Model".to_string(),
                 provider: self.id.clone(),
                 context_window: 4096,
@@ -720,6 +721,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "recording/model".to_string(),
+                    reasoning_capability: None,
                     name: "Recording Model".to_string(),
                     provider: "recording".to_string(),
                     context_window: 4096,
@@ -922,6 +924,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "controlled/model".to_string(),
+                    reasoning_capability: None,
                     name: "Controlled Model".to_string(),
                     provider: "controlled".to_string(),
                     context_window: 4096,
@@ -1477,6 +1480,7 @@ mod tests {
             async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
                 Ok(vec![ModelInfo {
                     id: "blocking/model".to_string(),
+                    reasoning_capability: None,
                     name: "Blocking Model".to_string(),
                     provider: "blocking".to_string(),
                     context_window: 4096,

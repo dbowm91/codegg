@@ -434,6 +434,7 @@ pub fn register_inline_provider(
             supports_tools: model.supports_tools.unwrap_or(true),
             supports_vision: false,
             variants: Vec::new(),
+            reasoning_capability: None,
         })
         .collect();
     let provider = OpenAiCompatibleProvider::new(

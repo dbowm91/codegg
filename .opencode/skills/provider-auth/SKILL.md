@@ -200,16 +200,15 @@ to violate.
     per-model capability record answers that, and it has four independent
     dimensions — the accepted effort labels, whether reasoning can be
     disabled, whether a fixed thinking budget is accepted (and its bounds),
-    and whether the model always reasons — each carrying a status in the
-    kernel's vocabulary (`Supported | Unsupported | Unknown | Mixed |
-    Conflicting`). An **undeclared** dimension is `Unknown`, never
+    and whether the model always reasons — each with a kernel status
+    (`Supported | Unsupported | Unknown | Mixed | Conflicting`). An **undeclared** dimension is `Unknown`, never
     `Unsupported`: "nobody published a contract for this" is not the same
     claim as "the model refuses this". Never fabricate a label, never turn
     a depth label into a token budget, and never mark a dimension
     `Unsupported` because it is simply unknown. The effective capability is
     resolved in the order **operator/config override ▸ adapter baseline ▸
-    discovery overlay ▸ unknown**, and every source may only **narrow**:
-    the merged accepted-label set is the intersection of the declared sets,
+    discovery overlay ▸ unknown**, and every source may only **narrow**: the
+    merged set is the intersection of the declared sets,
     and an overlay that introduces a label, a bound, or an always-reasons
     value the effective record does not carry is rejected in full and the
     rejection is reported. `local_admission_policy` disposes as
@@ -221,7 +220,7 @@ to violate.
     the accepted-label set stays in CodeGG's record. Publish it on **every**
     surface that lists models: the selection response is connection-scoped,
     so a capability carried only there reaches no session on a configured
-    provider and the picker offers no level.
+    provider and the picker offers no level; `ModelInfo` carries it too.
 13. **Media encoding is not model capability.** `media_bounds::validate_request_media`
     checks resolved `ProviderWirePolicy.media` and family limits before serialization;
     per-part limits are min(P002 cap, family cap). Video remains a `video/*` document.

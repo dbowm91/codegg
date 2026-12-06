@@ -258,18 +258,13 @@ async fn resolve_selection_by_connection(
 
 /// The reasoning capability of one model, as the wire payload.
 ///
-/// The capability is resolved from the **effective** record: the compiled
-/// adapter baseline, narrowed by the operator's config override (the
-/// profile resolver applies the override before this runs). The discovery
-/// overlay is deliberately not applied — it has no live source at this
-/// baseline, and a frontend that offered a label the admission path would
-/// refuse is worse than one that offers the known-label fallback.
+/// Resolved from the **effective** record: the compiled adapter baseline,
+/// narrowed by the operator's override (the profile resolver applies it
+/// first). Use the overlay-aware form where a catalog published a contract.
 ///
-/// The provider segment is the connection's provider kind. A connection
-/// that is not the vendor itself — an OpenAI-compatible endpoint, an
-/// EggPool pool, an Azure deployment — matches no adapter contract, so its
-/// capability is **not established** on any dimension. That is the honest
-/// answer: whether such an endpoint honours `reasoning_effort` is a
+/// The provider segment is the connection's provider kind. An endpoint that
+/// is not the vendor itself matches no adapter contract, so its capability
+/// is **not established**: whether it honours `reasoning_effort` is a
 /// deployment fact, not a compiled-in universal.
 ///
 /// The payload is always produced. An **absent** payload on the wire means
@@ -289,10 +284,26 @@ pub fn reasoning_capability_dto_for_model(
     config: &crate::config::schema::Config,
     model: &str,
 ) -> ReasoningCapabilityDto {
+    reasoning_capability_dto_with_overlay(config, model, None)
+}
+
+/// Resolve one model's capability, narrowed by what its own catalog published.
+/// The overlay is untrusted: one that widens is rejected whole, as everywhere.
+pub fn reasoning_capability_dto_with_overlay(
+    config: &crate::config::schema::Config,
+    model: &str,
+    overlay: Option<&codegg_config::schema::ReasoningCapabilityRecord>,
+) -> ReasoningCapabilityDto {
     let profile = codegg_core::model_profile::ModelProfileResolver::new(config).resolve(model);
     // A model with no published record has no established dimension. The
     // record's own default is exactly that: every axis unknown.
-    let record = profile.reasoning_capability.unwrap_or_default();
+    let baseline = profile.reasoning_capability;
+    let record = codegg_core::model_profile::capability::resolve_reasoning_capability(
+        baseline.as_ref(),
+        None,
+        overlay,
+    )
+    .effective;
     ReasoningCapabilityDto {
         effort: capability_axis(record.effort_status),
         accepted_effort_labels: record.accepted_effort_labels.unwrap_or_default(),
@@ -302,6 +313,28 @@ pub fn reasoning_capability_dto_for_model(
         max_budget_tokens: record.max_thinking_budget.map(|tokens| tokens as u64),
         always_reasons: record.always_reasons,
     }
+}
+
+/// Every discovered model's capability, each narrowed by its own published
+/// record, keyed by the `provider/model` name the picker lists.
+pub fn discovered_model_capabilities(
+    config: &crate::config::schema::Config,
+    models: &[crate::provider::ModelInfo],
+) -> Vec<(String, ReasoningCapabilityDto)> {
+    models
+        .iter()
+        .map(|model| {
+            let name = format!("{}/{}", model.provider, model.id);
+            (
+                name.clone(),
+                reasoning_capability_dto_with_overlay(
+                    config,
+                    &name,
+                    model.reasoning_capability.as_ref(),
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Map one capability status onto the wire axis.
@@ -1638,6 +1671,99 @@ mod tests {
         assert!(
             unestablished.accepted_effort_labels.is_empty(),
             "a model nobody published a contract for must offer no label",
+        );
+    }
+
+    #[test]
+    fn a_published_record_narrows_the_baseline_and_never_widens_it() {
+        use codegg_config::schema::{ReasoningCapabilityRecord, ReasoningCapabilityStatus};
+        use codegg_protocol::provider::ReasoningCapabilityAxis;
+
+        fn published(labels: &[&str]) -> ReasoningCapabilityRecord {
+            ReasoningCapabilityRecord {
+                effort_status: ReasoningCapabilityStatus::Supported,
+                accepted_effort_labels: Some(labels.iter().map(|l| (*l).to_string()).collect()),
+                ..ReasoningCapabilityRecord::default()
+            }
+        }
+
+        let config = crate::config::schema::Config::default();
+        let model = "opencode_go/deepseek-v4.1-flash";
+
+        let narrowed = super::reasoning_capability_dto_with_overlay(
+            &config,
+            model,
+            Some(&published(&["high", "max"])),
+        );
+        assert_eq!(
+            narrowed.accepted_effort_labels,
+            vec!["high", "max"],
+            "a narrower published ladder must remove the label it stopped declaring",
+        );
+        assert_eq!(narrowed.effort, ReasoningCapabilityAxis::Supported);
+
+        let refused = super::reasoning_capability_dto_with_overlay(
+            &config,
+            model,
+            Some(&published(&["xhigh"])),
+        );
+        assert_eq!(
+            refused.accepted_effort_labels,
+            vec!["low", "high", "max"],
+            "a label the baseline does not declare must be refused, not added",
+        );
+        assert_eq!(refused.effort, ReasoningCapabilityAxis::Supported);
+    }
+
+    #[test]
+    fn a_discovered_catalog_is_published_with_its_own_narrowed_ladders() {
+        use codegg_config::schema::{ReasoningCapabilityRecord, ReasoningCapabilityStatus};
+
+        fn discovered(id: &str, published: Option<&[&str]>) -> crate::provider::ModelInfo {
+            crate::provider::ModelInfo {
+                id: id.to_string(),
+                name: id.to_string(),
+                provider: "opencode_go".to_string(),
+                context_window: 0,
+                max_output_tokens: None,
+                supports_tools: false,
+                supports_vision: false,
+                variants: Vec::new(),
+                reasoning_capability: published.map(|labels| ReasoningCapabilityRecord {
+                    effort_status: ReasoningCapabilityStatus::Supported,
+                    accepted_effort_labels: Some(labels.iter().map(|l| (*l).to_string()).collect()),
+                    ..ReasoningCapabilityRecord::default()
+                }),
+            }
+        }
+
+        let config = crate::config::schema::Config::default();
+        let models = vec![
+            discovered("deepseek-v4.1-flash", Some(&["high"])),
+            discovered("deepseek-v4-pro", None),
+        ];
+        let published = super::discovered_model_capabilities(&config, &models);
+
+        let flash = published
+            .iter()
+            .find(|(name, _)| name == "opencode_go/deepseek-v4.1-flash")
+            .map(|(_, capability)| capability)
+            .expect("the model is published");
+        assert_eq!(
+            flash.accepted_effort_labels,
+            vec!["high"],
+            "the catalog's narrower ladder must be the one offered",
+        );
+
+        let pro = published
+            .iter()
+            .find(|(name, _)| name == "opencode_go/deepseek-v4-pro")
+            .map(|(_, capability)| capability)
+            .expect("the model is published");
+        assert_eq!(
+            pro.accepted_effort_labels,
+            vec!["high", "max"],
+            "a model that published nothing keeps its compiled ladder",
         );
     }
 }

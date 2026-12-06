@@ -4333,6 +4333,7 @@ mod advisor_interception_tests {
                 supports_tools: true,
                 supports_vision: false,
                 variants: Vec::new(),
+                reasoning_capability: None,
             }])
         }
     }

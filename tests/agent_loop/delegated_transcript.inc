@@ -107,6 +107,7 @@ impl Provider for ScriptedProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: format!("{}/model", self.id),
+            reasoning_capability: None,
             name: "Test Model".to_string(),
             provider: self.id.clone(),
             context_window: 4096,

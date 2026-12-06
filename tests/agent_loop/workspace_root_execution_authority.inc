@@ -127,6 +127,7 @@ impl Provider for RelativeReadProvider {
     async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         Ok(vec![ModelInfo {
             id: format!("{PROVIDER_ID}/model"),
+            reasoning_capability: None,
             name: "W001 model".to_string(),
             provider: PROVIDER_ID.to_string(),
             context_window: 4096,

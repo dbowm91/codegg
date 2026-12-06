@@ -650,6 +650,7 @@ async fn late_socket_tui_attaches_to_held_real_scheduled_subagent() {
         async fn models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
             Ok(vec![ModelInfo {
                 id: "held/model".into(),
+                reasoning_capability: None,
                 name: "held model".into(),
                 provider: self.id.clone(),
                 context_window: 4096,
