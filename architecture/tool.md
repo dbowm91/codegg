@@ -481,7 +481,7 @@ advertised):
 | **read** | Core | `read.rs` | Read file contents with line numbers. Images/PDFs as base64. |
 | **write** | Core | `write.rs` | Create or overwrite files with auto-formatting. |
 | **edit** | Core | `edit.rs` | Surgical search-and-replace with 8 matching strategies; success labels the affected span as matched lines, separately from old/new line counts. |
-| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); sorted canonical-path pages default to 200 results (max 1000), cap output at 16 KiB, and use zero-based `offset`/`next_offset` continuation. |
+| **glob** | Core | `glob.rs` | Find files matching patterns relative to the validated search directory (gitignore-compliant); `*` matches within one path segment and `**` matches recursively. Sorted canonical-path pages default to 200 results (max 1000), cap output at 16 KiB, and use zero-based `offset`/`next_offset` continuation. |
 | **grep** | Core | `grep.rs` | Regex content search with bounded workers and path-ordered output; rendered lines (including context) page by zero-based `offset`/`next_offset` with default limit 200 (max 1000) and a 16 KiB output cap. Internal walk/result caps are reported separately from page continuation. |
 | **list** | Core | `list.rs` | Directory tree listing, limited to 300 files. |
 | **task** | Core | `task.rs` | Spawn subagents. Supports spawn/get actions. |
@@ -988,7 +988,12 @@ scripts ran in the daemon's launch directory.
 
 The `test` tool reports its verdict through a `CODEGG_VALIDATION_RESULT`
 marker. The runner's own verdict travels in the summary: a run that selected
-zero tests formats `no_tests: …` into it, and the tool reads that prefix.
+recognized Rust or Python output with zero tests formats `no_tests: …` into
+the summary, and the tool reads that prefix. Unrecognized/generic output is not
+evidence that no tests were selected. The report carries
+`TestStatus::NoTests` (serialized as `no_tests`) and renders `No tests
+selected.`; it never presents the run as passed. Scheduler completion still
+describes the process lifecycle, not a test pass.
 
 That only works while the summary *is* the runner's. When the scheduler cannot
 recover it — the durable-state fallback in `wait_for_completion`, which
@@ -1313,3 +1318,7 @@ the method and the correction history are in
 ## Source verification
 
 2026-12-05 — checked `src/tool/grep.rs::GrepTool::execute` and `render_grep_page`, `src/tool/edit.rs::EditTool::execute`, `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`, plus `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; grep and glob use bounded zero-based pages, edit labels the affected span as matched lines, and the local tree discloses active ignore filters and honors `include_ignored` without treating filtering as truncation.
+
+2026-12-06 — checked `src/test_runner/types.rs::TestStatus`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report` and `persist_to_run_store`, `src/test_runner/report.rs::format_test_report_with_cap`, and `src/test_runner/projection.rs::format_report_body`; recognized zero-test output has a distinct `no_tests` report status and headline.
+
+2026-12-06 — checked `src/tool/glob.rs::GlobTool::execute`; `GlobBuilder::literal_separator` keeps `*` segment-local while `**` remains recursive.

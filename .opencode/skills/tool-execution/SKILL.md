@@ -10,6 +10,9 @@ tags: [tools, scheduler, execution]
 Production model tool calls enter through `ToolBroker`. Do not add a second
 direct execution path for a tool that the broker already owns.
 
+Glob patterns follow `architecture/tool.md`: `src/tool/glob.rs::GlobTool::execute`
+keeps `*` within one path segment and `**` recursive.
+
 A process-capable tool is refused **before** it runs, at two boundaries that
 must both hold: the tool's own `execute_structured` and the broker's final
 dispatch. The broker is the single production tool-call boundary, so a tool
@@ -27,6 +30,11 @@ programs is submitted through `JobSubmissionService` to `JobScheduler`.
 Preserve the typed job request, permission decision, cancellation, and durable
 result path when changing those capabilities. Human shell commands are a
 separate TUI feature and do not become model tools.
+
+For test verdicts, `src/test_runner/parse.rs::TestParseState::is_no_tests`
+requires recognized output, and `src/test_runner/runner.rs::build_report`
+preserves `TestStatus::NoTests` (`no_tests` in JSON), never `Passed`; see
+`architecture/tool.md`.
 
 A native writer on a checkout shared by more than one run is serialized by
 the checkout's durable writer permit. The fence that takes it resolves the
@@ -172,4 +180,4 @@ sync. Skills describe contracts; they do not grant execution permission.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-06 update against `src/tool/glob.rs::GlobTool::execute`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report`, and `src/test_runner/types.rs::TestStatus`; prior ownership verification remains in git history.

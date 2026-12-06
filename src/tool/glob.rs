@@ -157,6 +157,7 @@ impl Tool for GlobTool {
 
         let glob = GlobBuilder::new(pattern)
             .case_insensitive(false)
+            .literal_separator(true)
             .build()
             .map_err(|e| ToolError::Execution(e.to_string()))?;
 
@@ -438,6 +439,33 @@ mod tests {
             .await
             .expect("glob should match workspace-relative path");
         assert!(result.contains("verify.sh"), "{result}");
+    }
+
+    #[tokio::test]
+    async fn single_star_does_not_match_across_path_separators() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let crate_dir = temp.path().join("crates/core");
+        std::fs::create_dir_all(crate_dir.join("fuzz")).expect("create fixture dirs");
+        std::fs::write(crate_dir.join("Cargo.toml"), "[package]\n").expect("fixture");
+        std::fs::write(crate_dir.join("fuzz/Cargo.toml"), "[package]\n").expect("nested fixture");
+        let tool = GlobTool::new().with_allowed_root(temp.path().to_path_buf());
+        let shallow = tool
+            .execute(json!({"pattern": "crates/*/Cargo.toml"}))
+            .await
+            .expect("single-star glob");
+        assert!(shallow.contains("core/Cargo.toml"), "{shallow}");
+        assert!(
+            !shallow.contains("fuzz/Cargo.toml"),
+            "single-star glob must not match path separators; got: {shallow}"
+        );
+        let recursive = tool
+            .execute(json!({"pattern": "crates/**/*.toml"}))
+            .await
+            .expect("recursive glob");
+        assert!(
+            recursive.contains("fuzz/Cargo.toml"),
+            "double-star glob must match nested files; got: {recursive}"
+        );
     }
 
     #[tokio::test]
