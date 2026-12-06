@@ -1074,6 +1074,7 @@ impl App {
                 show_thinking: true,
                 reasoning_mode: codegg::protocol::core::ReasoningMode::Inherit,
                 reasoning_capabilities: std::collections::HashMap::new(),
+                capability_requested_for: None,
                 reasoning_preference_revision: None,
                 reasoning_request: crate::app::state::AsyncUiRequestState::default(),
                 show_timestamps: false,
@@ -1664,6 +1665,7 @@ impl App {
                 show_thinking: true,
                 reasoning_mode: codegg::protocol::core::ReasoningMode::Inherit,
                 reasoning_capabilities: std::collections::HashMap::new(),
+                capability_requested_for: None,
                 reasoning_preference_revision: None,
                 reasoning_request: crate::app::state::AsyncUiRequestState::default(),
                 show_timestamps: false,
@@ -2838,6 +2840,24 @@ impl App {
                 self.ui_state.reasoning_capabilities.remove(model_id);
             }
         }
+    }
+
+    /// Ask for the catalog when the current model's capability is unknown,
+    /// once per model: `/reasoning` must not need `/models` opened first,
+    /// and one that publishes nothing would be asked forever.
+    pub fn ensure_current_model_capability(&mut self) {
+        let model_id = crate::components::dialogs::model::bare_model_id(
+            self.agent_state.current_model.as_str(),
+        )
+        .to_string();
+        if model_id.is_empty()
+            || self.ui_state.reasoning_capabilities.contains_key(&model_id)
+            || self.ui_state.capability_requested_for.as_deref() == Some(model_id.as_str())
+        {
+            return;
+        }
+        self.ui_state.capability_requested_for = Some(model_id);
+        self.refresh_models();
     }
 
     pub fn set_remote_send_tx(&mut self, tx: mpsc::Sender<RemoteTuiMessage>) {
@@ -9441,6 +9461,8 @@ impl App {
                 }
             }
         }
+        self.ensure_current_model_capability();
+
         // Refresh sidebar git status for the new project so render
         // never blocks on git probing.
         crate::commands::git_sidebar::start_refresh_git_sidebar(self);
@@ -11250,21 +11272,18 @@ impl App {
         {
             self.agent_state.model_idx = idx;
         } else if self.agent_state.current_model.is_empty() && !self.agent_state.models.is_empty() {
-            // Only adopt a catalog entry when there is genuinely no selection.
-            //
-            // This used to fire whenever the current model was merely absent
-            // from a refreshed catalog, silently replacing it with
-            // `models[0]`. Which entry that is depends on provider iteration
-            // order, so an unchanged and still-valid selection could turn into
-            // a different provider on the next launch. A selection the
-            // catalog does not know about is left alone; the daemon resolves
-            // the durable selection authoritatively for the session.
+            // Adopt a catalog entry only when nothing is selected. This used
+            // to fire whenever the current model was merely absent from a
+            // refreshed catalog, replacing a still-valid selection with
+            // `models[0]`, an entry chosen by provider iteration order.
             self.agent_state.current_model = self.agent_state.models[0].clone();
             self.agent_state.model_idx = 0;
         }
         self.dialog_state
             .model_dialog
             .set_current(&self.agent_state.current_model);
+        // A catalog that just arrived is the cheapest moment to learn the level.
+        self.ensure_current_model_capability();
     }
 
     /// Adopt the persisted per-tab model selection as the active model.
@@ -11298,6 +11317,7 @@ impl App {
         self.dialog_state
             .model_dialog
             .set_current(&self.agent_state.current_model);
+        self.ensure_current_model_capability();
     }
 
     /// Reconcile the displayed model with the daemon's durable
@@ -11350,6 +11370,7 @@ impl App {
         }
         self.agent_state.model_idx = idx;
         self.dialog_state.model_dialog.set_current(&resolved);
+        self.ensure_current_model_capability();
         true
     }
 

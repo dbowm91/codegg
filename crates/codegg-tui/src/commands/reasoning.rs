@@ -32,16 +32,13 @@ pub fn option_set(app: &App) -> ReasoningOptionSet {
     reasoning_options(app.current_reasoning_capability())
 }
 
-/// Advance the cycle to the next option the model accepts.
+/// Advance the cycle to the next option the **model** accepts, not a static
+/// ladder: a model that accepts no disable is never offered one, and one that
+/// always reasons has no off.
 ///
-/// The cycle moves through the **model's** options rather than a static
-/// ladder. A model that accepts no disable is never offered one, and a
-/// model that always reasons has no off to cycle to.
-///
-/// A selection that is not one of the model's options — the model changed
-/// under it, or another frontend wrote a selection this model does not
-/// accept — restarts the cycle at the model's first option rather than
-/// inventing a neighbouring level.
+/// A selection that is not among the model's options — the model changed under
+/// it, or another frontend wrote one this model does not accept — restarts at
+/// the model's first option rather than inventing a neighbouring level.
 pub fn next_mode(current: &ReasoningMode, options: &ReasoningOptionSet) -> ReasoningMode {
     if options.options.is_empty() {
         return ReasoningMode::Inherit;
@@ -88,12 +85,9 @@ pub fn option_note(options: &ReasoningOptionSet) -> Option<String> {
     None
 }
 
-/// A readable message for a daemon refusal.
-///
-/// The typed refusals are surfaced, not swallowed: a user who asked for a
-/// reasoning control needs to know whether the daemon refused the
-/// vocabulary, the model's capability, the selection's shape, or a
-/// concurrent write.
+/// A readable message for a daemon refusal. Every typed refusal is surfaced,
+/// so the user learns which of vocabulary, capability, shape or a concurrent
+/// write was refused.
 pub fn refusal_message(code: &str, message: &str) -> String {
     match code {
         "preference_conflict" => format!(
@@ -413,18 +407,49 @@ mod tests {
     struct ReasoningDaemon {
         writes: RecordedWrites,
         reply: Arc<Mutex<CoreResponse>>,
+        /// How many catalog refreshes it was asked for.
+        model_refreshes: Arc<Mutex<u32>>,
+        /// Whether the catalog publishes a level, as the Zen gateway does.
+        publish_capability: bool,
     }
 
     impl ReasoningDaemon {
         fn new(reply: CoreResponse) -> (Arc<Self>, RecordedWrites) {
+            Self::publishing(reply, true)
+        }
+
+        fn publishing(
+            reply: CoreResponse,
+            publish_capability: bool,
+        ) -> (Arc<Self>, RecordedWrites) {
             let writes = Arc::new(Mutex::new(Vec::new()));
             (
                 Arc::new(Self {
                     writes: Arc::clone(&writes),
                     reply: Arc::new(Mutex::new(reply)),
+                    model_refreshes: Arc::new(Mutex::new(0)),
+                    publish_capability,
                 }),
                 writes,
             )
+        }
+
+        fn catalog(&self) -> CoreResponse {
+            let model = "opencode_go/deepseek-v4.1-flash";
+            let capabilities = if self.publish_capability {
+                serde_json::json!({
+                    model: capability(
+                        ReasoningCapabilityAxis::Supported,
+                        &["low", "high", "max"],
+                        ReasoningCapabilityAxis::Supported,
+                    )
+                })
+            } else {
+                serde_json::json!({})
+            };
+            CoreResponse::Json {
+                data: serde_json::json!({ "models": [model], "capabilities": capabilities }),
+            }
         }
     }
 
@@ -438,6 +463,10 @@ mod tests {
                 CoreRequest::ReasoningPreferenceSet { selection, .. } => {
                     self.writes.lock().expect("writes lock").push(selection);
                     Ok(self.reply.lock().expect("reply lock").clone())
+                }
+                CoreRequest::CommandExecute { request } if request.command_id == "models" => {
+                    *self.model_refreshes.lock().expect("refresh lock") += 1;
+                    Ok(self.catalog())
                 }
                 _ => Ok(CoreResponse::Ack),
             }
@@ -748,6 +777,69 @@ mod tests {
             next_mode(&ReasoningMode::Effort("high".to_string()), &options),
             ReasoningMode::Inherit,
             "the cycle wraps"
+        );
+    }
+
+    /// The catalog's ladder must reach the cycle without opening `/models`.
+    #[tokio::test]
+    async fn the_level_is_offered_without_opening_the_model_dialog() {
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::Ack);
+        let (mut app, mut rx) = app_with_daemon(daemon);
+
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go/deepseek-v4.1-flash",
+            "the catalog's entry is adopted when nothing is selected"
+        );
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the adopted model's capability is requested")
+            .expect("the channel is open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        let options = option_set(&app);
+        assert!(
+            options
+                .options
+                .contains(&ReasoningMode::Effort("max".to_string())),
+            "the published ladder must be offered without opening /models: {:?}",
+            options.options
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Inherit, &options),
+            ReasoningMode::Effort("low".to_string()),
+            "the cycle starts at the model's own first label"
+        );
+    }
+
+    /// A model that publishes nothing is asked about once: re-asking would
+    /// repeat forever, since the answer is the same absence.
+    #[tokio::test]
+    async fn a_model_that_publishes_nothing_is_asked_about_once() {
+        let (daemon, _writes) = ReasoningDaemon::publishing(CoreResponse::Ack, false);
+        let (mut app, mut rx) = app_with_daemon(Arc::clone(&daemon));
+
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the first catalog asks for the level")
+            .expect("the channel is open");
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+
+        // The same catalog arrives twice more; neither may re-ask.
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+        app.set_models(vec!["opencode_go/deepseek-v4.1-flash".to_string()]);
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+                .await
+                .is_err(),
+            "a model already asked about must not be requested again"
+        );
+        assert_eq!(
+            *daemon.model_refreshes.lock().expect("refresh lock"),
+            1,
+            "the catalog was fetched once, not once per response"
         );
     }
 }

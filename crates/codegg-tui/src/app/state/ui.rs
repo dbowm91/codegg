@@ -81,13 +81,13 @@ pub struct UiState {
     /// model-profile default.
     pub reasoning_mode: codegg::protocol::core::ReasoningMode,
     /// The reasoning capability the daemon published for each model it has
-    /// resolved, keyed by model id.
-    ///
-    /// The daemon's model-resolution response is the only source. A model
-    /// with no entry here has **no published capability**, which reads as
-    /// "not established" — never as "this model accepts nothing". The
-    /// frontend then falls back to the known-label ladder and says so.
+    /// resolved, keyed by model id. No entry means "not established", never
+    /// "accepts nothing": the frontend falls back to the known-label ladder
+    /// and says so.
     pub reasoning_capabilities: HashMap<String, codegg::protocol::provider::ReasoningCapabilityDto>,
+    /// The model whose capability is already requested. A model that
+    /// publishes none would otherwise be asked about on every response.
+    pub capability_requested_for: Option<String>,
     /// The daemon's preference revision, used as the compare-and-set
     /// revision for a reasoning write.
     pub reasoning_preference_revision: Option<u64>,
