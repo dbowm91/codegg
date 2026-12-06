@@ -530,7 +530,7 @@ impl CoreDaemon {
         replay_without_checkpoint: bool,
     ) -> Result<(), codegg_core::error::StorageError> {
         use codegg_protocol::projection::event::ProjectionEnvelope;
-        use codegg_protocol::projection::reducer::{ApplyOutcome, ProjectionReducer};
+        use codegg_protocol::projection::reducer::ProjectionReducer;
         use codegg_protocol::projection::snapshot::SessionProjectionSnapshot;
 
         let Some(seam) = self.projection_seam.as_ref() else {
@@ -624,34 +624,14 @@ impl CoreDaemon {
             }
             if !history_gap {
                 let reducer = ProjectionReducer::default();
-                for input in inputs {
-                    let orphan_terminal = match &input.payload {
-                        codegg_protocol::projection::event::ProjectionEvent::TurnCompleted {
-                            turn_id,
-                            ..
-                        }
-                        | codegg_protocol::projection::event::ProjectionEvent::TurnFailed {
-                            turn_id,
-                            ..
-                        } => replayed
-                            .active_turn
-                            .as_ref()
-                            .is_none_or(|turn| turn.turn_id != *turn_id),
-                        _ => false,
-                    };
-                    if orphan_terminal {
-                        history_gap = true;
-                        continue;
-                    }
-                    if matches!(
-                        reducer.apply(&mut replayed, input),
-                        ApplyOutcome::Error(_)
-                            | ApplyOutcome::ScopeMismatch
-                            | ApplyOutcome::Duplicate
-                    ) {
-                        history_gap = true;
-                    }
-                }
+                reducer.apply_all(&mut replayed, inputs);
+                history_gap = replayed.event_seq < high_water
+                    || replayed.diagnostics.iter().any(|diagnostic| {
+                        matches!(
+                            diagnostic.code.as_str(),
+                            "orphan_turn_completed" | "orphan_turn_failed" | "turn_id_mismatch"
+                        )
+                    });
             }
         }
 
@@ -724,7 +704,10 @@ impl CoreDaemon {
                 envelope.event_seq == projection_seq
                     && envelope.protocol_version == desc.projection_version
                     && envelope.session_id.as_deref() == Some(session_id)
-                    && envelope.turn_id.as_deref() == Some(turn_id)
+                    && envelope
+                        .turn_id
+                        .as_deref()
+                        .is_none_or(|envelope_turn_id| envelope_turn_id == turn_id)
                     && matches!(
                         envelope.payload,
                         ProjectionEvent::TurnCompleted { turn_id: ref ended, .. }
@@ -1656,21 +1639,25 @@ mod tests {
                 2,
                 222,
                 "session-checkpoint",
-                Some("turn-checkpoint"),
+                None,
                 ProjectionEvent::TurnCompleted {
                     turn_id: "turn-checkpoint".into(),
                     stop_reason: "complete".into(),
                     completed_at: 222,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_tokens: None,
-                    reasoning_tokens: None,
+                    input_tokens: Some(17),
+                    output_tokens: Some(9),
+                    cached_tokens: Some(4),
+                    reasoning_tokens: Some(3),
                     provider_allowance_micros: None,
-                    context_limit: None,
+                    context_limit: Some(8192),
                 },
             ),
         ];
         insert_projection_events(&store, descriptor.stream_id.as_str(), &events).await;
+        assert!(store
+            .event_exists(descriptor.stream_id.as_str(), 2)
+            .await
+            .expect("read durable terminal event"));
 
         daemon
             .checkpoint_terminal_projection("session-checkpoint", "turn-checkpoint", 2)
@@ -1690,6 +1677,12 @@ mod tests {
             .fetch_one(&pool)
             .await
             .expect("count checkpoint rows");
+        let latest_checkpoint_seq = store
+            .lookup_session_stream("session-checkpoint", "project-checkpoint")
+            .await
+            .expect("read stream descriptor")
+            .expect("session stream exists")
+            .latest_checkpoint_seq;
         let snapshot: serde_json::Value =
             serde_json::from_str(&checkpoint.snapshot_json).expect("decode checkpoint snapshot");
         assert_eq!(count, 1, "repeated production does not duplicate the row");
@@ -1698,13 +1691,22 @@ mod tests {
             "use the terminal stream sequence"
         );
         assert_eq!(checkpoint.projection_version, descriptor.projection_version);
+        assert_eq!(latest_checkpoint_seq, Some(checkpoint.checkpoint_seq));
         assert_eq!(
             checkpoint.snapshot_bytes,
             checkpoint.snapshot_json.len() as i64
         );
+        assert_eq!(snapshot["protocol_version"], descriptor.projection_version);
         assert_eq!(snapshot["event_seq"], 2);
         assert_eq!(snapshot["generated_at_ms"], 222);
+        assert_eq!(snapshot["primary_session_id"], "session-checkpoint");
+        assert!(snapshot["active_turn"].is_null());
         assert_eq!(snapshot["recent_turns"][0]["turn_id"], "turn-checkpoint");
+        assert_eq!(snapshot["recent_turns"][0]["status"], "completed");
+        assert_eq!(snapshot["recent_turns"][0]["input_tokens"], 17);
+        assert_eq!(snapshot["recent_turns"][0]["output_tokens"], 9);
+        assert_eq!(snapshot["recent_turns"][0]["cached_tokens"], 4);
+        assert_eq!(snapshot["recent_turns"][0]["updated_at"], 222);
     }
 
     #[tokio::test]
@@ -1770,12 +1772,12 @@ mod tests {
                     turn_id: "turn-seeded".into(),
                     stop_reason: "complete".into(),
                     completed_at: 700,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_tokens: None,
-                    reasoning_tokens: None,
+                    input_tokens: Some(12),
+                    output_tokens: Some(8),
+                    cached_tokens: Some(2),
+                    reasoning_tokens: Some(1),
                     provider_allowance_micros: None,
-                    context_limit: None,
+                    context_limit: Some(4096),
                 },
             ),
         ];
@@ -1804,13 +1806,27 @@ mod tests {
             .iter()
             .find(|turn| turn.turn_id == "turn-seeded")
             .expect("forward terminal event is reduced");
+        assert_eq!(
+            snapshot
+                .recent_turns
+                .front()
+                .map(|turn| turn.turn_id.as_str()),
+            Some("turn-seeded")
+        );
+        assert_eq!(completed.status, TurnStatus::Completed);
+        assert_eq!(completed.input_tokens, Some(12));
+        assert_eq!(completed.output_tokens, Some(8));
+        assert_eq!(completed.updated_at, 700);
         assert_eq!(completed.messages.len(), 1);
         assert_eq!(completed.messages[0].text, "forward update");
     }
 
     #[tokio::test]
-    async fn projection_checkpoint_missing_history_does_not_fabricate_turns() {
+    async fn projection_checkpoint_before_retention_floor_reports_one_gap_without_fabricating_turns(
+    ) {
+        use codegg_protocol::projection::dto::TurnStatus;
         use codegg_protocol::projection::event::ProjectionEvent;
+        use codegg_protocol::projection::snapshot::SessionProjectionSnapshot;
 
         let (daemon, _pool) = projection_checkpoint_daemon().await;
         let store = projection_store(&daemon);
@@ -1819,45 +1835,85 @@ mod tests {
             .await
             .expect("create session projection stream")
             .0;
-        let terminal = projection_event(
-            2,
-            200,
-            "session-gap",
-            Some("turn-missing"),
-            ProjectionEvent::TurnCompleted {
-                turn_id: "turn-missing".into(),
-                stop_reason: "complete".into(),
-                completed_at: 200,
-                input_tokens: None,
-                output_tokens: None,
-                cached_tokens: None,
-                reasoning_tokens: None,
-                provider_allowance_micros: None,
-                context_limit: None,
-            },
-        );
-        insert_projection_events(&store, descriptor.stream_id.as_str(), &[terminal]).await;
+        let events = [
+            projection_event(
+                1,
+                100,
+                "session-gap",
+                None,
+                ProjectionEvent::Diagnostic {
+                    code: "seed".into(),
+                    message: "checkpoint seed".into(),
+                },
+            ),
+            projection_event(
+                2,
+                150,
+                "session-gap",
+                Some("turn-missing"),
+                ProjectionEvent::TurnStarted {
+                    turn: checkpoint_test_turn("turn-missing", TurnStatus::Active),
+                },
+            ),
+            projection_event(
+                3,
+                200,
+                "session-gap",
+                Some("turn-missing"),
+                ProjectionEvent::TurnCompleted {
+                    turn_id: "turn-missing".into(),
+                    stop_reason: "complete".into(),
+                    completed_at: 200,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cached_tokens: None,
+                    reasoning_tokens: None,
+                    provider_allowance_micros: None,
+                    context_limit: None,
+                },
+            ),
+        ];
+        insert_projection_events(&store, descriptor.stream_id.as_str(), &events).await;
+
+        let mut seed =
+            SessionProjectionSnapshot::empty("session-gap", "project-gap", "workspace-gap");
+        seed.event_seq = 1;
+        seed.generated_at_ms = 100;
+        let seed_json = serde_json::to_string(&seed).expect("encode checkpoint seed");
         store
-            .prune_before(descriptor.stream_id.as_str(), 2)
+            .write_checkpoint(
+                descriptor.stream_id.as_str(),
+                1,
+                descriptor.projection_version,
+                &seed_json,
+            )
             .await
-            .expect("advance retention floor past unavailable history");
+            .expect("write checkpoint before pruned history");
+        store
+            .prune_before(descriptor.stream_id.as_str(), 3)
+            .await
+            .expect("prune events between checkpoint and retention floor");
 
         let snapshot = daemon
             .projection_snapshot_for_session_at(
                 "session-gap",
                 "project-gap",
                 "workspace-gap",
-                Some(2),
-                true,
+                Some(3),
+                false,
             )
             .await;
         assert!(snapshot.active_turn.is_none());
         assert!(snapshot.recent_turns.is_empty());
-        assert_eq!(snapshot.event_seq, 0);
-        assert!(snapshot
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == "history_gap"));
+        assert_eq!(snapshot.event_seq, 1);
+        assert_eq!(
+            snapshot
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == "history_gap")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

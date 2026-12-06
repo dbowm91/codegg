@@ -44,8 +44,7 @@ violate.
    session-owned projection keyed by trusted `child_instance_id`; their
    parent turn may finish first. The registry is daemon-process local and
    starts empty after restart, while durable AgentRuns/jobs are rebuilt from
-   their stores. Never attach an old lifecycle event to whichever turn is
-   active when it arrives.
+   their stores. Never attach stale lifecycle events. Terminal checkpoint and seed contract: see `architecture/projection.md`.
 4. **Chat bodies stay inert; presence stays liveness-only.** Collaboration
    text never executes; presence never gates work. Both ride the
    daemon-owned, authorized, privacy-preserving event path.
@@ -102,4 +101,4 @@ one.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-06: `src/core/daemon_refresh.rs::{checkpoint_terminal_projection,projection_snapshot_for_session}`.

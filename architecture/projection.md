@@ -367,16 +367,25 @@ owns the *durability*. Three SQLite tables back the subsystem
 - `projection_event` — the durable event log, one row per published
   envelope, carrying `event_seq`, `event_kind`, `visibility_class`,
   `payload_json`, `payload_bytes` and `source_core_seq`.
-- `projection_checkpoint` — periodic bounded snapshots
-  (`snapshot_json`, `snapshot_bytes`) that let a resuming client skip
-  replaying from the stream head.
+- `projection_checkpoint` — bounded snapshots
+  (`snapshot_json`, `snapshot_bytes`) that let a reader skip replaying
+  from the stream head.
 
-`ProjectionReplayService` is the only write path. It maps core events
-through the M1 adapters, persists the accepted projection event
-transactionally **before** live delivery, and then fans out to the
-in-memory `SubscriptionRegistry`. Sequence allocation, retention
-pruning, checkpointing and subscriber lifecycle are the service's other
-responsibilities.
+`ProjectionReplayService` owns event publication: it maps core events
+through the M1 adapters, persists each accepted event transactionally
+**before** live delivery, then fans out to the in-memory
+`SubscriptionRegistry`. Sequence allocation and subscriber lifecycle
+are also service responsibilities; retention maintenance prunes events and
+checkpoints.
+
+The daemon writes one checkpoint after each durable terminal turn event
+(`src/core/daemon_refresh.rs::checkpoint_terminal_projection`), using that
+event's stream sequence. During session snapshot construction,
+`src/core/daemon_refresh.rs::projection_snapshot_for_session` seeds turn
+history and its cursor from the newest checkpoint at or below high water,
+then reduces forward within the existing replay caps. Missing retained events produce a
+bounded `history_gap` diagnostic; a stream without a checkpoint keeps the
+existing empty-turn seed. TUI rendering does not read the checkpoint store.
 
 `ProjectionPublicationSeam` is the daemon-facing wrapper: it resolves
 the stream binding (`resolve_binding`), applies the disclosure context,
@@ -395,8 +404,8 @@ evaluated against.
 
 Retention defaults (`RetentionPolicy::default()`): 20,000 events / 64 MiB
 / 7 days per session stream, 50,000 events / 128 MiB / 7 days per project
-stream, a 64 KiB hard per-event byte cap, a checkpoint every 256 events
-or 1 MiB (minimum 5 min apart), and at most 4 checkpoints per stream.
+stream, a 64 KiB hard per-event byte cap, and at most 4 checkpoints per
+stream. Maintenance prunes checkpoints; terminal turns produce them.
 
 ### Durable delegated-run projection (agent-run/worktree M006)
 
@@ -804,6 +813,11 @@ python3 scripts/check_websocket_bounds.py
 - `architecture/bus.md` — event bus
 
 ## Source verification
+
+Verified 2026-12-06 against `src/core/daemon_control.rs::spawn_turn_reaper`,
+`src/core/daemon_refresh.rs::checkpoint_terminal_projection` and
+`src/core/daemon_refresh.rs::seed_projection_turn_history`,
+`crates/codegg-core/src/projection_replay/retention.rs::RetentionPolicy`, and `crates/codegg-core/src/session/schema.rs`'s checkpoint primary key.
 
 Verified 2026-10-23 against `crates/codegg-protocol/src/projection/`,
 `crates/codegg-core/src/projection_replay/`,

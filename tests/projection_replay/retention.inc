@@ -79,12 +79,28 @@ async fn checkpoint_row_is_readable_and_maintenance_reports_only_writes() {
         .write_checkpoint(sid, 300, desc.projection_version, snapshot_json)
         .await
         .unwrap();
+    let checkpoint_count_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projection_checkpoint WHERE stream_id = ?")
+            .bind(sid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
     let report = RetentionPolicy::default()
         .maintenance_tick(&store, 0)
         .await
         .unwrap();
+    let checkpoint_count_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM projection_checkpoint WHERE stream_id = ?")
+            .bind(sid)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
 
-    assert_eq!(report.checkpoints_written, 0);
+    assert_eq!(
+        i64::try_from(report.checkpoints_written).unwrap(),
+        checkpoint_count_after - checkpoint_count_before
+    );
+    assert_eq!(checkpoint_count_after, checkpoint_count_before);
     let checkpoint = store
         .load_checkpoint_at_or_before(sid, 300)
         .await
