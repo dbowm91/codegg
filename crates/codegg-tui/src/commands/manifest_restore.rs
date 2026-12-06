@@ -299,31 +299,13 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
     // scheduling will debounce and write.
     app.schedule_manifest_save();
 
-    // If the plan wants a heavy session view loaded, trigger it
-    // through the existing view-switch coordinator.
-    if let Some(tab_id) = heavy_target {
-        let target_session = app
-            .project_tabs
-            .get(&tab_id)
-            .and_then(|t| t.session_id.clone());
-        let target_project = app
-            .project_tabs
-            .get(&tab_id)
-            .and_then(|t| t.project_id.clone());
-        if let (Some(session_id), Some(project_id)) = (target_session, target_project) {
-            // Use the existing controlled switch transaction.
-            super::project_picker::switch_active_tab(app, &tab_id);
-            // The switch transaction will issue SnapshotSession for
-            // the bound session; we just ensure the target is
-            // active.
-            tracing::debug!(
-                target: "codegg::tui::manifest",
-                tab_id = %tab_id,
-                session_id = %session_id,
-                project_id = %project_id,
-                "queued heavy session load for restored tab"
-            );
-        }
+    // Resolve the persisted session through the daemon before binding it.
+    if let Some(session_id) = heavy_target
+        .as_ref()
+        .and_then(|tab_id| app.project_tabs.get(tab_id))
+        .and_then(|tab| tab.session_id.clone())
+    {
+        crate::commands::sessions::start_activate_session(app, session_id);
     }
 
     // This nonempty plan has now been applied. Suppress a later catalog-driven
@@ -436,6 +418,38 @@ mod launch_override_tests {
             order_key: None,
         });
         DaemonLookupSnapshot::default().build_restore_plan(&manifest)
+    }
+
+    #[tokio::test]
+    async fn restored_active_session_starts_daemon_confirmed_activation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.project_tabs.clear_for_restore();
+
+        let mut snapshot = DaemonLookupSnapshot::default();
+        snapshot.catalog.push(CatalogEntry {
+            project_id: "restored-project".into(),
+            archived: false,
+        });
+        let mut manifest = TuiWorkspaceManifest::default();
+        manifest.active_project_id = Some("restored-project".into());
+        manifest.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("restored-project".into()),
+            workspace_id: Some("restored-workspace".into()),
+            session_id: Some("restored-session".into()),
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        let plan = snapshot.build_restore_plan(&manifest);
+        assert!(plan.pending_heavy_load.is_some());
+
+        apply_plan(&mut app, plan);
+
+        assert!(
+            app.dialog_state.session_activation_request.is_loading(),
+            "manifest restore must start daemon-confirmed activation for its active session"
+        );
     }
 
     #[test]

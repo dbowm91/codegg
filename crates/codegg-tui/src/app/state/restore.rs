@@ -714,6 +714,7 @@ pub fn apply_restore_plan(
     plan: &RestorePlan,
 ) -> Option<ProjectTabId> {
     tabs.clear_for_restore();
+    let mut materialized_ids = HashMap::with_capacity(plan.entries.len());
     for entry in &plan.entries {
         if !entry.opens_tab() {
             continue;
@@ -727,8 +728,7 @@ pub fn apply_restore_plan(
             .label_hint
             .clone()
             .unwrap_or_else(|| short_project_label(&project_id));
-        let tab = ProjectTabState::empty(ProjectTabId::new(), label);
-        let mut tab = tab;
+        let mut tab = ProjectTabState::empty(ProjectTabId::new(), label);
         tab.project_id = Some(project_id);
         tab.workspace_id = entry.resolved_workspace_id.clone();
         tab.workspace_root = entry.resolved_workspace_root.clone();
@@ -739,36 +739,17 @@ pub fn apply_restore_plan(
         if let Some(agent) = entry.persisted.selected_agent.as_deref() {
             tab.agent = agent.to_string();
         }
-        tabs.add_tab(tab);
+        materialized_ids.insert(entry.tab_id.clone(), tabs.add_tab(tab));
     }
     if let Some(active) = plan.active_tab_id.as_ref() {
-        // The active id was generated in the plan; map it to the
-        // newly added tab. Plans always add entries in order, and
-        // the active tab is one of the entries, so we look it up by
-        // finding the matching tab index.
-        if let Some(idx) = plan.entries.iter().position(|e| &e.tab_id == active) {
-            // Find the n-th open tab in the container (skipping
-            // skipped entries).
-            let mut open_idx = 0usize;
-            for entry in &plan.entries[..=idx] {
-                if entry.opens_tab() {
-                    if entry.tab_id == *active {
-                        break;
-                    }
-                    open_idx += 1;
-                }
-            }
-            let ordered: Vec<ProjectTabId> = tabs
-                .ordered()
-                .into_iter()
-                .map(|t| t.tab_id.clone())
-                .collect();
-            if let Some(target) = ordered.get(open_idx) {
-                tabs.set_active(target);
-            }
+        if let Some(tab_id) = materialized_ids.get(active) {
+            tabs.set_active(tab_id);
         }
     }
-    plan.pending_heavy_load.clone()
+    plan.pending_heavy_load
+        .as_ref()
+        .and_then(|tab_id| materialized_ids.get(tab_id))
+        .cloned()
 }
 
 /// Strip a UUID-shaped string to a short, label-friendly form.
