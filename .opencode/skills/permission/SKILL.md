@@ -56,9 +56,10 @@ layers still apply on top and can only narrow further.
 
 ## Key Invariants
 
-- **The registries are synchronous.** `PermissionRegistry::register` (`crates/codegg-core/src/bus/mod.rs`), `respond`, and
-  `QuestionRegistry::register` / `answer_question` are plain
-  `fn`, not `async`. They hand out `oneshot::Sender`s.
+- **The registries are synchronous.** `PermissionRegistry::register`
+  (`crates/codegg-core/src/bus/mod.rs`), `respond`, and
+  `QuestionRegistry::register` / `answer_question` are plain `fn`, handing out
+  `oneshot::Sender`s.
 - **Register before publishing.** Register the responder FIRST, then publish
   the `Pending` event. Publishing first leaves a window where the human answers
   before anyone is listening and the answer is dropped.
@@ -111,17 +112,12 @@ layers still apply on top and can only narrow further.
   rejects it. Never rewrite the request, expose an ungranted shared path, or
   let a suggestion override explicit Ask/Deny. Structured reads and shell
   commands keep their normal semantics.
-- **The model is answered before the human for a temp-root write.** When the
-  pending decision is the *implicit default* `Ask` and the target is a
-  structured `write` of a known host temp root outside every authorized root,
-  the agent loop refuses the call with that same actionable message and lets
-  the model continue. A model that repeats the same path is not offered again
-  and reaches the human. The offer replaces only the implicit default: an
-  operator tool rule, path rule, stored decision, or hard deny still asks the
-  human directly. It is scoped to `write`, because the edit family cannot
-  write into a scratch root. See `architecture/permission.md`.
-
-- No guessed approval args or mode switch; see `architecture/permission.md`.
+- **The model answers before the human for a temp-root write.** An implicit
+  `Ask` on a structured `write` of a known host temp root outside every
+  authorized root is refused to the model; a repeat reaches the human. Only the
+  implicit default is replaced: tool rules, path rules, stored decisions and hard
+  denies still ask. Scoped to `write`. The approval dialog names why when it
+  cannot recover arguments. See `architecture/permission.md`.
 
 ## The Automatic Reviewer
 
@@ -187,14 +183,10 @@ New `#[tokio::test]`s default to `current_thread`; use
 
 - `architecture/permission.md` — authoritative permission contract
 - `architecture/approval_reviewer.md` — reviewer contract
-- `architecture/authorization.md` — per-operation authority matrix
-- `architecture/security.md` — sandbox profiles and containment, command
-  classification, and the deterministic security-scanning signals that the
-  permission tiering consumes
-- `architecture/audit.md` — structural command execution metadata and audit
-  evidence boundaries
-- `.opencode/skills/bus-projection/SKILL.md` — the registries' bus/event side
-- `docs/security-semantics.md` — user-facing escalation semantics
+- `architecture/security.md` — sandbox profiles, containment, command
+  classification, and the security-scanning signals the tiering consumes
+- `architecture/audit.md` — execution metadata and audit evidence boundaries
+- `.opencode/skills/bus-projection/SKILL.md`
 
 ## Source verification
 
