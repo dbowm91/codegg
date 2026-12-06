@@ -3775,8 +3775,8 @@ mod tests {
         assert!(app.session_state.session.is_none());
     }
 
-    #[test]
-    fn remembered_task_model_falls_back_visibly_when_unknown() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn remembered_task_model_falls_back_visibly_when_unknown() {
         let mut app = test_app_with_project();
         // Opt in to a model catalog explicitly: `App::new_for_testing`
         // starts with none, because seeding a compiled-in list made a failed

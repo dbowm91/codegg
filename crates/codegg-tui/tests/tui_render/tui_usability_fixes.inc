@@ -1031,6 +1031,9 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
         let canonical_repo_display = canonical_repo.to_string_lossy().into_owned();
 
         let mut app = App::new_for_testing(repo.path().display().to_string());
+        // `git` is off by default; select it so the wiring is observable.
+        app.sidebar
+            .set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
         app.ensure_tui_cmd_channel();
         assert!(app.session_state.session.is_none());
         assert_eq!(
@@ -1090,6 +1093,9 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
 
         let absent_dir = tempfile::tempdir().expect("a non-repository directory");
         let mut absent_app = App::new_for_testing(absent_dir.path().display().to_string());
+        absent_app
+            .sidebar
+            .set_sections(SessionPanelSelection::from_ids(&["git".to_string()]));
         absent_app.ensure_tui_cmd_channel();
         assert!(absent_app.session_state.session.is_none());
         assert!(
@@ -1163,11 +1169,10 @@ fn sidebar_distinguishes_loading_failure_and_absence() {
 
 #[tokio::test]
 async fn a_session_bound_before_the_command_channel_still_refreshes_git() {
-    // Startup order regression: `main` used to call `set_session` (whose tail
-    // is `start_refresh_git_sidebar`) before `ensure_tui_cmd_channel`. The
-    // probe found a `None` sender, `spawn_registered_tui_task` returned `None`,
-    // and the work was dropped with no diagnostic — leaving `branch` at `None`
-    // so the sidebar read "not a git repo" for the life of the process.
+    // Startup order regression: `main` called `set_session` (whose tail is
+    // `start_refresh_git_sidebar`) before `ensure_tui_cmd_channel`; the probe
+    // found a `None` sender, `spawn_registered_tui_task` returned `None`, and
+    // the work was dropped with no diagnostic, leaving `branch` at `None`.
     let mut app = test_app();
     app.session_state.session = Some(codegg::session::Session {
         id: "s1".to_string(),

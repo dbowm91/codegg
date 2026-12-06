@@ -497,7 +497,7 @@ mod tests {
             .unwrap();
         assert!(rows[speed].contains("12 tok/s"));
         assert!(!rows[speed + 1].chars().any(|ch| "▁▂▃▄▅▆▇█".contains(ch)));
-        assert!(rows[speed + 1].contains("avg 6 · peak 6 · out –"));
+        assert!(rows[speed + 1].contains("avg 6 · peak 6 · out 18"));
     }
 
     #[test]
