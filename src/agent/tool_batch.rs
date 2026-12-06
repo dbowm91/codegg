@@ -55,6 +55,21 @@ fn append_mcp_warnings(model_text: &mut String, warnings: &[String]) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HumanApprovalDenyKind {
+    TimedOut,
+    ChannelClosed,
+    UserDenied,
+}
+
+fn classify_human_approval_deny_source(source: &str) -> HumanApprovalDenyKind {
+    match source {
+        approval_source::TIMEOUT_DENY => HumanApprovalDenyKind::TimedOut,
+        approval_source::CHANNEL_CLOSED_DENY => HumanApprovalDenyKind::ChannelClosed,
+        _ => HumanApprovalDenyKind::UserDenied,
+    }
+}
+
 pub(super) fn mcp_tool_outcome(
     server: &str,
     tool: &str,
@@ -1366,12 +1381,12 @@ impl AgentLoop {
                 receipt: self.accepted_permission_receipt(receipt_source.as_str()),
                 command_preflight: None,
             },
-            ApprovalDecision::Deny { reason, source } => {
+            ApprovalDecision::Deny { source, .. } => {
                 // Human timeout vs explicit deny vs abandoned request are
-                // already distinguished by the router source
-                // (`timeout_deny` / `user_choice` / `channel_closed_deny`);
-                // the messages below just have to match them.
-                if reason.contains("timeout") {
+                // distinguished by the router source; reason text is not a
+                // stable outcome tag.
+                let deny_kind = classify_human_approval_deny_source(&source);
+                if deny_kind == HumanApprovalDenyKind::TimedOut {
                     ToolPermissionOutcome::Denied {
                         tool_id: tc.id.to_string(),
                         message: format!("Tool '{}' denied: approval timeout", tc.name),
@@ -1397,7 +1412,7 @@ impl AgentLoop {
                         tool_id: tc.id.to_string(),
                         message: format!("Tool '{}' denied by user (security escalation)", tc.name),
                     }
-                } else if source == approval_source::CHANNEL_CLOSED_DENY {
+                } else if deny_kind == HumanApprovalDenyKind::ChannelClosed {
                     // Nobody decided. Say so rather than blaming the user for
                     // a request that was abandoned (cancelled turn, dropped
                     // responder) — the ambiguity is what made these denials
@@ -3251,6 +3266,28 @@ pub(crate) fn strip_projection_inline_footer(text: &str) -> String {
         stripped = stripped.replace("\n\n\n", "\n\n");
     }
     stripped.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod human_approval_deny_source_tests {
+    use super::{classify_human_approval_deny_source, HumanApprovalDenyKind};
+    use crate::permission::approval::source as approval_source;
+
+    #[test]
+    fn timeout_and_channel_closure_are_distinct_typed_outcomes() {
+        assert_eq!(
+            classify_human_approval_deny_source(approval_source::TIMEOUT_DENY),
+            HumanApprovalDenyKind::TimedOut
+        );
+        assert_eq!(
+            classify_human_approval_deny_source(approval_source::CHANNEL_CLOSED_DENY),
+            HumanApprovalDenyKind::ChannelClosed
+        );
+        assert_eq!(
+            classify_human_approval_deny_source(approval_source::USER_CHOICE),
+            HumanApprovalDenyKind::UserDenied
+        );
+    }
 }
 
 #[cfg(test)]
