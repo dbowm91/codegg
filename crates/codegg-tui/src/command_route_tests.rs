@@ -542,8 +542,7 @@ async fn the_execution_family_is_executed_by_the_daemon() {
     );
 }
 
-/// The Session family: the checkpoint undo and reapply are executed by the
-/// daemon.
+/// Session family: the checkpoint undo and reapply run in the daemon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_session_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());
@@ -1271,9 +1270,8 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
 
 /// The derived plan and test state carry the daemon's published answer.
 ///
-/// Before this, `session_state_derived.plan` was only ever
-/// what the frontend's own `/plan add` wrote and `test_state` was
-/// permanently `Unknown`.
+/// Before this, `session_state_derived.plan` was only what the frontend's
+/// `/plan add` wrote and `test_state` was permanently `Unknown`.
 #[test]
 fn the_derived_state_carries_the_daemons_published_plan_and_test_state() {
     use codegg::protocol::projection::dto::{
@@ -1507,5 +1505,56 @@ async fn the_session_pick_still_sends_the_model_select() {
     assert_eq!(
         app.agent_state.current_model, "openai/gpt-5",
         "the session's own pick must set the session's model"
+    );
+}
+/// Re-picking the current model writes no durable selection: only the
+/// level is new, and it has its own write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn re_picking_the_current_model_writes_only_the_level() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+    app.project_tabs.set_active_identities(
+        Some("project-1".to_string()),
+        Some("workspace-1".to_string()),
+        Some("session-1".to_string()),
+    );
+    app.agent_state.current_model = "openai/gpt-5".to_string();
+
+    app.process_msg(TuiMsg::SelectModel {
+        model: "openai/gpt-5".to_string(),
+        reasoning: Some(codegg_protocol::core::ReasoningMode::Effort(
+            "max".to_string(),
+        )),
+        target: crate::components::dialogs::model::ModelTarget::Session,
+    });
+
+    for _ in 0..200 {
+        if recorder
+            .seen()
+            .iter()
+            .any(|request| matches!(request, CoreRequest::ReasoningPreferenceSet { .. }))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(
+        recorder
+            .seen()
+            .iter()
+            .any(|request| matches!(request, CoreRequest::ReasoningPreferenceSet { .. })),
+        "the picked level must reach the daemon through its own write"
+    );
+    assert!(
+        !recorder
+            .seen()
+            .iter()
+            .any(|request| matches!(request, CoreRequest::ModelSelect { .. })),
+        "re-picking the current model must not write the durable selection"
+    );
+    assert_eq!(
+        app.ui_state.reasoning_mode,
+        codegg_protocol::core::ReasoningMode::Effort("max".to_string()),
+        "the level the user picked is the level on screen"
     );
 }
