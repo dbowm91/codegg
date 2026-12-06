@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RECEIPTS = ROOT / "plans/closure/session-panel-information-and-snippet/receipts"
 BINARY = ROOT / "target/debug/codegg"
 PROMPT = "Please return a short greeting."
+MODEL_ID = "gpt-4o-mini"
+PROVIDER_ID = "openai"
 STREAM_MARKER = "P001_STREAMING"
 DONE_MARKER = "P001_DONE"
 USAGE = {"prompt_tokens": 64, "completion_tokens": 18, "total_tokens": 82,
@@ -270,7 +272,7 @@ class Proof:
     def _write_config(self) -> None:
         assert self.provider is not None
         config = {
-            "model": "openai/gpt-4o-mini",
+            "model": f"{PROVIDER_ID}/{MODEL_ID}",
             "provider_connections": {},
             "provider": {"openai": {
                 "base_url": self.provider.base_url,
@@ -619,6 +621,24 @@ class Proof:
             time.sleep(0.05)
         return False
 
+    def _wait_notices_clear(self, timeout: float = 25.0) -> bool:
+        """Let the startup notices expire before a frame is read.
+
+        They paint as boxes over the Session panel, so a capture taken while one
+        is up loses the panel rows underneath it -- not a missing fact, an
+        unreadable frame.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            text = self.tui("poll-notices", "text", "--full", timeout=10, required=False)
+            body = text.stdout if text is not None and text.returncode == 0 else ""
+            if not re.search(r"[┌+]\s*(?:WARNING|INFO|ERROR)\b", body):
+                return True
+            if time.monotonic() >= deadline:
+                self.failures.append("startup notices did not clear before the frame capture")
+                return False
+            time.sleep(1.0)
+
     def _capture_frame(self, name: str, cols: int) -> dict[str, Any]:
         png = RECEIPTS / f"p001-session-{cols}x45-{self.stamp}.png"
         text_path = self.run_dir / f"frame-{cols}x45.txt"
@@ -647,23 +667,33 @@ class Proof:
                         return line
             return None
 
+        # The panel prints the session's identity as values, not as labelled rows:
+        # the title and short id, then "model (provider)" with the reasoning level
+        # beside it. Read those rows, and cross-check the values the durable turn
+        # receipt already knows rather than accepting any line that looks similar.
+        short_id = str((self.turn or {}).get("session_id") or "")[:8]
         rows = {
-            "vitals_header": next((line for line in upper_lines if "VITALS" in line.upper()), None),
-            "status": value_row("STATUS"),
+            "vitals_header": next((line for line in upper_lines if "LAST TURN" in line.upper()), None),
+            "status": next((line for line in upper_lines
+                            if re.search(r"\bidle\b", line, re.I)
+                            and "workspace-write" in line.lower()), None),
             "last_turn_age": value_row("LAST TURN"),
-            "session_id": value_row("SESSION"),
-            "model": value_row("MODEL"),
-            "provider": value_row("PROVIDER"),
-            "thinking": value_row("THINKING"),
-            "context_used_limit": value_row("USED / LIMIT"),
-            "cache_hit_read_new": value_row("HIT / READ / NEW"),
+            "session_id": next((line for line in upper_lines if short_id and short_id in line), None),
+            "model": next((line for line in upper_lines if MODEL_ID in line), None),
+            "provider": next((line for line in upper_lines if f"({PROVIDER_ID})" in line), None),
+            "thinking": next((line for line in upper_lines
+                              if MODEL_ID in line and "DEFAULT" in line.upper()), None),
+            "context_used_limit": value_row("CONTEXT"),
+            "cache_hit_read_new": next((line for line in upper_lines
+                                        if re.search(r"\bread\s+\d", line, re.I)
+                                        and re.search(r"\bnew\s+\d", line, re.I)), None),
             "speed_label": next((line for line in upper_lines if "SPEED (TURN)" in line.upper()), None),
-            "speed_value": value_row("TOKENS / SEC"),
+            "speed_value": value_row("SPEED (TURN)"),
         }
         context_ok = bool(rows["context_used_limit"] and re.search(
-            r"\d+\s*/\s*\d+.*\d+%", rows["context_used_limit"]))
-        cache_ok = bool(rows["cache_hit_read_new"] and re.search(
-            r"\d+%\s*/\s*\d+\s*/\s*\d+", rows["cache_hit_read_new"]))
+            r"\d+\s*/\s*[\d.,]+k?", rows["context_used_limit"])
+            and "%" in rows["context_used_limit"])
+        cache_ok = rows["cache_hit_read_new"] is not None
         speed_ok = bool(rows["speed_label"] and rows["speed_value"] and re.search(
             r"\d+\s*(?:TOK/S|TOKENS/SEC)", rows["speed_value"].upper()))
         facts = {
@@ -737,6 +767,7 @@ class Proof:
             self.failures.append(f"durable turn status was {completed.get('status') if completed else None!r}, expected 'completed'")
         if completed:
             self.turn = completed
+        self._wait_notices_clear()
         frame_150 = self._capture_frame("with-session-150x45", 150)
         resize = self.tui("resize-terminal-240x45", "resize", "240", "45", timeout=20)
         if resize is None or resize.returncode != 0:
