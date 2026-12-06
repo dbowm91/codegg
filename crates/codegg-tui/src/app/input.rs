@@ -145,14 +145,10 @@ impl App {
                     .as_ref()
                     .and_then(crate::commands::reasoning::override_for);
                 self.persist_model_selection(&model);
-                // `persist_model_selection` only writes the last-used
-                // *preference*, which the next launch restores. The daemon
-                // resolves every turn from its durable `SessionSelection`,
-                // so without this the status line, the tab and the
-                // preference all showed the newly chosen model while the
-                // next turn still ran whatever the daemon had stored — the
-                // divergence behind "I selected mimo 2.6 flash and it ran
-                // muse-spark 1.3".
+                // `persist_model_selection` writes only the last-used
+                // *preference*. The daemon resolves turns from its durable
+                // `SessionSelection`, so without this the box, the tab and
+                // the status line agreed while the turn ran the stored model.
                 self.persist_durable_model_selection_with(model.clone(), reasoning_override);
                 self.close_dialog();
             }
@@ -162,8 +158,12 @@ impl App {
                 self.task_registry.cancel_kind(TuiTaskKind::Research);
                 self.task_registry.cancel_kind(TuiTaskKind::Memory);
                 self.task_registry.cancel_kind(TuiTaskKind::GitStatus);
-                crate::commands::sessions::start_activate_session(self, session.id);
+                // Close first: `close_dialog` cancels the `Command` task kind
+                // and the session request tokens, so activating first aborted
+                // the request whose completion binds the session and loads
+                // its transcript — the row opened to an empty buffer.
                 self.close_dialog();
+                crate::commands::sessions::start_activate_session(self, session.id);
                 // Refresh sidebar git status for the new project.
                 crate::commands::git_sidebar::start_refresh_git_sidebar(self);
             }
@@ -1382,6 +1382,34 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod select_session_activation_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn selecting_a_session_does_not_cancel_the_activation_it_starts() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        app.open_dialog(Dialog::Session);
+        let cancelled_before = app.task_registry.cancelled_count();
+        let mut session = Session::default();
+        session.id = "s-activation".to_string();
+
+        app.process_msg(TuiMsg::SelectSession(Box::new(session)));
+
+        assert_eq!(
+            app.task_registry.cancelled_count(),
+            cancelled_before,
+            "closing the Session dialog must not cancel the activation it starts"
+        );
+        assert!(
+            app.task_registry.active_count() >= 1,
+            "the activation task must stay registered"
+        );
     }
 }
 
