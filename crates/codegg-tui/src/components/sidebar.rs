@@ -237,10 +237,10 @@ fn mcp_origin_label(origin: &codegg_protocol::core::McpServerOriginDto) -> Strin
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SidebarSkill {
-    name: String,
-    source: String,
-    description: String,
+pub(crate) struct SidebarSkill {
+    pub(crate) name: String,
+    pub(crate) source: String,
+    pub(crate) description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,6 +603,10 @@ impl SidebarWidget {
             self.skills = skills;
             self.rows_changed();
         }
+    }
+
+    pub(crate) fn skill_catalogue(&self) -> Option<(usize, &[SidebarSkill])> {
+        Some((self.skill_total?, &self.skills))
     }
 
     pub(crate) fn skills_catalogue_read_is_for_binding(

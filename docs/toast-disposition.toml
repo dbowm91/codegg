@@ -2220,15 +2220,6 @@ rule = "Alert: this actionable failure or async completion remains in retained t
 messages = ["\"Select a session before asking about shell output; evidence remains in the composer\""]
 
 [[site]]
-path = "crates/codegg-tui/src/commands/skills.rs"
-symbol = "dispatch_skills"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "Missing asset snapshot remains in retained history with /reload as the recovery action."
-messages = ["\"No active asset snapshot is available\""]
-
-[[site]]
 path = "crates/codegg-tui/src/commands/snippet.rs"
 symbol = "apply_snippets_loaded"
 constructor = "warning"

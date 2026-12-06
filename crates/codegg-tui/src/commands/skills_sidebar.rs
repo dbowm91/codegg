@@ -4,6 +4,12 @@ use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::skill::{SkillCatalogueDto, SkillCatalogueRequestDto};
 
+pub(crate) fn start_skills_catalogue_read(app: &mut App, force: bool) {
+    let session_id = app.active_session_id().map(str::to_owned);
+    let project_id = app.active_project_id().map(str::to_owned);
+    refresh_for_binding(app, session_id, project_id, force);
+}
+
 pub(crate) fn refresh_for_binding(
     app: &mut App,
     session_id: Option<String>,

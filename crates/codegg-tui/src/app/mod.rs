@@ -16131,15 +16131,22 @@ mod skills_command_tests {
     use super::*;
 
     #[test]
-    fn skill_command_uses_snapshot_path_and_reports_unavailable_snapshot() {
+    fn skill_command_reports_loading_when_sidebar_catalogue_is_unavailable() {
         let mut app = App::new_for_testing("/tmp".into());
         app.prompt_state.prompt.set_text("/skill".into());
         app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Skill, Some("/skill"));
-        assert!(app
+        let info_text = app
+            .focus_manager
+            .dialog_mut_any::<crate::components::dialogs::info::InfoDialog>()
+            .expect("/skill opens its info dialog")
+            .content_lines()
+            .join("\n");
+        assert_eq!(info_text, "Skills catalogue is loading; run /skill again.");
+        assert!(!app
             .messages_state
             .toasts
             .iter()
-            .any(|toast| toast.message.contains("No active asset snapshot")));
+            .any(|toast| { toast.message == "No active asset snapshot is available" }));
         assert!(app.prompt_state.prompt.get_text().is_empty());
     }
 }
