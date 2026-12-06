@@ -527,7 +527,7 @@ Registered only when `[search].backend = "eggsearch"` (evidence enabled).
 |------|------|-------------|
 | **repo_search** | `repo_search.rs` | Search repositories via eggsearch. |
 | **repo_fetch** | `repo_fetch.rs` | Fetch repository file content via eggsearch. |
-| **repo_map** | `repo_map.rs` | Get repository directory structure. |
+| **repo_map** | `repo_map.rs` | Get repository directory structure; the local-tree fallback reports `filtered_by` and supports `include_ignored`. |
 | **security_search** | `security_search.rs` | Search security advisories (CVE/GHSA/OSV). |
 | **research_search** | `research_search.rs` | Search academic/research sources. |
 | **batch_fetch** | `batch_fetch.rs` | Fetch tagged web or repository items. |
@@ -1312,4 +1312,4 @@ the method and the correction history are in
 
 ## Source verification
 
-2026-12-05 — checked `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`; sorted matches use zero-based `offset`, default `limit` to 200 (clamped to 1–1000), cap output at 16 KiB, and provide `next_offset` when a page has more results.
+2026-12-05 — checked `src/tool/glob.rs::GlobTool::execute` and `render_glob_page`, plus `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; glob uses bounded zero-based pages, and the local tree discloses active ignore filters and honors `include_ignored` without treating filtering as truncation.
