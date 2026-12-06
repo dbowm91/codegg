@@ -126,7 +126,6 @@ impl App {
                     self.close_dialog();
                     return;
                 }
-                let already_selected = self.agent_state.current_model == model;
                 self.agent_state.current_model = model.clone();
                 self.dialog_state
                     .model_dialog
@@ -146,23 +145,6 @@ impl App {
                     .as_ref()
                     .and_then(crate::commands::reasoning::override_for);
                 self.persist_model_selection(&model);
-                if already_selected {
-                    // Only the level can be new. Re-writing the model demanded
-                    // a provider *connection* turn resolution never needs.
-                    if let Some(level) =
-                        reasoning.filter(|level| *level != self.ui_state.reasoning_mode)
-                    {
-                        let previous = self.ui_state.reasoning_mode.clone();
-                        self.ui_state.reasoning_mode = level.clone();
-                        crate::commands::reasoning::start_preference_update(
-                            self,
-                            crate::commands::reasoning::override_for(&level),
-                            previous,
-                        );
-                    }
-                    self.close_dialog();
-                    return;
-                }
                 // `persist_model_selection` writes only the last-used
                 // *preference*. The daemon resolves turns from its durable
                 // `SessionSelection`, so without this the box, the tab and
@@ -501,8 +483,9 @@ impl App {
                 self.close_dialog();
             }
             TuiMsg::ThemePreviewChanged { theme_id } => {
-                // Live preview only: nothing is persisted, and the picker's
-                // `original_id` (captured on the first navigation) is kept.
+                // Live preview only. Don't persist; don't change the
+                // picker's `original_id` (already captured on the first
+                // navigation). Don't close anything.
                 if let Some(theme) = self.theme_registry.get_tui(&theme_id) {
                     self.ui_state.theme = Arc::new(theme);
                 }
@@ -717,9 +700,10 @@ impl App {
                 approval_mode,
                 sandbox_profile,
             } => {
-                // `resolve_policy_selection` tears the selector down and returns
-                // the parsed target; `request_policy_change` owns the warnings,
-                // the extra confirmation and the daemon CAS.
+                // `resolve_policy_selection` tears the selector down and
+                // returns the parsed target; `request_policy_change` then
+                // owns the warning matrix, any extra confirmation, and the
+                // daemon CAS. Neither step can be skipped from here.
                 if let Some((mode, profile)) = crate::commands::policy::resolve_policy_selection(
                     self,
                     approval_mode,
