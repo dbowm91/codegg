@@ -5756,6 +5756,7 @@ pub(crate) fn eggpool_error_code(error: &crate::core::eggpool::EggpoolError) -> 
         crate::core::eggpool::EggpoolError::CredentialStore => "credential_store_unavailable",
         crate::core::eggpool::EggpoolError::MasterKeyMissing => "master_key_missing",
         crate::core::eggpool::EggpoolError::Conflict => "connection_conflict",
+        crate::core::eggpool::EggpoolError::NameTaken(_) => "connection_name_taken",
         crate::core::eggpool::EggpoolError::Cancelled => "connection_cancelled",
         crate::core::eggpool::EggpoolError::Probe(reason) => reason.code(),
         crate::core::eggpool::EggpoolError::Storage => "connection_storage_error",
@@ -5777,6 +5778,10 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
         crate::core::eggpool::EggpoolError::Conflict => {
             "This provider is already connected. Open /connections and press \
              'd' to remove the existing connection first, then run /connect again"
+        }
+        crate::core::eggpool::EggpoolError::NameTaken(_) => {
+            "A connection with this name already points at a different endpoint. Choose another \
+             name, or remove that connection first"
         }
         crate::core::eggpool::EggpoolError::Cancelled => "Connection provisioning was cancelled",
         crate::core::eggpool::EggpoolError::Probe(reason) => match reason {

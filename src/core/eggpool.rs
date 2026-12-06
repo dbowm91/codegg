@@ -66,6 +66,8 @@ pub enum EggpoolError {
     MasterKeyMissing,
     #[error("connection provisioning conflict")]
     Conflict,
+    #[error("connection name '{0}' is already in use for this provider")]
+    NameTaken(String),
     #[error("connection provisioning was cancelled")]
     Cancelled,
     #[error("Eggpool probe failed: {0:?}")]
@@ -352,29 +354,35 @@ impl ProviderConnectionProvisioner {
         let idempotency_key = idempotency_key(&spec);
         let scope_parts = storage_scope(&spec.scope);
 
-        // Replacement, not refusal.
-        //
-        // Re-running `/connect` for a provider that is already connected is the
-        // normal way to rotate its credential (a new key, a changed plan), so
-        // refusing with `Conflict` made the surface unusable: the user had to
-        // discover `/connections`, tombstone the connection by hand, and only
-        // then could they re-add the very provider they were trying to update.
-        //
-        // The existing active connection is recorded here and carried through
-        // provisioning. It is *not* tombstoned up front: the new credential is
-        // probed first, and only a successful probe swaps the connection. A bad
-        // key therefore fails without destroying a working configuration.
-        let superseded = sqlx::query_as::<_, (String, i64)>(
-            "SELECT id, revision FROM provider_connections WHERE provider_kind = ? AND endpoint = ? AND tls_policy = ? AND scope_kind = ? AND scope_ref = ? AND state = 'active'",
+        // Replacement, not refusal: re-running `/connect` under an existing
+        // name is how a credential is rotated, so refusing with `Conflict` made
+        // the surface unusable. The named connection is recorded here and
+        // carried through provisioning, never tombstoned up front, so a bad key
+        // fails without destroying a working configuration.
+        // The display name is the connection's identity within its provider:
+        // reusing a name rotates that connection, a new name adds one beside
+        // it, and one name may never point at two endpoints, because
+        // `provider:name/model` has to address exactly one connection.
+        let named = sqlx::query_as::<_, (String, i64, String, String, String, String)>(
+            "SELECT id, revision, endpoint, tls_policy, scope_kind, scope_ref FROM provider_connections WHERE provider_kind = ? AND display_name = ? AND state = 'active'",
         )
         .bind(&spec.provider_storage_key)
-        .bind(spec.endpoint.as_str())
-        .bind(tls_key(spec.tls_policy))
-        .bind(scope_parts.0)
-        .bind(scope_parts.1)
-        .fetch_optional(&self.pool)
+        .bind(&spec.display_name)
+        .fetch_all(&self.pool)
         .await
         .map_err(|_| EggpoolError::Storage)?;
+        let superseded = match named.as_slice() {
+            [] => None,
+            [(id, revision, endpoint, tls, scope_kind, scope_ref)]
+                if endpoint.as_str() == spec.endpoint.as_str()
+                    && tls.as_str() == tls_key(spec.tls_policy)
+                    && scope_kind.as_str() == scope_parts.0
+                    && scope_ref.as_str() == scope_parts.1 =>
+            {
+                Some((id.clone(), *revision))
+            }
+            _ => return Err(EggpoolError::NameTaken(spec.display_name.clone())),
+        };
         if let Some((existing_id, _)) = superseded.as_ref() {
             tracing::info!(
                 %existing_id,
@@ -383,14 +391,9 @@ impl ProviderConnectionProvisioner {
             );
         }
 
-        // In-flight duplicate guard. This deliberately counts only *non-terminal*
-        // states: a 'committed' row records that provisioning succeeded, not
-        // that the provider is unavailable. Counting 'committed' here made a
-        // permanently-unique `idempotency_key` (see the table constraint) block
-        // every future /connect for a provider the user had ever connected, so
-        // the second attempt at any provider failed with `connection_conflict`.
-        // Duplicate detection for an existing connection is the active-row
-        // query above; this guard only rejects a genuinely concurrent attempt.
+        // In-flight duplicate guard: only *non-terminal* states count, because a
+        // 'committed' row records that provisioning succeeded. Counting it made
+        // the permanently-unique `idempotency_key` block every future /connect.
         if sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM provider_provisioning WHERE idempotency_key = ? AND state IN ('staged', 'probing')",
         )
@@ -2726,6 +2729,7 @@ fn error_code(error: &EggpoolError) -> &'static str {
         EggpoolError::UnsupportedProvider(_) => "unsupported_provider",
         EggpoolError::UnsupportedCredentialKind => "unsupported_credential_kind",
         EggpoolError::Conflict => "connection_conflict",
+        EggpoolError::NameTaken(_) => "connection_name_taken",
         EggpoolError::Storage => "connection_storage_error",
         EggpoolError::Rotation(_) => "connection_rotation_failed",
         EggpoolError::Refresh(_) => "connection_refresh_failed",
@@ -2754,6 +2758,8 @@ fn model_dto(
 fn idempotency_key(spec: &NormalizedSpec) -> String {
     let mut h = Sha256::new();
     h.update(spec.provider_id.as_bytes());
+    h.update([0]);
+    h.update(spec.display_name.as_bytes());
     h.update([0]);
     h.update(spec.endpoint.as_str().as_bytes());
     h.update([0]);
@@ -3548,6 +3554,136 @@ mod tests {
             !matches!(outcome, Err(EggpoolError::Conflict)),
             "reconnecting the same provider endpoint must not be rejected as a \
              conflict; got {outcome:?}"
+        );
+    }
+
+    /// The display name is the connection's identity within its provider: a
+    /// second name is a second connection, and the first stays live.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_second_name_adds_a_connection_beside_the_first() {
+        let _master = MasterKeyGuard::new("eggpool-two-names-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        let mut personal = request(&host);
+        personal.display_name = Some("personal".to_string());
+        personal.operation_id = Some("prov-two-names-1".to_string());
+        provisioner
+            .create(personal)
+            .await
+            .expect("the first name provisions");
+
+        let mut work = request(&host);
+        work.display_name = Some("work".to_string());
+        work.operation_id = Some("prov-two-names-2".to_string());
+        provisioner
+            .create(work)
+            .await
+            .expect("a second name provisions beside the first");
+        server.join().expect("fake server joins");
+
+        let active: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM provider_connections WHERE state = 'active' ORDER BY display_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("active names");
+        assert_eq!(
+            active,
+            vec!["personal".to_string(), "work".to_string()],
+            "each name keeps its own live connection"
+        );
+        let journal: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_provisioning WHERE state = 'committed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("journal rows");
+        assert_eq!(
+            journal, 2,
+            "the second name must not retire the first connection's provisioning record"
+        );
+    }
+
+    /// Reusing a name rotates that connection rather than adding one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reusing_a_name_replaces_that_connection() {
+        let _master = MasterKeyGuard::new("eggpool-reuse-name-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        for (index, operation) in ["prov-reuse-name-1", "prov-reuse-name-2"]
+            .iter()
+            .enumerate()
+        {
+            let mut reused = request(&host);
+            reused.display_name = Some("work".to_string());
+            reused.operation_id = Some((*operation).to_string());
+            provisioner.create(reused).await.unwrap_or_else(|error| {
+                panic!("attempt {index} with the same name must succeed: {error:?}")
+            });
+        }
+        server.join().expect("fake server joins");
+
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM provider_connections WHERE display_name = 'work' ORDER BY state",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("states");
+        assert_eq!(
+            states,
+            vec!["active".to_string(), "disabled".to_string()],
+            "the same name replaces the connection it names"
+        );
+    }
+
+    /// One name may not address two endpoints, because `provider:name/model`
+    /// has to resolve to exactly one connection.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_name_may_not_address_two_endpoints() {
+        let _master = MasterKeyGuard::new("eggpool-name-taken-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool(Duration::ZERO);
+
+        let mut first = request(&host);
+        first.display_name = Some("work".to_string());
+        first.operation_id = Some("prov-name-taken-1".to_string());
+        provisioner.create(first).await.expect("first endpoint");
+        server.join().expect("fake server joins");
+
+        let mut elsewhere = request("127.0.0.1");
+        elsewhere.port = Some(9);
+        elsewhere.display_name = Some("work".to_string());
+        elsewhere.operation_id = Some("prov-name-taken-2".to_string());
+        let error = provisioner
+            .create(elsewhere)
+            .await
+            .expect_err("the name is already pointing at another endpoint");
+        assert!(
+            matches!(error, EggpoolError::NameTaken(_)),
+            "a taken name must be a typed refusal, not a replacement: {error:?}"
         );
     }
 
