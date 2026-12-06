@@ -3695,7 +3695,12 @@ impl App {
             plan: derived.plan.as_ref(),
             live_work_status: self.sidebar_live_work_status(),
         };
-        self.sidebar.population_is_current(&inputs)
+        if !self.sidebar.population_is_current(&inputs) {
+            return false;
+        }
+        let mut current_vitals = self.build_session_vitals();
+        current_vitals.last_turn_age = self.sidebar.session_vitals().last_turn_age.clone();
+        self.sidebar.session_vitals() == &current_vitals
     }
 
     /// The sidebar's live-work badge, derived from the projection's status.
@@ -4747,6 +4752,67 @@ mod session_panel_vitals_tests {
         assert!(vitals.last_turn_age.is_none());
         assert!(vitals.cache.is_none());
         assert!(vitals.speed.is_none());
+    }
+
+    #[test]
+    fn core_completion_invalidates_cached_vitals_without_projection_advance() {
+        use codegg::protocol::core::CoreEvent;
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-core-cache".to_string(),
+            ..Default::default()
+        });
+        app.populate_session_panel();
+        assert!(app.sidebar_inputs_are_current());
+
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "session-core-cache".to_string(),
+            turn_id: "turn-core-cache".to_string(),
+        });
+        app.session_state
+            .turn_vitals_start
+            .as_mut()
+            .expect("matching start captured")
+            .started_at = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.apply_core_event(CoreEvent::TurnCompleted {
+            session_id: "session-core-cache".to_string(),
+            turn_id: "turn-core-cache".to_string(),
+            stop_reason: "completed".to_string(),
+            input_tokens: Some(64),
+            output_tokens: Some(18),
+            cached_tokens: Some(16),
+            reasoning_tokens: None,
+            provider_allowance_micros: None,
+            context_limit: Some(128_000),
+        });
+
+        assert!(
+            !app.sidebar_inputs_are_current(),
+            "core-owned metrics must invalidate rows even when the projection cursor did not move"
+        );
+        app.populate_session_panel_if_needed();
+        let vitals = app.sidebar.session_vitals();
+        assert_eq!(
+            vitals.context.as_ref().map(|context| context.used),
+            Some(64)
+        );
+        assert_eq!(
+            vitals.context.as_ref().map(|context| context.limit),
+            Some(128_000)
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.read_tokens),
+            Some(16)
+        );
+        assert_eq!(
+            vitals.cache.as_ref().map(|cache| cache.new_tokens),
+            Some(48)
+        );
+        assert_eq!(
+            vitals.speed.as_ref().map(|speed| speed.tokens_per_second),
+            Some(9)
+        );
     }
 
     #[test]
