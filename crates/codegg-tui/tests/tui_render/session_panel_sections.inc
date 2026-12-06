@@ -37,9 +37,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::Terminal;
 
-/// The order the editor produces after one `J` on its opening second row
-/// (`Session`): every default section, with `Git` and `Session` swapped.
-const REORDERED: &str = "vitals,git,session,config,goal,plan,todos,subagents,jobs,mcp,skills,\
+/// One `J` moves Todos below Subagents in the current default selection.
+const REORDERED: &str = "vitals,session,goal,plan,subagents,todos,jobs,mcp,skills,\
                          snippets,file-changes,tool-programs,agent-runs,convergences";
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -311,35 +310,42 @@ fn typing_narrows_the_list_and_esc_steps_back_to_normal_without_losing_the_query
 fn control_d_and_control_u_page_the_section_list() {
     let mut app = test_app();
     open_editor(&mut app);
-    let first = editor_rows(&mut app, 100, 16).join("\n");
+    let first = editor_rows(&mut app, 100, 16);
+    let first_list = list_rows(&first);
     assert!(
-        first.contains("Vitals"),
-        "the list opens on its first row: {first}"
+        first_list
+            .first()
+            .is_some_and(|row| row.contains("Vitals") && row.contains('▸')),
+        "the list opens with its first row highlighted: {first:?}"
     );
+    let visible_rows = first_list.len();
 
     app.on_key(key(KeyCode::Char('d'), KeyModifiers::CONTROL));
     let paged = editor_rows(&mut app, 100, 16);
-    let text = paged.join("\n");
+    let paged_text = paged.join("\n");
+    let paged_list = list_rows(&paged);
     assert!(
-        !text.contains("Vitals"),
-        "Ctrl+D must move a window past the first row: {text}"
+        !paged_text.contains("Vitals"),
+        "Ctrl+D must move the window past the first row: {paged_text}"
+    );
+    assert_eq!(
+        paged_list.len(),
+        visible_rows,
+        "the next page keeps the same rendered row capacity: {paged:?}"
     );
     assert!(
-        text.contains("Skills"),
-        "the window one page down must be on screen: {text}"
-    );
-    assert!(
-        paged
-            .iter()
-            .any(|row| row.contains('▸') && row.contains("Skills")),
-        "the highlight must move with the page: {paged:?}"
+        paged_list.last().is_some_and(|row| row.contains('▸')),
+        "Ctrl+D must move the highlight by one page to the bottom visible row: {paged:?}"
     );
 
     app.on_key(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
-    let back = editor_rows(&mut app, 100, 16).join("\n");
+    let back = editor_rows(&mut app, 100, 16);
+    let back_list = list_rows(&back);
     assert!(
-        back.contains("Vitals") && back.contains('▸'),
-        "Ctrl+U must page back to the top: {back}"
+        back_list
+            .first()
+            .is_some_and(|row| row.contains("Vitals") && row.contains('▸')),
+        "Ctrl+U must page back to the first highlighted row: {back:?}"
     );
 }
 
@@ -380,12 +386,16 @@ fn reordering_an_unselected_row_refuses_with_a_rendered_reason() {
 fn enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order() {
     let mut app = test_app();
     open_editor(&mut app);
-    app.on_key(plain('j')); // highlight the opening second row: Session
+    // Select Todos after Vitals, Session, Goal and Plan.
+    for _ in 0..4 {
+        app.on_key(plain('j'));
+    }
     app.on_key(key(KeyCode::Char('J'), KeyModifiers::SHIFT));
 
     assert_eq!(
         app.sidebar.sections().stored(),
-        REORDERED,
+        "vitals,session,goal,plan,subagents,todos,jobs,mcp,skills,\
+         snippets,file-changes,tool-programs,agent-runs,convergences",
         "the live preview must already carry the gesture's order before Enter"
     );
 
@@ -401,16 +411,16 @@ fn enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order() {
     );
 
     let panel = panel_column(&mut app, 150, 45);
-    let git = panel
+    let subagents = panel
         .lines()
-        .position(|line| line.starts_with("│ Git"))
-        .unwrap_or_else(|| panic!("the Git header must paint as its own row: {panel:?}"));
-    let session = panel
+        .position(|line| line.contains("Subagents ("))
+        .unwrap_or_else(|| panic!("the Subagents header must paint as its own row: {panel:?}"));
+    let todos = panel
         .lines()
-        .position(|line| line.starts_with("│ Session"))
-        .unwrap_or_else(|| panic!("the Session header must paint as its own row: {panel:?}"));
+        .position(|line| line.contains("Todos ("))
+        .unwrap_or_else(|| panic!("the Todos header must paint as its own row: {panel:?}"));
     assert!(
-        git < session,
+        subagents < todos,
         "the committed order must be the painted order: {panel:?}"
     );
 }

@@ -857,7 +857,10 @@ fn a_toast_is_only_its_message_and_a_border() {
         !text.contains('█') && !text.contains('░'),
         "a toast must not draw a progress bar"
     );
-    let overlay = app.frame_plan.toast.expect("toast claims a planned overlay");
+    let overlay = app
+        .frame_plan
+        .toast
+        .expect("toast claims a planned overlay");
     assert_toast_shape(&buf, overlay, "Build completed successfully");
 }
 
