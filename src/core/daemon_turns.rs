@@ -1505,9 +1505,8 @@ impl CoreDaemon {
                 let config = super::load_config_or_default();
                 let mut registry = crate::provider::ProviderRegistry::new();
                 // A live connection is the authority for its own provider, so
-                // the picker sees the same provider set a turn would use. Without
-                // it a rotated provider vanishes from `/models` and the TUI
-                // renders a permanently empty list.
+                // the picker sees what a turn would use; without it a rotated
+                // provider vanishes from `/models` as a permanently empty list.
                 let locators =
                     crate::core::session_selection::pool_connection_credential_locators(&pool)
                         .await;
@@ -1522,12 +1521,23 @@ impl CoreDaemon {
                 )
                 .with_pool(pool);
                 let models = discovery.refresh(&registry).await;
-                let model_ids: Vec<String> = models
-                    .iter()
-                    .map(|m| format!("{}/{}", m.provider, m.id))
-                    .collect();
+                // Rides with the id, because the picker draws this list.
+                let mut model_ids: Vec<String> = Vec::with_capacity(models.len());
+                let mut capabilities = serde_json::Map::new();
+                for model in &models {
+                    let name = format!("{}/{}", model.provider, model.id);
+                    let capability =
+                        crate::core::session_selection::reasoning_capability_dto_for_model(
+                            &config, &name,
+                        );
+                    capabilities.insert(
+                        name.clone(),
+                        serde_json::to_value(capability).unwrap_or(serde_json::Value::Null),
+                    );
+                    model_ids.push(name);
+                }
                 Ok(CoreResponse::Json {
-                    data: serde_json::json!({ "models": model_ids }),
+                    data: serde_json::json!({ "models": model_ids, "capabilities": capabilities }),
                 })
             }
             CoreRequest::Subscribe { session_id } => {

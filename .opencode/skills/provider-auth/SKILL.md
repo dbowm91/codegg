@@ -212,15 +212,16 @@ to violate.
     the merged accepted-label set is the intersection of the declared sets,
     and an overlay that introduces a label, a bound, or an always-reasons
     value the effective record does not carry is rejected in full and the
-    rejection is reported. The admission policy is the kernel's
-    **fail-closed** default (`unsupported → Reject`, `unknown → Reject`,
-    `mixed → WarnDrop`): a selection the model does not accept is refused
-    at turn admission with a typed error naming the model and the
-    dimension, and no provider request is dispatched. A dropped dimension
-    is recorded as a notice that says what was dropped — a silently dropped
-    dimension is the defect this contract exists to remove. The kernel's
+    rejection is reported. `local_admission_policy` disposes as
+    `unsupported → WarnDrop`, `mixed → WarnDrop`, `unknown → Allow`: an
+    unestablished dimension is forwarded, because no contract is not
+    evidence of refusal, and a dropped one is recorded as a notice — a
+    silently dropped dimension is the defect this contract removes. The kernel's
     neutral capability type is status-only: it never validates a label, so
-    the accepted-label set stays in CodeGG's record.
+    the accepted-label set stays in CodeGG's record. Publish it on **every**
+    surface that lists models: the selection response is connection-scoped,
+    so a capability carried only there reaches no session on a configured
+    provider and the picker offers no level.
 13. **Media encoding is not model capability.** `media_bounds::validate_request_media`
     checks resolved `ProviderWirePolicy.media` and family limits before serialization;
     per-part limits are min(P002 cap, family cap). Video remains a `video/*` document.
@@ -276,4 +277,4 @@ env-reachable endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-04 against `media_bounds::MEDIA_BOUNDS`, `effective_media_limit` and `validate_request_media` in `crates/codegg-providers/src/media_bounds.rs`, and `encode_openai_chat`, `encode_openai_responses`, `encode_gemini` and `prepare_audio_request` in `crates/codegg-providers/src/wire.rs`, alongside the existing provider/auth symbols named above.
+Verified 2026-12-06 against `reasoning_capability_dto_for_model` in `src/core/session_selection.rs`, the `ModelsRefresh` arm in `src/core/daemon_turns.rs`, `UpdateModels` in `crates/codegg-tui/src/runtime/command_dispatch.rs`, `media_bounds::validate_request_media` and `wire.rs` encoders, alongside the symbols above.

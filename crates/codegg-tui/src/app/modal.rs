@@ -380,6 +380,9 @@ impl App {
             session_id,
             focus_connection_id: None,
         });
+        // The load answers per connection; a configured repo has none, so
+        // the refresh carries the level.
+        self.refresh_models();
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog) {

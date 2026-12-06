@@ -796,7 +796,33 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ListTasks => {
             start_list_tasks(app);
         }
-        TuiCommand::UpdateModels(models) => {
+        TuiCommand::UpdateModels {
+            models,
+            capabilities,
+        } => {
+            // Recorded first, so no row is drawn without its level.
+            for (model, capability) in capabilities {
+                app.record_reasoning_capability(
+                    crate::components::dialogs::model::bare_model_id(&model),
+                    Some(capability),
+                );
+            }
+            // The mounted box is a clone, so both instances take it.
+            {
+                let capabilities = app.ui_state.reasoning_capabilities.clone();
+                let loaded = models.clone();
+                let dialog = &mut app.dialog_state.model_dialog;
+                dialog.set_capabilities(capabilities.clone());
+                dialog.set_capabilities_loaded(loaded.clone());
+                app.focus_manager
+                    .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                        crate::components::component::DialogType::Model,
+                        move |mounted| {
+                            mounted.set_capabilities(capabilities);
+                            mounted.set_capabilities_loaded(loaded);
+                        },
+                    );
+            }
             app.set_models(models);
         }
         TuiCommand::TaskSchedule {
@@ -1506,10 +1532,8 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 .collect::<Vec<_>>();
             if error.is_none() {
                 if let Some(selection) = selection.as_ref() {
-                    // The capability rides on the model-resolution response.
-                    // Recording it here is what lets `/reasoning` offer the
-                    // model's own options instead of the known-label
-                    // fallback.
+                    // The capability rides on the model-resolution response;
+                    // recording it lets `/reasoning` offer the model's own.
                     if let codegg_protocol::provider::SessionSelectionDto::Selected {
                         model, ..
                     } = selection
@@ -3617,6 +3641,69 @@ mod stale_completion_tests {
         assert!(
             !text.contains("fallback"),
             "a row with published levels must no longer paint a fallback:\n{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_configured_catalog_delivers_the_levels_its_own_list_carries() {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::model::ModelDialog;
+        use codegg_protocol::provider::{ReasoningCapabilityAxis, ReasoningCapabilityDto};
+
+        let mut app = App::new_for_testing("/tmp".into());
+        let model = "opencode_go/deepseek-v4.1-flash";
+        let mut dialog = ModelDialog::new(app.ui_state.theme.clone());
+        dialog.set_models(vec![model.to_string()]);
+        dialog.set_current(model);
+        dialog.initialize_selection();
+        app.focus_manager.push(Box::new(dialog));
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::UpdateModels {
+                models: vec![model.to_string()],
+                capabilities: vec![(
+                    model.to_string(),
+                    ReasoningCapabilityDto {
+                        effort: ReasoningCapabilityAxis::Supported,
+                        accepted_effort_labels: vec!["low".into(), "high".into(), "max".into()],
+                        ..ReasoningCapabilityDto::default()
+                    },
+                )],
+            },
+        )
+        .await;
+
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the mounted model dialog");
+        let buffer = terminal.backend().buffer();
+        let text = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            app.focus_manager.has_dialog(DialogType::Model),
+            "the list completion updates the mounted box"
+        );
+        assert!(
+            !text.contains("reasoning capability not returned"),
+            "a list that published a level must not paint the missing-capability note:\n{text}"
+        );
+        assert!(
+            text.contains("max"),
+            "the row must paint the level the same list published:\n{text}"
+        );
+        assert!(
+            !text.contains("fallback"),
+            "a published level is not a fallback:\n{text}"
         );
     }
 }

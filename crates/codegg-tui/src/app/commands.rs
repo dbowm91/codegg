@@ -391,7 +391,10 @@ pub enum TuiCommand {
         project_id: String,
         catalogue: Option<codegg_protocol::skill::SkillCatalogueDto>,
     },
-    UpdateModels(Vec<String>),
+    UpdateModels {
+        models: Vec<String>,
+        capabilities: Vec<(String, codegg_protocol::provider::ReasoningCapabilityDto)>,
+    },
     ResearchListRuns,
     ResearchLoadRun {
         run_id: String,

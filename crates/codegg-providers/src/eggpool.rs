@@ -266,6 +266,9 @@ const OVERLAY_CAPABILITY_PATHS: [&str; 3] = [
 /// The keys a published accepted-effort ladder may use.
 const OVERLAY_LABEL_KEYS: [&str; 2] = ["accepted_efforts", "supported_efforts"];
 
+/// Where a capability pair lives. The effort is the array, not a status.
+const OVERLAY_REASONING_PATHS: [&str; 2] = ["/capabilities/reasoning", "/reasoning"];
+
 /// A bounded, typed thinking-capability overlay retained for one model.
 ///
 /// The overlay carries the **narrowing** record — the only part that ever
@@ -502,10 +505,9 @@ enum OverlayBound {
 
 /// Parse the published thinking-capability contract of one catalog entry.
 ///
-/// Returns `None` when the entry carries no usable contract, and a record
-/// whose dimensions are `Unknown` where the published content is malformed,
-/// oversized, or of the wrong type. The parse never fails: a malformed
-/// contract must not break catalog discovery.
+/// Returns `None` when the entry carries no usable contract, and a
+/// dimension is `Unknown` where the content is malformed. The parse never
+/// fails: a malformed contract must not break catalog discovery.
 fn parse_thinking_overlay(entry: &Value) -> Option<EggpoolThinkingOverlay> {
     let thinking = OVERLAY_CAPABILITY_PATHS
         .iter()
@@ -617,6 +619,50 @@ fn record_declares_anything(record: &ReasoningCapabilityRecord) -> bool {
         || record.max_thinking_budget.is_some()
 }
 
+/// Parse a block publishing reasoning as a capability pair: `effort` is the
+/// ladder array, so it bypasses overlay_labels_field, and a ladder beside a
+/// refusal or a support claim without one declares nothing.
+fn parse_reasoning_overlay(entry: &Value) -> Option<EggpoolThinkingOverlay> {
+    let reasoning = OVERLAY_REASONING_PATHS
+        .iter()
+        .find_map(|path| entry.pointer(path))
+        .filter(|value| value.is_object())?;
+    let published_support = reasoning.get("supported").and_then(Value::as_bool);
+    let labels = match reasoning.get("effort") {
+        None => OverlayLabels::Absent,
+        Some(value) => parse_overlay_labels(value),
+    };
+    let (effort_status, accepted_effort_labels) = match labels {
+        OverlayLabels::Malformed => (ReasoningCapabilityStatus::Unknown, None),
+        OverlayLabels::Absent => match published_support {
+            Some(false) => (ReasoningCapabilityStatus::Unsupported, None),
+            Some(true) | None => (ReasoningCapabilityStatus::Unknown, None),
+        },
+        OverlayLabels::Present(labels) => match published_support {
+            Some(false) => (ReasoningCapabilityStatus::Unknown, None),
+            Some(true) | None => (ReasoningCapabilityStatus::Supported, Some(labels)),
+        },
+    };
+
+    let record = ReasoningCapabilityRecord {
+        effort_status,
+        accepted_effort_labels,
+        disable_status: ReasoningCapabilityStatus::Unknown,
+        budget_status: ReasoningCapabilityStatus::Unknown,
+        min_thinking_budget: None,
+        max_thinking_budget: None,
+        always_reasons_status: ReasoningCapabilityStatus::Unknown,
+        always_reasons: None,
+    };
+    if !record_declares_anything(&record) {
+        return None;
+    }
+    Some(EggpoolThinkingOverlay {
+        record,
+        always_reasons_claim: None,
+    })
+}
+
 /// Read one published status string, preferring the documented
 /// `control_contract` spelling over the flat one.
 fn overlay_status_field(thinking: &Value, contract: Option<&Value>, key: &str) -> Option<String> {
@@ -683,14 +729,10 @@ fn parse_overlay_status(value: Option<&str>) -> ReasoningCapabilityStatus {
     }
 }
 
-/// Parse a published accepted-effort ladder into a bounded, deduplicated set.
-///
-/// The ladder is **deduplicated** (a repeated label is the same label) and
-/// **bounded**: at most [`MAX_REASONING_CAPABILITY_LABELS`] labels, each at
-/// most [`MAX_REASONING_CAPABILITY_LABEL_BYTES`] bytes. Content that
-/// violates a bound is discarded whole — the dimension degrades to
-/// `Unknown` — rather than truncated, because a truncated ladder would
-/// present a subset as if it were the published one.
+/// Parse a published ladder into a bounded, deduplicated set: a repeated
+/// label is one label, and content violating a bound is discarded whole —
+/// degrading to `Unknown` — never truncated, which would present a subset
+/// as the published one.
 fn parse_overlay_labels(value: &Value) -> OverlayLabels {
     let Some(array) = value.as_array() else {
         return OverlayLabels::Malformed;
@@ -1571,7 +1613,7 @@ fn parse_summary(
         // The published thinking-capability contract is **retained**, not
         // discarded. It is held apart from the model summary so the
         // catalog digest keeps hashing `id` and `name` only.
-        let overlay = parse_thinking_overlay(item);
+        let overlay = parse_thinking_overlay(item).or_else(|| parse_reasoning_overlay(item));
         match overlays.entry(id.to_owned()) {
             Entry::Vacant(slot) => {
                 slot.insert(match overlay {
@@ -2226,6 +2268,40 @@ mod tests {
         format!(
             "{{\"data\":[{{\"id\":\"{model}\",\"name\":\"{model}\",\"thinking\":{{\"effort\":\"supported\",\"supported_efforts\":[{ladder}]}}}}]}}"
         )
+    }
+
+    /// The reasoning-pair shape CodeGG's own gateway publishes.
+    const REASONING_PAIR_RESPONSE: &str = r#"{"data":[{"id":"m","name":"m","capabilities":{"reasoning":{"supported":true,"effort":["low","high","max"]}}}]}"#;
+
+    #[test]
+    fn the_catalog_parse_retains_the_reasoning_capability_pair() {
+        let summary = parse(REASONING_PAIR_RESPONSE);
+        let overlay = summary
+            .capability_overlay
+            .for_model("m")
+            .expect("the published reasoning ladder is retained");
+        let record = overlay.record();
+        assert_eq!(record.effort_status, ReasoningCapabilityStatus::Supported);
+        let expected = labels(&["high", "low", "max"]);
+        assert_eq!(
+            record.accepted_effort_labels.as_deref(),
+            Some(expected.as_slice())
+        );
+        assert_eq!(record.disable_status, ReasoningCapabilityStatus::Unknown);
+        assert_eq!(record.budget_status, ReasoningCapabilityStatus::Unknown);
+    }
+
+    #[test]
+    fn a_reasoning_refusal_beside_a_ladder_declares_nothing() {
+        let body = r#"{"data":[{"id":"m","name":"m","capabilities":{"reasoning":{"supported":false,"effort":["low"]}}}]}"#;
+        assert!(parse(body).capability_overlay.for_model("m").is_none());
+    }
+
+    #[test]
+    fn a_reasoning_support_claim_without_a_ladder_declares_nothing() {
+        let body =
+            r#"{"data":[{"id":"m","name":"m","capabilities":{"reasoning":{"supported":true}}}]}"#;
+        assert!(parse(body).capability_overlay.for_model("m").is_none());
     }
 
     #[test]

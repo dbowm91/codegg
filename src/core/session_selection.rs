@@ -282,7 +282,14 @@ pub fn reasoning_capability_dto(
     model_id: &str,
 ) -> ReasoningCapabilityDto {
     let model = format!("{provider}/{model_id}", provider = provider_kind.as_str());
-    let profile = codegg_core::model_profile::ModelProfileResolver::new(config).resolve(&model);
+    reasoning_capability_dto_for_model(config, &model)
+}
+
+pub fn reasoning_capability_dto_for_model(
+    config: &crate::config::schema::Config,
+    model: &str,
+) -> ReasoningCapabilityDto {
+    let profile = codegg_core::model_profile::ModelProfileResolver::new(config).resolve(model);
     // A model with no published record has no established dimension. The
     // record's own default is exactly that: every axis unknown.
     let record = profile.reasoning_capability.unwrap_or_default();
@@ -1611,6 +1618,26 @@ mod tests {
         assert!(
             !codes.contains(&"provider_not_found"),
             "a resolver failure is never a registry-miss report",
+        );
+    }
+
+    #[test]
+    fn a_configured_model_string_resolves_its_own_published_ladder() {
+        use codegg_protocol::provider::ReasoningCapabilityAxis;
+
+        let config = crate::config::schema::Config::default();
+
+        let flash =
+            super::reasoning_capability_dto_for_model(&config, "opencode_go/deepseek-v4.1-flash");
+        assert_eq!(flash.effort, ReasoningCapabilityAxis::Supported);
+        assert_eq!(flash.accepted_effort_labels, vec!["low", "high", "max"]);
+
+        let unestablished =
+            super::reasoning_capability_dto_for_model(&config, "opencode_go/some-unpublished");
+        assert_eq!(unestablished.effort, ReasoningCapabilityAxis::Unknown);
+        assert!(
+            unestablished.accepted_effort_labels.is_empty(),
+            "a model nobody published a contract for must offer no label",
         );
     }
 }

@@ -11381,7 +11381,36 @@ impl App {
                                 .iter()
                                 .filter_map(|m| m.as_str().map(ToOwned::to_owned))
                                 .collect();
-                            if tx.send(TuiCommand::UpdateModels(model_ids)).await.is_err() {
+                            // The daemon resolved the capability for each of
+                            // these models and published it beside the id. A
+                            // value that does not decode is dropped rather
+                            // than guessed at: an unreadable capability is
+                            // the same "not established" a missing one is.
+                            let capabilities: Vec<(
+                                String,
+                                codegg::protocol::provider::ReasoningCapabilityDto,
+                            )> = data
+                                .get("capabilities")
+                                .and_then(|v| v.as_object())
+                                .map(|published| {
+                                    published
+                                        .iter()
+                                        .filter_map(|(model, value)| {
+                                            serde_json::from_value(value.clone())
+                                                .ok()
+                                                .map(|capability| (model.clone(), capability))
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if tx
+                                .send(TuiCommand::UpdateModels {
+                                    models: model_ids,
+                                    capabilities,
+                                })
+                                .await
+                                .is_err()
+                            {
                                 tracing::debug!("model refresh completion receiver is gone");
                             }
                         }

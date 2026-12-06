@@ -1559,6 +1559,15 @@ capability and a client that predates the field interoperate in both
 directions, and an absent capability reads as "unknown", never as "no
 reasoning".
 
+The **configured** catalog carries it too. `CoreRequest::ModelsRefresh`
+answers with `{"models": [...], "capabilities": {"<provider>/<model>": …}}`,
+each entry resolved from the model's own string by
+`reasoning_capability_dto_for_model`. This is the only path that reaches a
+session with **no** stored provider connection: the session-selection
+response is connection-scoped, so a capability keyed to it left every
+configured model offering no thinking level, even where the compiled
+baseline declared the exact ladder.
+
 The frontend's write path is the daemon's: `/reasoning` sends
 `CoreRequest::ReasoningPreferenceSet` with the daemon's preference revision as
 the compare-and-set, and the local display is updated from the daemon's
@@ -1615,17 +1624,25 @@ declares no dimension at all is absent, and the compiled baseline stands.
 value under one lock, so a turn never observes a partially updated capability
 and the request path cannot mutate an installed overlay.
 
-**It has no live source at this baseline.** The upstream
-`control_contract.accepted_efforts` contract is unimplemented in every
-available revision; the pinned `/v1/models` handler emits a flat four-key
-model object with no capability block; and the one capability shape upstream
-*does* expose at runtime rides an integrations-profile route CodeGG does not
-call. Every provider response therefore yields an **absent** overlay today,
-and the effective capability is the compiled baseline, exactly as before.
-This is **forward-compatible machinery, not a shipped behaviour change**. The
-route that would become the source, if a deployment ever published the
-contract on `/v1/models`, is the catalog response itself — the same body the
-probe already reads — so no new provider endpoint is required.
+**A third published shape is read.** Some deployments publish reasoning as a
+**capability pair**: `capabilities.reasoning.supported` beside
+`capabilities.reasoning.effort`, where `effort` is the ladder **array**
+rather than a status, so it cannot go through the status reader at all.
+`OVERLAY_REASONING_PATHS` names where that pair lives and
+`parse_reasoning_overlay` reads it. Only the effort dimension is declared: a
+ladder beside a refusal contradicts itself and declares nothing, and a
+support claim with no ladder declares nothing either. The OpenCode Go
+gateway publishes this shape on its `/v1/models` — `capabilities.reasoning`
+on each model, for example `deepseek-v4.1-flash` = `low, high, max` — so at
+a Zen deployment the overlay **does** have a live source. The upstream
+`control_contract.accepted_efforts` shape remains unimplemented.
+
+**The install site is still the integrator's.** A retained overlay narrows
+nothing until something installs it, and by the narrowing rule above it can
+never *establish* a dimension the effective record leaves `Unknown`. Today
+the level a frontend offers comes from the compiled baseline, carried to the
+picker on the models catalog payload; the retained overlay is recorded and
+revision-scoped, and is not yet applied.
 
 ### Reasoning intent at the wire boundary
 
@@ -2154,6 +2171,17 @@ Verified 2026-12-04 against `reasoning_options` and `ReasoningOptionSet` in
 and `wire_intent` in `crates/codegg-providers/src/capability.rs`, and
 `evaluate_reasoning_selection` and `local_admission_policy` in
 `crates/codegg-core/src/model_profile/capability.rs`.
+
+Verified 2026-12-06 for the catalog-payload contract and the third overlay
+shape against `reasoning_capability_dto_for_model` in
+`src/core/session_selection.rs`, the `ModelsRefresh` arm in
+`src/core/daemon_turns.rs`, `SnapshotModels`/`UpdateModels` handling in
+`crates/codegg-tui/src/runtime/command_dispatch.rs`, and
+`OVERLAY_REASONING_PATHS`, `parse_reasoning_overlay` and
+`parse_overlay_labels` in `crates/codegg-providers/src/eggpool.rs`. The
+published shape was read live from `GET /zen/go/v1/models` on
+`opencode.ai`, whose `capabilities.reasoning.effort` arrays name the same
+ladders the compiled capture records.
 
 Verified 2026-12-04 against `ContentPart` and `ProviderWirePolicy` in
 `crates/codegg-providers/src/provider_core.rs`, and `validate_request_media`
