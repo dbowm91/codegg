@@ -757,3 +757,26 @@ a symlinked root — and on macOS `/tmp` is a symlink. The orchestrator confirme
 this independently against the pre-change commit (`220b763a0`): the same
 `get_or_register(std::path::Path::new("/tmp"))` call is present there, so the
 failure predates this line.
+
+## 16. Citation correction (2026-12-07)
+
+§3.3 attributes the session-scoped projection builder without naming where it
+is defined. Quoted, then corrected:
+
+> - `projection_snapshot_for_session` (`:167`) — attaches the transcript to each
+>   run's summary. This is the **only** production site that populates it, and
+>   it is the session-scoped builder.
+
+The definition is `src/core/daemon_refresh.rs::projection_snapshot_for_session`,
+and the production caller is `src/core/daemon_projection.rs`, which is where
+the transcript is attached to each run's summary. The substance of the
+paragraph is unchanged and is now resolvable: one definition, one production
+caller.
+
+## Source verification
+
+2026-12-07 (citation re-check): re-read
+`src/core/daemon_refresh.rs::projection_snapshot_for_session` and its wrapper
+`projection_snapshot_for_session_at`, and confirmed the only production call
+in `src/core/daemon_projection.rs`. The command results this record reports
+were not re-run; this block corrects an attribution, not an observation.

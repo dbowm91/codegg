@@ -109,3 +109,23 @@ The plan's own `### Correction 1` under §8 records why the superseded wording n
 ## Source verification
 
 Verified 2026-12-05 against `crates/codegg-tui/src/commands/sessions.rs` (`start_load_session_messages`, `transcript_load_error_message`, `dto_to_message`), `crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`, `src/core/daemon.rs::note_client_disconnected` and `a_client_disconnect_leaves_a_running_job_running`, `crates/codegg-protocol/src/projection/dto.rs::PartData`, `scripts/codegg_run_survives_tui.py`, and the `run-survival` dispatch in `scripts/verify.sh`. The command results in §3 were run on this tree. 2026-12-05 (citation re-check): re-read the definition `crates/codegg-core/src/protocol_conversions.rs::dto_to_message`, confirmed `crates/codegg-tui/src/commands/sessions.rs` calls `dtos_to_messages`, re-read `crates/codegg-protocol/src/dto.rs::PartData`, and confirmed `crates/codegg-protocol/src/projection/dto.rs` contains no `PartData` definition.
+
+### Citation correction (2026-12-07)
+
+§5's two citations do not resolve to the symbols they name. Quoted, then
+corrected:
+
+> `crates/codegg-tui/src/commands/sessions.rs::dto_to_message` converts by a serde round-trip, and `crates/codegg-protocol/src/projection/dto.rs::PartData` is structurally identical to the domain `PartData`.
+
+`dto_to_message` is defined in
+`crates/codegg-core/src/protocol_conversions.rs::dto_to_message`; the TUI's
+`crates/codegg-tui/src/commands/sessions.rs` calls it through
+`dtos_to_messages`. The protocol `PartData` is defined in
+`crates/codegg-protocol/src/dto.rs::PartData`, and
+`crates/codegg-protocol/src/projection/dto.rs` contains no `PartData`
+definition at all.
+
+The argument is unmoved: the conversion is a serde round-trip between
+structurally identical part types, so its error arm is unreachable from
+`CoreResponse::SessionMessages`. Only the paths are corrected; no conclusion,
+criterion or status in this record changes.
