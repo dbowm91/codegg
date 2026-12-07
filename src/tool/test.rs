@@ -592,22 +592,30 @@ impl TestTool {
         let summary = completion.summary;
         let completion_status = test_completion_status(completion.status, &summary);
         let is_no_tests = completion_status == "no_tests";
-        let marker = serde_json::json!({
-            "job_id": job.job_id.as_str(),
-            "kind": "test",
-            "status": completion_status,
-            "summary": summary,
-            "no_tests": is_no_tests,
-        });
-        Ok((
-            format!(
-                "{}\nCODEGG_VALIDATION_RESULT:{}",
-                marker["summary"].as_str().unwrap_or_default(),
-                marker
-            ),
-            status,
-        ))
+        let output = format_scheduled_test_result(
+            job.job_id.as_str(),
+            completion_status,
+            &summary,
+            is_no_tests,
+        );
+        Ok((output, status))
     }
+}
+
+fn format_scheduled_test_result(
+    job_id: &str,
+    completion_status: &str,
+    prose_summary: &str,
+    no_tests: bool,
+) -> String {
+    let marker = json!({
+        "job_id": job_id,
+        "kind": "test",
+        "status": completion_status,
+        "summary": completion_status,
+        "no_tests": no_tests,
+    });
+    format!("{prose_summary}\nCODEGG_VALIDATION_RESULT:{marker}")
 }
 
 /// Emit one structural `command_execute` event (family `test`)
@@ -1145,6 +1153,26 @@ mod tests {
             "unknown",
             "a degraded completion carries no verdict, so it is not a pass"
         );
+    }
+
+    #[test]
+    fn test_result_marker_summary_is_one_line_and_prose_is_emitted_once() {
+        use crate::scheduler::ExecutorStatus;
+        let prose = "no_tests: 0 tests selected\nfull runner report details";
+        let status = test_completion_status(ExecutorStatus::Completed, prose);
+        assert_eq!(status, "no_tests");
+        let output = format_scheduled_test_result("job-1", status, prose, status == "no_tests");
+        let (tool_text, marker_text) = output
+            .split_once("\nCODEGG_VALIDATION_RESULT:")
+            .expect("validation result marker");
+        assert_eq!(tool_text, prose);
+        assert_eq!(output.matches(prose).count(), 1);
+        let marker: serde_json::Value = serde_json::from_str(marker_text).expect("marker JSON");
+        let summary = marker["summary"].as_str().expect("marker summary");
+        assert!(summary.len() < prose.len());
+        assert!(!summary.contains('\n'));
+        assert_eq!(marker["status"], "no_tests");
+        assert_eq!(marker["no_tests"], true);
     }
 
     #[test]

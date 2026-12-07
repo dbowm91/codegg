@@ -148,6 +148,9 @@ impl Tool for EggsactTool {
         if self.codegg_name == "validate_json" {
             apply_validate_json_invalid_fix(&mut result);
         }
+        if self.codegg_name == "validate_toml" {
+            apply_validate_toml_invalid_fix(&mut result);
+        }
         if self.codegg_name == "text_diff_explain" {
             apply_diff_explain_ascii_fix(
                 &mut result,
@@ -194,6 +197,9 @@ impl Tool for EggsactTool {
         }
         if self.codegg_name == "validate_json" {
             apply_validate_json_invalid_fix(&mut result);
+        }
+        if self.codegg_name == "validate_toml" {
+            apply_validate_toml_invalid_fix(&mut result);
         }
         if self.codegg_name == "text_diff_explain" {
             apply_diff_explain_ascii_fix(
@@ -320,13 +326,21 @@ pub(crate) fn apply_math_caret_xor_fix(
     }
 }
 
-/// A12: `validate_json` invalid JSON arrives as `ok: true` with
-/// `result.valid: false`. `ok` is transport (tool ran); validity is
-/// `result.valid`/`verdict`. Emphasize `valid: false`/`verdict: invalid`
-/// first and flip the harness `success` so `success=false` agrees with the
-/// invalid payload instead of reading as a pass.
+/// Invalid JSON is a completed judgement: transport stays successful while
+/// `result.valid`/`verdict` describe the document. TOML uses the same rule.
 pub(crate) fn apply_validate_json_invalid_fix(
     result: &mut crate::eggsact::adapter::EggsactCallResult,
+) {
+    apply_validate_invalid_fix(result, "JSON_INVALID");
+}
+
+fn apply_validate_toml_invalid_fix(result: &mut crate::eggsact::adapter::EggsactCallResult) {
+    apply_validate_invalid_fix(result, "TOML_INVALID");
+}
+
+fn apply_validate_invalid_fix(
+    result: &mut crate::eggsact::adapter::EggsactCallResult,
+    invalid_code: &str,
 ) {
     let is_invalid = result
         .result
@@ -337,10 +351,6 @@ pub(crate) fn apply_validate_json_invalid_fix(
     if !is_invalid {
         return;
     }
-    result.success = false;
-    if result.output.starts_with("ok: true") {
-        result.output = result.output.replacen("ok: true", "ok: false", 1);
-    }
     if !result.output.contains("valid: false") {
         result.output = format!("valid: false\nverdict: invalid\n{}", result.output);
     } else if !result.output.contains("verdict: invalid") {
@@ -349,7 +359,18 @@ pub(crate) fn apply_validate_json_invalid_fix(
             .replace("valid: false", "valid: false\nverdict: invalid");
     }
     if result.machine_code.is_none() {
-        result.machine_code = Some("JSON_INVALID".to_string());
+        result.machine_code = Some(invalid_code.to_string());
+    }
+    let code_line = format!(
+        "machine_code: {}",
+        result.machine_code.as_deref().unwrap_or(invalid_code)
+    );
+    if !result.output.lines().any(|line| line == code_line) {
+        result.output = result.output.replacen(
+            "verdict: invalid\n",
+            &format!("verdict: invalid\n{code_line}\n"),
+            1,
+        );
     }
 }
 
@@ -1263,7 +1284,7 @@ pub fn build_eggsact_tools(runtime: Arc<EggsactRuntime>) -> (Vec<EggsactTool>, V
     always_visible.push(EggsactTool::new(
         "validate_json",
         "validate_json",
-        "Validate JSON syntax and report precise parse errors or structure info. Use before writing or editing JSON files. Pass real newlines, not literal backslash-n sequences. `ok` is transport (tool ran); validity is result.valid/verdict — check result.valid (valid:false means invalid even when ok:true); invalid JSON surfaces valid:false/verdict:invalid first with success=false. Validation bundle: validate_json/validate_toml/config_preflight; discover siblings via tool_search.",
+        "Validate JSON syntax and report precise parse errors or structure info. Use before writing or editing JSON files. Pass real newlines, not literal backslash-n sequences. `ok` is transport (tool ran); validity is result.valid/verdict — check result.valid (valid:false means invalid even when ok:true); invalid JSON surfaces valid:false/verdict:invalid first with success=true. Validation bundle: validate_json/validate_toml/config_preflight; discover siblings via tool_search.",
         simple_schema(json!({
             "text": { "type": "string", "description": "JSON text to validate" },
         }), &["text"]),
@@ -1276,7 +1297,7 @@ pub fn build_eggsact_tools(runtime: Arc<EggsactRuntime>) -> (Vec<EggsactTool>, V
     always_visible.push(EggsactTool::new(
         "validate_toml",
         "validate_toml",
-        "Validate TOML files (Cargo.toml, pyproject.toml, etc.) and report parse errors with line/column. Use before writing or editing TOML. Pass real newlines, not literal backslash-n sequences. Validation bundle: validate_json/validate_toml/config_preflight; discover siblings via tool_search.",
+        "Validate TOML files (Cargo.toml, pyproject.toml, etc.) and report parse errors with line/column. Use before writing or editing TOML. Pass real newlines, not literal backslash-n sequences. `ok` is transport (tool ran); check result.valid for document validity; invalid TOML surfaces valid:false/verdict:invalid first with success=true. Validation bundle: validate_json/validate_toml/config_preflight; discover siblings via tool_search.",
         simple_schema(json!({
             "text": { "type": "string", "description": "TOML text to validate" },
         }), &["text"]),
@@ -1989,30 +2010,33 @@ mod tests {
     }
 
     #[test]
-    fn validate_json_invalid_flips_success_and_emphasizes_valid() {
+    fn invalid_json_and_toml_are_completed_judgements() {
         let map: std::collections::HashMap<_, _> = descriptions().into_iter().collect();
         assert!(
             map["validate_json"].contains("result.valid"),
             "validate_json description must tell callers to check result.valid, got: {}",
             map["validate_json"]
         );
-        let mut result = crate::eggsact::adapter::EggsactCallResult {
-            output: "ok: true\nmachine_code: JSON_INVALID\nresult: {\"valid\": false}".to_string(),
-            success: true,
-            elapsed_ms: 1,
-            truncated: false,
-            machine_code: Some("JSON_INVALID".to_string()),
-            result: Some(serde_json::json!({"valid": false, "error": "trailing comma"})),
-            findings: None,
-            warnings: None,
-            error_type: None,
-            error: None,
-        };
+        let runtime = crate::eggsact::adapter::EggsactRuntime::new(
+            crate::eggsact::adapter::EggsactConfig::default(),
+        )
+        .expect("eggsact runtime");
+        let mut result = runtime
+            .call_json("validate_json", json!({"text": "{\"items\": [1,],}"}))
+            .expect("JSON validation call");
         apply_validate_json_invalid_fix(&mut result);
-        assert!(
-            !result.success,
-            "invalid JSON (valid:false) must flip success to false"
+        assert!(result.success, "invalid JSON remains a completed judgement");
+        assert_eq!(
+            result
+                .result
+                .as_ref()
+                .and_then(|value| value.get("valid"))
+                .and_then(serde_json::Value::as_bool),
+            Some(false),
+            "trailing-comma JSON must be reported invalid"
         );
+        assert_eq!(result.machine_code.as_deref(), Some("JSON_INVALID"));
+        assert!(result.output.contains("ok: true"));
         assert!(
             result.output.contains("valid: false"),
             "envelope must emphasize valid:false first, got: {}",
@@ -2023,6 +2047,36 @@ mod tests {
             "envelope must surface invalid verdict, got: {}",
             result.output
         );
+        assert!(result.output.starts_with("valid: false\nverdict: invalid"));
+        assert!(result.output.contains("machine_code: JSON_INVALID"));
+        let mut toml_result = runtime
+            .call_json("validate_toml", json!({"text": "value = [1, 2"}))
+            .expect("TOML validation call");
+        apply_validate_toml_invalid_fix(&mut toml_result);
+        assert!(
+            toml_result.success,
+            "invalid TOML remains a completed judgement"
+        );
+        assert_eq!(
+            toml_result
+                .result
+                .as_ref()
+                .and_then(|value| value.get("valid"))
+                .and_then(serde_json::Value::as_bool),
+            Some(false),
+            "unterminated TOML array must be reported invalid"
+        );
+        assert!(toml_result.output.contains("ok: true"));
+        assert!(toml_result
+            .output
+            .starts_with("valid: false\nverdict: invalid"));
+        let toml_code = toml_result
+            .machine_code
+            .as_deref()
+            .expect("invalid TOML machine code");
+        assert!(toml_result
+            .output
+            .contains(&format!("machine_code: {toml_code}")));
         // Valid JSON stays untouched.
         let mut ok_result = crate::eggsact::adapter::EggsactCallResult {
             output: "ok: true\nresult: {\"valid\": true}".to_string(),
