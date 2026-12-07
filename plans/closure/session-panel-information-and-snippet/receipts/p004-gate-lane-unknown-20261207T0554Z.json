@@ -1,0 +1,109 @@
+{
+  "milestone": "E009 P004 live gate completion",
+  "lane": "WP-A unknown versus verified-empty",
+  "observed_at": "2026-12-07T05:54Z",
+  "environment": {
+    "root": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown",
+    "HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/home",
+    "XDG_CONFIG_HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/xdg-config",
+    "XDG_DATA_HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/xdg-data",
+    "XDG_CACHE_HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/xdg-cache",
+    "CODEGG_DATA_HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/data",
+    "CODEGG_DAEMON_HOME": "/private/tmp/p004-gates-20261207T0554Z-fcb807/unknown/daemon",
+    "binary": "target/debug/codegg",
+    "session": "p004-unknown-recording-fcb807",
+    "daemon_pid": 11065,
+    "terminal": "150x45"
+  },
+  "commands": [
+    "tui-test --session p004-unknown-recording-fcb807 type /snippet",
+    "tui-test --session p004-unknown-recording-fcb807 expect text /snippet --timeout 2000",
+    "tui-test --session p004-unknown-recording-fcb807 key press Enter",
+    "kill -STOP 11065",
+    "tui-test text --full and screenshot while pending",
+    "kill -CONT 11065",
+    "tui-test expect text 'no snippets yet' --timeout 2500",
+    "tui-test text --full and screenshot after answer",
+    "current CLI daemon stop; kill -0 11065 returned 1"
+  ],
+  "lane_result": {
+    "status": "observed_pass",
+    "150x45": "With the daemon SIGSTOP'd after /snippet, the box showed 'reading snippets…' and the panel 'Loading snippets…'; after SIGCONT, the box showed 'no snippets yet — press a to add one' and the panel 'No snippets'.",
+    "240x45": "not required by WP-A; not observed",
+    "evidence": [
+      "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loading-150x45-20261207T0554Z.txt",
+      "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loading-150x45-20261207T0554Z.png",
+      "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loaded-150x45-20261207T0554Z.txt",
+      "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loaded-150x45-20261207T0554Z.png"
+    ]
+  },
+  "global_gate_matrix": {
+    "WP-A unknown versus verified-empty": {
+      "status": "observed_pass",
+      "150x45": "With the daemon SIGSTOP'd after /snippet, the box showed 'reading snippets…' and the panel 'Loading snippets…'; after SIGCONT, the box showed 'no snippets yet — press a to add one' and the panel 'No snippets'.",
+      "240x45": "not required by WP-A; not observed",
+      "evidence": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loading-150x45-20261207T0554Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loading-150x45-20261207T0554Z.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loaded-150x45-20261207T0554Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-unknown-loaded-150x45-20261207T0554Z.png"
+      ]
+    },
+    "WP-B older-daemon unknown-tag refusal": {
+      "status": "partial_unproven",
+      "150x45": "The old daemon and current client status both exited 0 and reported Protocol v2. The box and panel painted 'snippets unavailable' only after the current client reported 'snippet list request timed out after 3 seconds'; no explicit server-supplied unknown-tag refusal was observed.",
+      "240x45": "not required by WP-B; not observed",
+      "evidence": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-old-daemon-150x45-20261207T0611Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-old-daemon-150x45-20261207T0611Z.png",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-old-daemon-status-20261207T0611Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-old-daemon-current-client-status-20261207T0611Z.txt"
+      ]
+    },
+    "WP-C compare-and-set conflict and re-list": {
+      "status": "observed_pass",
+      "150x45": "Two clients shared daemon PID 29055. B saved P004-CAS-UPDATEDZ; A's stale save displayed 'snippet changed elsewhere; reloaded', kept the editor open, and re-listed the surviving title. Both clients showed the surviving record.",
+      "240x45": "not required by WP-C; not observed",
+      "evidence": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-conflict-seeded-150x45-20261207T0615Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-conflict-B-refreshed-150x45-20261207T0615Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-conflict-B-saved-150x45-20261207T0615Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-conflict-A-reloaded-150x45-20261207T0615Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-conflict-B-final-150x45-20261207T0615Z.txt"
+      ]
+    },
+    "WP-D Tab round trip and body bounds": {
+      "status": "observed_pass_at_required_widths",
+      "150x45": "The title caret moved to body on Tab and back to title on the second Tab.",
+      "240x45": "The same Tab round trip was visible. Empty body displayed 'a snippet needs a body'. A 16,385-byte body displayed 'the body may be at most 16384 bytes'; the add editor remained populated and the inline body preview showed content with an ellipsis. No record was written.",
+      "evidence": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-tab-body-150x45-20261207T0640Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-tab-title-return-150x45-20261207T0640Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-tab-body-240x45-20261207T0640Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-tab-title-return-240x45-20261207T0640Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-empty-body-240x45-20261207T0640Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-overbound-body-240x45-20261207T0640Z.txt"
+      ]
+    },
+    "WP-E ambiguous-title notice": {
+      "status": "failed_legibility_stop",
+      "150x45": "Two records with title P004-E-AMBIG and different bodies were created. The notice showed the count and UUID 33b3fea1-2f1e-4641-a9a6-7b2bda050d49, but did not render the second UUID. The composer remained 'Ask anything…'.",
+      "240x45": "not observed; stopped after the 150x45 legibility defect per E009 §5 and §14",
+      "evidence": [
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-ambiguous-title-150x45-20261207T0645Z.txt",
+        "plans/closure/session-panel-information-and-snippet/receipts/p004-gate-ambiguous-title-150x45-20261207T0645Z.png"
+      ]
+    }
+  },
+  "validation": {
+    "status": "not_run_at_receipt_creation",
+    "required": [
+      "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib --locked snippet",
+      "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib --locked sidebar",
+      "CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --test tui_render --locked -- session_panel",
+      "python3 scripts/check_test_assertion_quality.py",
+      "python3 scripts/check_test_duplication.py",
+      "CARGO_BUILD_JOBS=2 scripts/verify.sh quick"
+    ]
+  }
+}

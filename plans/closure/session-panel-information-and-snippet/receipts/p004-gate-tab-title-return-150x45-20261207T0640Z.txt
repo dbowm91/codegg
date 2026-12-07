@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                        codegg                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Snippets ──────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │  no snippets yet — press a to add one                                                  ││                            │
+│                             │                                                                                        ││ Skills                     │
+│                             │ title: <title>_                                                                        ││  Skills unavailable        │
+│                             │ body: <body>                                                                           ││                            │
+│                             │ enter adds · tab switches · alt+enter newline                                          ││ Snippets                   │
+│                             │                                                                                        ││  No snippets               │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │i to filter snippets   NOR                                                              ││                            │
+│                             └ esc cancel · enter save · tab field · alt+enter newline ───────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   scratch  build  default  interactive · workspace-write                                                   ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘
