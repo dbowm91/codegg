@@ -43,6 +43,24 @@ use codegg_core::jobs::{
 use codegg_core::tool_program::{self, ProgramStore};
 
 const MAX_MODEL_TIMEOUT_MS: u64 = 10 * 60 * 1_000;
+const MANIFEST_REJECTION_DIAGNOSTIC: &str = "tool-program manifest rejected:";
+const MANIFEST_REJECTION_GUIDANCE: &str = concat!(
+    "\nOnly tools whose contract is DirectOrProgrammatic or ProgrammaticOnly with a ",
+    "read-only effect class (ReadOnly, ReadValidate) may be called; ",
+    "DirectOnly and mutating tools are rejected. ",
+    "Expected: call({\"tool\": \"<name>\", ...}).",
+);
+
+fn append_failure_details(output: &mut String, error: Option<&str>, detail: Option<&str>) {
+    if let Some(error) = error {
+        output.push_str(&format!("\nerror: {error}"));
+    } else if let Some(detail) = detail {
+        output.push_str(&format!("\noutput: {detail}"));
+    }
+    if error.is_some_and(|message| message.contains(MANIFEST_REJECTION_DIAGNOSTIC)) {
+        output.push_str(MANIFEST_REJECTION_GUIDANCE);
+    }
+}
 
 /// Metadata for one intermediate tool call inside a program.
 ///
@@ -331,16 +349,10 @@ impl Tool for ToolProgramTool {
             }
         }
         if !success {
-            if let Some(error) = value.get("error").and_then(|e| e.as_str()) {
-                output.push_str(&format!("\nerror: {error}"));
-            } else if let Some(detail) = value.get("output").and_then(|o| o.as_str()) {
-                output.push_str(&format!("\noutput: {detail}"));
-            }
-            output.push_str(
-                "\nOnly tools whose contract is DirectOrProgrammatic or ProgrammaticOnly with a \
-                 read-only effect class (ReadOnly, ReadValidate) may be called; \
-                 DirectOnly and mutating tools are rejected. \
-                 Expected: call({\"tool\": \"<name>\", ...}).",
+            append_failure_details(
+                &mut output,
+                value.get("error").and_then(|error| error.as_str()),
+                value.get("output").and_then(|detail| detail.as_str()),
             );
         }
         Ok(StructuredToolResult {
@@ -887,6 +899,25 @@ mod tests {
         assert!(back.artifact_handle.is_none());
     }
 
+    #[test]
+    fn manifest_rejection_includes_tool_program_restriction_guidance() {
+        let mut output = "program status: failed".to_string();
+        append_failure_details(
+            &mut output,
+            Some("job payload invalid: tool-program manifest rejected: read (DirectOnly)"),
+            None,
+        );
+        assert!(output.contains("tool-program manifest rejected"));
+        assert!(output.contains("Only tools whose contract"));
+    }
+
+    #[test]
+    fn unrelated_tool_program_failure_omits_manifest_guidance() {
+        let mut output = "program status: failed".to_string();
+        append_failure_details(&mut output, Some("provider request timed out"), None);
+        assert!(output.contains("error: provider request timed out"));
+        assert!(!output.contains("Only tools whose contract"));
+    }
     #[test]
     fn tool_program_output_schema_includes_artifacts() {
         let tool = ToolProgramTool::new();

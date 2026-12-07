@@ -523,7 +523,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             current_agent_idx,
             model,
             selected_model_info,
-            messages_dto,
+            mut messages_dto,
             plan_mode,
             reasoning_override,
             config,
@@ -1165,6 +1165,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                 }
             }
         }
+        append_workspace_root_disclosure(&mut messages_dto, execution.workspace_root.as_path());
         let agent_loop_input = AgentLoopBuildInput {
             agents,
             provider,
@@ -1466,6 +1467,44 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     } else {
         "unknown panic payload".to_string()
     }
+}
+
+const WORKSPACE_ROOT_DISCLOSURE_PREFIX: &str =
+    "CodeGG session context (provided once): workspace root (literal path): ";
+
+fn workspace_root_disclosure(root: &std::path::Path) -> Option<String> {
+    let root = root.to_str()?;
+    Some(format!(
+        "{WORKSPACE_ROOT_DISCLOSURE_PREFIX}{root}\nTool-output path redaction is display-only: <workspace> and <home> are placeholders, not filesystem paths. Use the literal root for file-tool paths and shell commands."
+    ))
+}
+
+fn append_workspace_root_disclosure(
+    messages: &mut [codegg_protocol::dto::ProviderMessage],
+    root: &std::path::Path,
+) -> bool {
+    let Some(disclosure) = workspace_root_disclosure(root) else {
+        return false;
+    };
+    let already_disclosed = messages.iter().any(|message| match message {
+        codegg_protocol::dto::ProviderMessage::User { content } => content.iter().any(|part| {
+            matches!(part, codegg_protocol::dto::ContentPart::Text { text } if text.contains(&disclosure))
+        }),
+        _ => false,
+    });
+    if already_disclosed {
+        return false;
+    }
+    let Some(content) = messages.iter_mut().rev().find_map(|message| match message {
+        codegg_protocol::dto::ProviderMessage::User { content } => Some(content),
+        _ => None,
+    }) else {
+        return false;
+    };
+    content.push(codegg_protocol::dto::ContentPart::Text {
+        text: format!("\n\n{disclosure}"),
+    });
+    true
 }
 
 fn latest_user_question(messages: &[codegg_protocol::dto::ProviderMessage]) -> Option<String> {
@@ -2359,6 +2398,68 @@ mod media_capability_turn_tests {
             resolved_image(Some(&selected_model_info)),
             crate::provider::MediaSupport::Unknown
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_root_disclosure_tests {
+    use super::*;
+    use crate::tool::Tool;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn disclosure_is_one_time_and_usable_as_the_file_tool_root() {
+        let workspace = tempfile::tempdir().expect("create workspace");
+        let expected = "read through the disclosed root";
+        std::fs::write(workspace.path().join("root-check.txt"), expected)
+            .expect("write root-check file");
+        let mut messages = vec![codegg_protocol::dto::ProviderMessage::User {
+            content: vec![codegg_protocol::dto::ContentPart::Text {
+                text: "Read root-check.txt".to_string(),
+            }],
+        }];
+
+        assert!(append_workspace_root_disclosure(
+            &mut messages,
+            workspace.path()
+        ));
+        assert!(!append_workspace_root_disclosure(
+            &mut messages,
+            workspace.path()
+        ));
+        let notice = messages
+            .iter()
+            .find_map(|message| match message {
+                codegg_protocol::dto::ProviderMessage::User { content } => {
+                    content.iter().find_map(|part| match part {
+                        codegg_protocol::dto::ContentPart::Text { text }
+                            if text.contains(WORKSPACE_ROOT_DISCLOSURE_PREFIX) =>
+                        {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect("session notice is part of the user message history");
+        assert_eq!(notice.matches(WORKSPACE_ROOT_DISCLOSURE_PREFIX).count(), 1);
+        assert!(notice.contains("display-only"), "{notice}");
+        let disclosed_root = notice
+            .split(WORKSPACE_ROOT_DISCLOSURE_PREFIX)
+            .nth(1)
+            .and_then(|suffix| suffix.lines().next())
+            .expect("notice contains a literal root");
+        assert_eq!(
+            disclosed_root,
+            workspace.path().to_str().expect("UTF-8 workspace")
+        );
+        let read_tool = crate::tool::read::ReadTool::new()
+            .with_allowed_root(std::path::PathBuf::from(disclosed_root));
+        let output = read_tool
+            .execute(serde_json::json!({"path": "root-check.txt"}))
+            .await
+            .expect("file tool resolves paths from the disclosed root");
+        assert!(output.contains(expected), "{output}");
     }
 }
 
