@@ -1763,15 +1763,16 @@ impl TaskTool {
     /// Ordering is deliberate (F6): the recorded result, with its status and
     /// byte size, leads both the text and the JSON; the `result_ref` pointer
     /// follows for compatibility; the transcript tail comes last. Each value
-    /// has one carrier - `recorded_result` and `transcript_tail` hold the
-    /// payload and the tail, and the prose names them rather than repeating
-    /// them. An empty result says so plainly instead of reading like a child
-    /// that produced nothing.
+    /// has one carrier - `recorded_result` holds the payload and
+    /// `transcript_tail` the tail - and the prose names them rather than
+    /// repeating them. An empty result says so plainly.
     ///
-    /// The tail skips `Internal` rows and the ordinal-0 model message (the
-    /// child's system prompt) behind the existing caps, and marks the
-    /// exclusion. Every progress source degrades to a null or absent marker -
-    /// a missing transcript store or job row never fails `get`.
+    /// The tail skips `Internal` rows, the ordinal-0 model message (the
+    /// child's system prompt) and, when a payload is recorded, the terminal
+    /// model message: that one is the answer, and `recorded_result` owns
+    /// it. Both exclusions are marked, never silent. Every progress source
+    /// degrades to a null or absent marker - a missing store never fails
+    /// `get`.
     async fn format_durable_task_get(
         &self,
         task: &codegg_core::agent_run::AgentTaskRecord,
@@ -1879,6 +1880,7 @@ impl TaskTool {
         let mut transcript_tail_truncated = false;
         let mut transcript_total_entries: Option<i64> = None;
         let mut transcript_excluded_system_prompt = false;
+        let mut transcript_tail_excluded_terminal_answer = false;
         let mut last_child_tool_call: Option<String> = None;
         let mut last_child_tool_call_age_secs: Option<u64> = None;
         let mut turn_count: Option<u64> = None;
@@ -1945,7 +1947,21 @@ impl TaskTool {
                                     > TRANSCRIPT_TAIL_LINES as i64
                                     || tail.has_more;
                                 let start = visible.len().saturating_sub(TRANSCRIPT_TAIL_LINES);
-                                let joined = visible[start..]
+                                let mut tail_rows = visible[start..].to_vec();
+                                // The recorded payload owns the answer: the
+                                // tail's terminal message is the same fact
+                                // twice, so it goes, and the drop is marked.
+                                if body.is_some() {
+                                    if let Some(last) = tail_rows.last() {
+                                        if last.kind
+                                            == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                        {
+                                            tail_rows.pop();
+                                            transcript_tail_excluded_terminal_answer = true;
+                                        }
+                                    }
+                                }
+                                let joined = tail_rows
                                     .iter()
                                     .map(|entry| {
                                         format!(
@@ -2014,7 +2030,7 @@ impl TaskTool {
             // Same rule for the tail: `transcript_tail` owns it, and a
             // supervisor reading this prose is pointed at the field.
             text.push_str(&format!(
-                "\nRecent transcript: see transcript_tail (system prompt excluded: {transcript_excluded_system_prompt})"
+                "\nRecent transcript: see transcript_tail (system prompt excluded: {transcript_excluded_system_prompt}; terminal answer excluded: {transcript_tail_excluded_terminal_answer})"
             ));
         }
         serde_json::json!({
@@ -2046,6 +2062,7 @@ impl TaskTool {
             "transcript_tail_truncated": transcript_tail_truncated,
             "transcript_total_entries": transcript_total_entries,
             "transcript_excluded_system_prompt": transcript_excluded_system_prompt,
+            "transcript_tail_excluded_terminal_answer": transcript_tail_excluded_terminal_answer,
         })
         .to_string()
     }
@@ -5375,14 +5392,25 @@ mod tests {
             parsed["transcript_tail"]
                 .as_str()
                 .expect("transcript tail")
-                .contains("final answer PROBE_OK"),
+                .contains("the parent prompt"),
             "the tail keeps orchestrator rows, got: {output}"
+        );
+        assert!(
+            !parsed["transcript_tail"]
+                .as_str()
+                .expect("transcript tail")
+                .contains("PROBE_OK"),
+            "the recorded payload owns the answer, so the tail does not repeat it, got: {output}"
         );
         assert_eq!(
             output.matches("PROBE_OK").count(),
-            // Once in recorded_result, once in the transcript tail.
-            2,
-            "each fact is carried once, got: {output}"
+            1,
+            "the answer is carried once, got: {output}"
+        );
+        assert_eq!(
+            parsed["transcript_tail_excluded_terminal_answer"],
+            serde_json::Value::Bool(true),
+            "the exclusion is marked, got: {output}"
         );
         let first_key = parsed
             .as_object()
