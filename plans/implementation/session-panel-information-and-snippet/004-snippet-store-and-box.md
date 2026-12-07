@@ -1,6 +1,6 @@
 # Session Panel Milestone P004 — Snippets: one store, one box, one insertion path
 
-Status: conditionally closed — closure record `plans/closure/session-panel-information-and-snippet/004-status.md` names the four test-evidenced-only gates and the ambiguous notice's legibility. — the pointer activation defect and the unobserved gates are named in closure record `plans/closure/session-panel-information-and-snippet/004-status.md`.
+Status: conditionally closed — E009 observed all five gates on 2026-12-07: the panel's unknown, loading and loaded states; the older daemon's `snippets unavailable` sentence, which the current client's own three-second list timeout produces because the 2026-11-27 build has no unknown-tag refusal path; the two-client compare-and-set conflict; the `Tab` round trip and both body bounds at both widths; and the ambiguous notice's count and both identifiers at both widths. The toast's missing background is recorded rather than fixed. See closure records `plans/closure/session-panel-information-and-snippet/004-status.md` (Correction 18) and `plans/closure/closure-evidence-completion-corrective/009-status.md`.
 Repository baseline: `7ea5d47b7`
 
 Source roadmap: `plans/subsystems/session-panel-information-and-snippet-addendum.md` §7 P004

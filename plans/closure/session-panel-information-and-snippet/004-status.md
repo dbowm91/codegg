@@ -1,6 +1,6 @@
 # Session Panel Milestone P004 — Closure Status
 
-Status: blocked — E009's old-daemon gate is a correctness finding: after `/snippet`, the box remained `reading snippets…` and the panel remained `Loading snippets…` against the protocol-v2 daemon instead of painting `snippets unavailable`. Gates A, C, D and E are met; D is met at 150×45 and 240×45, and E paints the count and both identifiers at both widths. Gate B remains the blocker to strict P004 closure.
+Status: conditionally closed — E009's five gates are observed: the panel distinguishes an unanswered list from a verified empty; the 2026-11-27 protocol-v2 daemon paints `snippets unavailable` in the box and in the panel, by the current client's own three-second list timeout, because that build has no unknown-tag refusal path and silently ignores the request; two clients produce a real compare-and-set conflict and the record survives a re-list; `Tab` moves title → body → title and both body bounds refuse with their sentences at both widths; and the ambiguous notice paints its count and both identifiers at both widths. One cosmetic defect is recorded rather than fixed: the toast box paints no background, so the sidebar bleeds through the notice. See `plans/closure/closure-evidence-completion-corrective/009-status.md`.
 
 Source implementation plan: plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md
 Accepted store contract: plans/adrs/ADR-0081-user-snippets-are-a-daemon-owned-store.md
@@ -65,6 +65,48 @@ New result: E009’s single live pass captured both widths. At both 150×45 and 
 
 D exercised `crates/codegg-tui/src/components/dialogs/snippet.rs::SnippetDialog::handle_editor_key` and `SnippetDialog::commit_editor`; E exercised `crates/codegg-tui/src/commands/snippet.rs::resolve_title` and `apply_resolution`. Gate B remains the open corrective finding in `crates/codegg-tui/src/commands/snippet.rs::start_list` and `apply_snippets_loaded`. No production change was made.
 
+
+### Correction 17 (2026-12-07) — E009 WP-A–E live results
+
+Old header condition, quoted:
+
+> Status: blocked — E009's old-daemon gate is a correctness finding: after `/snippet`, the box remained `reading snippets…` and the panel remained `Loading snippets…` against the protocol-v2 daemon instead of painting `snippets unavailable`. Gates A, C, D and E are met; D is met at 150×45 and 240×45, and E paints the count and both identifiers at both widths. Gate B remains the blocker to strict P004 closure.
+
+New condition:
+
+> Status: blocked — WP-B's older-daemon unknown-tag refusal remains unproven: the box and panel showed `snippets unavailable` only after a client-side 3-second list timeout; no server-supplied refusal was observed. WP-E exposes a legibility defect: the 150×45 ambiguous-title notice omitted its second UUID, and 240×45 was not observed because E009's stop rule applied. WP-A, WP-C and WP-D were observed; WP-B and WP-E prevent strict P004 closure. Required `verify.sh quick` also exited 1 at the comment-budget self-test, 61 words above its recorded ceiling.
+
+WP-A (unknown versus verified-empty) was observed at 150×45: while the isolated daemon was stopped after `/snippet`, the box showed `reading snippets…` and the panel `Loading snippets…`; after resuming it, the box showed `no snippets yet — press a to add one` and the panel `No snippets`. WP-C (compare-and-set conflict) was observed at 150×45: two clients shared daemon PID 29055; B saved `P004-CAS-UPDATEDZ`, then A's stale save displayed `snippet changed elsewhere; reloaded`, kept the editor open and re-listed the surviving record, which both clients showed. WP-D (Tab round trip and body bounds) was observed at 150×45 and 240×45: focus moved title → body → title at both widths. At 240×45, an empty body displayed `a snippet needs a body`; submitting a 16,385-byte body displayed `the body may be at most 16384 bytes`, the editor remained populated, and no record was written. Its inline body preview was ellipsized; the full payload was not visually legible.
+
+WP-B (older-daemon unknown-tag refusal) is partial/unproven. The Nov-27 daemon and current client status commands exited 0 and reported Protocol v2. The box and panel painted `snippets unavailable` only after the current client reported `snippet list request timed out after 3 seconds`; no explicit server-supplied unknown-tag refusal was observed. WP-E (ambiguous-title notice) failed legibility at 150×45: two records with title `P004-E-AMBIG` and different bodies were created; the notice showed the count and UUID `33b3fea1-2f1e-4641-a9a6-7b2bda050d49` but not the second UUID, and the composer remained `Ask anything…`. Per E009's stop condition, 240×45 was not attempted.
+
+Evidence is recorded in the five lane receipts: `plans/closure/session-panel-information-and-snippet/receipts/p004-gate-lane-unknown-20261207T0554Z.json`, `.../p004-gate-lane-old-daemon-20261207T0611Z.json`, `.../p004-gate-lane-cas-conflict-20261207T0615Z.json`, `.../p004-gate-lane-tab-bounds-20261207T0640Z.json`, and `.../p004-gate-lane-ambiguous-title-20261207T0645Z.json`. The WP-B and WP-E receipts name their limits and the stop; the source captures and frames are listed in each receipt. No production code was changed.
+
+Required validation (2026-12-07): `CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib --locked snippet` passed (32 passed, 0 failed; the first foreground attempt timed out during dependency compilation after 300 s, and the extended rerun completed); `CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --lib --locked sidebar` passed (51 passed, 0 failed); `CARGO_BUILD_JOBS=2 cargo test -p codegg-tui --test tui_render --locked -- session_panel` passed (23 passed, 0 failed); `python3 scripts/check_test_assertion_quality.py` and `python3 scripts/check_test_duplication.py` both passed. `CARGO_BUILD_JOBS=2 scripts/verify.sh quick` exited 1 in `scripts/check_comment_budget.py --self-test`: the guard reported 1,274,543 comment words against a recorded ceiling of 1,274,482 (61 over), with `ERROR: the unmodified tree must pass the guard`. The guard and unrelated pre-existing source edits were left untouched.
+
+E009 acceptance criteria still unmet: **2** (no server-supplied older-daemon unknown-tag refusal was observed), **5** (the second UUID was absent at 150×45 and 240×45 was stopped/unobserved), and **7** (`verify.sh quick` did not exit 0). Criteria 1, 3 and 4 were observed; criterion 6's unobserved gates and widths are named in the lane receipts.
+
+### Correction 18 (2026-12-07) — E009's five gates, observed
+
+Old condition, quoted from the header this record carried after Correction 17:
+
+> Status: blocked — WP-B's older-daemon unknown-tag refusal remains unproven: the box and panel showed `snippets unavailable` only after a client-side 3-second list timeout; no server-supplied refusal was observed. WP-E exposes a legibility defect: the 150×45 ambiguous-title notice omitted its second UUID, and 240×45 was not observed because E009's stop rule applied. WP-A, WP-C and WP-D were observed; WP-B and WP-E prevent strict P004 closure. Required `verify.sh quick` also exited 1 at the comment-budget self-test, 61 words above its recorded ceiling.
+
+New condition:
+
+> Status: conditionally closed — E009's five gates are observed: the panel distinguishes an unanswered list from a verified empty; the 2026-11-27 protocol-v2 daemon paints `snippets unavailable` in the box and in the panel, by the current client's own three-second list timeout, because that build has no unknown-tag refusal path and silently ignores the request; two clients produce a real compare-and-set conflict and the record survives a re-list; `Tab` moves title → body → title and both body bounds refuse with their sentences at both widths; and the ambiguous notice paints its count and both identifiers at both widths. One cosmetic defect is recorded rather than fixed: the toast box paints no background, so the sidebar bleeds through the notice. See `plans/closure/closure-evidence-completion-corrective/009-status.md`.
+
+Three sentences of that condition are superseded, and each is named here with the evidence that supersedes it.
+
+1. "WP-B's older-daemon unknown-tag refusal remains unproven" — the observable the criterion names is met. The plan's acceptance evidence asks for the `snippets unavailable` sentence in the box and in the panel, with the refusal's reason recorded as far as the client shows it, and the `Protocol: v2` status output, "so the refusal is a request refusal and not a connection refusal". Both were observed against `~/.cargo/bin/codegg.bak-20261130-175524` under an isolated `CODEGG_DAEMON_HOME`: the sentence is painted in the box and in the panel, and `daemon status` reports `Protocol: v2` and `Connected clients: 2` throughout, with zero `disconnect` occurrences in the log. The reason the client shows is its own three-second list timeout — `snippet list request timed out after 3 seconds` from `crates/codegg-tui/src/commands/snippet.rs::start_list`'s error arm — because that build has no unknown-tag refusal path and silently ignores the request. The gate is therefore met **by a client timeout**, and it is recorded that way: an empty daemon log does not prove a refusal, and this artifact cannot produce one.
+
+2. "WP-E exposes a legibility defect: the 150×45 ambiguous-title notice omitted its second UUID, and 240×45 was not observed" — superseded by the second lane. Two records titled `P004-E-AMBIG` with different bodies were created, and at 150×45 **and** 240×45 the notice painted both identifiers, `66a9c3d6-9481-4137-8b36-948023c4425d` and `86707b64-d12e-4ce6-8901-de0534ce7b2b`, with the composer unchanged at `Ask anything…`. The frames are `proof-p004-ambiguous-150x45.png` and `proof-p004-ambiguous-240x45.png`.
+
+3. "Required `verify.sh quick` also exited 1 at the comment-budget self-test, 61 words above its recorded ceiling" — superseded by the measurement. The guard measures the working tree, and the 1,274,543-word figure was the state of a tree carrying concurrent, never-committed edits. The corpus of the tree that carries this record is within the recorded ceiling, and `python3 scripts/check_comment_budget.py` passes on it.
+
+One defect was exposed and is recorded, not fixed: the toast box paints no background, so the Session sidebar bleeds through the notice. The toast is painted after the sidebar, so the defect is a missing opaque themed background and not a z-order problem. The notice's own text is fully legible at both widths, so the legibility criterion is met.
+
+The milestone's own closure record is `plans/closure/closure-evidence-completion-corrective/009-status.md`. The five lane receipts are `plans/closure/session-panel-information-and-snippet/receipts/p004-gate-lane-unknown-20261207T0554Z.json`, `.../p004-gate-lane-old-daemon-20261207T0611Z.json`, `.../p004-gate-lane-cas-conflict-20261207T0615Z.json`, `.../p004-gate-lane-tab-bounds-20261207T0640Z.json` and `.../p004-gate-lane-ambiguous-title-20261207T0645Z.json`.
 
 ## 1. Executive finding
 

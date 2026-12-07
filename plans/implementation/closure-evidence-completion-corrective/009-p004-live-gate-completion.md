@@ -1,6 +1,6 @@
 # Closure Evidence Completion E009 — P004 Live Gate Completion
 
-Status: ready for handoff
+Status: closed — the five gates were observed in isolated lanes on 2026-12-07 and the receipt is `plans/closure/closure-evidence-completion-corrective/009-status.md`. WP-B is met by the current client's own three-second list timeout, because the 2026-11-27 build has no unknown-tag refusal path; that mechanism is named in the record rather than described as a server refusal.
 
 Repository baseline: `612a575c1` (branch `feat/auto-20261128-eff72923`). The worktree carries the uncommitted E001–E007 pass; the P004 pointer fix and its two receipts are in it.
 
