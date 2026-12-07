@@ -135,8 +135,7 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `label`/`title`/`hint`/`config_key` arms; the host builds `HostPanel` from `ALL` filtered on
   `is_bespoke()`.
 - **Docking is a move.** `App::close_dialog` returns the unmounted component and
-  `SidePanelHost::adopt` installs it, keeping filter, cursor and scroll. `open_panel_box` returns a
-  `PanelFill`;
+  `SidePanelHost::adopt` installs it, keeping filter, cursor and scroll.
 - **A panel with nothing to show describes its state** — never an empty bordered box, never an
   instruction to run a command, because it is already in place. `SidePanelHost::focus` refuses an
   empty panel.
@@ -291,8 +290,8 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `BufferKey::LspRead(LspReadOperation)` — the buffer decides what was asked, the App layer which
   holds the core client does how.
 - **A leaf table is policed by its own guard.** `check_tui_editor_leaf_authority.py` rejects a
-  duplicated glyph in one table, a non-printable-ASCII glyph, one glyph claimed by two tables of a
-  prefix, a leaf behind a guard-block.
+  duplicated glyph, a non-printable-ASCII glyph, one glyph claimed by two tables of a prefix, a leaf
+  behind a guard-block.
 - **A panel never claims a key that means text.** In `INS` a printable is text: the completion popup
   and the LSP diagnostics panel are mode-aware, and in `INS` `Enter` is a newline, arrows move the
   cursor, and `Tab`/`Shift+Tab` move the candidate selection.
@@ -463,6 +462,8 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   previous request with its `perm_id` and stranded the daemon's waiter.
 - **A toast is a floating overlay at the frame's top right, not a composer strip.** See
   `FramePlan::toast` in `architecture/tui.md`; `/logs` keeps the durable record.
+- **A toast's box is sized by the rows it paints:** `toast_height` counts with
+  `crate::wrap::wrap_count` and the painter draws `crate::wrap::wrap_to_strings`' rows.
 - **Human shell cells render via `MsgPart::ShellCell`,** with `/shell-*` in `commands/shell.rs` (see
   the `human-shell` skill).
 - **Remote protocol is event/state-driven.** The `/tui` WebSocket speaks
@@ -607,8 +608,8 @@ dialog and escalation), `architecture/project_catalog.md` (project/workspace aut
 
 ## Static Guards
 
-Every guard below fails `verify.sh quick` and the CI `verify` job; they are the executable form of
-the rules above.
+Every guard below fails `verify.sh quick` and the CI `verify` job; they are the rules above in
+executable form.
 
 | Script | Enforces |
 |---|---|
@@ -628,7 +629,7 @@ the rules above.
 
 The default socket-connected TUI owns a session-scoped projection separately from `/observe`.
 `set_session`, active-tab switch, and reconnect start a generation-fenced subscription; the
-completion validates project/session/tab and stream identity before installing the snapshot. Until
+completion validates project/session/tab and stream identity first. Until
 the fresh snapshot lands, `Ctrl+T`, `/sessions` and the sidebar show loading or unavailable state
 instead of claiming an empty session. Keep the live-event pre-install queue bounded and drain it
 only after installation. Never route projection events through `AppMode` or the raw session event
@@ -639,4 +640,4 @@ member is a filter, not a target). Rendering tests assert on buffers; inject wal
 
 ## Source verification
 
-Checked 2026-12-05: `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
+Checked 2026-12-07: `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.

@@ -12,9 +12,8 @@ use ratatui::text::{Line, Span};
 
 use crate::render_cost;
 
-/// Return the number of visual lines produced by [`wrap_to_strings`]. Keeping
-/// estimation on the rendering path prevents scroll/layout drift when display
-/// width differs from the number of Unicode scalar values.
+/// Return the number of visual lines produced by [`wrap_to_strings`], so the
+/// estimate cannot drift from the rendering path.
 pub fn wrap_count(s: &str, width: u16) -> usize {
     wrap_to_strings(s, width).len()
 }
@@ -94,11 +93,15 @@ pub fn wrap_to_strings(s: &str, width: u16) -> Vec<String> {
 
     fn hard_break_word(word: &str, width: usize, chunks: &mut Vec<Chunk>) {
         chunks.clear();
+        // Whether the word carries an escape is a property of the word, so it
+        // is answered once instead of once per character: re-answering it per
+        // character made a long word quadratic.
+        let has_escape = word.as_bytes().contains(&ESC);
         let mut chunk_start = 0usize;
         let mut chunk_width = 0usize;
         let mut offset = 0usize;
         while offset < word.len() {
-            let (end, cluster_width) = if word.as_bytes().contains(&ESC) {
+            let (end, cluster_width) = if has_escape {
                 // Keep the plain engine's recorded escape-sequence behavior:
                 // controls are zero-width characters, not atomic tokens here.
                 let ch = word[offset..]
@@ -758,23 +761,21 @@ fn chunk_word<'a>(pieces: &[Piece<'a>], width: usize) -> Vec<Vec<Piece<'a>>> {
 /// contract:
 ///
 /// - **Breaks at whitespace.** Words are placed greedily, separated by a
-///   single space, and trailing whitespace is dropped. A token that alone is
-///   wider than `width` is hard-broken at character boundaries, exactly as
-///   [`wrap_to_strings`] does, so the two engines agree.
+///   single space, and trailing whitespace is dropped. A token wider than
+///   `width` is hard-broken at character boundaries, as [`wrap_to_strings`]
+///   does, so the two engines agree.
 /// - **Preserves each word's style.** A span is split at word boundaries
 ///   rather than flattened, so a style that spans a word boundary survives
 ///   on both sides of it.
 /// - **Preserves byte offsets.** Every row reports the byte range of the
-///   original source behind it: `source_start` is inclusive, `source_end` is
-///   exclusive, and both are offsets into the concatenation of the input
-///   spans' contents. Every slice reports the same for its own bytes.
+///   original source behind it, inclusive of `source_start` and exclusive of
+///   `source_end`, as offsets into the concatenated input spans' contents.
 /// - **Excludes escape sequences.** A terminal control sequence is one
 ///   atomic, zero-width token: it never ends a word, never consumes row
 ///   width, and is never split across two rows.
 ///
 /// A `width` of zero returns the source as one unwrapped row, and an empty
-/// source returns one empty row, so the row count is never zero for a
-/// non-empty buffer.
+/// source returns one empty row, so the row count is never zero.
 pub fn wrap_styled_spans_by_word_rows(spans: &[Span<'static>], width: u16) -> Vec<WrappedRow> {
     let source = StyledSource::from_spans(spans);
     let width = width as usize;

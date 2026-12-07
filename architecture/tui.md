@@ -2166,6 +2166,13 @@ takes no row from the composer and cannot move the transcript floor: the
 overlay is bounded by the transcript it covers, painted after the panels so it
 floats over a docked column, and before the dialog so a modal still wins.
 
+The box is sized before it paints, so the height estimate and the paint must be the
+same rows: `toast_height` counts with `crate::wrap::wrap_count` and the painter draws
+the rows `crate::wrap::wrap_to_strings` produced. A character count is not a row count
+— a message whose words break early is taller than its length suggests, and the
+mismatch clipped the last row, which is how a two-identifier notice lost its second
+identifier.
+
 What may become a toast is recorded, not remembered. `docs/toast-disposition.toml` carries one
 entry per `path` + `symbol` + constructor with its disposition — `alert`, `result`, `echo`,
 `duplicate`, `repeated`, `test`, `unclassified`, or a `removed` tombstone — and
@@ -9104,6 +9111,8 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
 
 Verified Session panel turn-vitals fallback on 2026-12-05 against `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
 

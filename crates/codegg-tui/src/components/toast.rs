@@ -9,38 +9,39 @@ use std::time::Duration;
 use crate::theme::Theme;
 
 /// Base display time for a toast whose message fits on one rendered line.
-/// One named constant per level; the effective duration is derived from
-/// this plus [`PER_LINE_DURATION`] (see [`duration_for`]).
+/// The effective duration is this plus [`PER_LINE_DURATION`] (see
+/// [`duration_for`]).
 const INFO_BASE_DURATION: Duration = Duration::from_secs(3);
 const SUCCESS_BASE_DURATION: Duration = Duration::from_secs(3);
 const WARNING_BASE_DURATION: Duration = Duration::from_secs(5);
 const ERROR_BASE_DURATION: Duration = Duration::from_secs(5);
 
-/// Extra display time granted for every rendered (wrapped) line beyond the
-/// first, so a multi-line message stays readable.
+/// Extra display time for every rendered line beyond the first.
 const PER_LINE_DURATION: Duration = Duration::from_millis(900);
 
-/// Clamp bounds for the computed duration. The ceiling stops a
-/// pathological message from pinning a toast on screen indefinitely; the
-/// floor is the shortest base so clamping never shortens a one-line toast.
+/// Clamp bounds for the computed duration: the ceiling stops a pathological
+/// message from pinning a toast on screen, the floor never shortens a
+/// one-line toast.
 const MIN_TOAST_DURATION: Duration = Duration::from_secs(3);
 const MAX_TOAST_DURATION: Duration = Duration::from_secs(30);
 
-/// Nominal inner width used to estimate a toast's wrapped-line count at
-/// construction time. `render` measures against the live terminal instead;
-/// this constant keeps construction terminal-independent and matches the
-/// widest toast the renderer can produce (`60 - 2` border columns).
+/// Nominal inner width for the construction-time line count (`60 - 2` columns).
 const NOMINAL_INNER_WIDTH: usize = 58;
 
 /// Rows a message occupies when wrapped to `inner_width` columns.
-/// `inner_width` is clamped to at least 1 because `div_ceil(0)` panics.
+///
+/// The count is of **wrapped** rows, not of characters: the painter
+/// word-wraps the message and the box is sized before it paints, so an
+/// estimate that disagrees with the paint clips the last row. `crate::wrap`
+/// decides where a word breaks, so the two agree.
 fn wrapped_line_count(message: &str, inner_width: usize) -> usize {
-    message.chars().count().div_ceil(inner_width.max(1))
+    let width = u16::try_from(inner_width.max(1)).unwrap_or(u16::MAX);
+    crate::wrap::wrap_count(message, width)
 }
 
 /// Display time for `message` at `level`: the level's base plus a
-/// per-wrapped-line allowance, clamped to
-/// `[MIN_TOAST_DURATION, MAX_TOAST_DURATION]`.
+/// per-wrapped-line allowance, clamped to `[MIN_TOAST_DURATION,
+/// MAX_TOAST_DURATION]`.
 fn duration_for(level: &ToastLevel, message: &str) -> Duration {
     let extra_lines = wrapped_line_count(message, NOMINAL_INNER_WIDTH).saturating_sub(1) as u32;
     level
@@ -121,8 +122,7 @@ impl Toast {
 
 const MAX_TOAST_COUNT: usize = 10;
 
-/// Number of expired notifications retained for `/logs`. Without this a
-/// toast is unrecoverable once `tick` purges it.
+/// Number of expired notifications retained for `/logs`.
 pub const MAX_TOAST_HISTORY: usize = 50;
 
 /// A past notification retained after its live toast expired.
@@ -163,8 +163,13 @@ pub struct ToastManager {
     history: VecDeque<ToastRecord>,
 }
 
+/// The columns a toast's message is wrapped to at `width`.
+fn toast_inner_width(width: u16) -> u16 {
+    width.min(60).saturating_sub(2).max(1)
+}
+
 fn toast_height(toast: &Toast, width: u16) -> u16 {
-    let inner_width = usize::from(width.min(60)).saturating_sub(2).max(1);
+    let inner_width = usize::from(toast_inner_width(width));
     wrapped_line_count(&toast.message, inner_width)
         .saturating_add(2)
         .min(usize::from(u16::MAX)) as u16
@@ -179,13 +184,11 @@ impl ToastManager {
     }
 
     /// Add the notification to retained history and the live banner column.
-    /// A repeated message from the same emitting site replaces its live banner,
-    /// while the history retains each occurrence.
+    /// A repeated message from the same emitting site replaces its live
+    /// banner, while the history retains each occurrence.
     ///
-    /// The site must be one the operator may have missed (rule 1), and the same
-    /// information must reach a surface that outlives the toast (rule 2): the
-    /// retained history behind /toast at minimum, and the transcript, panel or
-    /// dialog that owns the outcome whenever one exists.
+    /// The site must be one the operator may have missed (rule 1), and the
+    /// same information must reach a surface that outlives the toast (rule 2).
     #[track_caller]
     pub fn add(&mut self, toast: Toast) {
         let origin = ToastOrigin::caller();
@@ -211,12 +214,10 @@ impl ToastManager {
 
     /// A missable outcome that is neither a failure nor a success: the refusal
     /// that explains why a key did nothing, a neutral completion, or the next
-    /// step a verb produced. Never an echo of the press that caused it (rule 4)
-    /// and never a second copy of text the surface the operator is looking at
-    /// already renders (rule 3).
+    /// step a verb produced. Never an echo of the press that caused it (rule
+    /// 4) and never a second copy of text the surface already renders (rule 3).
     ///
-    /// Rule 2: the message also reaches a surface that outlives the box -- the
-    /// /toast history, or the panel or dialog that owns the outcome.
+    /// Rule 2: the message also reaches a surface that outlives the box.
     #[track_caller]
     pub fn info(&mut self, message: &str) {
         self.add(Toast::info(message));
@@ -227,8 +228,7 @@ impl ToastManager {
     /// while they were reading something else. Not the acknowledgement of a
     /// press whose effect is already on screen.
     ///
-    /// Rule 2: completions are recorded where the outcome lives as well (the
-    /// transcript, the panel that changed), so the box is not the only notice.
+    /// Rule 2: the completion is recorded where the outcome lives too.
     #[track_caller]
     pub fn success(&mut self, message: &str) {
         self.add(Toast::success(message));
@@ -238,8 +238,8 @@ impl ToastManager {
     /// request that was refused, a state that blocks the verb, an event that
     /// changed the ground under the turn.
     ///
-    /// Rule 2 is not optional here: a warning that is only a toast is a fault
-    /// the operator cannot report once the box expires.
+    /// Rule 2 is not optional: a warning that is only a toast is unreportable
+    /// once the box expires.
     #[track_caller]
     pub fn warning(&mut self, message: &str) {
         self.add(Toast::warning(message));
@@ -249,8 +249,8 @@ impl ToastManager {
     /// report: a request that did not take effect, a daemon error, a
     /// permission or authority refusal.
     ///
-    /// Rule 2 is not optional here: the same message must also be in the
-    /// transcript, the panel that failed, or the dialog that owns the request.
+    /// Rule 2 is not optional: the message is also in the transcript, the
+    /// panel that failed, or the dialog that owns the request.
     #[track_caller]
     pub fn error(&mut self, message: &str) {
         self.add(Toast::error(message));
@@ -270,8 +270,7 @@ impl ToastManager {
         self.toasts.len()
     }
 
-    /// Retained past notifications, most recent first. Bounded by
-    /// [`MAX_TOAST_HISTORY`]; `tick` does not shrink this ring.
+    /// Retained past notifications, most recent first.
     pub fn history(&self) -> impl Iterator<Item = &ToastRecord> {
         self.history.iter().rev()
     }
@@ -309,6 +308,7 @@ impl ToastManager {
         }
 
         let max_width = area.width.min(60);
+        let inner_width = toast_inner_width(area.width);
         let mut rows_used = 0u16;
 
         for (index, live) in self.toasts.iter().take(3).enumerate() {
@@ -340,19 +340,18 @@ impl ToastManager {
                 height,
             };
 
-            let lines = vec![Line::from(Span::styled(
-                toast.message.as_str(),
-                Style::default().fg(theme.foreground),
-            ))];
+            // The box is sized by the wrapped row count, so it paints those rows.
+            let lines = crate::wrap::wrap_to_strings(&toast.message, inner_width)
+                .into_iter()
+                .map(|line| Line::from(Span::styled(line, Style::default().fg(theme.foreground))))
+                .collect::<Vec<_>>();
 
-            let paragraph = Paragraph::new(lines)
-                .wrap(ratatui::widgets::Wrap { trim: true })
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(title)
-                        .border_style(Style::default().fg(color)),
-                );
+            let paragraph = Paragraph::new(lines).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(title)
+                    .border_style(Style::default().fg(color)),
+            );
 
             frame.render_widget(paragraph, toast_area);
             rows_used = rows_used.saturating_add(height);
@@ -523,8 +522,68 @@ mod tests {
 
     #[test]
     fn wrapped_line_count_never_divides_by_zero() {
-        assert_eq!(wrapped_line_count("", 0), 0);
-        assert_eq!(wrapped_line_count("abc", 0), 3);
+        // The width is clamped to one column, so the count never divides by zero.
+        assert_eq!(
+            wrapped_line_count("", 0),
+            1,
+            "an empty message still occupies one row"
+        );
+        assert_eq!(
+            wrapped_line_count("abc", 0),
+            3,
+            "three characters occupy three one-column rows"
+        );
+    }
+
+    /// The ambiguous-snippet notice: a count, a title and two identifiers.
+    fn ambiguous_snippet_notice() -> String {
+        format!(
+            "2 snippets are titled P004-E-AMBIG: {}, {}",
+            "33b3fea1-2f1e-4641-a9a6-7b2bda050d49", "7b2bda050d49-4a9a-4641-a9a6-33b3fea12ee1"
+        )
+    }
+
+    #[test]
+    fn a_toast_paints_every_row_its_words_wrap_into() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        // Premise: the character count fits two rows, the words break into
+        // three, and the box is sized before it paints.
+        let message = ambiguous_snippet_notice();
+        assert!(
+            message.chars().count() <= 2 * NOMINAL_INNER_WIDTH,
+            "premise: the character count fits two rows"
+        );
+        assert_eq!(
+            wrapped_line_count(&message, NOMINAL_INNER_WIDTH),
+            3,
+            "premise: the words wrap into three rows"
+        );
+
+        let theme = Theme::dark();
+        let mut manager = ToastManager::new();
+        manager.info(&message);
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test terminal");
+        terminal
+            .draw(|frame| manager.render(frame, frame.area(), &theme))
+            .expect("render toast");
+        let painted: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for id in [
+            "33b3fea1-2f1e-4641-a9a6-7b2bda050d49",
+            "7b2bda050d49-4a9a-4641-a9a6-33b3fea12ee1",
+        ] {
+            assert!(
+                painted.contains(id),
+                "the toast did not paint {id}:\n{painted}"
+            );
+        }
     }
 
     #[test]
