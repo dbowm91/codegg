@@ -2,12 +2,32 @@
 
 use std::sync::Arc;
 
+use crate::core::session_selection::ModelSelectResolveError;
 use crate::error::AppError;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse, UserPromptQueueSendNowResult};
 
 use super::daemon::CoreDaemon;
 use super::daemon_control::{queue_error_response, ControllerScope};
 use super::event_log::EventFilter;
+
+/// The locators a turn path registers its provider registry with.
+///
+/// The pool's locators cover every provider with exactly one active
+/// connection. A pinned session adds its own locator: two connections of one
+/// kind are ambiguous process-wide, but the pin already chose one.
+/// `architecture/provider.md`, "Turn Credential Authority".
+fn turn_registry_locators(
+    mut locators: Vec<(String, crate::provider::TurnCredentialLocator)>,
+    pinned_provider: Option<&str>,
+    pinned_locator: Option<&crate::provider::TurnCredentialLocator>,
+) -> Vec<(String, crate::provider::TurnCredentialLocator)> {
+    if let (Some(provider), Some(locator)) = (pinned_provider, pinned_locator) {
+        if !locators.iter().any(|(name, _)| name == provider) {
+            locators.push((provider.to_owned(), locator.clone()));
+        }
+    }
+    locators
+}
 
 fn turn_admission_receipt_response(
     receipt: codegg_core::session_control::TurnAdmissionReceipt,
@@ -34,18 +54,16 @@ pub(crate) struct ReasoningCapabilityAdmission {
     pub notice: Option<String>,
 }
 
-/// The wire surface a turn's request will
-/// be encoded on, when the daemon knows it.
+/// The wire surface a turn's request is encoded on, when the daemon knows it.
 ///
-/// The shared provider profile is the codebase's only wire-routing
-/// authority, and it adapts one provider for routing with exact reviewed
-/// model hints. A turn whose provider/model pair has no reviewed route has
-/// no surface this boundary can claim.
+/// The shared provider profile is the codebase's only wire-routing authority,
+/// and it adapts one provider for routing with exact reviewed model hints. A
+/// turn whose provider/model pair has no reviewed route has no surface this
+/// boundary can claim.
 ///
-/// The daemon therefore passes **no** surface rather than a guessed one.
-/// The capability check does not need one: the kernel reads the surface
-/// only to label the notice it returns, and CodeGG's notice text names
-/// the model and the dimension instead.
+/// The daemon therefore passes **no** surface rather than a guessed one: the
+/// kernel reads the surface only to label the notice it returns, and CodeGG's
+/// notice text names the model and the dimension instead.
 fn reasoning_target_surface(model: &str) -> Option<codegg_providers::capability::WireSurface> {
     let provider = crate::core::session_selection::runtime_model_provider_segment(model);
     let model_id = match model.trim().split_once('/') {
@@ -112,27 +130,22 @@ impl CoreDaemon {
         ))
     }
 
-    /// Resolve the effective
-    /// extended-thinking selection for one turn.
+    /// Resolve the effective extended-thinking selection for one turn.
     ///
-    /// Precedence: **explicit turn override ▸ persisted principal
-    /// preference ▸ agent / model-profile default**. The agent-layer
-    /// precedence (`apply_agent_config` → `apply_model_profile_defaults` →
+    /// Precedence: **explicit turn override ▸ persisted principal preference ▸
+    /// agent / model-profile default**. The agent-layer precedence
+    /// (`apply_agent_config` → `apply_model_profile_defaults` →
     /// `apply_reasoning_override`) is unchanged.
     ///
     /// The principal comes from transport authority, never from the request
-    /// body. A preference store that cannot be read is not authority: the
-    /// turn falls back to the agent / model-profile default rather than
-    /// failing the whole turn. The **loss is reported, not silent** — a
-    /// store that cannot be read drops the choice the person made, and a
-    /// turn that continued without saying so would hand them a different
-    /// model behaviour with no indication that their stored choice was
-    /// gone.
+    /// body. A preference store that cannot be read is not authority: the turn
+    /// falls back to the agent / model-profile default rather than failing the
+    /// whole turn. The **loss is reported, not silent** — a store that cannot
+    /// be read drops the choice the person made, and a turn that continued
+    /// without saying so would hand them different model behaviour silently.
     ///
-    /// `session_id` scopes the report, because the WS filter drops a
-    /// session-less `CoreEvent::Error` (`event_matches_raw_filter` in
-    /// `src/server/ws.rs`), so a session-scoped notice is the only shape
-    /// that reaches the client that asked for the turn.
+    /// `session_id` scopes the report: the WS filter drops a session-less
+    /// `CoreEvent::Error` (`event_matches_raw_filter` in `src/server/ws.rs`).
     pub(crate) async fn resolve_reasoning_selection(
         &self,
         session_id: &str,
@@ -184,31 +197,25 @@ impl CoreDaemon {
             .await;
     }
 
-    /// Admit one resolved reasoning selection against the model's
-    /// effective reasoning capability.
+    /// Admit one resolved reasoning selection against the model's effective reasoning capability.
     ///
-    /// The effective capability is resolved through the single resolution
-    /// function in `codegg_core::model_profile::capability`, in the order
-    /// operator override ▸ adapter baseline ▸ discovery overlay ▸ unknown.
-    /// The resolved model profile already carries the operator's
-    /// configuration override (`apply_config_override` folds it in), so it
-    /// is applied **exactly once** here and not passed a second time.
+    /// The effective capability comes from
+    /// `codegg_core::model_profile::capability`: operator override ▸ adapter
+    /// baseline ▸ discovery overlay ▸ unknown, with the configuration override
+    /// applied **exactly once**.
     ///
-    /// The policy is `capability::local_admission_policy()`, not the
-    /// kernel's fail-closed default. The kernel default refuses an
-    /// `unknown` dimension, and four of the seven adapter families publish
-    /// no capability record — so on those families every resolved
-    /// selection, including a persisted `Off`, refused the turn before any
-    /// provider request. The shipped policy forwards an unknown dimension
-    /// (no contract is not evidence of unsupported) and drops a
-    /// declared-`unsupported` one with a notice, so a preference never
-    /// decides whether the call happens. An unknown **effort** axis is the
-    /// one exception: the accepted set is CodeGG's own record, and an
-    /// undeclared label has none, so it is dropped too. See
-    /// `local_admission_policy` for the full rule.
+    /// The policy is `capability::local_admission_policy()`, not the kernel's
+    /// fail-closed default: that default refuses an `unknown` dimension, and
+    /// four of the seven adapter families publish no capability record — so on
+    /// those families every resolved selection, including a persisted `Off`,
+    /// refused the turn before any provider request. The shipped policy
+    /// forwards an unknown dimension (no contract is not evidence of
+    /// unsupported) and drops a declared-`unsupported` one with a notice, so a
+    /// preference never decides whether the call happens. An unknown **effort**
+    /// axis is the one exception: the accepted set is CodeGG's own record, so
+    /// an undeclared label is dropped too.
     ///
-    /// The check is **read-only**: it never mutates the adapter baseline,
-    /// the configuration, or any in-flight turn state.
+    /// The check is **read-only**: it mutates nothing.
     pub(crate) fn admit_reasoning_capability(
         &self,
         config: &crate::config::schema::Config,
@@ -458,27 +465,87 @@ impl CoreDaemon {
                 // connection cannot serve, so a turn that trusts it ships a
                 // 404 to the user instead of naming the gone model.
                 let mut durable_provider: Option<String> = None;
+                // The pinned connection's own account: one connection, one authority.
+                let mut pinned_credential_locator: Option<crate::provider::TurnCredentialLocator> =
+                    None;
                 if let Some(selection_service) = self.selection_service.as_ref() {
                     // A classification that cannot be read is not authority:
                     // it must not change this path's outcome, exactly as the
                     // projection lookup above tolerates a failed read.
                     match selection_service.classify_model(&session_id).await {
-                        Ok(crate::core::session_selection::DurableModelSelection::Live { .. }) => {
-                            match crate::core::session_selection::resolve_turn_provider(
-                                selection_service.connection_store.as_ref(),
-                                &model,
-                            )
-                            .await
+                        Ok(crate::core::session_selection::DurableModelSelection::Live {
+                            connection_id,
+                            ..
+                        }) => {
+                            // The pinned connection is the authority for its
+                            // provider and its account: re-resolving the model
+                            // string against the catalogue is ambiguous once a
+                            // second connection of one kind is active, and the
+                            // `ambiguous_provider` refusal stopped every turn
+                            // for a session that had already chosen. The client
+                            // string still has to name a provider that exists,
+                            // so an unknown provider keeps its own code.
+                            // `architecture/provider.md`, "Turn Credential Authority".
+                            if let Err(resolve_error) =
+                                crate::core::session_selection::resolve_turn_provider(
+                                    selection_service.connection_store.as_ref(),
+                                    &model,
+                                )
+                                .await
                             {
-                                Ok(provider) => durable_provider = Some(provider),
-                                Err(resolve_error) => {
+                                // The pin already chose the connection, so an
+                                // ambiguous kind is not a refusal.
+                                if !matches!(
+                                    resolve_error,
+                                    ModelSelectResolveError::AmbiguousProvider { .. }
+                                ) {
                                     return Ok(CoreResponse::Error {
                                         code: resolve_error.code().to_string(),
                                         message: resolve_error.message(),
                                     });
                                 }
                             }
+                            let Ok(parsed) =
+                                codegg_core::identity::ProviderConnectionId::parse(&connection_id)
+                            else {
+                                return Ok(CoreResponse::Error {
+                                    code: "connection_missing".to_string(),
+                                    message: format!(
+                                        "selected provider connection {connection_id} is not a valid identity"
+                                    ),
+                                });
+                            };
+                            match selection_service.connection_store.get(&parsed).await {
+                                Ok(Some(connection)) => {
+                                    durable_provider =
+                                        Some(connection.provider_kind.as_str().to_string());
+                                    pinned_credential_locator =
+                                        connection.secret_binding.map(|binding| {
+                                            crate::provider::TurnCredentialLocator {
+                                                provider_ref: binding.provider_ref,
+                                                account_ref: binding.account_ref,
+                                            }
+                                        });
+                                }
+                                Ok(None) => {
+                                    return Ok(CoreResponse::Error {
+                                        code: "connection_missing".to_string(),
+                                        message: format!(
+                                            "selected provider connection {connection_id} is no longer present"
+                                        ),
+                                    });
+                                }
+                                Err(error) => {
+                                    return Ok(CoreResponse::Error {
+                                        code: "connection_store_error".to_string(),
+                                        message: error.to_string(),
+                                    });
+                                }
+                            }
                         }
+                        Ok(crate::core::session_selection::DurableModelSelection::Config {
+                            provider_kind, ..
+                        }) => durable_provider = Some(provider_kind),
                         Ok(crate::core::session_selection::DurableModelSelection::UnknownModel {
                             connection_id,
                             model_id,
@@ -570,13 +637,12 @@ impl CoreDaemon {
                             Err(_) => None,
                         }
                     }
-                    // No durable model selection. The session was never bound
-                    // to a connection, but the provider may still have exactly
-                    // one `active` connection, and that connection is the
-                    // credential authority for this turn. Without it the turn
-                    // falls through to the ambiguity-checked store fallback,
-                    // where the live record sits beside the orphan its rotation
-                    // replaced and *every* turn for the provider is refused.
+                    // No durable model selection. The provider may still have
+                    // exactly one `active` connection, and that connection is
+                    // the credential authority for this turn. Without it the
+                    // turn falls through to the ambiguity-checked store
+                    // fallback, where the live record sits beside the orphan
+                    // its rotation replaced.
                     (_, Some(selection_service)) => {
                         let provider_name =
                             crate::core::session_selection::runtime_model_provider_segment(&model);
@@ -588,6 +654,8 @@ impl CoreDaemon {
                     }
                     _ => None,
                 };
+                // The classified pin is the row the projection names: one account for the turn.
+                let credential_locator = pinned_credential_locator.take().or(credential_locator);
                 // Preserve the daemon's `provider_not_found` response shape.
                 let mut registry = crate::provider::ProviderRegistry::new();
                 // Match the turn runtime's credential authority; see
@@ -599,6 +667,13 @@ impl CoreDaemon {
                     }
                     None => Vec::new(),
                 };
+                // A pinned connection is the authority for its own provider even
+                // when a second of that kind is active: the pin can choose.
+                let locators = turn_registry_locators(
+                    locators,
+                    durable_provider.as_deref(),
+                    credential_locator.as_ref(),
+                );
                 crate::provider::register_builtin_with_config_connections(
                     &mut registry,
                     &config,
@@ -623,14 +698,13 @@ impl CoreDaemon {
                     });
                 }
                 if !is_virtual_model {
-                    // The registry check runs against the *resolved*
-                    // provider. With a live durable selection that is the
-                    // connection's own provider kind — a durable model id is
-                    // `<connection-scoped kind>/<model>` (e.g.
-                    // `opencode_go/minimax-m3`, stored as `other:opencode_go`),
-                    // and neither the storage key nor a bare string split is a
-                    // registry id. Only a session with no durable authority
-                    // left falls back to the client-supplied segment.
+                    // The registry check runs against the *resolved* provider.
+                    // With a live durable selection that is the connection's
+                    // own provider kind: a durable model id is
+                    // `<connection-scoped kind>/<model>`, stored as
+                    // `other:opencode_go`, and neither the storage key nor a
+                    // bare string split is a registry id. A session with no
+                    // durable authority falls back to the client segment.
                     let provider_name = match durable_provider.as_deref() {
                         Some(provider) => provider.to_owned(),
                         None => {
@@ -1355,21 +1429,20 @@ impl CoreDaemon {
                 };
                 // Extract session_id, turn_id, and simple perm_id from protocol ID:
                 // perm:{session_id}:{turn_id}:{perm_id}. Reject malformed IDs
-                // explicitly rather than silently using empty defaults
-                // (which could route a response to the wrong session).
-                // The owning session/turn is resolved before the
-                // controller check so opaque IDs cannot bypass it.
+                // explicitly rather than silently using empty defaults (which
+                // could route a response to the wrong session). The owning
+                // session/turn is resolved before the controller check so opaque
+                // IDs cannot bypass it.
                 //
                 // A bare simple id is also accepted. The local TUI receives
                 // `AppEvent::PermissionPending` straight off the bus, where
                 // `perm_id` is the unprefixed `{tool_call_id}-{tool}` form, and
                 // echoes it back verbatim. Previously that reply was rejected
                 // with `invalid_permission_id`, the responder's oneshot was
-                // never completed, and the human wait — unbounded by default —
-                // blocked the tool forever with no dialog and no error.
-                // Ownership is recovered from the registry (which fails closed
-                // when the id is unknown or ambiguous) so the controller check
-                // below still runs against the true owner.
+                // never completed, and the human wait blocked the tool forever
+                // with no dialog and no error. Ownership is recovered from the
+                // registry (which fails closed when the id is unknown or
+                // ambiguous) so the controller check runs against the true owner.
                 let (session_id, turn_id, simple_perm_id) =
                     match id.strip_prefix("perm:").and_then(|rest| {
                         let mut parts = rest.splitn(3, ':');
@@ -1779,52 +1852,70 @@ impl CoreDaemon {
                         message: "Model selection requires a daemon SQLite catalog".to_string(),
                     });
                 };
-                let (connection_id, model_id) =
-                    match crate::core::session_selection::resolve_model_select_target(
-                        service.connection_store.as_ref(),
-                        &model,
-                    )
-                    .await
-                    {
-                        Ok(target) => target,
-                        Err(resolve_error) => {
-                            return Ok(CoreResponse::Error {
-                                code: resolve_error.code().to_string(),
-                                message: resolve_error.message(),
-                            });
-                        }
-                    };
-                // Resolve the current connection/catalog revision first
-                // and perform a CAS update so a concurrent catalog bump
-                // surfaces a stale diagnostic instead of overwriting.
-                let (expected_connection_revision, expected_catalog_revision) =
-                    match service.connection_store.get(&connection_id).await {
-                        Ok(Some(connection)) => {
-                            let catalog = service
-                                .models(&session_id, &connection_id)
-                                .await
-                                .map(|(revision, _)| revision)
-                                .unwrap_or(None);
-                            (Some(connection.revision), catalog)
-                        }
-                        Ok(None) => (None, None),
-                        Err(error) => {
-                            return Ok(CoreResponse::Error {
-                                code: "connection_store_error".to_string(),
-                                message: error.to_string(),
-                            });
-                        }
-                    };
-                match service
-                    .update(
-                        &session_id,
-                        &connection_id,
-                        &model_id,
-                        expected_connection_revision,
-                        expected_catalog_revision,
-                    )
-                    .await
+                let config = super::load_config_or_default();
+                let target = match crate::core::session_selection::resolve_model_select_target(
+                    service.connection_store.as_ref(),
+                    &model,
+                    &config,
+                )
+                .await
                 {
+                    Ok(target) => target,
+                    Err(resolve_error) => {
+                        return Ok(CoreResponse::Error {
+                            code: resolve_error.code().to_string(),
+                            message: resolve_error.message(),
+                        });
+                    }
+                };
+                let (model_id, connection_id, update) = match target {
+                    crate::core::session_selection::ModelSelectTarget::Connection {
+                        connection_id,
+                        model_id,
+                    } => {
+                        // Resolve the current connection/catalog revision first
+                        // and perform a CAS update so a concurrent catalog bump
+                        // surfaces a stale diagnostic instead of overwriting.
+                        let (expected_connection_revision, expected_catalog_revision) =
+                            match service.connection_store.get(&connection_id).await {
+                                Ok(Some(connection)) => {
+                                    let catalog = service
+                                        .models(&session_id, &connection_id)
+                                        .await
+                                        .map(|(revision, _)| revision)
+                                        .unwrap_or(None);
+                                    (Some(connection.revision), catalog)
+                                }
+                                Ok(None) => (None, None),
+                                Err(error) => {
+                                    return Ok(CoreResponse::Error {
+                                        code: "connection_store_error".to_string(),
+                                        message: error.to_string(),
+                                    });
+                                }
+                            };
+                        let update = service
+                            .update(
+                                &session_id,
+                                &connection_id,
+                                &model_id,
+                                expected_connection_revision,
+                                expected_catalog_revision,
+                            )
+                            .await;
+                        (model_id, Some(connection_id), update)
+                    }
+                    crate::core::session_selection::ModelSelectTarget::Config {
+                        provider_kind,
+                        model_id,
+                    } => {
+                        let update = service
+                            .update_config(&session_id, &provider_kind, &model_id)
+                            .await;
+                        (model_id, None, update)
+                    }
+                };
+                match update {
                     Ok(crate::core::session_selection::SelectionUpdateOutcome::Updated(
                         selection,
                     )) => {
@@ -1841,18 +1932,17 @@ impl CoreDaemon {
                             let mut selected = runtime.selected_model.write().await;
                             *selected = Some(canonical);
                         }
-                        // The model identity and the thinking level are
-                        // one preference write under the revision the client
-                        // sent. The model write used to bump the row and the
-                        // reasoning write then compared its own stale cache
-                        // against that bump, so the user's selection conflicted
-                        // with itself. One row, one compare-and-set.
+                        // The model identity and the thinking level are one
+                        // preference write under the revision the client sent.
+                        // The model write used to bump the row and the reasoning
+                        // write then compared its own stale cache against that
+                        // bump, so the user's selection conflicted with itself.
+                        // One row, one compare-and-set.
                         //
-                        // A conflict is the honest answer: the explicit
-                        // session selection already landed (it has its own
-                        // durable authority), and the caller must re-read the
-                        // preference row rather than overwrite another
-                        // writer's change.
+                        // A conflict is the honest answer: the explicit session
+                        // selection already landed (it has its own durable
+                        // authority), and the caller must re-read the preference
+                        // row rather than overwrite another writer's change.
                         let preference = if let Some(pool) = self.pool.clone() {
                             let principal_id = authority.principal_id().as_str().to_owned();
                             let preference_store =
@@ -1860,7 +1950,7 @@ impl CoreDaemon {
                             match preference_store
                                 .set_model_and_reasoning_preference(
                                     &principal_id,
-                                    Some(connection_id.as_str()),
+                                    connection_id.as_ref().map(|id| id.as_str()),
                                     Some(&model_id),
                                     reasoning.as_ref(),
                                     expected_revision,
@@ -2168,24 +2258,20 @@ impl CoreDaemon {
         }
     }
 
-    /// Desktop session slice: daemon-side composition for
-    /// `SessionPromptSubmit`.
+    /// Desktop session slice: daemon-side composition for `SessionPromptSubmit`.
     ///
-    /// Resolves model/agents/messages the narrow desktop client must
-    /// not assert itself:
+    /// Resolves model/agents/messages the narrow desktop client must not assert:
     ///
-    /// - model comes only from the durable session selection
-    ///   (`Selected`); `Unselected`/`LegacyUnresolved`/lookup failure
-    ///   fail closed so the daemon never invents provider identity;
-    /// - agents come from daemon-owned configuration resolved against
-    ///   the session-bound workspace root (same root the ACP
-    ///   `session/prompt` path uses; never a renderer path);
-    /// - messages carry the single user prompt (ACP precedent); the
-    ///   desktop owns no history store to replay.
+    /// - model comes only from the durable session selection (`Selected`);
+    ///   `Unselected`/`LegacyUnresolved`/lookup failure fail closed, so the
+    ///   daemon never invents provider identity;
+    /// - agents come from daemon-owned configuration resolved against the
+    ///   session-bound workspace root (the ACP `session/prompt` root);
+    /// - messages carry the single user prompt (ACP precedent); the desktop
+    ///   owns no history store to replay.
     ///
-    /// At-most-once across reconnect derives from the shared
-    /// `TurnSubmit` body: a still-active turn rejects the duplicate
-    /// with `turn_already_active` instead of spawning a second turn.
+    /// At-most-once across reconnect derives from the shared `TurnSubmit` body:
+    /// a still-active turn rejects the duplicate with `turn_already_active`.
     pub(crate) const SESSION_PROMPT_MAX_TEXT_CHARS: usize = 200_000;
 
     /// The ask, as one request.
@@ -2489,8 +2575,8 @@ impl CoreDaemon {
     /// `is_controller_bypass` path: a read needs session read authority, not
     /// an identity bypass.
     ///
-    /// The queue always reads empty until M002b lands, because nothing can
-    /// enqueue an entry yet. That is expected, not a defect.
+    /// The queue reads empty until M002b lands, because nothing can enqueue an
+    /// entry yet. That is expected, not a defect.
     async fn list_user_prompt_queue(&self, session_id: &str) -> CoreResponse {
         let Some(pool) = self.pool.clone() else {
             return promotion_error_response(
@@ -2746,9 +2832,9 @@ impl CoreDaemon {
                 // Deliberately unconditional over add and edit rather than
                 // "only when `run_at_ms` is `Some`": clearing the last schedule
                 // must also wake the task so it can go back to parking, and
-                // tracking the prior value here would mean reading the row the
-                // store has already replaced. The cost is one indexed `MIN()`
-                // per queue mutation.
+                // tracking the prior value would mean reading the row the store
+                // has already replaced. The cost is one indexed `MIN()` per
+                // queue mutation.
                 if matches!(operation, "add" | "edit") {
                     self.queue_schedule_changed.notify_one();
                 }
@@ -2801,21 +2887,16 @@ impl CoreDaemon {
     /// Hand one queued prompt to the turn that is running now.
     ///
     /// **Not a `QueueMutation`** — see the dispatch arm for why the durable owner
-    /// binding does not gate this. The order below *is* the safety argument, and
-    /// each step exists because the one after it cannot undo it:
+    /// binding does not gate this. The order below *is* the safety argument:
+    /// pre-flight the entry, steer the active turn through the same controller
+    /// predicate `TurnSteer` uses and against the `turn_id` the daemon resolves
+    /// itself, then settle the row in the store, which re-checks queue ownership
+    /// inside its transaction and is guarded on `status = 'pending'`.
     ///
-    /// 1. **Pre-flight** the entry, so a prompt that could never be settled is
-    ///    never steered into a turn in the first place.
-    /// 2. **Steer** the active turn, through the same controller predicate
-    ///    `TurnSteer` uses and against the `turn_id` the daemon resolves itself,
-    ///    so a client cannot steer a turn that has already ended.
-    /// 3. **Settle** the row in the store, which re-checks queue ownership
-    ///    inside its transaction and is guarded on `status = 'pending'`.
-    ///
-    /// Step 3 can still fail after step 2 succeeded: the turn holds the text and
-    /// the row did not move. That is reported as `AcceptedNotSettled`, never as
-    /// an error — an error would invite a resend of a prompt that has already
-    /// run, which is exactly the duplication ADR-0036 forbids.
+    /// Settling can still fail after steering succeeded: the turn holds the text
+    /// and the row did not move. That is `AcceptedNotSettled`, never an error —
+    /// an error would invite a resend of a prompt that has already run, which is
+    /// exactly the duplication ADR-0036 forbids.
     async fn handle_user_prompt_queue_send_now(
         &self,
         session_id: &str,
@@ -3035,16 +3116,14 @@ impl CoreDaemon {
     ///
     /// Resolves `turn_id` from the daemon's **own** runtime handle rather than
     /// from the caller, then applies the same controller predicate `TurnSteer`
-    /// applies. Returns the turn that accepted, or a stable code naming the one
-    /// condition that stopped it.
+    /// applies, and returns the turn that accepted or a stable code.
     ///
     /// The handle is read once, under a short lock, and the `(turn_id, sender)`
-    /// pair is cloned out before any database work — holding a read lock across
-    /// the controller check would serialise every turn's steering behind one
-    /// storage round trip. A sender cloned from a handle whose turn has since
-    /// ended is not a hazard: its receiver is dropped with the turn, so
-    /// `try_send` reports `Closed` and the prompt stays queued rather than
-    /// reaching a turn that did not ask for it.
+    /// pair is cloned out before any database work — a read lock across the
+    /// controller check would serialise every turn's steering behind one storage
+    /// round trip. A sender cloned from a handle whose turn has since ended is
+    /// not a hazard: its receiver is dropped with the turn, so `try_send` reports
+    /// `Closed` and the prompt stays queued.
     async fn steer_running_turn(
         &self,
         session_id: &str,
@@ -3165,19 +3244,22 @@ impl CoreDaemon {
                 format!("Session selection lookup failed: {error}"),
             )
         })?;
-        let model = match &selection {
-            crate::protocol::provider::SessionSelectionDto::Selected { .. } => {
-                crate::core::session_selection::durable_selected_runtime_model(&selection)
-            }
-            crate::protocol::provider::SessionSelectionDto::LegacyUnresolved { reason, .. } => {
-                return Err(PromptCompositionError::new(
-                    "model_unresolved",
-                    format!(
-                        "Session {session_id} carries a legacy model reference that cannot be resolved: {reason}"
-                    ),
-                ));
-            }
-            crate::protocol::provider::SessionSelectionDto::Unselected {} => None,
+        let model = match crate::core::session_selection::durable_selected_runtime_model(&selection)
+        {
+            Some(model) => Some(model),
+            None => match &selection {
+                crate::protocol::provider::SessionSelectionDto::LegacyUnresolved {
+                    reason, ..
+                } => {
+                    return Err(PromptCompositionError::new(
+                        "model_unresolved",
+                        format!(
+                            "Session {session_id} carries a legacy model reference that cannot be resolved: {reason}"
+                        ),
+                    ));
+                }
+                _ => None,
+            },
         };
         let Some(model) = model else {
             return Err(PromptCompositionError::new(
@@ -3326,6 +3408,7 @@ mod tests {
     use codegg_core::session::{SessionStore, UpdateSession};
     use codegg_protocol::core::{CoreRequest, CoreResponse, RequestEnvelope};
 
+    use super::turn_registry_locators;
     use crate::core::daemon::CoreDaemon;
     use crate::core::runtime_deps::CoreRuntimeDeps;
     use crate::core::session_selection::{
@@ -3469,7 +3552,8 @@ mod tests {
 
     async fn seed_connection(pool: &sqlx::SqlitePool, kind: ProviderKind) -> ProviderConnectionId {
         let store = ProviderConnectionStore::new(pool.clone());
-        let account = "turns-account";
+        let secret_ref = SecretRef::new();
+        let account = secret_ref.as_str().to_string();
         store
             .create(NewProviderConnection {
                 provider_kind: kind,
@@ -3481,7 +3565,7 @@ mod tests {
                     PrincipalId::parse("turns-user").expect("principal"),
                 ),
                 secret_binding: Some(
-                    SecretBindingLocator::new(SecretRef::new(), "turns-test", account)
+                    SecretBindingLocator::new(secret_ref, "turns-test", &account)
                         .expect("secret binding"),
                 ),
             })
@@ -4189,19 +4273,18 @@ mod tests {
         );
     }
 
-    /// A persisted reasoning selection that
-    /// **cannot be read** is reported, not silently dropped.
+    /// A persisted reasoning selection that **cannot be read** is reported,
+    /// not silently dropped.
     ///
-    /// A store that cannot be read is not authority, so the turn continues
-    /// on the agent / model-profile default — that part is right. But the
-    /// person who chose a label would otherwise get a different model
-    /// behaviour with no indication that their stored choice was gone. The
-    /// loss is published as a typed notice on the session's event channel.
+    /// A store that cannot be read is not authority, so the turn continues on
+    /// the agent / model-profile default. But the person who chose a label
+    /// would otherwise get a different model behaviour with no indication that
+    /// their stored choice was gone. The loss is published as a typed notice
+    /// on the session's event channel.
     ///
     /// The code is its own: a frontend has to tell this apart from
-    /// `reasoning_capability_notice` (a capability drop),
-    /// `reasoning_capability_unsupported` (a capability refusal), and
-    /// `reasoning_vocabulary_unsupported` (a vocabulary refusal).
+    /// `reasoning_capability_notice` (a drop), `reasoning_capability_unsupported`
+    /// (a refusal), and `reasoning_vocabulary_unsupported` (a vocabulary refusal).
     #[tokio::test(flavor = "current_thread")]
     async fn an_unreadable_reasoning_selection_is_reported_as_a_notice() {
         let (_env, daemon, runtime, pool, session_id) = daemon_with_selected_model().await;
@@ -4564,6 +4647,256 @@ mod tests {
             !runtime.called.load(Ordering::SeqCst),
             "an unresolvable provider must be rejected before the turn runs",
         );
+    }
+
+    /// A session pinned to one connection must run its turn even when a second
+    /// connection of the same kind is active: the pinned row is the authority,
+    /// and re-resolving by provider kind is ambiguous.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_pinned_connection_runs_its_turn_beside_a_second_connection_of_that_kind() {
+        let _env = MiniMaxEnv::acquire();
+        let pool = pool().await;
+        let (daemon, runtime) = daemon(pool.clone()).await;
+        let session_id = create_session(&daemon).await;
+
+        let pinned = seed_connection(&pool, ProviderKind::Other("minimax".to_string())).await;
+        let peer = seed_connection(&pool, ProviderKind::Other("minimax".to_string())).await;
+        assert_ne!(
+            pinned.as_str(),
+            peer.as_str(),
+            "the two connections must be distinct rows, or there is no ambiguity to survive",
+        );
+        seed_catalog(&pool, &pinned, &["minimax-m3"]).await;
+
+        let connection = ProviderConnectionStore::new(pool.clone())
+            .get(&pinned)
+            .await
+            .expect("get connection")
+            .expect("connection row");
+        write_durable_selection(
+            &pool,
+            &session_id,
+            &pinned,
+            connection.revision,
+            "minimax-m3",
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        assert!(
+            matches!(
+                response,
+                CoreResponse::TurnAdmissionReceipt { ref receipt } if receipt.status == "accepted"
+            ),
+            "a pinned connection must reach turn admission beside a second of its kind, got {response:?}",
+        );
+        assert!(
+            runtime.called.load(Ordering::SeqCst),
+            "the pinned turn must dispatch to the runtime",
+        );
+    }
+
+    /// The turn's own pin is the authority for its provider, and never displaces
+    /// an answer the pool already resolved.
+    #[test]
+    fn the_pinned_locator_is_added_only_when_the_pool_did_not_resolve_it() {
+        let pinned = crate::provider::TurnCredentialLocator {
+            provider_ref: "provider-ref".to_string(),
+            account_ref: "pinned-account".to_string(),
+        };
+        let pooled = crate::provider::TurnCredentialLocator {
+            provider_ref: "provider-ref".to_string(),
+            account_ref: "pooled-account".to_string(),
+        };
+
+        let seeded = turn_registry_locators(Vec::new(), Some("minimax"), Some(&pinned));
+        assert_eq!(
+            seeded,
+            vec![("minimax".to_string(), pinned.clone())],
+            "a pinned provider the pool could not resolve must be seeded with its own locator",
+        );
+
+        let already_resolved = turn_registry_locators(
+            vec![("minimax".to_string(), pooled.clone())],
+            Some("minimax"),
+            Some(&pinned),
+        );
+        assert_eq!(
+            already_resolved,
+            vec![("minimax".to_string(), pooled)],
+            "the pool's own answer must not be displaced by the pin",
+        );
+
+        assert!(
+            turn_registry_locators(Vec::new(), None, Some(&pinned)).is_empty(),
+            "a locator without a provider names no provider and must seed nothing",
+        );
+        assert!(
+            turn_registry_locators(Vec::new(), Some("minimax"), None).is_empty(),
+            "a provider without a locator has no account to seed",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_select_uses_config_registration_only_when_no_connection_is_selectable() {
+        let mut env = MiniMaxEnv::acquire();
+        env.install_config("{}");
+        env.set_provider_key("OPENAI_API_KEY", "test-key-not-used");
+        let pool = pool().await;
+        let store = ProviderConnectionStore::new(pool.clone());
+        let config = crate::config::schema::Config::default();
+
+        let config_target = crate::core::session_selection::resolve_model_select_target(
+            &store,
+            "openai/gpt-4o",
+            &config,
+        )
+        .await
+        .expect("registered config provider resolves without a connection");
+        assert_eq!(
+            config_target,
+            crate::core::session_selection::ModelSelectTarget::Config {
+                provider_kind: "openai".to_string(),
+                model_id: "gpt-4o".to_string(),
+            },
+        );
+
+        let unknown = crate::core::session_selection::resolve_model_select_target(
+            &store,
+            "no_such_provider/model",
+            &config,
+        )
+        .await
+        .expect_err("unregistered provider must be refused");
+        assert_eq!(unknown.code(), "unknown_provider");
+
+        let disabled_id = seed_connection(&pool, ProviderKind::OpenAi).await;
+        let disabled = store
+            .get(&disabled_id)
+            .await
+            .expect("read connection")
+            .expect("connection exists");
+        store
+            .disable(&disabled_id, disabled.revision)
+            .await
+            .expect("disable connection");
+        assert_eq!(
+            crate::core::session_selection::resolve_model_select_target(
+                &store,
+                "openai/gpt-4o",
+                &config,
+            )
+            .await,
+            Err(
+                crate::core::session_selection::ModelSelectResolveError::ConnectionNotSelectable {
+                    connection_id: disabled_id.as_str().to_string(),
+                    state: "disabled".to_string(),
+                }
+            ),
+            "runtime registration must not mask a named disabled connection",
+        );
+
+        seed_connection(&pool, ProviderKind::OpenAi).await;
+        seed_connection(&pool, ProviderKind::OpenAi).await;
+        assert_eq!(
+            crate::core::session_selection::resolve_model_select_target(
+                &store,
+                "openai/gpt-4o",
+                &config,
+            )
+            .await,
+            Err(
+                crate::core::session_selection::ModelSelectResolveError::AmbiguousProvider {
+                    provider_kind: "openai".to_string(),
+                    count: 2,
+                }
+            ),
+            "two active connections remain ambiguous despite config registration",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn config_backed_model_select_persists_and_reaches_turn_runtime() {
+        let mut env = MiniMaxEnv::acquire();
+        env.install_config("{}");
+        env.set_provider_key("OPENAI_API_KEY", "test-key-not-used");
+        let pool = pool().await;
+        let (daemon, runtime) = daemon(pool.clone()).await;
+        let session_id = create_session(&daemon).await;
+
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-model-select-config".into(),
+                CoreRequest::ModelSelect {
+                    session_id: session_id.clone(),
+                    model: "openai/gpt-4o".to_string(),
+                    reasoning: None,
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("config-backed model selection");
+        assert!(
+            matches!(
+                response,
+                CoreResponse::ModelPreference { .. } | CoreResponse::Ack
+            ),
+            "config-backed durable selection should be accepted: {response:?}",
+        );
+
+        let session = SessionStore::new(pool.clone())
+            .get(&session_id)
+            .await
+            .expect("read session")
+            .expect("session exists");
+        assert_eq!(session.model.as_deref(), Some("openai/gpt-4o"));
+        assert_eq!(session.selected_model_id.as_deref(), Some("gpt-4o"));
+        assert!(session.provider_connection_id.is_none());
+        assert!(session.provider_connection_revision.is_none());
+        assert!(session.model_catalog_revision.is_none());
+        assert!(crate::core::session_selection::has_explicit_selection(
+            &session
+        ));
+
+        let selection_service = daemon
+            .selection_service
+            .as_ref()
+            .expect("selection service");
+        let selection = selection_service
+            .get(&session_id)
+            .await
+            .expect("read selection");
+        assert_eq!(
+            crate::core::session_selection::durable_selected_runtime_model(&selection).as_deref(),
+            Some("openai/gpt-4o"),
+        );
+        assert_eq!(
+            selection_service
+                .classify_model(&session_id)
+                .await
+                .expect("classify selection"),
+            crate::core::session_selection::DurableModelSelection::Config {
+                provider_kind: "openai".to_string(),
+                model_id: "gpt-4o".to_string(),
+            },
+        );
+
+        let turn = daemon
+            .handle_request(turn_request(&session_id, "openai/gpt-4o"))
+            .await
+            .expect("turn submit");
+        assert!(
+            matches!(
+                turn,
+                CoreResponse::TurnAdmissionReceipt { ref receipt }
+                    if receipt.status == "accepted"
+            ),
+            "config-backed provider must reach normal turn admission: {turn:?}",
+        );
+        assert!(runtime.called.load(Ordering::SeqCst));
     }
 
     /// A durable selection whose model left the catalog must surface as

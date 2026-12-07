@@ -258,10 +258,11 @@ explicitly:
 
 - `daemon_turns.rs` reads the selected connection's `secret_binding` and hands
   the turn a `TurnCredentialLocator { provider_ref, account_ref }` through
-  `TurnRunInput::credential_locator`. A session with no durable selection falls
-  back to `unbound_turn_credential_locator`. Plaintext never crosses this
-  boundary: the locator is a store address, and the credential is resolved
-  inside the turn's own registration pass.
+  `TurnRunInput::credential_locator`. The durable pin's own locator wins over
+  the fallback chain; a session with no durable selection falls back to
+  `unbound_turn_credential_locator`. Plaintext never crosses this boundary:
+  the locator is a store address, and the credential is resolved inside the
+  turn's own registration pass.
 - **An unbound session still has connection authority.** Having no durable
   *model* selection is not the same as having no connection: the user connected
   the provider, and that connection names the exact account the turn must use.
@@ -270,7 +271,9 @@ explicitly:
   (so `other:opencode_go` matches the `opencode_go` registry entry), and only
   when **exactly one** qualifies and it carries a secret binding. Two active
   connections for one provider is a genuine ambiguity and returns `None`,
-  leaving the refusal below in place rather than picking a winner.
+  leaving the refusal below in place rather than picking a winner. **A pinned
+  session does not go through this rule**: its own pin already chose one row,
+  and the turn reads that row directly.
   Without this, a rotation left the live record beside the orphan it replaced,
   the store count reached two, and *every* turn for that provider died with
   `provider_credential_ambiguous` while the connection holding the working key
@@ -293,11 +296,23 @@ explicitly:
   returns `ResolvedAuthSource::ConnectionBinding`. The pin is checked before
   config, env, and the store because rotation exists precisely so a connection's
   key changes while config, env, and other records still hold the old one.
-- `provider_id` is the registry id the turn actually calls, resolved from the
-  connection's provider kind (`resolve_turn_provider`) — not the client-supplied
-  model string. The locator is still read from the *store* by
-  `secret_provider_ref`, so a storage-key namespace (`other:opencode_go`) and a
-  registry id never have to agree.
+- `provider_id` is the registry id the turn actually calls. For a session with
+  a durable connection pin it comes from **the pinned row itself** — the same
+  row that supplies the locator — so the provider id and the account can never
+  disagree. It is never re-resolved from the client-supplied model string:
+  re-resolving by provider kind is ambiguous as soon as a second connection of
+  one kind is active, and the `ambiguous_provider` refusal it produced stopped
+  every turn for a session that had already chosen its connection. The locator
+  is still read from the *store* by `secret_provider_ref`, so a storage-key
+  namespace (`other:opencode_go`) and a registry id never have to agree.
+- **The client string is still checked, and only for existence.** The pin answers
+  *which* connection; the client-supplied model string still has to name a provider
+  the system knows, so a provider that names nothing keeps its own `unknown_provider`
+  code instead of collapsing into `provider_not_found`. An *ambiguous* kind is not a
+  refusal — the pin already chose — so `resolve_turn_provider`'s `AmbiguousProvider`
+  is the one outcome the pinned path tolerates. Every other outcome (an empty model, a
+  provider without a model, a connection that is not selectable) keeps its own code and
+  refuses the turn before it runs.
 - A bound-but-missing record is a hard failure
   (`TurnCredentialError::Missing`, code `connection_credential_missing`), never
   a fallback to another record for the same provider. The same holds for a bound
@@ -2165,6 +2180,8 @@ OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` 
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
 ## Source verification
+
+Verified 2026-12-07 for the pinned turn's provider authority against `turn_registry_locators` and `resolve_turn_provider` in `src/core/daemon_turns.rs`, `classify_durable_model_selection` and `connection_credential_locators` in `src/core/session_selection.rs`, and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`.
 
 Verified 2026-12-04 for media resolution against `MediaCapabilities`, `MediaSupport`, `CATALOG` and `resolve` in `crates/codegg-providers/src/media_capability.rs`; `ProviderWirePolicy` and `ModelInfo::image_discovery` in `crates/codegg-providers/src/provider_core.rs`; `ModelConfig.capabilities` in `crates/codegg-config/src/schema.rs`; and `assign_turn_media_capabilities` in `src/agent/turn_runtime.rs`.
 

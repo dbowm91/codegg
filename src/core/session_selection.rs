@@ -42,6 +42,9 @@ use codegg_protocol::provider::{
 
 use crate::core::eggpool::EggpoolProvisioner;
 
+const CONFIG_BACKED_SELECTION_REASON: &str =
+    "Selected config-backed provider without a stored connection.";
+
 /// Outcome of a session selection update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
@@ -62,6 +65,7 @@ pub enum SelectionUpdateOutcome {
         current_catalog_revision: Option<String>,
         current_selected_model_id: Option<String>,
     },
+    StaleSessionSelection,
     /// The targeted connection is not active (disabled, credential
     /// missing, or deleted). The stored selection is unchanged.
     ConnectionNotSelectable {
@@ -195,6 +199,14 @@ async fn resolve_for_session(
                 });
             }
         }
+    }
+
+    if let Some((provider_kind, model_id)) = config_selection_identity(session) {
+        return Ok(SessionSelectionDto::LegacyUnresolved {
+            legacy_provider: provider_kind,
+            legacy_model: Some(model_id),
+            reason: CONFIG_BACKED_SELECTION_REASON.to_string(),
+        });
     }
 
     // Legacy compatibility path: resolve the stored `provider/model`
@@ -714,6 +726,57 @@ pub async fn update_selection(
 /// Adapter that exposes a typed selection service over an `Arc<CoreDaemon>`-style
 /// façade. The protocol layer can call this without holding a direct
 /// reference to the daemon struct.
+async fn update_config_selection(
+    session_store: &SessionStore,
+    connection_store: &ProviderConnectionStore,
+    session_id: &str,
+    provider_kind: &str,
+    model_id: &str,
+) -> Result<SelectionUpdateOutcome, SelectionError> {
+    let session = session_store
+        .get(session_id)
+        .await
+        .map_err(|e| SelectionError::SessionStore(e.to_string()))?
+        .ok_or_else(|| SelectionError::SessionNotFound(session_id.to_string()))?;
+    let model = canonical_runtime_model(provider_kind, model_id);
+    let result = sqlx::query(
+        "UPDATE session SET model = ?, provider_connection_id = NULL, provider_connection_revision = NULL, model_catalog_revision = NULL, selected_model_id = ?, time_updated = ? WHERE id = ? AND provider_connection_id IS ? AND provider_connection_revision IS ? AND model_catalog_revision IS ? AND selected_model_id IS ? AND model IS ?",
+    )
+    .bind(&model)
+    .bind(model_id)
+    .bind(chrono::Utc::now().timestamp_millis())
+    .bind(session_id)
+    .bind(session.provider_connection_id.as_deref())
+    .bind(session.provider_connection_revision.map(|revision| revision as i64))
+    .bind(session.model_catalog_revision.as_deref())
+    .bind(session.selected_model_id.as_deref())
+    .bind(session.model.as_deref())
+    .execute(&session_store.pool())
+    .await
+    .map_err(|e| SelectionError::SessionStore(e.to_string()))?;
+    if result.rows_affected() == 0 {
+        return Ok(SelectionUpdateOutcome::StaleSessionSelection);
+    }
+    if let Some(previous_connection_id) = session.provider_connection_id.as_deref() {
+        if let Ok(previous_connection_id) = ProviderConnectionId::parse(previous_connection_id) {
+            let _ = connection_store
+                .remove_reference(
+                    &previous_connection_id,
+                    ProviderConnectionReferenceKind::SelectedSession,
+                    session.id.as_str(),
+                )
+                .await;
+        }
+    }
+    Ok(SelectionUpdateOutcome::Updated(
+        SessionSelectionDto::LegacyUnresolved {
+            legacy_provider: provider_kind.to_string(),
+            legacy_model: Some(model_id.to_string()),
+            reason: "Config-backed provider selected without a stored connection.".to_string(),
+        },
+    ))
+}
+
 #[derive(Clone)]
 pub struct SelectionService {
     pub session_store: Arc<SessionStore>,
@@ -795,6 +858,22 @@ impl SelectionService {
         .await
     }
 
+    pub async fn update_config(
+        &self,
+        session_id: &str,
+        provider_kind: &str,
+        model_id: &str,
+    ) -> Result<SelectionUpdateOutcome, SelectionError> {
+        update_config_selection(
+            self.session_store.as_ref(),
+            self.connection_store.as_ref(),
+            session_id,
+            provider_kind,
+            model_id,
+        )
+        .await
+    }
+
     /// Classify the session's durable model selection against the live
     /// connection catalog. The turn path uses this to reject a stale model
     /// before it reaches a provider.
@@ -811,20 +890,43 @@ impl SelectionService {
     }
 }
 
-/// `True` when the session row already carries an explicit
-/// durable selection. Explicit bindings are authoritative over the
-/// last-used preference.
+/// Durable config-provider identity: canonical `provider/model` plus an explicit model id.
+fn config_selection_identity(session: &Session) -> Option<(String, String)> {
+    if session
+        .provider_connection_id
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        || session.provider_connection_revision.is_some()
+        || session.model_catalog_revision.is_some()
+    {
+        return None;
+    }
+    let model_id = session.selected_model_id.as_deref()?.trim().to_string();
+    if model_id.is_empty() {
+        return None;
+    }
+    let model = session.model.as_deref()?.trim();
+    let (_, persisted_model_id) = model.split_once('/')?;
+    if persisted_model_id.trim() != model_id {
+        return None;
+    }
+    let provider_kind = runtime_model_provider_segment(model).trim();
+    (!provider_kind.is_empty()).then(|| (provider_kind.to_string(), model_id))
+}
+
+/// `True` when the session row already carries an explicit durable
+/// connection-backed or config-backed selection. Explicit selections are
+/// authoritative over the last-used preference.
 pub fn has_explicit_selection(session: &Session) -> bool {
     session
         .provider_connection_id
         .as_deref()
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
+        .is_some_and(|value| !value.trim().is_empty())
         && session
             .selected_model_id
             .as_deref()
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
+            .is_some_and(|value| !value.trim().is_empty())
+        || config_selection_identity(session).is_some()
 }
 
 /// Canonical runtime cache form for a durable selection:
@@ -847,6 +949,13 @@ pub fn durable_selected_runtime_model(
             &connection.provider_kind,
             &model.model_id,
         )),
+        codegg_protocol::provider::SessionSelectionDto::LegacyUnresolved {
+            legacy_provider,
+            legacy_model: Some(model_id),
+            reason,
+        } if reason == CONFIG_BACKED_SELECTION_REASON => {
+            Some(canonical_runtime_model(legacy_provider, model_id))
+        }
         _ => None,
     }
 }
@@ -873,6 +982,32 @@ pub enum ModelSelectResolveError {
     },
     Store(String),
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelSelectTarget {
+    Connection {
+        connection_id: ProviderConnectionId,
+        model_id: String,
+    },
+    Config {
+        provider_kind: String,
+        model_id: String,
+    },
+}
+
+impl ModelSelectTarget {
+    pub fn model_id(&self) -> &str {
+        match self {
+            Self::Connection { model_id, .. } | Self::Config { model_id, .. } => model_id,
+        }
+    }
+
+    pub fn connection_id(&self) -> Option<&ProviderConnectionId> {
+        match self {
+            Self::Connection { connection_id, .. } => Some(connection_id),
+            Self::Config { .. } => None,
+        }
+    }
+}
 
 impl ModelSelectResolveError {
     pub const fn code(&self) -> &'static str {
@@ -893,7 +1028,7 @@ impl ModelSelectResolveError {
                 "Model is required: '{provider_kind}' names a provider but no model. Use 'provider/model'."
             ),
             Self::UnknownProvider { provider_kind } => format!(
-                "No active connection matches provider '{provider_kind}'. Open /connect to create one, or select an existing connection explicitly."
+                "Provider '{provider_kind}' is neither registered from configuration nor available through an active connection. Configure it or open /connect."
             ),
             Self::AmbiguousProvider {
                 provider_kind,
@@ -912,20 +1047,57 @@ impl ModelSelectResolveError {
     }
 }
 
-/// Resolve a `ModelSelect` model string to its explicit
-/// connection + model pair using the read-only legacy resolver. The
-/// caller must still validate the model against the bounded catalog
-/// via [`update_selection`]; this step only resolves identity.
+/// Resolve a `ModelSelect` model string to a connection-backed or
+/// config-backed target. Connections remain authoritative when present.
+fn config_backed_provider_id(
+    config: &crate::config::schema::Config,
+    provider_kind: &str,
+) -> Option<String> {
+    let definition = crate::provider::provider_setup_catalog()
+        .iter()
+        .find(|definition| definition.id.eq_ignore_ascii_case(provider_kind))?;
+    let mut registry = crate::provider::ProviderRegistry::new();
+    crate::provider::register_builtin_with_config_connections(&mut registry, config, &[], None);
+    registry.get(definition.id)?;
+    Some(definition.id.to_string())
+}
+
+fn config_backed_target(
+    config: &crate::config::schema::Config,
+    provider_kind: &str,
+    model: &str,
+) -> Result<Option<ModelSelectTarget>, ModelSelectResolveError> {
+    let Some(provider_kind) = config_backed_provider_id(config, provider_kind) else {
+        return Ok(None);
+    };
+    let Some((_, model_id)) = model.split_once('/') else {
+        return Err(ModelSelectResolveError::ModelRequired { provider_kind });
+    };
+    let model_id = model_id.trim();
+    if model_id.is_empty() {
+        return Err(ModelSelectResolveError::ModelRequired { provider_kind });
+    }
+    Ok(Some(ModelSelectTarget::Config {
+        provider_kind,
+        model_id: model_id.to_string(),
+    }))
+}
+
 pub async fn resolve_model_select_target(
     connection_store: &ProviderConnectionStore,
     model: &str,
-) -> Result<(ProviderConnectionId, String), ModelSelectResolveError> {
+    config: &crate::config::schema::Config,
+) -> Result<ModelSelectTarget, ModelSelectResolveError> {
     let trimmed = model.trim();
     if trimmed.is_empty() {
         return Err(ModelSelectResolveError::EmptyModel);
     }
+    let normalized = match trimmed.split_once('/') {
+        Some((_, model_id)) => format!("{}/{}", runtime_model_provider_segment(trimmed), model_id),
+        None => trimmed.to_string(),
+    };
     let resolution =
-        legacy_resolution::resolve_legacy_model_string(connection_store, Some(trimmed))
+        legacy_resolution::resolve_legacy_model_string(connection_store, Some(&normalized))
             .await
             .map_err(|e| ModelSelectResolveError::Store(e.to_string()))?;
     match resolution {
@@ -935,28 +1107,26 @@ pub async fn resolve_model_select_target(
             model_id: Some(model_id),
             ..
         } => {
-            let id = ProviderConnectionId::parse(&connection_id)
+            let connection_id = ProviderConnectionId::parse(&connection_id)
                 .map_err(|_| ModelSelectResolveError::Store("invalid connection id".to_string()))?;
             if model_id.trim().is_empty() {
                 return Err(ModelSelectResolveError::ModelRequired {
-                    provider_kind: trimmed.to_string(),
+                    provider_kind: runtime_model_provider_segment(&normalized).to_string(),
                 });
             }
-            Ok((id, model_id))
+            Ok(ModelSelectTarget::Connection {
+                connection_id,
+                model_id,
+            })
         }
-        LegacyResolution::Resolved {
-            connection_id: _,
-            model_id: None,
-            ..
-        } => {
-            let provider_kind = match trimmed.split_once('/') {
-                Some((p, _)) => p.to_string(),
-                None => trimmed.to_string(),
-            };
-            Err(ModelSelectResolveError::ModelRequired { provider_kind })
+        LegacyResolution::Resolved { model_id: None, .. } => {
+            Err(ModelSelectResolveError::ModelRequired {
+                provider_kind: runtime_model_provider_segment(&normalized).to_string(),
+            })
         }
         LegacyResolution::UnresolvedLegacyProvider { provider_kind } => {
-            Err(ModelSelectResolveError::UnknownProvider { provider_kind })
+            config_backed_target(config, &provider_kind, &normalized)?
+                .ok_or(ModelSelectResolveError::UnknownProvider { provider_kind })
         }
         LegacyResolution::AmbiguousLegacyProvider {
             provider_kind,
@@ -1031,18 +1201,23 @@ pub async fn resolve_turn_provider(
         Some((_, model_id)) => format!("{}/{}", runtime_model_provider_segment(trimmed), model_id),
         None => trimmed.to_string(),
     };
-    let (connection_id, _) = resolve_model_select_target(connection_store, &normalized).await?;
-    let connection = connection_store
-        .get(&connection_id)
-        .await
-        .map_err(|error| ModelSelectResolveError::Store(error.to_string()))?
-        .ok_or_else(|| {
-            ModelSelectResolveError::Store(format!(
-                "resolved connection {} is no longer present",
-                connection_id.as_str()
-            ))
-        })?;
-    Ok(connection.provider_kind.as_str().to_string())
+    let config = super::load_config_or_default();
+    match resolve_model_select_target(connection_store, &normalized, &config).await? {
+        ModelSelectTarget::Config { provider_kind, .. } => Ok(provider_kind),
+        ModelSelectTarget::Connection { connection_id, .. } => {
+            let connection = connection_store
+                .get(&connection_id)
+                .await
+                .map_err(|error| ModelSelectResolveError::Store(error.to_string()))?
+                .ok_or_else(|| {
+                    ModelSelectResolveError::Store(format!(
+                        "resolved connection {} is no longer present",
+                        connection_id.as_str()
+                    ))
+                })?;
+            Ok(connection.provider_kind.as_str().to_string())
+        }
+    }
 }
 
 /// The credential locator for a turn whose session carries **no** durable model
@@ -1260,6 +1435,12 @@ pub enum DurableModelSelection {
     /// The session carries no durable connection/model selection. The
     /// client-supplied model string is the only identity available.
     Unselected,
+    /// The session explicitly selected a config-registered provider/model
+    /// without inventing a provider-connection identity.
+    Config {
+        provider_kind: String,
+        model_id: String,
+    },
     /// The connection is active at the revision the selection pinned and
     /// the selected model is present in its bounded catalog.
     Live {
@@ -1304,6 +1485,13 @@ pub async fn classify_durable_model_selection(
         .await
         .map_err(|e| SelectionError::SessionStore(e.to_string()))?
         .ok_or_else(|| SelectionError::SessionNotFound(session_id.to_string()))?;
+
+    if let Some((provider_kind, model_id)) = config_selection_identity(&session) {
+        return Ok(DurableModelSelection::Config {
+            provider_kind,
+            model_id,
+        });
+    }
 
     let persisted = |value: Option<&String>| -> Option<String> {
         value
@@ -1487,6 +1675,11 @@ pub async fn apply_last_used_preference(
                 ),
             })
         }
+        SelectionUpdateOutcome::StaleSessionSelection => {
+            Ok(PreferenceApplicationOutcome::StaleCatalog {
+                detail: "session selection changed during preference application".to_string(),
+            })
+        }
         SelectionUpdateOutcome::ConnectionNotSelectable { state, .. } => {
             Ok(PreferenceApplicationOutcome::UnavailableConnection {
                 reason: format!("connection became {state} during apply"),
@@ -1524,6 +1717,7 @@ pub fn selection_outcome_code(outcome: &SelectionUpdateOutcome) -> &'static str 
         SelectionUpdateOutcome::Updated(_) => "selection_updated",
         SelectionUpdateOutcome::StaleRevision { .. } => "selection_revision_conflict",
         SelectionUpdateOutcome::StaleCatalog { .. } => "selection_catalog_stale",
+        SelectionUpdateOutcome::StaleSessionSelection => "selection_revision_conflict",
         SelectionUpdateOutcome::ConnectionNotSelectable { .. } => "connection_not_selectable",
         SelectionUpdateOutcome::UnknownModel { .. } => "unknown_model",
     }
@@ -1548,6 +1742,9 @@ pub fn selection_outcome_message(outcome: &SelectionUpdateOutcome) -> String {
             "Catalog for connection revision {current_revision} is at revision {:?} with selected model {:?}; reload and retry.",
             current_catalog_revision, current_selected_model_id
         ),
+        SelectionUpdateOutcome::StaleSessionSelection => {
+            "Session selection changed concurrently; reload and retry.".to_string()
+        }
         SelectionUpdateOutcome::ConnectionNotSelectable {
             connection_id,
             state,

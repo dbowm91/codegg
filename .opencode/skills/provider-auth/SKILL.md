@@ -21,10 +21,10 @@ to violate.
 | Layer | Location | Role |
 |-------|----------|------|
 | Trait + registry | `crates/codegg-providers/src/provider_core.rs` | `Provider` trait, `ProviderRegistry`, `register_builtin`, `register_builtin_with_config`, `credential_capability_for`; derive current provider totals from the registry rather than pinning them here |
-| Setup catalog + durable builders | `crates/codegg-providers/src/setup_catalog.rs` | Pre-credential `ProviderDefinition` catalog (endpoint policy, capability, construction/probe strategy); `build_durable_provider` shared by `ProviderConnectionFactory` and the generic provisioner; Eggpool is a `ProxyPreset`, `custom` the generic compatible entry |
+| Setup catalog + durable builders | `crates/codegg-providers/src/setup_catalog.rs` | Pre-credential `ProviderDefinition` catalog (endpoint policy, capability, construction/probe strategy); `build_durable_provider` shared by `ProviderConnectionFactory` and the provisioner; Eggpool is a `ProxyPreset`, `custom` the compatible entry |
 | Backends | `anthropic.rs`, `openai.rs`, `google.rs`, `openrouter.rs`, `opencode_zen.rs`, `opencode_go.rs`, `provider_profile.rs`, `additional.rs`, `openai_compatible.rs`, `azure.rs`, `vertex.rs`, `bedrock.rs`, `copilot.rs`, `cloudflare.rs`, `gitlab.rs`, `eggpool.rs` | Per-provider request/stream/models mapping; `provider_profile.rs` owns the shared-profile adapter and `opencode_go.rs` the multi-surface dispatch |
 | Auth types | `crates/codegg-providers/src/auth_types.rs` | `AuthConfig`, `Credential`, `CredentialKind`, `CredentialCapability`, `CredentialStore`, `AuthResolver`, `AuthError`; `ExternalCommand` unsupported |
-| Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `crates/codegg-cli/src/main.rs` (`AuthSubcommand`), the handlers are `AuthCli` (`status`/`set_key`/`logout`, `src/auth/cli.rs` (`AuthCli`)) in `src/auth/cli.rs`; `src/auth` re-exports providers types |
+| Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `crates/codegg-cli/src/main.rs`, the handlers are `AuthCli` (`status`/`set_key`/`logout`); `src/auth` re-exports providers types |
 | Crypto | `crates/codegg-providers/src/crypto.rs`, `codegg_config::encryption` | AES-256-GCM + Argon2id; master key via `get_master_key()` (`CODEGG_MASTER_KEY`) |
 | Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog** — `models.rs`/`catalog.rs` were removed; see `architecture/provider.md` "Model discovery authority" |
 | Streaming | `wire.rs`, `responses_api.rs`, `text_tool_parser.rs` | Shared `eggpool-wire` kernel bridge (canonical request encode + stream decode), Responses API adapter, bounded textual tool-call repair |
@@ -34,27 +34,25 @@ to violate.
 ## Hard Rules
 
 1. **Three registration entry points, one implementation.** `register_builtin`
-   (`provider_core.rs`) is the pure env-var sweep over 15 providers
+   (`provider_core.rs`) is the pure env-var sweep
    (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …); `register_builtin_with_config`
    is the non-turn production path and explicitly calls
    `register_config_provider`/`register_api_key_provider`/`register_credential_provider`
-   for all 17 built-ins
-   (`builtin_registration_order()`). Each of those
-   helpers resolves that provider's own config entry first, then its
+   for every built-in
+   (`builtin_registration_order()`). Each resolves that provider's own config entry first, then its
    conventional env var. **Declaring one provider in config does NOT disable
    env-var auto-registration for the others** — resolution is per-provider
    and independent. The trailing
    `if registry.list().is_empty() { register_builtin(registry) }`
-   is a redundant safety net that only fires when
-   config-based registration produced zero results; do not treat it as the
-   mechanism that supplies the other providers. Do not "fix" registration by
-   registering providers ad hoc.
+   is a redundant safety net that only fires when config-based registration
+   produced zero results; do not treat it as the mechanism that supplies the
+   other providers, and do not "fix" registration by registering ad hoc.
    `register_builtin_with_config_for_turn` is the **turn** entry point: same
    pass, plus the connection pin and a typed error for an unresolvable
    credential (rule 4a). `register_builtin_with_config_connections` is the
    **process-wide** entry point (`codegg exec`, `codegg models`, `/models`,
-   the pickers): it pins *every* provider that has exactly one `Active`
-   connection with a secret binding, via
+   the pickers): it pins *every* provider with exactly one `Active` connection
+   carrying a secret binding, via
    `session_selection::connection_credential_locators`, because those surfaces
    have no session and no turn and would otherwise refuse any provider whose
    rotation left an orphan record. Both delegate to
@@ -73,22 +71,27 @@ to violate.
    config → user store → legacy fields via `AuthResolver`, then the
    provider-id store fallback. No parallel lookup chains.
 4a. **A turn authenticates with its connection's credential, and nothing
-   else.** The store is unsorted, so a first-match pick over a provider's
-   records authenticates with whatever was stored first — after a rotation,
-   the key the user replaced. A turn bound to a durable connection therefore
-   resolves that connection's `secret_binding` account by **exact**
-   `(provider_ref, account_ref)` and pins it, ahead of config, env, and the
-   store: rotation exists precisely so the connection's key changes while
-   those still hold the old one. Plumb the locator through
+   else.** The store is unsorted, so a first-match pick authenticates with
+   whatever was stored first — the key a rotation replaced.
+   A turn bound to a durable connection therefore resolves that connection's
+   `secret_binding` account by **exact** `(provider_ref, account_ref)` and
+   pins it, ahead of config, env, and the store. Plumb the locator through
    `TurnRunInput::credential_locator` (never plaintext) and build the turn's
-   registry with `register_builtin_with_config_for_turn`.
-   With no connection, several usable records for the turn's provider are
+   registry with `register_builtin_with_config_for_turn`. The registry
+   `provider_id` comes from **the same pinned row** — one connection, one
+   authority — and is never re-resolved from the client-supplied model
+   string: a second connection of one kind makes that ambiguous
+   (`ambiguous_provider`) and stops every turn for a session that already
+   chose. The client string is still resolved for **existence** — an unknown
+   provider keeps its own code, an ambiguous kind is not a refusal — and the
+   process-wide paths keep the exactly-one rule unchanged.
+   With no connection, several usable records are
    `AuthError::AmbiguousCredential` / `TurnCredentialError::Ambiguous`, naming
    every candidate account; one record is unchanged; expired records are not
    candidates. A bound-but-missing record is a hard
-   `TurnCredentialError::Missing`, never a fallback to another record for the
-   same provider. Never add a "pick the first/most recent record" shortcut,
-   and never let a turn fall back to `register_builtin_with_config`.
+   `TurnCredentialError::Missing`, never a fallback to another record.
+   Never add a "pick the first/most recent record" shortcut, and never let a
+   turn fall back to `register_builtin_with_config`.
 4c. **Every persisted catalog is wire-qualified.** Provision discovers through
    `Provider::models()` (already filtered by `qualify_models`); refresh and
    rotate discover through the provider-neutral `CompatibleProbe` and must
@@ -129,8 +132,7 @@ to violate.
    blocker makes a connection permanently undeletable with no operator action
    that can clear it. Only `active_runtime` and `provisioning_operation`
    describe in-flight work and must still block; do not widen detachment to
-   those. `purge_eligibility` still reports session counts for callers that ask
-   before deleting.
+   those.
 6c. **Rotation prunes only what it can prove is dead.**
    `prune_superseded_credential` removes a rotation's own superseded record,
    and only when no other `provider_connections` row shares its
@@ -157,8 +159,7 @@ to violate.
    shared profile resolved for that model rather than hardcoding Chat. A typed
    401/403 fails the probe so a dead key can never be committed; an empty
    catalog, an unresolved wire mapping, a timeout, a cancellation, or any
-   non-authentication status yields `Unverified`, never a promotion and never a
-   rejection. Never derive a verdict from a probe result, a model count, or a
+   non-authentication status yields `Unverified`. Never derive a verdict from a probe result, a model count, or a
    `healthy` health row.
    `scripts/check_provider_qualification.py` enforces the naming and the
    typed write path.
@@ -202,16 +203,15 @@ to violate.
     disabled, whether a fixed thinking budget is accepted (and its bounds),
     and whether the model always reasons — each with a kernel status
     (`Supported | Unsupported | Unknown | Mixed | Conflicting`). An **undeclared** dimension is `Unknown`, never
-    `Unsupported`: "nobody published a contract for this" is not the same
-    claim as "the model refuses this". Never fabricate a label, never turn
+    `Unsupported`: "nobody published a contract for this" is not "the model
+    refuses this". Never fabricate a label, never turn
     a depth label into a token budget, and never mark a dimension
     `Unsupported` because it is simply unknown. The effective capability is
     resolved in the order **operator/config override ▸ adapter baseline ▸
     discovery overlay ▸ unknown**, and every source may only **narrow**: the
     merged set is the intersection of the declared sets,
     and an overlay that introduces a label, a bound, or an always-reasons
-    value the effective record does not carry is rejected in full and the
-    rejection is reported. `local_admission_policy` disposes as
+    value the effective record does not carry is rejected in full and reported. `local_admission_policy` disposes as
     `unsupported → WarnDrop`, `mixed → WarnDrop`, `unknown → Allow`: an
     unestablished dimension is forwarded, because no contract is not
     evidence of refusal, and a dropped one is recorded as a notice — a
@@ -252,17 +252,17 @@ codegg models -p openai
 
 The root package's integration tests are **families** — one cargo executable
 per subject area, under `tests/<family>/`. `cargo test --test <member>` names
-no target, selects zero tests, and still exits 0. The OpenCode Go trajectory
-is a member of the `agent_loop` family, so the correct form is
-`cargo test --test agent_loop -- opencode_go_connection_trajectory`.
+no target and selects zero tests. The OpenCode Go trajectory is in the
+`agent_loop` family: `cargo test --test agent_loop --
+opencode_go_connection_trajectory`.
 
 The cross-layer trajectory redirects the OpenCode Go **origin** onto a loopback
-capture server so a real inference request can be observed. That redirect lives
-behind the `codegg-providers` `capture-test-support` feature, which the root
-crate enables through a **dev-dependency only**. If you touch endpoint ownership,
-keep it that way: path, per-surface auth shape, and the surface decision must
-still come from the shared provider profile. Never add a config- or
-env-reachable endpoint override to make a test pass.
+capture server so a real inference request can be observed, behind the
+`codegg-providers` `capture-test-support` feature that the root crate enables
+through a **dev-dependency only**. If you touch endpoint ownership, keep it
+that way: path, per-surface auth shape, and the surface decision must still
+come from the shared provider profile. Never add a config- or env-reachable
+endpoint override to make a test pass.
 
 ## See Also
 
@@ -276,4 +276,4 @@ env-reachable endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-06 against `reasoning_capability_dto_for_model` in `src/core/session_selection.rs`, the `ModelsRefresh` arm in `src/core/daemon_turns.rs`, `UpdateModels` in `crates/codegg-tui/src/runtime/command_dispatch.rs`, `media_bounds::validate_request_media` and `wire.rs` encoders, alongside the symbols above.
+Verified 2026-12-07 against `turn_registry_locators`, `resolve_turn_provider` and the durable-selection arm in `src/core/daemon_turns.rs`, `classify_durable_model_selection` in `src/core/session_selection.rs`, and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`.
