@@ -1640,26 +1640,18 @@ impl TaskTool {
 
     /// Render a durable `task action=get` answer.
     ///
-    /// The `result_ref` pointer is kept so an existing reader still finds
-    /// it, and the child's recorded outcome is returned under a clearly
-    /// named field so its bound is observable. A run with no recorded
-    /// result says so plainly: an empty string would read like "the child
-    /// produced nothing".
+    /// Ordering is deliberate (F6): the recorded result, with its status and
+    /// byte size, leads both the text and the JSON; the `result_ref` pointer
+    /// follows for compatibility; the transcript tail comes last. Each value
+    /// has one carrier - `recorded_result` and `transcript_tail` hold the
+    /// payload and the tail, and the prose names them rather than repeating
+    /// them. An empty result says so plainly instead of reading like a child
+    /// that produced nothing.
     ///
-    /// Ordering is deliberate (F6): the recorded result (with its status
-    /// and byte size) comes first in both the text and the JSON, the
-    /// `result_ref` pointer second for compatibility, and the transcript
-    /// tail last. The tail skips `Internal`-role rows and the ordinal-0
-    /// model message (the child's system prompt) behind the existing caps,
-    /// and says so via `transcript_excluded_system_prompt`.
-    ///
-    /// Parent-visible progress fields are additive: `live_attached` (a live
-    /// run loop is currently attached), `cancellation_requested`, the
-    /// scheduler job's state and age (queue-vs-executing) plus its heartbeat
-    /// age, the last child tool call with its age, a transcript-derived turn
-    /// count, and a bounded transcript tail. Every progress source degrades
-    /// to a null/absent marker when it is unavailable — a missing transcript
-    /// store or job row never fails `get`.
+    /// The tail skips `Internal` rows and the ordinal-0 model message (the
+    /// child's system prompt) behind the existing caps, and marks the
+    /// exclusion. Every progress source degrades to a null or absent marker -
+    /// a missing transcript store or job row never fails `get`.
     async fn format_durable_task_get(
         &self,
         task: &codegg_core::agent_run::AgentTaskRecord,
@@ -1689,9 +1681,11 @@ impl TaskTool {
         };
         let recorded_bytes = body.as_deref().map(str::len).unwrap_or(0);
         let result_ref = run.result_ref.clone().unwrap_or_default();
+        // The payload is owned by `recorded_result`. Inlining it here as well
+        // sent every poll's answer twice inside one result.
         let mut text = match &body {
-            Some(payload) => format!(
-                "Recorded result ({})\n{payload}\nRecorded bytes: {recorded_bytes} (limit {})",
+            Some(_) => format!(
+                "Recorded result ({}): {recorded_bytes} bytes (limit {}), see recorded_result",
                 recorded_status.as_deref().unwrap_or("unknown"),
                 codegg_core::run_result::MAX_RESULT_SUMMARY_BYTES,
             ),
@@ -1897,8 +1891,10 @@ impl TaskTool {
             None => text.push_str("\nHeartbeat: unknown"),
         }
         if !transcript_tail.is_empty() {
+            // Same rule for the tail: `transcript_tail` owns it, and a
+            // supervisor reading this prose is pointed at the field.
             text.push_str(&format!(
-                "\nRecent transcript (system prompt excluded: {transcript_excluded_system_prompt}):\n{transcript_tail}"
+                "\nRecent transcript: see transcript_tail (system prompt excluded: {transcript_excluded_system_prompt})"
             ));
         }
         serde_json::json!({
@@ -3837,22 +3833,15 @@ fn parse_join_policy(value: &str) -> Result<RunJoinPolicy, ToolError> {
     }
 }
 
-/// Parse the placement request.
+/// Parse the placement request, returning the child's own placement when it
+/// has one and the group's otherwise, in the **parsed** form: the caller
+/// writes back a canonical value, the shared narrowing is applied, and the
+/// nested spawn reads exactly what the parser accepts.
 ///
-/// The shared profile is opt-in and platform-gated. A platform with no
-/// native containment evidence refuses it here, before any child runs, and
-/// says why: the refusal names the missing evidence rather than degrading
-/// to a profile that was never qualified.
-/// The placement a child request runs with.
-///
-/// The effective placement is the **child's own**
-/// when it has one, and the **group's** otherwise, and it is returned in the
-/// **parsed** form — so the caller writes back a canonical value, the shared
-/// narrowing is applied, and the nested spawn reads exactly what the parser
-/// accepts.
-///
-/// A placement that cannot be honoured is an **error**, not a silent `Auto`:
-/// the caller reports it as a rejected child, never an accepted one.
+/// The shared profile is opt-in and platform-gated: a platform with no native
+/// containment evidence refuses it here, naming the missing evidence rather
+/// than degrading to a profile that was never qualified. A placement that
+/// cannot be honoured is an **error**, not a silent `Auto`.
 fn effective_child_placement(
     effective_placement: Option<&str>,
     group_id: &str,
@@ -5099,17 +5088,28 @@ mod tests {
             text.starts_with("Recorded result (succeeded)"),
             "recorded result leads the text, got: {text}"
         );
+        // The payload and the tail are each owned by their own field; the
+        // prose names where they are instead of repeating them.
         assert!(
-            text.find("PROBE_OK").expect("payload") < text.find("Result ref:").expect("ref"),
-            "payload precedes the result_ref pointer, got: {text}"
+            !text.contains("PROBE_OK"),
+            "the prose must not repeat the recorded payload, got: {text}"
         );
         assert!(
-            !text.contains("SYSTEM PROMPT BODY"),
-            "the system prompt must not leak into the tail, got: {text}"
+            !output.contains("SYSTEM PROMPT BODY"),
+            "the system prompt must not leak into the tail, got: {output}"
         );
         assert!(
-            text.contains("final answer PROBE_OK"),
-            "the tail keeps orchestrator rows, got: {text}"
+            parsed["transcript_tail"]
+                .as_str()
+                .expect("transcript tail")
+                .contains("final answer PROBE_OK"),
+            "the tail keeps orchestrator rows, got: {output}"
+        );
+        assert_eq!(
+            output.matches("PROBE_OK").count(),
+            // Once in recorded_result, once in the transcript tail.
+            2,
+            "each fact is carried once, got: {output}"
         );
         let first_key = parsed
             .as_object()

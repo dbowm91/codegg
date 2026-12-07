@@ -103,11 +103,11 @@ pub fn project_tool_output(
 ) -> ToolOutputProjection {
     // lossless_debug: bypass projection, return full output
     if config.lossless_debug {
-        return passthrough(output, success, handle, tool_name, tool_call_args);
+        return passthrough(output, success, tool_name, tool_call_args);
     }
 
     if !config.enabled {
-        return passthrough(output, success, handle, tool_name, tool_call_args);
+        return passthrough(output, success, tool_name, tool_call_args);
     }
 
     let detected_kind = detect_kind(tool_name);
@@ -126,18 +126,19 @@ pub fn project_tool_output(
     // continuation. Recompressing that page would make the requested offset
     // misleading and can point the model back at the same artifact bytes.
     if tool_name == "context_read" {
-        return passthrough(output, success, handle, tool_name, tool_call_args);
+        return passthrough(output, success, tool_name, tool_call_args);
     }
 
     let tool_label = tool_name;
-    let recoverable = !handle.is_empty();
-    let header = if recoverable {
+    // Only a payload this layer bounded may name `context_read`.
+    let bounded_header = if handle.is_empty() {
+        format!("[tool output captured]\nTool: {tool_label}")
+    } else {
         format!(
             "[tool output captured]\nTool: {tool_label}\nHandle: {handle}\nFull output: use context_read with this handle."
         )
-    } else {
-        format!("[tool output captured]\nTool: {tool_label}")
     };
+    let inline_header = format!("[tool output captured]\nTool: {tool_label}");
 
     let (model_text, summary) = match status {
         ProjectionStatus::Success => {
@@ -149,7 +150,7 @@ pub fn project_tool_output(
             };
             if token_est <= budget {
                 let text = format!(
-                    "{header}\n{output}\n[Full output inline; do not re-fetch via context_read.]"
+                    "{inline_header}\n{output}\n[Full output inline; do not re-fetch via context_read.]"
                 );
                 (text.clone(), text)
             } else if tool_name == "read" || tool_name == "read_file" {
@@ -167,8 +168,8 @@ pub fn project_tool_output(
                 let stats = format!(
                     "({token_est} estimated tokens total; showing a contiguous bounded source prefix.{continuation})"
                 );
-                let text = format!("{header}\n{preview}\n{stats}");
-                let summary = format!("{header}: {stats}");
+                let text = format!("{bounded_header}\n{preview}\n{stats}");
+                let summary = format!("{bounded_header}: {stats}");
                 (text, summary)
             } else {
                 let truncated = truncate_to_lines(output, 20);
@@ -176,8 +177,8 @@ pub fn project_tool_output(
                     "({token_est} tokens, {} lines total)",
                     output.lines().count()
                 );
-                let text = format!("{header}\n{truncated}\n{stats}");
-                let summary = format!("{header}: {stats}");
+                let text = format!("{bounded_header}\n{truncated}\n{stats}");
+                let summary = format!("{bounded_header}: {stats}");
                 (text, summary)
             }
         }
@@ -186,7 +187,7 @@ pub fn project_tool_output(
             let medium_priority = collect_medium_priority_lines(output);
 
             let mut sections = Vec::new();
-            sections.push(header.clone());
+            sections.push(bounded_header.clone());
 
             if !high_priority.is_empty() {
                 sections.push(high_priority.join("\n"));
@@ -198,25 +199,34 @@ pub fn project_tool_output(
             let full_token_est = crate::context::artifact::estimate_tokens(&sections.join("\n"));
             if full_token_est <= config.max_failure_tokens {
                 if !high_priority.is_empty() || !medium_priority.is_empty() {
-                    let full_text = format!("{header}\n{output}");
+                    let full_text = format!("{inline_header}\n{output}");
                     if crate::context::artifact::estimate_tokens(&full_text)
                         <= config.max_failure_tokens
                         && sections.len() <= 2
                     {
-                        (full_text, format!("{header}: output includes errors"))
+                        (
+                            full_text,
+                            format!("{inline_header}: output includes errors"),
+                        )
                     } else {
-                        (sections.join("\n"), format!("{header}: errors detected"))
+                        (
+                            sections.join("\n"),
+                            format!("{bounded_header}: errors detected"),
+                        )
                     }
                 } else {
-                    let text = format!("{header}\n{output}");
+                    let text = format!("{inline_header}\n{output}");
                     (text.clone(), text)
                 }
             } else {
-                (sections.join("\n"), format!("{header}: errors detected"))
+                (
+                    sections.join("\n"),
+                    format!("{bounded_header}: errors detected"),
+                )
             }
         }
         ProjectionStatus::Unknown => {
-            let text = format!("{header}\n{output}");
+            let text = format!("{inline_header}\n{output}");
             (text.clone(), text)
         }
     };
@@ -242,7 +252,6 @@ pub fn project_tool_output(
 fn passthrough(
     output: &str,
     success: bool,
-    handle: &str,
     tool_name: &str,
     tool_call_args: Option<&str>,
 ) -> ToolOutputProjection {
@@ -256,14 +265,8 @@ fn passthrough(
     let touched_files = extract_touched_files(output);
     let test_results = extract_test_results(output);
     let unresolved_errors = extract_errors(output);
-    let recoverable = !handle.is_empty();
-    let header = if recoverable {
-        format!(
-            "[tool output captured]\nTool: {tool_name}\nHandle: {handle}\nFull output: use context_read with this handle."
-        )
-    } else {
-        format!("[tool output captured]\nTool: {tool_name}")
-    };
+    // A passthrough payload is complete, so it names no handle.
+    let header = format!("[tool output captured]\nTool: {tool_name}");
     let text = format!("{header}\n{output}");
     ToolOutputProjection {
         model_text: text.clone(),
@@ -684,7 +687,8 @@ mod tests {
             &config,
         );
         assert_eq!(proj.status, ProjectionStatus::Success);
-        assert!(proj.model_text.contains("ctx://t"));
+        // Inline: the payload is complete, so the handle stays out of it.
+        assert!(!proj.model_text.contains("ctx://t"));
         assert!(proj.model_text.contains("file1.txt"));
         assert_eq!(proj.commands_run, vec!["ls"]);
     }
@@ -932,11 +936,34 @@ mod tests {
         assert!(project_media_part(&media).is_err());
     }
 
+    /// Inline and bounded payloads get opposite remedies; neither gets both.
     #[test]
-    fn inline_short_output_tells_model_not_to_refetch() {
+    fn an_inline_payload_carries_no_context_read_remedy() {
         let config = default_config();
         let proj = project_tool_output("bash", None, "ok", true, "ctx://t", &config);
-        assert!(proj.model_text.contains("ctx://t"));
+        assert!(
+            !proj.model_text.contains("ctx://t"),
+            "an inline payload must not name a handle: {}",
+            proj.model_text
+        );
+        assert!(!proj
+            .model_text
+            .contains("use context_read with this handle"));
         assert!(proj.model_text.contains("do not re-fetch"));
+    }
+
+    #[test]
+    fn a_bounded_payload_names_the_handle_and_the_remedy() {
+        let config = ProjectionConfig {
+            max_success_tokens: 1,
+            ..default_config()
+        };
+        let output = "line\n".repeat(400);
+        let proj = project_tool_output("bash", None, &output, true, "ctx://t/1", &config);
+        assert!(proj.model_text.contains("ctx://t/1"));
+        assert!(proj
+            .model_text
+            .contains("use context_read with this handle"));
+        assert!(!proj.model_text.contains("do not re-fetch"));
     }
 }
