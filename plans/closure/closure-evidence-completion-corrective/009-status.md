@@ -4,7 +4,7 @@ Status: closed
 Source implementation plan: plans/implementation/closure-evidence-completion-corrective/009-p004-live-gate-completion.md
 Source subsystem roadmap: plans/subsystems/closure-evidence-completion-corrective-addendum.md
 Repository baseline reviewed: `ad4833a69` (branch `feat/auto-20261128-eff72923`)
-Implementation commits: no production change of its own — E009 is a milestone whose deliverable is the receipt. The commit that carries this record also carries A003's S7 repair and A004's four repairs, and the gate named here was re-measured on that tree.
+Implementation commits: no production change of its own — E009 is a milestone whose deliverable is the receipt. The commit that carries this record also carries A003's S7 repair (`50f1b103c`) and A004's four repairs (`85eea9fcb`); the closing gate named in §6 is re-measured in the repository's dated log entry, not inherited from an earlier commit.
 
 ## 1. Executive finding
 
