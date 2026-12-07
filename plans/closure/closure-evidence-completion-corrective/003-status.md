@@ -100,6 +100,42 @@ Each rename is also recorded in the owning closure record's dated note: `plans/c
 - **The `/mcps` branch is the retirement, not the listing.** No `/mcps` command exists, so there is no listing to test; a reader looking for the command will not find one.
 - **The reducer fix is not a lane-measured fix.** It is proven by the protocol suite and by the render test that drives it, not by a captured frame.
 
+## 8. Delivery and measurement closed (2026-12-07)
+
+E008 discharged this record's condition. The producer and the seeding read
+landed on 2026-12-05 in `e9d10a166` and the producer's guard was corrected on
+2026-12-06 in `99eeec05d`; the live lane this record was waiting on ran on
+2026-12-07 against a binary built from this tree.
+
+**Criterion 1's live half is Met.** The two frames at 150×45 and 240×45 paint
+every vitals row — `LAST TURN` 0s, `CONTEXT` 0% 64/128k, `read 16 · write – ·
+new 48`, `SPEED (TURN)` 23 tok/s. The receipt
+`plans/closure/session-panel-information-and-snippet/receipts/p001-session-frame-20261207T055411Z-397.json`
+records `criterion_1_met` true with an empty `failures` list and an empty
+`missing_rows` list.
+
+**Criterion 2 is Met.** The receipt's `evidence_kind` is
+`read_only_durable_session_projection_stream_snapshot`, its
+`checkpoint_snapshot.generated_at_ms` is 1796622862632, and the completed
+turn's `source` is `checkpoint_snapshot`.
+
+**The three §7 sentences this record wrote are superseded.** They said, in the
+record's own words:
+
+> **No live frame shows the rows.** The two P001 frames remain the evidence, and they show the rows absent. This milestone did not re-run the lane.
+
+> **No checkpoint is written in production.** `crates/codegg-core/src/projection_replay/store.rs::write_checkpoint` has test callers only. That is the delivery half of §5 and it is not fixed here.
+
+> **`generated_at_ms` is still absent from the receipt.** Criterion 2 is partly met by construction: the lane's database has no `projection_checkpoint` row to read it from.
+
+Each is now false. `src/core/daemon_refresh.rs::checkpoint_terminal_projection`
+writes the row in production, it is wired from `src/core/daemon_control.rs`,
+and the lane's database carries a `projection_checkpoint` row at
+`checkpoint_seq` 7 with a 11790-byte snapshot. The record's §7 claims that
+were not about this milestone's own scope are unchanged; the three above are
+the ones this milestone discharges. The closure record is
+`plans/closure/closure-evidence-completion-corrective/008-status.md`.
+
 ## Source verification
 
 Verified 2026-12-05 against `crates/codegg-protocol/src/projection/reducer.rs`'s `TurnCompleted` arm, `crates/codegg-tui/src/app/render.rs::build_session_vitals` and `turn_completed_projection_envelope_populates_session_vitals`, `crates/codegg-tui/src/components/session_vitals.rs::SessionVitals::paint`, `crates/codegg-tui/src/components/sidebar.rs::set_mcp_servers` and `mcp_server_list`, `crates/codegg-tui/src/app/commands.rs`, `crates/codegg-tui/src/app/state/session.rs`, `crates/codegg-tui/src/components/dialogs/mcp.rs`, `crates/codegg-tui/src/commands/appearance.rs`, `src/core/daemon_projection.rs::projection_snapshot_for_session`, `crates/codegg-core/src/projection_replay/store.rs::write_checkpoint`, and the P001 receipt JSON named in §2. The command results in §4 are this session's own runs on this tree. 2026-12-05 (citation re-check): re-read the definition `src/core/daemon_refresh.rs::projection_snapshot_for_session` and confirmed its caller in `src/core/daemon_projection.rs`.

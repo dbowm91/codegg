@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Please return a short greeting.                                                        ┌ INFO ────────────────────────────────────────────────────┐
+│P001_STREAMING P001_DONE                                                                 │Restored runtime policy: approval=interactiveenai) default│
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write   0s│
+│                                                                                         │requested; filesystem enforced (landlock); network 64/128k│
+│                                                                                         │unrestricted (no OS isolation) No last-used model░░░░░░░░░│
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │SPEED (TURN)        23 tok/s█
+│                                                                                                                       │avg 23 · peak 23 · out 18   █
+│                                                                                                                       │                            █
+│                                                                                                                       │CACHE      25% hit · idle 0s█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read 16 · write – · new 48  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Jobs (0)               █
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│ ▌ Esc normal · type                                                                                                   │[project] core              ║
+│[INS] [build][LLM]  ❯                                                                                                  │    Core facade and transpo…║
+│Ask anything…                                                                                                          │[project] documentation     ║
+│                                                                                                                       │    Keeping AGENTS.md, READ…║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓64 ↑18 0% │[project] git               ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

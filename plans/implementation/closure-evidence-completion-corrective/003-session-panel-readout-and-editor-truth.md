@@ -1,6 +1,6 @@
 # Closure Evidence Completion E003 — Session Panel Readout and Editor Truth
 
-Status: implemented — conditionally closed; closure record `plans/closure/closure-evidence-completion-corrective/003-status.md` names the unmet live condition.
+Status: implemented — closed; closure record `plans/closure/closure-evidence-completion-corrective/003-status.md` records E008's discharge of the live condition.
 Repository baseline: `612a575c1` (branch `feat/auto-20261128-eff72923`, clean tree)
 
 Source roadmap: `plans/subsystems/closure-evidence-completion-corrective-addendum.md#7-milestones`

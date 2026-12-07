@@ -1,6 +1,6 @@
 # Closure Evidence Completion E008 — Projection Checkpoint Delivery
 
-Status: ready for handoff
+Status: closed — closure record `plans/closure/closure-evidence-completion-corrective/008-status.md`
 
 Repository baseline: `612a575c1` (branch `feat/auto-20261128-eff72923`). The worktree carries the uncommitted E001–E007 pass and the 2026-12-05 seam research this plan cites.
 
