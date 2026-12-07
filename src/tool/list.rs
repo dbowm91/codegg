@@ -10,9 +10,13 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use tokio::task;
 
+const MAX_WALK_ENTRIES: usize = 100_000;
+
 #[derive(Debug, Deserialize)]
 struct ListInput {
     path: Option<String>,
+    #[serde(default, deserialize_with = "tolerant_opt_usize")]
+    offset: Option<usize>,
     #[serde(default, deserialize_with = "tolerant_opt_usize")]
     max_files: Option<usize>,
     #[serde(default)]
@@ -56,7 +60,7 @@ impl Tool for ListTool {
     }
 
     fn description(&self) -> &str {
-        "List directory tree with ignore patterns (node_modules, .git, etc.). Limited to 300 files by default. Workspace-scoped; resolves against the session workspace root. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Entries are sorted lexicographically (plain byte order) before display."
+        "List directory tree with ignore patterns (node_modules, .git, etc.). Results are sorted and returned in bounded pages (`offset` is zero-based; `max_files` defaults to 300). Use the returned `next_offset` to continue; each scan is capped at 100,000 entries. Workspace-scoped; resolves against the session workspace root. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -67,10 +71,15 @@ impl Tool for ListTool {
                     "type": "string",
                     "description": "Directory to list (default: the session workspace root). A relative path resolves against that root."
                 },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Zero-based index into sorted entries; use next_offset to continue"
+                },
                 "max_files": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Maximum number of files to list (default: 300)"
+                    "description": "Maximum entries in this page (default: 300)"
                 },
                 "include_ignored": {
                     "type": "boolean",
@@ -101,6 +110,9 @@ impl Tool for ListTool {
                     "path": {"type": "string"},
                     "entries": {"type": "array", "items": {"type": "string"}},
                     "count": {"type": "integer"},
+                    "entries_seen": {"type": "integer"},
+                    "offset": {"type": "integer"},
+                    "next_offset": {"type": "integer"},
                     "truncated": {"type": "boolean"}
                 },
                 "required": ["entries"]
@@ -149,11 +161,12 @@ impl Tool for ListTool {
             )));
         }
 
-        let max_files = parsed.max_files.unwrap_or(300);
+        let offset = parsed.offset.unwrap_or(0);
+        let max_files = parsed.max_files.unwrap_or(300).max(1);
         let include_ignored = parsed.include_ignored;
         let dir_for_skipped = dir_for_task.clone();
 
-        let (entries, truncated) = task::spawn_blocking(move || {
+        let (entries, scan_truncated) = task::spawn_blocking(move || {
             let canonical_dir = match std::fs::canonicalize(&dir_for_task) {
                 Ok(c) => c,
                 Err(e) => {
@@ -175,11 +188,11 @@ impl Tool for ListTool {
                 .build();
 
             let mut entries = Vec::new();
-            let mut truncated = false;
+            let mut scan_truncated = false;
 
-            for entry in walk {
-                if entries.len() >= max_files {
-                    truncated = true;
+            for (visited, entry) in walk.enumerate() {
+                if visited >= MAX_WALK_ENTRIES {
+                    scan_truncated = true;
                     break;
                 }
                 if let Ok(entry) = entry {
@@ -213,7 +226,7 @@ impl Tool for ListTool {
                 }
             }
 
-            Ok((entries, truncated))
+            Ok((entries, scan_truncated))
         })
         .await
         .map_err(|e| ToolError::Execution(format!("spawn_blocking failed: {}", e)))??;
@@ -225,13 +238,7 @@ impl Tool for ListTool {
         let mut entries = entries;
         entries.sort();
 
-        let mut result = entries.join("\n");
-        if truncated {
-            result.push_str(&format!(
-                "\n\n... [truncated, showing first {} entries; rerun with a larger max_files value to see more]",
-                max_files,
-            ));
-        }
+        let mut result = render_list_page(&entries, offset, max_files, scan_truncated);
         if entries.is_empty() && !include_ignored {
             let skipped = count_ignored_list_entries(&dir_for_skipped);
             if skipped > 0 {
@@ -246,6 +253,47 @@ impl Tool for ListTool {
 
         Ok(result)
     }
+}
+
+fn render_list_page(
+    entries: &[String],
+    offset: usize,
+    max_files: usize,
+    scan_truncated: bool,
+) -> String {
+    let entries_seen = entries.len();
+    let start = offset.min(entries_seen);
+    let end = offset.saturating_add(max_files).min(entries_seen);
+    let page = &entries[start..end];
+    let mut output = format!(
+        "[list count={} entries_seen={entries_seen} offset={offset} max_files={max_files} scan_truncated={scan_truncated}]\n\n",
+        page.len()
+    );
+    for entry in page {
+        output.push_str(entry);
+        output.push('\n');
+    }
+
+    if end < entries_seen {
+        output.push_str(&format!(
+            "\n... [truncated: true; next_offset={end}; use offset={end} to continue]"
+        ));
+        if scan_truncated {
+            output.push_str(&format!(
+                "\n[scan incomplete: reached {MAX_WALK_ENTRIES} entries; narrow path for exhaustive results]"
+            ));
+        }
+    } else if scan_truncated {
+        output.push_str(&format!(
+            "\n[truncated: true; scan incomplete after {MAX_WALK_ENTRIES} entries; narrow path]"
+        ));
+    } else {
+        output.push_str("\n[truncated: false]");
+    }
+    if start == entries_seen && entries_seen > 0 && !scan_truncated {
+        output.push_str(&format!("\nNo entries at or after offset={offset}."));
+    }
+    output
 }
 
 fn count_ignored_list_entries(dir: &std::path::Path) -> usize {
@@ -284,8 +332,48 @@ fn count_ignored_list_entries(dir: &std::path::Path) -> usize {
 mod tests {
     use super::*;
 
+    fn list_entry_lines(output: &str) -> Vec<&str> {
+        output
+            .lines()
+            .filter(|line| {
+                !line.is_empty()
+                    && !line.starts_with("[list ")
+                    && !line.starts_with("...")
+                    && !line.starts_with("[truncated:")
+                    && !line.starts_with("[scan incomplete:")
+                    && !line.starts_with("[skipped")
+                    && !line.starts_with("No entries at or after ")
+            })
+            .collect()
+    }
+
     /// A10: entries are sorted plain-lexicographically before join (not
     /// dirs-first), so repeated listings compare equal.
+    #[tokio::test]
+    async fn list_pages_resume_at_the_next_sorted_entry_without_gaps() {
+        let dir = tempfile::tempdir().expect("list fixture");
+        for name in ["d.txt", "b.txt", "c.txt", "a.txt"] {
+            std::fs::write(dir.path().join(name), b"x").expect("fixture file");
+        }
+        let tool = ListTool::new().with_allowed_root(dir.path().to_path_buf());
+        let first = tool
+            .execute(serde_json::json!({"max_files": 2}))
+            .await
+            .expect("first page");
+        assert!(first.contains("entries_seen=4"), "{first}");
+        assert!(first.contains("use offset=2 to continue"), "{first}");
+
+        let second = tool
+            .execute(serde_json::json!({"offset": 2, "max_files": 2}))
+            .await
+            .expect("second page");
+        let entries = list_entry_lines(&first)
+            .into_iter()
+            .chain(list_entry_lines(&second))
+            .collect::<Vec<_>>();
+        assert_eq!(entries, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    }
+
     #[tokio::test]
     async fn entries_are_sorted_plain_lexicographic_before_join() {
         let dir = tempfile::tempdir().expect("list fixture");
@@ -299,10 +387,7 @@ mod tests {
             .execute(serde_json::json!({}))
             .await
             .expect("list must succeed");
-        let lines: Vec<&str> = out
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with("...") && !l.starts_with("[skipped"))
-            .collect();
+        let lines = list_entry_lines(&out);
         assert!(
             lines.len() >= 4,
             "expected files plus dir entry, got: {lines:?}"

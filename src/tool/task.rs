@@ -712,6 +712,111 @@ impl TaskTool {
         ))
     }
 
+    async fn execute_mine_only_workstream_board(
+        &self,
+        groups: &AgentRunGroupService,
+        claims: &codegg_core::workstream_claim::WorkstreamClaimStore,
+        actor: &codegg_core::workstream_claim::ClaimActor,
+    ) -> Result<String, ToolError> {
+        let owner = self.orchestration_owner.as_ref().ok_or_else(|| {
+            ToolError::Execution("workstream actions require a bound group actor".into())
+        })?;
+        let expected_owner = match owner {
+            AgentOrchestrationOwner::Run { run_id } => AgentRunGroupOwner::Run {
+                run_id: run_id.clone(),
+            },
+            AgentOrchestrationOwner::Turn {
+                session_id,
+                turn_id,
+            } => AgentRunGroupOwner::Turn {
+                session_id: session_id.clone(),
+                turn_id: turn_id.clone(),
+            },
+        };
+        let mut group_records = match owner {
+            AgentOrchestrationOwner::Run { run_id } => groups
+                .groups_for_run(run_id)
+                .await
+                .map_err(|error| ToolError::Execution(error.to_string()))?,
+            AgentOrchestrationOwner::Turn {
+                session_id,
+                turn_id,
+            } => {
+                let run_store = self.agent_runs.as_ref().ok_or_else(|| {
+                    ToolError::Execution("durable agent runs are unavailable".into())
+                })?;
+                let runs = run_store
+                    .list_by_session(session_id)
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                let mut records = Vec::new();
+                for run in runs {
+                    records.extend(
+                        groups
+                            .groups_for_run(&run.run_id)
+                            .await
+                            .map_err(|error| ToolError::Execution(error.to_string()))?
+                            .into_iter()
+                            .filter(|group| {
+                                matches!(
+                                    &group.owner,
+                                    AgentRunGroupOwner::Turn {
+                                        session_id: group_session,
+                                        turn_id: group_turn,
+                                    } if group_session == session_id && group_turn == turn_id
+                                )
+                            }),
+                    );
+                }
+                records
+            }
+        };
+        group_records.retain(|group| group.owner == expected_owner);
+        group_records.sort_by(|left, right| left.group_id.as_str().cmp(right.group_id.as_str()));
+        group_records.dedup_by(|left, right| left.group_id == right.group_id);
+
+        let mut projected_claims = Vec::new();
+        let mut projected_dependencies = Vec::new();
+        for group in group_records {
+            let (project_id, workspace_id) = self.workstream_scope(&group.group_id).await?;
+            let group_claims = claims
+                .list_group(&group.group_id, &project_id, &workspace_id, actor)
+                .await
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            let mut visible_claim_ids = std::collections::HashSet::new();
+            for claim in group_claims {
+                if &claim.owner == actor {
+                    visible_claim_ids.insert(claim.claim_id.to_string());
+                    projected_claims.push(
+                        claim
+                            .to_projection()
+                            .map_err(|error| ToolError::Execution(error.to_string()))?,
+                    );
+                }
+            }
+            if !visible_claim_ids.is_empty() {
+                let dependencies = claims
+                    .list_dependencies(&group.group_id, &project_id, &workspace_id, actor)
+                    .await
+                    .map_err(|error| ToolError::Execution(error.to_string()))?;
+                projected_dependencies.extend(
+                    dependencies
+                        .into_iter()
+                        .filter(|dependency| {
+                            visible_claim_ids.contains(dependency.claim_id.as_str())
+                        })
+                        .map(|dependency| dependency.to_projection()),
+                );
+            }
+        }
+        serde_json::to_string(&json!({
+            "mine_only": true,
+            "claims": projected_claims,
+            "dependencies": projected_dependencies
+        }))
+        .map_err(|error| ToolError::Execution(error.to_string()))
+    }
+
     async fn execute_workstream_action(
         &self,
         input: &serde_json::Value,
@@ -744,11 +849,26 @@ impl TaskTool {
         };
         let actor = self.workstream_actor(ctx)?;
         let action = input["action"].as_str().unwrap_or_default();
-        let group_id =
-            AgentRunGroupId::parse(input["group_id"].as_str().ok_or_else(|| {
-                ToolError::Execution("workstream action requires group_id".into())
-            })?)
-            .map_err(|error| ToolError::Execution(format!("invalid group_id: {error}")))?;
+        let mine_only = input["mine_only"].as_bool().unwrap_or(false);
+        let group_id = match input.get("group_id") {
+            None | Some(serde_json::Value::Null) if action == "board" && mine_only => {
+                return self
+                    .execute_mine_only_workstream_board(groups.as_ref(), claims.as_ref(), &actor)
+                    .await;
+            }
+            None | Some(serde_json::Value::Null) => {
+                return Err(ToolError::Execution(
+                    "workstream action requires group_id".into(),
+                ));
+            }
+            Some(value) => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| ToolError::Execution("group_id must be a string".into()))?;
+                AgentRunGroupId::parse(raw)
+                    .map_err(|error| ToolError::Execution(format!("invalid group_id: {error}")))?
+            }
+        };
 
         match action {
             "board" => {
@@ -2072,7 +2192,7 @@ impl Tool for TaskTool {
     fn description(&self) -> &str {
         concat!(
             "Never batch a wait with other work: a mixed batch rejects it, so it must be re-issued on its own. A solo wait holds no batch execution slot but is bounded by timeout_ms (clamped to 30s). ",
-            "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text; board mine_only shows claims owned by the calling actor. ",
+            "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text. For action=board, mine_only:true returns the calling actor's claims and may omit group_id; otherwise board requires group_id. ",
             "For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group. ",
             "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized transient class and the work is still wanted, use the single permitted action=continue. ",
             "Spawn returns both Task and Run ids (durable path: `Task: <task_id> Run: <run_id>`); status/wait use run_id and get uses task_id, with aliases accepted on the durable path. Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. ",
@@ -2107,7 +2227,7 @@ impl Tool for TaskTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id.",
+                    "description": "Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); continue starts one new attempt of a failed durable child through run_id; get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id. A workstream board requires group_id unless mine_only:true, which searches all groups owned by the current run or turn.",
                     "enum": ["scratch_create", "scratch_revoke", "spawn", "converge", "convergence_status", "convergence_decide", "convergence_cancel", "spawn_many", "create_group", "status", "get", "message", "interrupt", "wait", "cancel", "continue", "status_group", "wait_group", "cancel_group", "board", "claim", "release_claim", "complete_claim", "block_claim", "unblock_claim", "request_handoff"]
                 },
                 "scratch_alias": { "type": "string", "maxLength": 32, "description": "Bounded env-safe name for a parent-owned shared scratch resource (action=scratch_create)" },
@@ -2192,7 +2312,7 @@ impl Tool for TaskTool {
                 },
                 "group_id": {
                     "type": "string",
-                    "description": "Required by status_group, wait_group, and cancel_group; durable AgentRunGroupId."
+                    "description": "Required by status_group, wait_group, cancel_group, and workstream actions except action=board with mine_only:true; durable AgentRunGroupId."
                 },
                 "placement": {
                     "type": "string",
@@ -2247,7 +2367,7 @@ impl Tool for TaskTool {
                     "required": ["document_path", "anchor"],
                     "additionalProperties": false
                 },
-                "mine_only": { "type": "boolean", "description": "For action=board, return only claims owned by the calling actor" }
+                "mine_only": { "type": "boolean", "description": "For action=board, return only claims owned by the calling actor; group_id may be omitted to search all groups owned by the current run or turn" }
             },
             "required": ["action"]
         })
@@ -4384,6 +4504,158 @@ mod tests {
         assert!(board.unavailable_claim_ids.is_empty());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn unscoped_mine_only_board_lists_callers_claims() {
+        async fn add_running_run(
+            runs: &dyn codegg_core::agent_run::AgentRunStore,
+            project_id: &ProjectId,
+            workspace_id: &WorkspaceId,
+            parent: Option<(&AgentRunId, &AgentTaskId)>,
+            key: &str,
+        ) -> (AgentTaskId, AgentRunId) {
+            let task_id = AgentTaskId::new();
+            let run_id = AgentRunId::new();
+            runs.create_or_get(
+                NewAgentTask {
+                    task_id: task_id.clone(),
+                    parent_task_id: parent.map(|(_, task)| task.clone()),
+                    originating_session_id: "mine-only-session".into(),
+                    originating_turn_id: None,
+                    project_id: project_id.clone(),
+                    repository_id: None,
+                    workspace_id: workspace_id.clone(),
+                    requested_agent: "worker".into(),
+                    delegation_key: key.into(),
+                    request_fingerprint: key.into(),
+                    description: key.into(),
+                },
+                NewAgentRun {
+                    run_id: run_id.clone(),
+                    parent_run_id: parent.map(|(run, _)| run.clone()),
+                    depth: if parent.is_some() { 2 } else { 1 },
+                    workspace_id: workspace_id.clone(),
+                    agent_name: "worker".into(),
+                    agent_digest: None,
+                    provider: "test".into(),
+                    model: "test".into(),
+                    authority_digest: "test".into(),
+                    budget: AgentRunBudget::default(),
+                    shared_scratch: Vec::new(),
+                },
+            )
+            .await
+            .expect("create the durable test run");
+            runs.transition_task(&task_id, codegg_core::agent_run::AgentTaskStatus::Queued)
+                .await
+                .expect("queue the durable test task");
+            for status in [
+                codegg_core::agent_run::AgentRunStatus::Queued,
+                codegg_core::agent_run::AgentRunStatus::Preparing,
+                codegg_core::agent_run::AgentRunStatus::Running,
+            ] {
+                runs.transition(&run_id, status)
+                    .await
+                    .expect("advance the durable test run");
+            }
+            (task_id, run_id)
+        }
+
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory workstream database");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrate workstream database");
+        let runs: Arc<dyn codegg_core::agent_run::AgentRunStore> = Arc::new(
+            codegg_core::agent_run::SqliteAgentRunStore::new(pool.clone()),
+        );
+        let project_id = ProjectId::new();
+        let workspace_id = WorkspaceId::new();
+        let (owner_task_id, owner_run_id) =
+            add_running_run(runs.as_ref(), &project_id, &workspace_id, None, "owner").await;
+        let (_, member_run_id) = add_running_run(
+            runs.as_ref(),
+            &project_id,
+            &workspace_id,
+            Some((&owner_run_id, &owner_task_id)),
+            "member",
+        )
+        .await;
+        let groups = AgentRunGroupService::with_pool(runs.clone(), pool.clone());
+        let group_id = AgentRunGroupId::new();
+        groups
+            .create(NewAgentRunGroup {
+                group_id: group_id.clone(),
+                root_run_id: owner_run_id.clone(),
+                owner_run_id: owner_run_id.clone(),
+                owner: AgentRunGroupOwner::Run {
+                    run_id: owner_run_id.clone(),
+                },
+                member_run_ids: vec![member_run_id.clone()],
+                join_policy: RunJoinPolicy::All,
+                cancel_remaining_on_satisfaction: false,
+                idempotency_key: "mine-only-group".into(),
+            })
+            .await
+            .expect("create the owner's group");
+        let claims = codegg_core::workstream_claim::WorkstreamClaimStore::new(pool.clone());
+        let own_claim = claims
+            .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
+                project_id: project_id.clone(),
+                workspace_id: workspace_id.clone(),
+                group_id: group_id.clone(),
+                actor: codegg_core::workstream_claim::ClaimActor::Run(owner_run_id.clone()),
+                target: codegg_core::workstream_claim::ClaimTarget::Path("src/owned.rs".into()),
+                idempotency_key: "mine-only-owned".into(),
+                lease_expires_at: None,
+                note: None,
+                instruction: None,
+            })
+            .await
+            .expect("create the caller's claim");
+        let peer_claim = claims
+            .claim(codegg_core::workstream_claim::NewWorkstreamClaim {
+                project_id,
+                workspace_id,
+                group_id,
+                actor: codegg_core::workstream_claim::ClaimActor::Run(member_run_id),
+                target: codegg_core::workstream_claim::ClaimTarget::Path("src/peer.rs".into()),
+                idempotency_key: "mine-only-peer".into(),
+                lease_expires_at: None,
+                note: None,
+                instruction: None,
+            })
+            .await
+            .expect("create the peer's claim");
+        let tool = TaskTool::default()
+            .with_agent_run_store(runs)
+            .with_run_group_service(Some(groups))
+            .with_workstream_claim_store(Some(claims))
+            .with_run_owner(owner_run_id);
+        let schema = tool.parameters();
+        let group_id_description = schema["properties"]["group_id"]["description"]
+            .as_str()
+            .expect("group_id description");
+        assert!(group_id_description.contains("action=board with mine_only:true"));
+
+        let output = tool
+            .execute(serde_json::json!({"action": "board", "mine_only": true}))
+            .await
+            .expect("mine_only board without group_id");
+        let board: serde_json::Value = serde_json::from_str(&output).expect("board JSON");
+        let claim_ids = board["claims"]
+            .as_array()
+            .expect("claims list")
+            .iter()
+            .map(|claim| claim["claim_id"].as_str().expect("claim id").to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(board["mine_only"], true);
+        assert_eq!(claim_ids, [own_claim.claim_id.to_string()]);
+        assert!(!claim_ids.contains(&peer_claim.claim_id.to_string()));
+    }
+
     #[test]
     fn claim_lease_defaults_to_one_hour_and_enforces_the_24_hour_ceiling() {
         assert_eq!(
@@ -5043,6 +5315,7 @@ mod tests {
             run_id: created.run.run_id.clone(),
             status: AgentRunResultStatus::Succeeded,
             summary: "PROBE_OK".to_string(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,
