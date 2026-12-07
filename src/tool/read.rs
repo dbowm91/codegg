@@ -402,10 +402,15 @@ impl Tool for ReadTool {
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'path' parameter".to_string()))?
             .to_string();
-        let offset = input["offset"]
-            .as_f64()
-            .map(|v| v.max(1.0) as usize)
-            .unwrap_or(1);
+        let offset = match input["offset"].as_f64() {
+            Some(value) if value < 1.0 => {
+                return Err(ToolError::Execution(format!(
+                    "offset must be >= 1 (got {value})"
+                )));
+            }
+            Some(value) => value as usize,
+            None => 1,
+        };
         // A1: the default limit reflects the transport's ~167-line cutoff.
         let limit = input["limit"]
             .as_f64()
@@ -805,6 +810,23 @@ mod tests {
             hint.contains("Parent directory exists: ."),
             "root-level parent must render as '.', got: {hint}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_negative_offset_is_refused_before_the_path_is_resolved() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(root.path().join("f.txt"), "first\nsecond\n").expect("write file");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        for path in ["f.txt", "absent.txt"] {
+            let error = tool
+                .execute(serde_json::json!({"path": path, "offset": -5}))
+                .await
+                .expect_err("a negative offset is outside the contract");
+            assert!(
+                error.to_string().contains("offset must be >= 1"),
+                "the refusal must name the bound for {path}, got: {error}"
+            );
+        }
     }
 
     /// A7: a single-line file over the byte budget carries a byte-anchored

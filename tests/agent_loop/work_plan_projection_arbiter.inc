@@ -576,11 +576,23 @@ async fn work_plan_tools_enforce_bounds_and_authority() {
 
     // Cross-session reads are rejected.
     let cross = codegg::tool::work_plan::WorkPlanGetTool::new(pool.clone(), "other".to_string());
-    let err = cross.execute(serde_json::json!({})).await.unwrap_err();
-    assert!(
-        err.to_string().contains("no active work plan")
-            || err.to_string().contains("different session")
-    );
+    let err = cross
+        .execute(serde_json::json!({ "plan_id": plan.id.as_str() }))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("different session"));
+    let empty =
+        codegg::tool::work_plan::WorkPlanGetTool::new(pool.clone(), "sess-empty".to_string());
+    let value: serde_json::Value = serde_json::from_str(
+        &empty
+            .execute(serde_json::json!({}))
+            .await
+            .expect("a missing plan is a value"),
+    )
+    .expect("the envelope is JSON");
+    assert_eq!(value["active"], serde_json::json!(false));
+    assert!(value["plan_id"].is_null());
+    assert_eq!(value["items"].as_array().map(Vec::len), Some(0));
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -147,16 +147,28 @@ impl Tool for WorkPlanGetTool {
                 .map_err(|error| ToolError::Execution(error.to_string()))?
                 .ok_or_else(|| ToolError::Execution("work plan not found".to_string()))?
         } else {
-            store
+            let active = store
                 .active_for_session(&self.session_id)
                 .await
-                .map_err(|error| ToolError::Execution(error.to_string()))?
-                .ok_or_else(|| {
-                    ToolError::Execution(
-                        "no active work plan for this session; use todowrite for in-turn steps"
-                            .to_string(),
-                    )
-                })?
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            match active {
+                Some(plan) => plan,
+                None => {
+                    return Ok(serde_json::json!({
+                        "active": false,
+                        "plan_id": serde_json::Value::Null,
+                        "total_items": 0,
+                        "completed_items": 0,
+                        "actionable_count": 0,
+                        "blocked_count": 0,
+                        "in_progress_count": 0,
+                        "items": Vec::<serde_json::Value>::new(),
+                        "truncated": false,
+                        "hint": "use todowrite for in-turn steps",
+                    })
+                    .to_string());
+                }
+            }
         };
         if plan.session_id != self.session_id {
             return Err(ToolError::Execution(

@@ -1796,6 +1796,23 @@ mod tests {
     }
 
     #[test]
+    fn the_shim_summary_names_the_environment_not_the_code() {
+        let state = TestParseState {
+            toolchain_shim_seen: true,
+            ..TestParseState::default()
+        };
+        let summary = build_summary(&state, Some(1));
+        assert!(
+            summary.starts_with("environment error:"),
+            "the summary must name the environment, got: {summary}"
+        );
+        assert!(
+            !summary.contains("compile error"),
+            "the summary must not blame the code, got: {summary}"
+        );
+    }
+
+    #[test]
     fn shim_advice_names_toolchain_diagnostics_not_shim_path() {
         let state = TestParseState {
             toolchain_shim_seen: true,

@@ -113,9 +113,16 @@ impl GitTool {
     fn invocation_is_read_only(subcommand: &str, args: &[String]) -> bool {
         let mut argv = vec!["git".to_string(), subcommand.to_string()];
         argv.extend_from_slice(args);
-        parse_git_argv(&argv)
-            .map(|operation| operation.is_read_only())
-            .unwrap_or(false)
+        match parse_git_argv(&argv) {
+            Ok(operation) => {
+                operation.is_read_only()
+                    || (matches!(
+                        &operation,
+                        codegg_git::operation::GitOperation::ManagedGitArgv { .. }
+                    ) && codegg_git::operation::subcommand_is_read_only(subcommand))
+            }
+            Err(_) => false,
+        }
     }
 
     /// Try to execute a structured read via GitExecutionService.
@@ -1718,6 +1725,28 @@ mod schema_tests {
                 !matches!(&error, ToolError::Permission(ref m) if m.contains("read-only git")),
                 "a read-only agent must not be refused `git status`: {error:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_agent_may_use_the_four_unmodelled_read_verbs() {
+        for verb in ["rev-parse", "for-each-ref", "ls-files", "cat-file"] {
+            assert!(
+                GitTool::invocation_is_read_only(verb, &[]),
+                "`git {verb}` is read-only by git's own contract"
+            );
+        }
+        let tool = GitTool::new().with_read_only_only(true, "explore".to_string());
+        for verb in ["rev-parse", "for-each-ref", "ls-files", "cat-file"] {
+            let result = tool
+                .execute(serde_json::json!({"subcommand": verb, "args": [], "workdir": "."}))
+                .await;
+            if let Err(error) = result {
+                assert!(
+                    !matches!(&error, ToolError::Permission(ref m) if m.contains("read-only git")),
+                    "a read-only agent must not be refused `git {verb}`: {error:?}"
+                );
+            }
         }
     }
 

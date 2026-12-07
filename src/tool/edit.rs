@@ -316,7 +316,12 @@ impl EditTool {
             }
         }
 
-        let preview = grouped_preview(&old_content, &new_content, &path_str);
+        let preview = grouped_preview(
+            &old_content,
+            &new_content,
+            &path_str,
+            Some(self.allowed_root.as_path()),
+        );
         let preview = truncate_preview(preview, 4000);
         let mut output = format!(
             "Edited {} via {} (matched lines {}-{}; {} -> {} lines)\n\n{}",
@@ -460,8 +465,8 @@ fn line_range_for_byte_idx(
         + 1;
     (start_line, end_line.max(start_line))
 }
-fn grouped_preview(old: &str, new: &str, path: &str) -> String {
-    crate::tool::diff::format_grouped_diff(old, new, path, None)
+fn grouped_preview(old: &str, new: &str, path: &str, workspace_root: Option<&Path>) -> String {
+    crate::tool::diff::format_grouped_diff(old, new, path, workspace_root)
 }
 fn truncate_preview(preview: String, cap: usize) -> String {
     crate::tool::diff::truncate_grouped_preview(preview, cap)
@@ -985,7 +990,7 @@ mod tests {
         let outcome = try_edit("a\nb\nc\n", "b", "B").expect("match should be found");
         assert_eq!(outcome.strategy, "exact_match");
         assert_eq!((outcome.start_line, outcome.end_line), (2, 2));
-        let preview = grouped_preview("a\nb\nc\n", &outcome.result, "f.txt");
+        let preview = grouped_preview("a\nb\nc\n", &outcome.result, "f.txt", None);
         assert!(preview.contains("--- a/f.txt"));
         assert!(preview.contains("+++ b/f.txt"));
         assert!(
@@ -1000,7 +1005,7 @@ mod tests {
     fn grouped_preview_numbers_added_lines_from_new_side() {
         let old = "A\nB\nC\n";
         let new = "A\nINSERTED\nB\nC\n";
-        let preview = grouped_preview(old, new, "diffnum.txt");
+        let preview = grouped_preview(old, new, "diffnum.txt", None);
         assert!(preview.contains("--- a/diffnum.txt"), "got: {preview}");
         assert!(!preview.contains("[CWD]"), "got: {preview}");
         assert!(preview.contains("+"), "got: {preview}");
@@ -1012,6 +1017,34 @@ mod tests {
         assert!(
             preview.contains("   3 B"),
             "B must be line 3, got: {preview}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_edit_preview_header_is_relative_to_the_workspace_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("notes.txt");
+        std::fs::write(&file, "alpha\nbeta\n").unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let path = std::fs::canonicalize(&file).unwrap();
+        let tool = EditTool::new().with_allowed_root(root.clone());
+
+        let output = tool
+            .execute(serde_json::json!({
+                "path": path.to_string_lossy().into_owned(),
+                "old_string": "alpha",
+                "new_string": "gamma"
+            }))
+            .await
+            .unwrap();
+
+        let header = output
+            .lines()
+            .find(|line| line.starts_with("--- a/"))
+            .expect("the preview must carry a diff header");
+        assert_eq!(
+            header, "--- a/notes.txt",
+            "the header must name the workspace-relative path, got: {output}"
         );
     }
 

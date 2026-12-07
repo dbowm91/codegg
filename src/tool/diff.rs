@@ -122,6 +122,7 @@ impl DiffTool {
         }
 
         let effective_root = self.effective_root(ctx);
+        let root_for_header = effective_root.clone();
         let path_str = parsed.path.clone();
 
         let current = tokio::task::spawn_blocking(move || {
@@ -174,6 +175,7 @@ impl DiffTool {
             &current,
             &parsed.path,
             parsed.line_range.as_ref(),
+            Some(root_for_header.as_path()),
         );
         let has_changes = unified != "(no changes)";
         let newline_changed = trailing_newline_only_change(&original, &current);
@@ -481,6 +483,7 @@ fn generate_unified_diff(
     new: &str,
     path: &str,
     line_range: Option<&LineRange>,
+    workspace_root: Option<&Path>,
 ) -> String {
     // A trailing-newline-only change must never render as an identical
     // `-`/`+` pair (or as "(no changes)" while the bytes differ). Emit the
@@ -488,8 +491,14 @@ fn generate_unified_diff(
     // the newline boundary.
     if trailing_newline_only_change(old, new) && line_range.is_none() {
         let mut marked = String::new();
-        marked.push_str(&format!("--- a/{}\n", relative_diff_path(path, None)));
-        marked.push_str(&format!("+++ b/{}\n", relative_diff_path(path, None)));
+        marked.push_str(&format!(
+            "--- a/{}\n",
+            relative_diff_path(path, workspace_root)
+        ));
+        marked.push_str(&format!(
+            "+++ b/{}\n",
+            relative_diff_path(path, workspace_root)
+        ));
         let last = old.lines().last().unwrap_or_default();
         if !old.ends_with('\n') {
             marked.push_str(&format!("-{last}\n"));
@@ -505,8 +514,14 @@ fn generate_unified_diff(
     let diff = TextDiff::from_lines(old, new);
     let mut result = String::new();
 
-    result.push_str(&format!("--- a/{}\n", relative_diff_path(path, None)));
-    result.push_str(&format!("+++ b/{}\n", relative_diff_path(path, None)));
+    result.push_str(&format!(
+        "--- a/{}\n",
+        relative_diff_path(path, workspace_root)
+    ));
+    result.push_str(&format!(
+        "+++ b/{}\n",
+        relative_diff_path(path, workspace_root)
+    ));
 
     let changes: Vec<_> = diff.iter_all_changes().collect();
     let total_changes = changes.len();
@@ -552,8 +567,14 @@ fn generate_unified_diff(
     if !has_changes {
         if trailing_newline_only_change(old, new) && line_range.is_none() {
             let mut marked = String::new();
-            marked.push_str(&format!("--- a/{}\n", relative_diff_path(path, None)));
-            marked.push_str(&format!("+++ b/{}\n", relative_diff_path(path, None)));
+            marked.push_str(&format!(
+                "--- a/{}\n",
+                relative_diff_path(path, workspace_root)
+            ));
+            marked.push_str(&format!(
+                "+++ b/{}\n",
+                relative_diff_path(path, workspace_root)
+            ));
             let last = old.lines().last().unwrap_or_default();
             if !old.ends_with('\n') {
                 marked.push_str(&format!("-{last}\n"));
@@ -581,7 +602,7 @@ mod tests {
     fn test_diff_no_changes() {
         let old = "hello\nworld\n";
         let new = "hello\nworld\n";
-        let result = generate_unified_diff(old, new, "test.txt", None);
+        let result = generate_unified_diff(old, new, "test.txt", None, None);
         assert_eq!(result, "(no changes)");
     }
 
@@ -589,7 +610,7 @@ mod tests {
     fn test_diff_with_changes() {
         let old = "hello\nworld\n";
         let new = "hello\nrust\n";
-        let result = generate_unified_diff(old, new, "test.txt", None);
+        let result = generate_unified_diff(old, new, "test.txt", None, None);
         assert!(result.contains("-world"));
         assert!(result.contains("+rust"));
     }
@@ -602,7 +623,7 @@ mod tests {
             start: Some(10_000),
             end: Some(20_000),
         };
-        let result = generate_unified_diff(old, new, "test.txt", Some(&range));
+        let result = generate_unified_diff(old, new, "test.txt", Some(&range), None);
         assert_eq!(result, "(no changes)");
     }
 
@@ -708,7 +729,7 @@ mod tests {
         assert!(trailing_newline_only_change(old, new));
         assert!(trailing_newline_only_change(new, old));
         assert!(!trailing_newline_only_change(new, new));
-        let result = generate_unified_diff(old, new, "probe.txt", None);
+        let result = generate_unified_diff(old, new, "probe.txt", None, None);
         assert_ne!(result, "(no changes)", "newline-only must not be silent");
         assert!(
             result.contains("\\ No newline at end of file"),
@@ -716,10 +737,20 @@ mod tests {
         );
         assert!(result.contains("-PROBE"), "got: {result}");
         assert!(result.contains("+PROBE"), "got: {result}");
-        let reverse = generate_unified_diff(new, old, "probe.txt", None);
+        let reverse = generate_unified_diff(new, old, "probe.txt", None, None);
         assert!(
             reverse.contains("\\ No newline at end of file"),
             "reverse direction must also mark, got: {reverse}"
+        );
+    }
+
+    #[test]
+    fn the_unified_diff_header_is_relative_to_the_workspace_root() {
+        let root = Path::new("/repo");
+        let result = generate_unified_diff("a\n", "b\n", "/repo/sub/file.txt", None, Some(root));
+        assert!(
+            result.starts_with("--- a/sub/file.txt\n"),
+            "the header must name the workspace-relative path, got: {result}"
         );
     }
 
@@ -728,7 +759,7 @@ mod tests {
         assert!(!trailing_newline_only_change("a\n", "a\n"));
         assert!(!trailing_newline_only_change("a\nb\n", "a\nc\n"));
         assert_eq!(
-            generate_unified_diff("a\n", "a\n", "t.txt", None),
+            generate_unified_diff("a\n", "a\n", "t.txt", None, None),
             "(no changes)"
         );
     }

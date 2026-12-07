@@ -368,7 +368,12 @@ impl ApplyPatchTool {
             }
         }
 
-        let preview = generate_diff_preview("", content, &path_for_output);
+        let preview = generate_diff_preview(
+            "",
+            content,
+            &path_for_output,
+            Some(self.allowed_root.as_path()),
+        );
         Ok(format!("Created: {path}\n\n{preview}"))
     }
 
@@ -480,7 +485,12 @@ impl ApplyPatchTool {
             }
         };
 
-        let preview = generate_diff_preview(&old_content, content, &path_for_output);
+        let preview = generate_diff_preview(
+            &old_content,
+            content,
+            &path_for_output,
+            Some(self.allowed_root.as_path()),
+        );
         Ok(format!("Overwrote: {path}\n\n{preview}"))
     }
 
@@ -625,7 +635,12 @@ impl ApplyPatchTool {
             let result =
                 apply_unified_diff(&original, &patch_owned).map_err(ToolError::Execution)?;
 
-            let preview = generate_diff_preview(&original, &result, &path_owned);
+            let preview = generate_diff_preview(
+                &original,
+                &result,
+                &path_owned,
+                Some(allowed_root.as_path()),
+            );
 
             Ok::<_, ToolError>((result, preview, validated_path))
         })
@@ -732,8 +747,13 @@ impl ApplyPatchTool {
     }
 }
 
-fn generate_diff_preview(original: &str, modified: &str, path: &str) -> String {
-    let preview = crate::tool::diff::format_grouped_diff(original, modified, path, None);
+fn generate_diff_preview(
+    original: &str,
+    modified: &str,
+    path: &str,
+    workspace_root: Option<&Path>,
+) -> String {
+    let preview = crate::tool::diff::format_grouped_diff(original, modified, path, workspace_root);
     crate::tool::diff::truncate_grouped_preview(preview, 4000)
 }
 
@@ -962,7 +982,7 @@ mod tests {
 
     #[test]
     fn create_preview_uses_relative_headers_and_new_side_numbering() {
-        let preview = generate_diff_preview("A\nB\nC\n", "A\nINSERTED\nB\nC\n", "d.txt");
+        let preview = generate_diff_preview("A\nB\nC\n", "A\nINSERTED\nB\nC\n", "d.txt", None);
         assert!(preview.contains("--- a/d.txt"), "got: {preview}");
         assert!(preview.contains("+++ b/d.txt"), "got: {preview}");
         assert!(!preview.contains("[CWD]"), "got: {preview}");
