@@ -618,8 +618,10 @@ impl Tool for BashTool {
         "bash"
     }
 
+    // Policy sources under crates/codegg-sandbox/src: policy.rs::sensitive_deny_paths and
+    // seatbelt.rs::sbpl_profile; lib.rs::{sandbox_profile_for_mode, resolve_sandbox_enforcement}.
     fn description(&self) -> &str {
-        "Routing: use bash for general shell (pipelines/interactive semantics); use terminal only for compat one-shot, test for test runners, python_script for Python. Execute a shell command and return its output. File tools are jailed to the workspace; bash is Seatbelt write-confined/read-broad/credential-deny (writes confined to workspace+scratch, reads broad, credential paths denied). Absolute paths outside workspace/scratch trigger an advisory path-guard warning, not a deny. See tool_search for the shell chooser. For web search and URL fetching, prefer the `websearch` and `webfetch` tools — they handle rate limits, SSRF protection, and bot detection. `curl`/`wget` to arbitrary URLs is permitted but discouraged; use them only when a tool is genuinely unsuitable. Set execution_mode=background for long builds/tests to receive a stable JobHandle immediately and one terminal notification on completion without blocking or polling."
+        "Routing: use bash for general shell (pipelines/interactive semantics); use terminal only for compat one-shot, test for test runners, python_script for Python. Execute a shell command and return its output. File tools are jailed to the workspace. Where CodeGG installs a sandboxed profile, it denies credential paths and confines writes to the workspace and launch-scoped scratch; egress is unrestricted by default, and offline-network isolation is separate and applies only when explicitly requested and enforced. DangerFullAccess maps to FullHost and installs no sandbox profile. Absolute paths outside workspace/scratch trigger an advisory path-guard warning, not a deny. See tool_search for the shell chooser. For web search and URL fetching, prefer the `websearch` and `webfetch` tools — they handle rate limits, SSRF protection, and bot detection. `curl`/`wget` to arbitrary URLs is permitted but discouraged; use them only when a tool is genuinely unsuitable. Set execution_mode=background for long builds/tests to receive a stable JobHandle immediately and one terminal notification on completion without blocking or polling."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -1302,6 +1304,19 @@ mod tests {
     use crate::command_intent::CommandIntentKind;
     use crate::config::schema::CommandIntentFamily;
     use crate::config::schema::RouteLevel;
+
+    #[test]
+    fn tool_catalog_description_bounds_sandbox_and_egress_claims() {
+        let tool = BashTool::new();
+        let description = tool.description();
+        assert!(description.contains("Where CodeGG installs a sandboxed profile"));
+        assert!(description.contains("denies credential paths"));
+        assert!(description.contains("confines writes to the workspace and launch-scoped scratch"));
+        assert!(description.contains("egress is unrestricted by default"));
+        assert!(description.contains("offline-network isolation"));
+        assert!(description.contains("DangerFullAccess maps to FullHost"));
+        assert!(description.contains("installs no sandbox profile"));
+    }
 
     /// A `BashTool` with no `workspace_root` has no directory it is
     /// allowed to run in, and now fails closed with
