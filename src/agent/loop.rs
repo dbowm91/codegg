@@ -45,9 +45,10 @@ pub(super) use super::context_runtime::ContextPackObservationPhase;
 pub(super) use super::loop_output::redact_local_paths;
 pub use super::loop_output::AgentLoopTerminalOutput;
 pub(super) use super::tool_inspect::{
-    extract_bash_command, extract_git_subcommand, extract_path_from_tool_call,
-    is_file_modifying_tool, is_soft_stop_reason, is_test_command, parse_mcp_tool_name,
-    tool_outcome_is_success, truncate_test_event_preview, ToolPermissionOutcome, ToolTimeoutConfig,
+    extract_bash_command, extract_git_invocation, extract_git_subcommand,
+    extract_path_from_tool_call, is_file_modifying_tool, is_soft_stop_reason, is_test_command,
+    parse_mcp_tool_name, tool_outcome_is_success, truncate_test_event_preview,
+    ToolPermissionOutcome, ToolTimeoutConfig,
 };
 
 const FOLLOW_UP_CHANNEL_CAPACITY: usize = 32;
@@ -194,6 +195,7 @@ pub struct AgentLoopState {
     /// `None` means no response in the run reported reasoning tokens at all.
     pub run_reasoning_tokens: Option<usize>,
     pub run_provider_allowance_micros: Option<u64>,
+    pub peer_fenced_response_aborted: bool,
     /// The tool outcomes this run executed, in execution order.
     ///
     /// The retention is bounded — see [`MAX_RETAINED_TOOL_OUTCOMES`] and
@@ -638,6 +640,7 @@ impl AgentLoop {
                 run_cached_tokens: None,
                 run_reasoning_tokens: None,
                 run_provider_allowance_micros: None,
+                peer_fenced_response_aborted: false,
                 executed_tool_outcomes: ExecutedToolOutcomes::default(),
             },
             limits: ExecutionLimits::default(),
@@ -871,6 +874,10 @@ impl AgentLoop {
     /// the outcomes this loop actually executed.
     pub fn executed_tool_outcomes(&self) -> &ExecutedToolOutcomes {
         &self.state.executed_tool_outcomes
+    }
+
+    pub fn peer_fenced_response_aborted(&self) -> bool {
+        self.state.peer_fenced_response_aborted
     }
 
     /// Retain one executed tool outcome, within the retention bounds.
@@ -1339,6 +1346,7 @@ impl AgentLoop {
         self.state.run_cached_tokens = None;
         self.state.run_reasoning_tokens = None;
         self.state.run_provider_allowance_micros = None;
+        self.state.peer_fenced_response_aborted = false;
         // The retained tool outcomes describe exactly one run, so a previous
         // run's outcomes are never reported as this run's.
         self.state.executed_tool_outcomes = ExecutedToolOutcomes::default();

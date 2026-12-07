@@ -307,6 +307,7 @@ pub struct SubAgentResult {
     pub report: Option<SubAgentReport>,
     pub validation: Vec<codegg_core::run_result::ValidationEvidence>,
     pub artifacts: Vec<codegg_core::run_result::AgentRunArtifact>,
+    pub peer_fenced_response_aborted: bool,
     /// The classified failure class, when the run failed with a recognised
     /// one. It is what the continuability decision is made against.
     pub failure_class: Option<String>,
@@ -321,6 +322,7 @@ impl SubAgentResult {
             report: None,
             validation: Vec::new(),
             artifacts: Vec::new(),
+            peer_fenced_response_aborted: false,
             failure_class: None,
         }
     }
@@ -333,6 +335,7 @@ impl SubAgentResult {
             report: Some(report),
             validation: Vec::new(),
             artifacts: Vec::new(),
+            peer_fenced_response_aborted: false,
             failure_class: None,
         }
     }
@@ -345,6 +348,7 @@ impl SubAgentResult {
             report: None,
             validation: Vec::new(),
             artifacts: Vec::new(),
+            peer_fenced_response_aborted: false,
             failure_class: None,
         }
     }
@@ -358,6 +362,7 @@ impl SubAgentResult {
             report: None,
             validation: Vec::new(),
             artifacts: Vec::new(),
+            peer_fenced_response_aborted: false,
             failure_class,
         }
     }
@@ -1623,7 +1628,7 @@ async fn run_subagent_task_with_cancel(
             .await
         } => {
             match result {
-                Ok((output, report, validation, artifacts)) => {
+                Ok((output, report, validation, artifacts, peer_fenced_response_aborted)) => {
                     GlobalEventBus::publish(AppEvent::SubagentCompleted {
                         session_id: session_id.clone(),
                         child_instance_id: child_instance_id.clone(),
@@ -1639,6 +1644,7 @@ async fn run_subagent_task_with_cancel(
                     };
                     result.validation = validation;
                     result.artifacts = artifacts;
+                    result.peer_fenced_response_aborted = peer_fenced_response_aborted;
                     result
                 }
                 Err(ref e) => {
@@ -1701,6 +1707,7 @@ async fn execute_agent_task(
         Option<SubAgentReport>,
         Vec<codegg_core::run_result::ValidationEvidence>,
         Vec<codegg_core::run_result::AgentRunArtifact>,
+        bool,
     ),
     Box<dyn std::error::Error + Send + Sync>,
 > {
@@ -2173,8 +2180,9 @@ async fn execute_agent_task(
     // remains authoritative and subagent `Always` choices stay in-memory.
     // Subagent loops also default to `Interactive` so they never exceed a
     // parent Yolo/Automatic ceiling without explicit narrowing.
-    let permission_checker =
-        PermissionChecker::new(Some(&config), None).with_agent_authority(agent_authority);
+    let permission_checker = PermissionChecker::new(Some(&config), None)
+        .with_agent_authority(agent_authority)
+        .with_child_git_read_preapproval();
 
     // The subagent loop receives the MCP handle from the explicit
     // runtime context bootstrapped above (no second bootstrap, no
@@ -2566,6 +2574,7 @@ async fn execute_agent_task(
     };
 
     let events = agent_loop.run(request).await;
+    let peer_fenced_response_aborted = agent_loop.peer_fenced_response_aborted();
     if let Some((control, run_id)) = live_registration {
         control.unregister_live(&run_id).await;
     }
@@ -2645,7 +2654,13 @@ async fn execute_agent_task(
         artifacts.extend(finalized.artifacts);
     }
 
-    Ok((output, report, validation, artifacts))
+    Ok((
+        output,
+        report,
+        validation,
+        artifacts,
+        peer_fenced_response_aborted,
+    ))
 }
 
 const VALIDATION_RESULT_PREFIX: &str = "CODEGG_VALIDATION_RESULT:";

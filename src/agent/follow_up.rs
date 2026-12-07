@@ -359,6 +359,9 @@ impl AgentLoop {
             return (observations, None);
         }
 
+        if !tool_calls.is_empty() {
+            self.state.peer_fenced_response_aborted = true;
+        }
         let reason = "Error: a peer observation arrived while this response was in flight. No action from this response was executed. Review the observation and refresh task action=board before choosing the next action.";
         let results = tool_calls
             .iter()
@@ -874,7 +877,7 @@ mod tests {
     use crate::agent::r#loop::AgentLoop;
     use crate::provider::{
         ChatEvent, ChatRequest, ContentPart, EventStream, Message, ModelInfo, Provider,
-        ProviderError, TokenUsage,
+        ProviderError, TokenUsage, ToolCall,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -975,6 +978,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn peer_fenced_response_is_retained_as_run_data() {
+        let (provider, _) = recording_provider(Vec::new());
+        let (mut agent_loop, _workspace) = test_loop(Box::new(provider));
+        let run_id = codegg_core::identity::AgentRunId::new();
+        agent_loop.run_id = Some(run_id.clone());
+        agent_loop.peer_observation_rx = Some(crate::bus::global::GlobalEventBus::subscribe());
+        agent_loop
+            .peer_group_members
+            .insert("group".into(), vec![run_id.to_string()]);
+        agent_loop.peer_observation_gap = true;
+        let tool_call: ToolCall = serde_json::from_value(serde_json::json!({
+            "id": "call-1",
+            "name": "read",
+            "arguments": {"path": "src/lib.rs"}
+        }))
+        .expect("a provider tool call");
+
+        let (observations, fenced_results) =
+            agent_loop.fence_tool_batch_on_peer_update(&[tool_call]);
+
+        assert!(!observations.is_empty());
+        assert_eq!(
+            fenced_results
+                .expect("peer update fences the response")
+                .len(),
+            1
+        );
+        assert!(agent_loop.peer_fenced_response_aborted());
+    }
     #[tokio::test]
     async fn the_follow_up_drain_obeys_the_spent_budget() {
         let (provider, calls) = recording_provider(Vec::new());

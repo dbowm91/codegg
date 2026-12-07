@@ -969,6 +969,7 @@ mod tests {
             run_cached_tokens: None,
             run_reasoning_tokens: None,
             run_provider_allowance_micros: None,
+            peer_fenced_response_aborted: false,
             executed_tool_outcomes: Default::default(),
         };
 

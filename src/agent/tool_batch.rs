@@ -1,9 +1,9 @@
 //! Tool permission, execution-context, and batch execution ownership.
 
 use super::r#loop::{
-    extract_bash_command, extract_git_subcommand, extract_path_from_tool_call, is_test_command,
-    parse_mcp_tool_name, truncate_test_event_preview, AgentLoop, ToolPermissionOutcome,
-    ToolTimeoutConfig,
+    extract_bash_command, extract_git_invocation, extract_git_subcommand,
+    extract_path_from_tool_call, is_test_command, parse_mcp_tool_name, truncate_test_event_preview,
+    AgentLoop, ToolPermissionOutcome, ToolTimeoutConfig,
 };
 use crate::agent::progress_recovery::ToolExecutionOutcome;
 use crate::bus::events::AppEvent;
@@ -952,6 +952,7 @@ impl AgentLoop {
         let path = extract_path_from_tool_call(tc);
         let bash_command = extract_bash_command(tc);
         let git_subcommand = extract_git_subcommand(tc);
+        let git_invocation = extract_git_invocation(tc);
 
         // The trusted roots for this call: the session workspace, the
         // session's private scratch, and any granted shared scratch. The
@@ -983,6 +984,11 @@ impl AgentLoop {
                     bash_command.as_deref(),
                     Some(&self.session_id),
                 )
+                .await
+        } else if let Some((subcommand, args)) = git_invocation.as_ref() {
+            self.services
+                .permission_checker
+                .check_git_invocation(path.as_deref(), subcommand, args, Some(&self.session_id))
                 .await
         } else if git_subcommand.is_some() {
             self.services
@@ -1062,6 +1068,10 @@ impl AgentLoop {
         // Hard deny and authority ceilings precede routing: Deny never
         // becomes Escalate/Yolo Allow.
         let verdict = match perm_result {
+            PermissionResult::DenyWithReason(reason) => DeterministicVerdict::Deny {
+                reason,
+                source: approval_source::PERMISSION_DENY.to_owned(),
+            },
             PermissionResult::Deny => DeterministicVerdict::Deny {
                 reason: format!("Tool '{}' denied by permissions", tc.name),
                 source: approval_source::PERMISSION_DENY.to_owned(),

@@ -1098,6 +1098,7 @@ mod tests {
             run_id: run_id.clone(),
             status: crate::run_result::AgentRunResultStatus::Succeeded,
             summary: "the recorded result".into(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: None,
             result_commit: None,

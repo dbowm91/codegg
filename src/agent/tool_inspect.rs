@@ -159,6 +159,19 @@ pub(super) fn extract_git_subcommand(tc: &ToolCall) -> Option<String> {
     tc.arguments.get("subcommand")?.as_str().map(String::from)
 }
 
+pub(super) fn extract_git_invocation(tc: &ToolCall) -> Option<(String, Vec<String>)> {
+    let subcommand = extract_git_subcommand(tc)?;
+    let args = match tc.arguments.get("args") {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(value) => value
+            .as_array()?
+            .iter()
+            .map(|argument| argument.as_str().map(String::from))
+            .collect::<Option<Vec<_>>>()?,
+    };
+    Some((subcommand, args))
+}
+
 pub(super) fn parse_mcp_tool_name(name: &str) -> Option<(&str, &str)> {
     let rest = name.strip_prefix("mcp__")?;
     let delimiter_pos = rest.rfind("__")?;
@@ -347,6 +360,38 @@ mod tests {
             id: "call_3".to_string().into(),
         };
         assert!(extract_bash_command(&tc).is_none());
+    }
+
+    #[test]
+    fn git_invocation_keeps_the_subcommand_and_all_arguments() {
+        let tc = ToolCall {
+            name: "git".to_string().into(),
+            arguments: serde_json::json!({
+                "subcommand": "branch",
+                "args": ["-D", "topic"],
+            }),
+            id: "call_git".to_string().into(),
+        };
+        assert_eq!(
+            extract_git_invocation(&tc),
+            Some((
+                "branch".to_string(),
+                vec!["-D".to_string(), "topic".to_string()]
+            ))
+        );
+    }
+
+    #[test]
+    fn malformed_git_arguments_do_not_look_like_a_read_only_invocation() {
+        let tc = ToolCall {
+            name: "git".to_string().into(),
+            arguments: serde_json::json!({
+                "subcommand": "branch",
+                "args": ["-D", 7],
+            }),
+            id: "call_git".to_string().into(),
+        };
+        assert!(extract_git_invocation(&tc).is_none());
     }
 
     #[test]

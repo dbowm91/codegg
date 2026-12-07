@@ -2314,6 +2314,7 @@ impl JobExecutor for SubagentJobExecutor {
                         report: result.report.as_ref(),
                         validation: &result.validation,
                         artifacts: &result.artifacts,
+                        peer_fenced_response_aborted: result.peer_fenced_response_aborted,
                         worktree: owned_worktree.as_ref().map(|(record, _)| record),
                         workspace_root: effective_workspace_root.as_deref(),
                         cancelled: ctx.cancellation.is_cancelled(),
@@ -2428,6 +2429,7 @@ impl JobExecutor for SubagentJobExecutor {
                         report: None,
                         validation: &[],
                         artifacts: &[],
+                        peer_fenced_response_aborted: false,
                         worktree: owned_worktree.as_ref().map(|(record, _)| record),
                         workspace_root: effective_workspace_root.as_deref(),
                         cancelled: ctx.cancellation.is_cancelled(),
@@ -2605,6 +2607,7 @@ struct CollectAgentRunResultInput<'a> {
     report: Option<&'a crate::agent::worker::SubAgentReport>,
     validation: &'a [codegg_core::run_result::ValidationEvidence],
     artifacts: &'a [codegg_core::run_result::AgentRunArtifact],
+    peer_fenced_response_aborted: bool,
     worktree: Option<&'a codegg_core::worktree_service::WorktreeRecord>,
     workspace_root: Option<&'a std::path::Path>,
     cancelled: bool,
@@ -2620,6 +2623,7 @@ async fn collect_agent_run_result(
         report,
         validation,
         artifacts,
+        peer_fenced_response_aborted,
         worktree,
         workspace_root,
         cancelled,
@@ -2689,6 +2693,7 @@ async fn collect_agent_run_result(
         run_id: run_id.clone(),
         status,
         summary: summary.to_string(),
+        peer_fenced_response_aborted,
         worktree_id: worktree.map(|record| record.worktree_id.clone()),
         base_commit,
         result_commit,
@@ -3342,5 +3347,29 @@ mod tests {
     fn test_executor_health_default() {
         let exec = TestJobExecutor::new(None, None);
         assert_eq!(exec.health(), ExecutorHealth::Healthy);
+    }
+
+    #[tokio::test]
+    async fn peer_fenced_response_is_preserved_without_interrupting_the_run() {
+        let run_id = codegg_core::identity::AgentRunId::new();
+        let result = collect_agent_run_result(CollectAgentRunResultInput {
+            run_id: &run_id,
+            success: true,
+            summary: "completed after the peer-fenced response",
+            report: None,
+            validation: &[],
+            artifacts: &[],
+            peer_fenced_response_aborted: true,
+            worktree: None,
+            workspace_root: None,
+            cancelled: false,
+        })
+        .await;
+
+        assert_eq!(
+            result.status,
+            codegg_core::run_result::AgentRunResultStatus::Succeeded
+        );
+        assert!(result.peer_fenced_response_aborted);
     }
 }

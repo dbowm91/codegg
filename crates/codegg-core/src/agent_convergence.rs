@@ -1985,6 +1985,7 @@ mod tests {
             run_id: AgentRunId::new(),
             status,
             summary: "bounded result".into(),
+            peer_fenced_response_aborted: false,
             worktree_id: None,
             base_commit: Some("base".into()),
             result_commit: Some("result".into()),

@@ -216,6 +216,7 @@ impl PermissionLevel {
 pub enum PermissionResult {
     Allow,
     Deny,
+    DenyWithReason(String),
     Ask(PermissionRequest),
 }
 
@@ -1035,6 +1036,8 @@ fn canonicalize_tool_rules(rules: &[ToolRule]) -> Vec<CanonicalizedToolRule> {
 
 pub struct PermissionChecker {
     config_rules: PermissionRuleset,
+    explicit_config_rules: PermissionRuleset,
+    explicit_default_ask: bool,
     session_rules: PermissionRuleset,
     agent_rules: PermissionRuleset,
     agent_capability: AgentCapability,
@@ -1045,6 +1048,7 @@ pub struct PermissionChecker {
     canonicalized_session_tool_rules: Vec<CanonicalizedToolRule>,
     canonicalized_agent_tool_rules: Vec<CanonicalizedToolRule>,
     legacy_exec_mode: bool,
+    child_git_read_preapproval: bool,
     path_cache: Arc<RwLock<HashMap<String, (PathBuf, Instant)>>>,
     /// The (tool, canonical target) pairs already answered with a temp-root
     /// redirect offer in this session. Session-scoped and in-memory: a daemon
@@ -1057,6 +1061,10 @@ impl PermissionChecker {
     pub fn new(config: Option<&Config>, store_path: Option<std::path::PathBuf>) -> Self {
         let config_rules = config_ruleset(config);
         let explicit_config_rules = explicit_config_ruleset(config);
+        let explicit_default_ask = config
+            .and_then(|config| config.permission.as_ref())
+            .and_then(|permission| permission.default.as_deref())
+            .is_some_and(|level| parse_level(level) == PermissionLevel::Ask);
         let store = PermissionStore::new(store_path);
         let compiled_globs = compile_path_rules(&config_rules.path_rules);
         let canonicalized_config_tool_rules = canonicalize_tool_rules(&config_rules.tool_rules);
@@ -1065,6 +1073,8 @@ impl PermissionChecker {
 
         Self {
             config_rules,
+            explicit_config_rules,
+            explicit_default_ask,
             session_rules: PermissionRuleset::default(),
             agent_rules: PermissionRuleset::default(),
             agent_capability: AgentCapability::Full,
@@ -1075,6 +1085,7 @@ impl PermissionChecker {
             canonicalized_session_tool_rules: Vec::new(),
             canonicalized_agent_tool_rules: Vec::new(),
             legacy_exec_mode: false,
+            child_git_read_preapproval: false,
             path_cache: Arc::new(RwLock::new(HashMap::new())),
             temp_root_offers: Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
@@ -1105,6 +1116,11 @@ impl PermissionChecker {
 
     pub fn agent_capability(&self) -> AgentCapability {
         self.agent_capability
+    }
+
+    pub(crate) fn with_child_git_read_preapproval(mut self) -> Self {
+        self.child_git_read_preapproval = true;
+        self
     }
 
     /// Apply any built-in mode declared in `config.mode` as agent-level
@@ -1514,6 +1530,92 @@ impl PermissionChecker {
     ) -> PermissionResult {
         self.check_with_args("git", path, subcommand, session_id)
             .await
+    }
+
+    pub async fn check_git_invocation(
+        &self,
+        path: Option<&str>,
+        subcommand: &str,
+        args: &[String],
+        session_id: Option<&str>,
+    ) -> PermissionResult {
+        let result = self.check_git(path, Some(subcommand), session_id).await;
+        if !self.child_git_read_preapproval || !matches!(&result, PermissionResult::Ask(_)) {
+            return result;
+        }
+        if !Self::child_git_invocation_is_read_only(subcommand, args) {
+            return PermissionResult::DenyWithReason(
+                "missing child Git mutation capability: raw mutating subcommands are unavailable; use a read-only Git operation or ask the parent to run the mutation in an isolated managed worktree.".into(),
+            );
+        }
+        if self
+            .child_git_read_requires_explicit_approval(path, subcommand, session_id)
+            .await
+        {
+            return PermissionResult::DenyWithReason(
+                "missing parent approval capability: this child cannot obtain the explicit Git approval this read requires; have the parent run it or revise the explicit Git rule.".into(),
+            );
+        }
+        PermissionResult::Allow
+    }
+
+    async fn child_git_read_requires_explicit_approval(
+        &self,
+        path: Option<&str>,
+        subcommand: &str,
+        session_id: Option<&str>,
+    ) -> bool {
+        if self.explicit_default_ask {
+            return true;
+        }
+        let scope = decision_scope_for_git_subcommand(subcommand);
+        {
+            let store = self.store.read().await;
+            if store.get_decision("git", path, session_id).is_some()
+                || scope.as_deref().is_some_and(|scope| {
+                    store
+                        .get_decision_scoped("git", path, Some(scope), session_id)
+                        .is_some()
+                })
+            {
+                return true;
+            }
+        }
+        let canonical_path = match path {
+            Some(path) => self.canonicalize_path(path).await.ok(),
+            None => None,
+        };
+        for rules in [
+            &self.agent_rules.tool_rules,
+            &self.session_rules.tool_rules,
+            &self.explicit_config_rules.tool_rules,
+        ] {
+            if find_tool_rule_with_args(rules, "git", canonical_path.as_deref(), Some(subcommand))
+                .await
+                == Some(PermissionLevel::Ask)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn child_git_invocation_is_read_only(subcommand: &str, args: &[String]) -> bool {
+        if codegg_git::operation::subcommand_is_read_only(subcommand) {
+            return true;
+        }
+        if subcommand != "branch" {
+            return false;
+        }
+        let mut argv = vec!["git".to_string(), subcommand.to_string()];
+        let mut args = args.to_vec();
+        if args.first().map(String::as_str) == Some(subcommand) {
+            args.remove(0);
+        }
+        argv.extend(args);
+        codegg_git::parse_git_argv(&argv)
+            .map(|operation| operation.is_read_only())
+            .unwrap_or(false)
     }
 
     pub async fn check_with_args(
@@ -3784,6 +3886,89 @@ mod tests {
                 .check_with_args("git", None, Some("commit -m x"), None)
                 .await,
             PermissionResult::Deny
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_verbs_are_allowed_without_a_decision() {
+        let checker = PermissionChecker::new(None, None).with_child_git_read_preapproval();
+        let invocations = [
+            ("status", vec![]),
+            ("diff", vec![]),
+            ("log", vec![]),
+            ("show", vec![]),
+            ("blame", vec![]),
+            ("rev-parse", vec!["--show-toplevel".to_string()]),
+            ("branch", vec!["--show-current".to_string()]),
+            ("for-each-ref", vec![]),
+        ];
+        for (subcommand, args) in invocations {
+            assert!(
+                matches!(
+                    checker
+                        .check_git_invocation(None, subcommand, &args, None)
+                        .await,
+                    PermissionResult::Allow
+                ),
+                "delegated read-only git {subcommand} should not require a decision"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_mutation_is_refused_with_a_capability_remedy() {
+        let checker = PermissionChecker::new(None, None).with_child_git_read_preapproval();
+        let args = vec!["-D".to_string(), "topic".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing child Git mutation capability")
+                    && reason.contains("ask the parent")
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_does_not_override_an_explicit_ask_rule() {
+        let checker = PermissionChecker::new(None, None)
+            .with_agent_rules(PermissionRuleset {
+                default: PermissionLevel::Ask,
+                tool_rules: vec![ToolRule {
+                    tool: "git".to_string(),
+                    level: PermissionLevel::Ask,
+                    paths: None,
+                    bash_patterns: Some(vec!["branch".to_string()]),
+                }],
+                path_rules: Vec::new(),
+            })
+            .with_child_git_read_preapproval();
+        let args = vec!["--show-current".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing parent approval capability")
+                    && reason.contains("revise the explicit Git rule")
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn delegated_git_read_does_not_override_explicit_default_ask() {
+        let mut config = Config::default();
+        config.permission = Some(crate::config::schema::PermissionConfig {
+            default: Some("ask".to_string()),
+            ..Default::default()
+        });
+        let checker = PermissionChecker::new(Some(&config), None).with_child_git_read_preapproval();
+        let args = vec!["--show-current".to_string()];
+        assert!(matches!(
+            checker
+                .check_git_invocation(None, "branch", &args, None)
+                .await,
+            PermissionResult::DenyWithReason(ref reason)
+                if reason.contains("missing parent approval capability")
         ));
     }
 

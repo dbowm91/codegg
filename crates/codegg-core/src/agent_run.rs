@@ -2622,6 +2622,7 @@ mod tests {
             run_id: first.run.run_id.clone(),
             status: crate::run_result::AgentRunResultStatus::Succeeded,
             summary: "machine-derived result".into(),
+            peer_fenced_response_aborted: true,
             worktree_id: None,
             base_commit: Some("abc123".into()),
             result_commit: Some("def456".into()),
