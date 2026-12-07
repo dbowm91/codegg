@@ -143,7 +143,8 @@ mod tests {
         let proj = project_tool_output("bash", None, "hello", true, "ctx://t/0/c1", &config);
         assert_eq!(proj.status, ProjectionStatus::Success);
         assert!(proj.model_text.contains("hello"));
-        assert!(proj.model_text.contains("ctx://t/0/c1"));
+        // Inline: the payload is complete, so no handle and no remedy.
+        assert!(!proj.model_text.contains("ctx://t/0/c1"));
     }
 
     #[test]
@@ -624,10 +625,8 @@ mod tests {
         assert_eq!(canonicalize_json(&a), "{a:1,b:2}");
     }
 
-    /// The unquoted form is *not* injective: a key containing the entry
-    /// separators renders like two entries. So the permission module's doom-loop
-    /// key keeps its own quoted form, and unifying the two is a digest-versioning
-    /// decision rather than a normalisation.
+    /// The unquoted form is not injective: a key containing the separators
+    /// renders like two entries, so the doom-loop key keeps its quoted form.
     #[test]
     fn the_unquoted_form_collides_on_a_key_containing_the_separators() {
         let two_entries = serde_json::json!({"x": 1, "y": 2});
