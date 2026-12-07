@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ● ─────────────────█
+││ Reply with exactly: LANE-OK                                                            ┌ INFO ────────────────────────────────────────────────────┐
+│LANE-OK                                                                                  │Restored runtime policy: approval=interactivelash… default│
+│⠙ writing 0s                                                                             │sandbox=workspace_write (revision 0). workspace_write    –│
+│                                                                                         │requested; filesystem enforced (landlock); network – tok/s│
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                                                                         │preference stored.           │avg – · peak – · out –      │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │CACHE        –% hit · run 2s█
+│                                                                                                                       │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                             ┌ Skills ────────────────────────────────────────────────────────────────────────────────┐│                            █
+│                             │                                                                                        ││[-]  Todos (0)              █
+│                             └────────────────────────────────────────────────────────────────────────────────────────┘│  No todos                  █
+│                             ┌────────────────────────────────────────────────────────────────────────────────────────┐│                            █
+│                             │▸ git · project                                                                         ││[-]  Subagents (0)          █
+│                             │Typed Git operations, risk classification, guarded mutations, and recovery in codegg    ││  No subagents              █
+│                             │                                                                                        ││                            █
+│                             │                                                                                        ││[-]  Jobs (0)               █
+│                             │                                                                                        ││  No jobs                   █
+│                             │                                                                                        ││                            █
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │                                                                                        ││    Per-operation authority…║
+│                             │                                                                                        ││[project] bus-projection    ║
+│                             │                                                                                        ││    Global event bus, permi…║
+│                             └ Esc/Enter close · j/k scroll ──────────────────────────────────────────────────────────┘│[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│                                                                                                                       │[project] core              ║
+│                                                                                                                       │    Core facade and transpo…║
+│ ▌                                                                                                                     │[project] documentation     ║
+│[NOR] [build][SESSIONS]  ●                                                                                             │    Keeping AGENTS.md, READ…║
+│Ask anything…                                                                                                          │[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ working   workspace  build  default  interactive · workspace-write                                             ↓0 ↑~4 │┌─────────────────────────┐ ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└└Skill: git — Enter to ins┘─║

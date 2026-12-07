@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+││ Reply with exactly: LANE-OK                                                            ┌ WARNING ─────────────────────────────────────────────────┐
+│⠙ queued 0s                  ┌ Skills ────────────────────────────────────────────────────────────────────────────────┐l not available for refreshlt│
+│                             │                                                                                        │─────────────────────────────┘
+│                             └────────────────────────────────────────────────────────────────────────────────────────┘│SPEED (TURN)         – tok/s█
+│                             ┌────────────────────────────────────────────────────────────────────────────────────────┐─────────────────────────────┐
+│                             │Skills (26 total)                                                                       │oval=interactive· out –      │
+│                             │                                                                                        │sion 0). workspace_write     │
+│                             │▸ agent · project                                                                       │d (landlock); network· run 0s│
+│                             │Agent loop orchestration, tool dispatch, compaction, routing, delegated runs in codegg  │) No last-used model─────────│
+│                             │                                                                                        ││read – · write – · new –    │
+│                             │▸ architecture-review · project                                                         │─────────────────────────────┘
+│                             │Guide for reviewing architecture documentation against actual codebase in codegg        ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │▸ authorization · project                                                               ││                            █
+│                             │Per-operation authority descriptors, capability narrowing, and the durable audit trail  ││[-]  Subagents (0)          █
+│                             │in codegg                                                                               ││  No subagents              █
+│                             │                                                                                        ││                            █
+│                             │▸ bus-projection · project                                                              ││[-]  Jobs (0)               █
+│                             │Global event bus, permission/question registries, and frontend-neutral session          ││  No jobs                   █
+│                             │projection in codegg                                                                    ││                            █
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │▸ config · project                                                                      ││* eggsearch · connected ·…  ║
+│                             │Configuration schema, layered discovery order, JSON/JSONC parsing, and YAML frontmatter ││                            ║
+│                             │compatibility in codegg                                                                 ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │▸ context · project                                                                     ││    Agent loop orchestratio…║
+│                             │Artifact storage, tool-output projection, context_read tool, cache-aware packing        ││[project] architecture-re…  ║
+│                             │observation layer, effective-cost analysis, volatile-tail compaction                    ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             │▸ core · project                                                                        ││    Per-operation authority…║
+│                             │Core facade and transport adapters for TUI/session separation                           ││[project] bus-projection    ║
+│                             │                                                                                        ││    Global event bus, permi…║
+│                             │▸ documentation · project                                                               ││[project] config            ║
+│                             │Keeping AGENTS.md, README.md, docs/, architecture/, and the skills index accurate       ││    Configuration schema, l…║
+│                             │against source in codegg                                                                ││[project] context           ║
+│                             │                                                                                        ││    Artifact storage, tool-…║
+│                             │▸ git · project                                                                         ││[project] core              ║
+│                             │Typed Git operations, risk classification, guarded mutations, and recovery in codegg    ││    Core facade and transpo…║
+│ ▌ Ctrl+Alt+X stop agent (pre│                                                                                        ││[project] documentation     ║
+│[INS] [build][LLM]  ●        │▸ human-shell · project                                                                 ││    Keeping AGENTS.md, READ…║
+│Ask anything…                └ Esc/Enter close · Showing 1-35 of 46 · j/k scroll ─────────────────────────────────────┘│[project] git               ║
+│                                                                                                                       │    Typed Git operations, r…║
+│ working   workspace  build  default  interactive · workspace-write  tasks 2                                     ↓0 ↑0 │[project] human-shell       ║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
