@@ -17,6 +17,7 @@ use crate::tool::writer_fence::{
 use crate::tool::{Tool, ToolCategory};
 
 const MAX_INPUT_SIZE: usize = 100_000;
+const MAX_HINT_EDIT_DISTANCE_RATIO: f64 = 0.3;
 
 pub struct EditTool {
     allowed_root: PathBuf,
@@ -886,16 +887,21 @@ fn find_similar_block(content: &str, old_string: &str) -> String {
     let mut best_dist = usize::MAX;
     let mut best_start = 0;
     let window_size = old_lines.len().min(5);
+    let target = old_lines[..window_size].join("\n");
     for i in 0..=content_lines.len().saturating_sub(window_size) {
         let window: String = content_lines[i..i + window_size].join("\n");
-        let dist = levenshtein(
-            &window,
-            &old_lines[..window_size.min(old_lines.len())].join("\n"),
-        );
+        let dist = levenshtein(&window, &target);
         if dist < best_dist {
             best_dist = dist;
             best_start = i;
         }
+    }
+    let suggested = content_lines[best_start..best_start + window_size].join("\n");
+    let comparison_len = target.chars().count().max(suggested.chars().count());
+    if comparison_len == 0
+        || best_dist as f64 / comparison_len as f64 > MAX_HINT_EDIT_DISTANCE_RATIO
+    {
+        return String::new();
     }
     let start_line = best_start + 1;
     let end_line = best_start + window_size;
@@ -1060,11 +1066,27 @@ mod tests {
     }
 
     #[test]
-    fn failure_hint_includes_snippet_strategy_and_window() {
-        let hint = super::find_similar_block("a\nb\nc\nd\ne\nf\n", "zzz");
-        assert!(hint.contains("Did you mean lines"));
-        assert!(hint.contains("closest strategy:"));
-        assert!(hint.contains("Snippet (redacted, bounded):"));
-        assert!(hint.contains("Before/after window lines"));
+    fn failure_hint_requires_a_close_match_and_keeps_context() {
+        let unrelated = try_edit(
+            "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n",
+            "completely unrelated target text",
+            "replacement",
+        )
+        .expect_err("unrelated text must not match");
+        assert!(
+            !unrelated.contains("Did you mean"),
+            "unrelated text must not produce a hint: {unrelated}"
+        );
+
+        let close = try_edit(
+            "let message = \"hello, world\";\n",
+            "let message = \"hello world\";",
+            "replacement",
+        )
+        .expect_err("near miss must not match");
+        assert!(close.contains("Did you mean lines 1-1"), "{close}");
+        assert!(close.contains("closest strategy:"), "{close}");
+        assert!(close.contains("Snippet (redacted, bounded):"), "{close}");
+        assert!(close.contains("Before/after window lines"), "{close}");
     }
 }

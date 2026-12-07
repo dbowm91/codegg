@@ -1071,6 +1071,9 @@ impl App {
             TuiMsg::Snippet(intent) => {
                 crate::commands::snippet::handle_intent(self, intent);
             }
+            TuiMsg::Skill { name } => {
+                crate::commands::skills::dispatch_skills(self, &name);
+            }
             TuiMsg::FilesSelect { path } => {
                 // The surface names the row; the authority records it.
                 crate::commands::file_tree::select_path(self, &path);

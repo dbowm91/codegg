@@ -343,7 +343,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read file contents with line numbers, or return image and PDF attachments with a concise text summary."
+        "Read UTF-8 file contents with line numbers, or return image and PDF attachments with a concise text summary. Non-UTF-8 data reports the first invalid byte offset; use the `file` utility to identify the format, then inspect it with a byte-oriented reader."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -499,8 +499,14 @@ impl Tool for ReadTool {
                 return Ok(format!("[image {mime}{dimensions} {} bytes]", data.len()));
             }
 
-            let content = std::fs::read_to_string(&validated_path)
-                .map_err(|e| ToolError::Execution(e.to_string()))?;
+            let bytes = std::fs::read(&validated_path)
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            let content = String::from_utf8(bytes).map_err(|error| {
+                let offset = error.utf8_error().valid_up_to();
+                ToolError::Execution(format!(
+                    "stream did not contain valid UTF-8 at byte offset {offset}; use the `file` utility to identify the format, then inspect it with a byte-oriented reader"
+                ))
+            })?;
 
             let lines: Vec<&str> = content.lines().collect();
             let start = offset.saturating_sub(1);
@@ -670,6 +676,30 @@ impl Tool for ReadTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn non_utf8_read_error_names_byte_offset_and_binary_remedy() {
+        let root = tempfile::tempdir().expect("read fixture");
+        std::fs::write(root.path().join("binary.dat"), [b'a', 0xff]).expect("write bytes");
+        let tool = ReadTool::new().with_allowed_root(root.path().to_path_buf());
+        let error = tool
+            .execute(serde_json::json!({"path": "binary.dat"}))
+            .await
+            .expect_err("non-UTF-8 data must be refused as text")
+            .to_string();
+        assert!(
+            error.contains("byte offset 1"),
+            "must report the invalid byte: {error}"
+        );
+        assert!(
+            error.contains("file` utility to identify the format"),
+            "must name the binary-inspection remedy: {error}"
+        );
+        assert!(
+            tool.description().contains("first invalid byte offset"),
+            "description must document the same remedy"
+        );
+    }
 
     #[tokio::test]
     async fn read_png_and_pdf_return_typed_attachments_without_base64_text() {

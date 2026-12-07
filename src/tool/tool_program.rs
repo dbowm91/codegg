@@ -465,8 +465,12 @@ impl ToolProgramTool {
         }
 
         // Step 1: Compile the program
-        let compilation = tool_program::compile_program(source)
-            .map_err(|e| ToolError::Format(format!("program compilation failed: {}", e)))?;
+        let compilation = tool_program::compile_program(source).map_err(|e| {
+            ToolError::Format(format!(
+                "program compilation failed: {}",
+                e.diagnostic().message
+            ))
+        })?;
 
         // Step 2: Validate IR integrity
         tool_program::verify_ir_integrity(&compilation.ir)
@@ -852,6 +856,30 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains("compilation"));
+        });
+    }
+
+    #[test]
+    fn tool_program_expression_compile_error_names_compiler_reason() {
+        let tool = ToolProgramTool::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let error = tool
+                .execute(json!({
+                    "source": "emit(\"example\".casefold())\n",
+                    "tools": ["read"]
+                }))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("method 'casefold' is not allowed"),
+                "must surface the compiler reason, got: {error}"
+            );
+            assert!(
+                !error.contains("line 1 column 1"),
+                "must not surface a JSON parse position, got: {error}"
+            );
         });
     }
 

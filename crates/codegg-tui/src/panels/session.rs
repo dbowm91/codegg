@@ -124,6 +124,7 @@ impl SidePanel for SessionPanel {
                     SidebarActivation::InsertSnippet(title) => PanelKey::Intent(TuiMsg::Snippet(
                         crate::commands::snippet::SnippetIntent::InsertTitle { title },
                     )),
+                    SidebarActivation::Skill(name) => PanelKey::Intent(TuiMsg::Skill { name }),
                     SidebarActivation::None => PanelKey::Consumed,
                 };
             }

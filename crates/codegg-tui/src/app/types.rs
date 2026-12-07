@@ -861,6 +861,9 @@ pub enum TuiMsg {
         path: String,
     },
     Snippet(crate::commands::snippet::SnippetIntent),
+    Skill {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

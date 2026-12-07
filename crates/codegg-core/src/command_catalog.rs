@@ -1031,7 +1031,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     form: "",
                     kind: CommandKind::FrontendEffect,
                     argument_hint: "[name]",
-                    argument_required: true,
+                    argument_required: false,
                     ..CommandForm::DEFAULT
                 },
                 CommandForm {
@@ -2737,6 +2737,19 @@ pub fn check_catalog_bounds(catalog: &CommandCatalog) -> Result<(), CatalogBound
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_skill_form_allows_catalogue_listing() {
+        let skill = find_by_command_id("skill").expect("/skill is catalogued");
+        let bare = skill
+            .forms
+            .iter()
+            .find(|form| form.form.is_empty())
+            .expect("/skill has a bare form");
+
+        assert_eq!(bare.argument_hint, "[name]");
+        assert!(!bare.argument_required);
+    }
 
     /// The seventeen `/lsp` operations are forms of one identity, and
     /// each form speaks for itself — the composer lists forms by their own

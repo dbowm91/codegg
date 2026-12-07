@@ -5992,6 +5992,9 @@ impl App {
                     crate::commands::snippet::SnippetIntent::InsertTitle { title },
                 ));
             }
+            SidebarActivation::Skill(name) => {
+                crate::commands::skills::dispatch_skills(self, &name);
+            }
             SidebarActivation::None
             | SidebarActivation::ToggleSection
             | SidebarActivation::ToggleAgentNode(_) => {}

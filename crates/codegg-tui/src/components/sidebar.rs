@@ -58,6 +58,7 @@ pub enum SidebarFocusTarget {
     AgentTreeNode(u64),
     Convergence(String),
     Snippet(String),
+    Skill(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +75,7 @@ pub enum SidebarActivation {
     InspectSubagent(String),
     InspectJob(String),
     InsertSnippet(String),
+    Skill(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +91,7 @@ pub enum HoveredElement {
     AgentTreeNode(u64),
     Convergence(String),
     Snippet(String),
+    Skill(String),
     None,
 }
 
@@ -909,6 +912,7 @@ impl SidebarWidget {
             SidebarFocusTarget::AgentTreeNode(id) => HoveredElement::AgentTreeNode(*id),
             SidebarFocusTarget::Convergence(id) => HoveredElement::Convergence(id.clone()),
             SidebarFocusTarget::Snippet(id) => HoveredElement::Snippet(id.clone()),
+            SidebarFocusTarget::Skill(name) => HoveredElement::Skill(name.clone()),
         };
         let Some(line) = self
             .line_targets()
@@ -978,7 +982,8 @@ impl SidebarWidget {
             | SidebarActivation::InspectRun(_)
             | SidebarActivation::InspectSubagent(_)
             | SidebarActivation::InspectJob(_)
-            | SidebarActivation::InsertSnippet(_) => {}
+            | SidebarActivation::InsertSnippet(_)
+            | SidebarActivation::Skill(_) => {}
         }
         self.reconcile_focus();
         activation
@@ -1083,6 +1088,7 @@ impl SidebarWidget {
                     .map(|snippet| snippet.title.clone())
                     .unwrap_or(id),
             ),
+            Some(SidebarFocusTarget::Skill(name)) => SidebarActivation::Skill(name),
             Some(SidebarFocusTarget::McpServer(_))
             | Some(SidebarFocusTarget::FileChange(_))
             | Some(SidebarFocusTarget::ToolProgram(_))
@@ -1195,6 +1201,13 @@ impl SidebarWidget {
                     .map(|snippet| SidebarFocusTarget::Snippet(snippet.id.clone())),
             );
         }
+        if self.sections.contains_id("skills") {
+            targets.extend(
+                self.skills
+                    .iter()
+                    .map(|skill| SidebarFocusTarget::Skill(skill.name.clone())),
+            );
+        }
         targets
     }
 
@@ -1249,6 +1262,7 @@ impl SidebarWidget {
         match hovered {
             HoveredElement::Section(section) => Some(SidebarFocusTarget::Section(*section)),
             HoveredElement::Snippet(id) => Some(SidebarFocusTarget::Snippet(id.clone())),
+            HoveredElement::Skill(name) => Some(SidebarFocusTarget::Skill(name.clone())),
             // A todo row is not a focus target, so a hovered todo must resolve
             // to something that **is** one — the section header that owns the
             // todo rows. Resolving it to `None` would be worse than either:
@@ -1650,7 +1664,7 @@ impl SidebarWidget {
                 None | Some(0) => targets.push(HoveredElement::None),
                 Some(_) => {
                     for skill in &self.skills {
-                        targets.push(HoveredElement::None);
+                        targets.push(HoveredElement::Skill(skill.name.clone()));
                         if !skill.description.is_empty() {
                             targets.push(HoveredElement::None);
                         }
@@ -2221,6 +2235,7 @@ impl SidebarWidget {
                 Some(_) => {
                     lines.push(self.section_header(&format!(" Skills ({}) ", self.skills.len())));
                     for skill in &self.skills {
+                        let target = SidebarFocusTarget::Skill(skill.name.clone());
                         let row = format!(
                             "  [{}] {}",
                             skill.source,
@@ -2229,7 +2244,10 @@ impl SidebarWidget {
                                 width.saturating_sub(skill.source.len() + 5)
                             )
                         );
-                        lines.push(Line::from(Span::raw(clean_inline_text(&row, width))));
+                        lines.push(self.with_row_style(
+                            Line::from(Span::raw(clean_inline_text(&row, width))),
+                            &target,
+                        ));
                         if !skill.description.is_empty() {
                             lines.push(Line::from(Span::styled(
                                 format!(
@@ -2755,6 +2773,9 @@ impl SidebarWidget {
                     )
                 })
                 .unwrap_or_default(),
+            HoveredElement::Skill(name) => {
+                format!("Skill: {} — Enter to inspect", clean_inline_text(name, 64))
+            }
             HoveredElement::None => String::new(),
         }
     }
@@ -3911,6 +3932,33 @@ mod tests {
         assert!(loaded_rows.contains("Snippets (1)"), "{loaded_rows}");
         assert!(loaded_rows.contains("Build"), "{loaded_rows}");
         assert!(!loaded_rows.contains("No snippets"), "{loaded_rows}");
+    }
+
+    #[test]
+    fn skill_rows_are_focusable_and_activate_the_named_skill() {
+        let mut sidebar = SidebarWidget::default();
+        sidebar.set_skills_catalogue(Some(codegg_protocol::skill::SkillCatalogueDto {
+            project_id: "project-a".into(),
+            skills: vec![skill_summary(
+                "guide",
+                codegg_protocol::skill::SkillSourceDto::Project,
+                "Builds a project",
+            )],
+            total: 1,
+            truncated: false,
+        }));
+
+        let target = SidebarFocusTarget::Skill("guide".into());
+        assert!(sidebar_text(&sidebar, 100).contains("guide"));
+        assert!(sidebar.focus_targets().contains(&target));
+        assert!(sidebar
+            .line_targets()
+            .contains(&HoveredElement::Skill("guide".into())));
+        sidebar.set_focused_target(Some(target));
+        assert_eq!(
+            sidebar.activate_focused(),
+            SidebarActivation::Skill("guide".into())
+        );
     }
 
     #[test]
