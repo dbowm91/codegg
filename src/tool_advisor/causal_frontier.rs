@@ -5917,9 +5917,10 @@ mod tests {
             ]),
             "unexpected post-M003 task action schema"
         );
-        // Remove the later continuation wording from this frozen description.
+        // Remove the later wording from this frozen description.
         const CONTINUE_SENTENCE: &str =
             "; continue starts one new attempt of a failed durable child through run_id";
+        const BOARD_SENTENCE: &str = " A workstream board requires group_id unless mine_only:true, which searches all groups owned by the current run or turn.";
         let live_action_description = task_action["description"]
             .as_str()
             .expect("task action description");
@@ -5927,12 +5928,14 @@ mod tests {
             live_action_description.contains(CONTINUE_SENTENCE),
             "expected post-M003 task action description continue sentence"
         );
-        let frozen_action_description = live_action_description.replace(CONTINUE_SENTENCE, "");
+        let frozen_action_description = live_action_description
+            .replace(CONTINUE_SENTENCE, "")
+            .replace(BOARD_SENTENCE, "");
         task_action["description"] = serde_json::json!(frozen_action_description);
-        // The action description carries two independent later edits and
-        // the merged wording is their union: the scratch workstream named the
-        // scratch actions, the `main` side named the run_id/task_id/group_id
-        // addressing rules.
+        // The action description carries three independent later edits; the
+        // scratch workstream named the scratch actions, the `main` side named
+        // the run_id/task_id/group_id addressing rules, and the board named the
+        // mine_only exception.
         assert_eq!(
             task_action["description"],
             serde_json::json!("Action: create/revoke parent-owned shared scratch, spawn children, converge, manage groups/runs, or manage workstream claims. status/wait/message/interrupt/cancel address an AgentRunId through run_id (a durable task_id string is accepted as an alias and resolved to its run); get retrieves a task through task_id (durable AgentTaskId string or legacy numeric ID; a run_id is accepted as an alias and resolved to its task). Group actions use group_id."),
@@ -6033,7 +6036,7 @@ mod tests {
             .expect("group_id description");
         assert_eq!(
             live_group_id_description,
-            "Required by status_group, wait_group, and cancel_group; durable AgentRunGroupId."
+            "Required by status_group, wait_group, cancel_group, and workstream actions except action=board with mine_only:true; durable AgentRunGroupId."
         );
         task_properties["group_id"]["description"] =
             serde_json::json!("Durable AgentRunGroupId for group actions");
