@@ -315,6 +315,9 @@ async fn authorized_workspace_development_corpus_has_no_syntax_only_asks() {
             PermissionResult::Deny => {
                 panic!("routine command was denied: {command}");
             }
+            PermissionResult::DenyWithReason(reason) => {
+                panic!("routine command was denied: {command}: {reason}");
+            }
         }
     }
     assert_eq!(allow_count, commands.len());
