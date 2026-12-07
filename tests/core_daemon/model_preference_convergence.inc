@@ -11,7 +11,7 @@ use super::common;
 use codegg::core::session_selection::{
     apply_last_used_preference, apply_preference_error_code, canonical_runtime_model,
     durable_selected_runtime_model, has_explicit_selection, resolve_model_select_target,
-    update_selection, ModelSelectResolveError, SelectionUpdateOutcome,
+    update_selection, ModelSelectResolveError, ModelSelectTarget, SelectionUpdateOutcome,
 };
 use codegg_core::approval::{PreferenceApplicationOutcome, RuntimePreferenceStore};
 use codegg_core::identity::{PrincipalId, ProviderConnectionId};
@@ -306,18 +306,25 @@ async fn model_select_resolves_single_active_connection() {
     let conn_id = seed_connection(&conn_store, ProviderKind::OpenAi, "OpenAI", "acct-a").await;
     seed_models(&pool, &conn_id, &[("gpt-4o", "GPT-4o")], "cat-v1").await;
 
-    let (resolved_conn, resolved_model) = resolve_model_select_target(&conn_store, "openai/gpt-4o")
+    let config = codegg::config::schema::Config::default();
+    let resolved = resolve_model_select_target(&conn_store, "openai/gpt-4o", &config)
         .await
         .unwrap();
-    assert_eq!(resolved_conn.as_str(), conn_id.as_str());
-    assert_eq!(resolved_model, "gpt-4o");
+    assert_eq!(
+        resolved,
+        ModelSelectTarget::Connection {
+            connection_id: conn_id.clone(),
+            model_id: "gpt-4o".to_string(),
+        }
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn model_select_rejects_empty_and_provider_only_strings() {
     let pool = migrated_pool().await;
     let conn_store = ProviderConnectionStore::new(pool.clone());
-    let err = resolve_model_select_target(&conn_store, "   ")
+    let config = codegg::config::schema::Config::default();
+    let err = resolve_model_select_target(&conn_store, "   ", &config)
         .await
         .unwrap_err();
     assert_eq!(err, ModelSelectResolveError::EmptyModel);
@@ -325,7 +332,7 @@ async fn model_select_rejects_empty_and_provider_only_strings() {
 
     let conn_id = seed_connection(&conn_store, ProviderKind::OpenAi, "OpenAI", "acct-a").await;
     seed_models(&pool, &conn_id, &[("gpt-4o", "GPT-4o")], "cat-v1").await;
-    let err = resolve_model_select_target(&conn_store, "openai")
+    let err = resolve_model_select_target(&conn_store, "openai", &config)
         .await
         .unwrap_err();
     assert!(matches!(err, ModelSelectResolveError::ModelRequired { .. }));
@@ -335,7 +342,8 @@ async fn model_select_rejects_empty_and_provider_only_strings() {
 async fn model_select_rejects_unknown_and_ambiguous_providers() {
     let pool = migrated_pool().await;
     let conn_store = ProviderConnectionStore::new(pool.clone());
-    let err = resolve_model_select_target(&conn_store, "openai/gpt-4o")
+    let config = codegg::config::schema::Config::default();
+    let err = resolve_model_select_target(&conn_store, "no_such_provider/gpt-4o", &config)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -345,7 +353,7 @@ async fn model_select_rejects_unknown_and_ambiguous_providers() {
 
     let _a = seed_connection(&conn_store, ProviderKind::OpenAi, "A", "acct-a").await;
     let _b = seed_connection(&conn_store, ProviderKind::OpenAi, "B", "acct-b").await;
-    let err = resolve_model_select_target(&conn_store, "openai/gpt-4o")
+    let err = resolve_model_select_target(&conn_store, "openai/gpt-4o", &config)
         .await
         .unwrap_err();
     assert!(matches!(
@@ -362,7 +370,8 @@ async fn model_select_rejects_disabled_connection_without_fallback() {
     seed_models(&pool, &conn_id, &[("gpt-4o", "GPT-4o")], "cat-v1").await;
     let conn = conn_store.get(&conn_id).await.unwrap().unwrap();
     conn_store.disable(&conn_id, conn.revision).await.unwrap();
-    let err = resolve_model_select_target(&conn_store, "openai/gpt-4o")
+    let config = codegg::config::schema::Config::default();
+    let err = resolve_model_select_target(&conn_store, "openai/gpt-4o", &config)
         .await
         .unwrap_err();
     assert!(matches!(
