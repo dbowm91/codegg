@@ -71,6 +71,12 @@ python3 scripts/check_toast_disposition.py                   # 524 sites across 
 cargo fmt --check                                           # clean
 ```
 
+The closing gate is **owed, not claimed**: `scripts/verify.sh full` has not
+been run on the commit that carries this record, and the results above are
+the ones this record asserts. The gate's outcome is added here as a dated
+block once it is measured on this tree, and it is not inherited from an
+earlier commit.
+
 The live lane is
 `plans/closure/agent-findings-corrective/receipts/a006-retention-lane-20261208T063800Z.json`,
 with the frame and the three listings it captured. It ran in an isolated
