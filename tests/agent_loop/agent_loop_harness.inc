@@ -3048,13 +3048,10 @@ async fn test_post_tool_soft_stop_retries_and_continues_for_repo_task() {
             usage: TokenUsage::default(),
         },
     ];
-    let response2 = vec![
-        ChatEvent::TextDelta("Let me continue".to_string().into()),
-        ChatEvent::Finish {
-            stop_reason: "stop".to_string().into(),
-            usage: TokenUsage::default(),
-        },
-    ];
+    let response2 = vec![ChatEvent::Finish {
+        stop_reason: "stop".to_string().into(),
+        usage: TokenUsage::default(),
+    }];
     let response3 = vec![
         ChatEvent::ToolCall(ToolCall {
             id: "call_2".to_string().into(),
@@ -3101,6 +3098,45 @@ async fn test_post_tool_soft_stop_retries_and_continues_for_repo_task() {
     assert!(
         has_second_tool_result,
         "Expected a tool result for call_2 in a later provider request"
+    );
+}
+
+#[tokio::test]
+async fn test_post_tool_soft_stop_with_visible_text_ends_the_turn() {
+    let response1 = vec![
+        ChatEvent::ToolCall(ToolCall {
+            id: "call_1".to_string().into(),
+            name: "echo_args".to_string().into(),
+            arguments: serde_json::json!({"value": "first"}),
+        }),
+        ChatEvent::Finish {
+            stop_reason: "tool_calls".to_string().into(),
+            usage: TokenUsage::default(),
+        },
+    ];
+    let response2 = vec![
+        ChatEvent::TextDelta("Here is the layout".to_string().into()),
+        ChatEvent::Finish {
+            stop_reason: "stop".to_string().into(),
+            usage: TokenUsage::default(),
+        },
+    ];
+
+    let scripted_provider = Box::new(ScriptedProvider::new(vec![response1, response2]));
+    let mut registry = ToolRegistry::new();
+    registry.register(EchoArgsTool::new());
+
+    let mut agent_loop = build_test_agent_loop(scripted_provider.clone(), registry).await;
+    agent_loop
+        .run(make_chat_request("Review this codebase layout"))
+        .await
+        .expect("a soft stop that answered ends the turn");
+
+    let requests = scripted_provider.get_requests().await;
+    assert_eq!(
+        requests.len(),
+        2,
+        "a soft stop carrying visible text is the answer, so the recovery arm must not fire"
     );
 }
 
