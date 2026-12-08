@@ -144,7 +144,7 @@ impl PersistedEditor {
 
 /// A lexical refusal, not containment: the daemon decides what the path resolves to.
 pub fn is_safe_relative_path(path: &str) -> bool {
-    if path.trim().is_empty() {
+    if path.trim().is_empty() || has_windows_prefix(path) {
         return false;
     }
     let mut has_normal = false;
@@ -158,6 +158,21 @@ pub fn is_safe_relative_path(path: &str) -> bool {
         }
     }
     has_normal
+}
+
+/// A manifest can be written on another platform, so a Windows drive or UNC
+/// prefix is refused lexically on every host: `Path::components` only
+/// recognizes it when the host itself is Windows.
+fn has_windows_prefix(path: &str) -> bool {
+    if path.starts_with(r"\\") {
+        return true;
+    }
+    let prefix: Vec<char> = path.chars().take(3).collect();
+    match prefix.as_slice() {
+        [drive, ':'] => drive.is_ascii_alphabetic(),
+        [drive, ':', sep] => drive.is_ascii_alphabetic() && (*sep == '\\' || *sep == '/'),
+        _ => false,
+    }
 }
 
 /// Bounded presentation preferences. The manifest only carries UI
@@ -546,8 +561,10 @@ mod tests {
 
     #[test]
     fn manifest_round_trips_with_an_editor_locator() {
-        let mut m = TuiWorkspaceManifest::default();
-        m.editor = Some(an_editor_locator("src/lib.rs"));
+        let m = TuiWorkspaceManifest {
+            editor: Some(an_editor_locator("src/lib.rs")),
+            ..Default::default()
+        };
         let json = serde_json::to_string(&m).unwrap();
         let back: TuiWorkspaceManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
@@ -570,8 +587,10 @@ mod tests {
 
     #[test]
     fn an_absolute_editor_path_is_dropped_and_the_tabs_survive() {
-        let mut m = TuiWorkspaceManifest::default();
-        m.editor = Some(an_editor_locator("/etc/passwd"));
+        let mut m = TuiWorkspaceManifest {
+            editor: Some(an_editor_locator("/etc/passwd")),
+            ..Default::default()
+        };
         m.ordered_tabs.push(PersistedProjectTab {
             project_id: Some("proj-a".into()),
             workspace_id: None,
@@ -588,8 +607,10 @@ mod tests {
 
     #[test]
     fn a_parent_component_editor_path_is_dropped() {
-        let mut m = TuiWorkspaceManifest::default();
-        m.editor = Some(an_editor_locator("../outside.rs"));
+        let mut m = TuiWorkspaceManifest {
+            editor: Some(an_editor_locator("../outside.rs")),
+            ..Default::default()
+        };
         validate_manifest(&mut m).unwrap();
         assert!(m.editor.is_none());
     }
@@ -601,6 +622,7 @@ mod tests {
             "README.md",
             "./src/main.rs",
             ".codegg/config.toml",
+            "src/a:b.rs",
         ] {
             assert!(
                 is_safe_relative_path(path),
@@ -614,6 +636,9 @@ mod tests {
             "../outside.rs",
             "a/../../b",
             "C:\\Windows",
+            "C:/Windows",
+            "C:",
+            "\\\\server\\share",
         ] {
             assert!(!is_safe_relative_path(path), "{path} is never recorded");
         }
@@ -621,11 +646,13 @@ mod tests {
 
     #[test]
     fn an_editor_locator_without_a_path_is_dropped() {
-        let mut m = TuiWorkspaceManifest::default();
-        m.editor = Some(PersistedEditor {
-            path: None,
-            ..an_editor_locator("src/lib.rs")
-        });
+        let mut m = TuiWorkspaceManifest {
+            editor: Some(PersistedEditor {
+                path: None,
+                ..an_editor_locator("src/lib.rs")
+            }),
+            ..Default::default()
+        };
         validate_manifest(&mut m).unwrap();
         assert!(m.editor.is_none());
     }
