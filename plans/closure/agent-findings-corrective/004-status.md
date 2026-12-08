@@ -12,12 +12,11 @@ proves each surface. Two were already met. This pass repairs the other
 two's reachable surfaces and the three reproduced claims the two
 agent-findings passes left without a work package.
 
-Five of the six work packages are met. **WP-D is not**: a restored session
-still cannot continue, and the hop that carries a tool-call id into the
-provider request twice is not established. The defect is recorded with
-the evidence that narrows it and with the capture that would settle it;
-no speculative repair was written, which is what the plan's own stop
-condition requires.
+Five of the five work packages are met. **WP-D was recorded first and
+repaired after**: the hop that carried a tool-call id into the provider
+request twice is now named, proven by an instrumented lane, and repaired at
+the seam that wrote it. The `.codegg/` retention row is a record this
+package carries forward, not a repair it claims.
 
 ## 2. Requirement-to-evidence matrix
 
@@ -26,7 +25,7 @@ condition requires.
 | A | The bare `/skill` form runs (P3-a) | `crates/codegg-core/src/command_catalog.rs::THE_CATALOG` declares the `skill` descriptor's bare form with `argument_required: false`, matching its own `"[name]"` hint, its own description and the dispatch in `crates/codegg-tui/src/app/mod.rs::dispatch_builtin_command`. Test: `bare_skill_form_allows_catalogue_listing`. Live: the receipt `plans/closure/agent-findings-corrective/receipts/a005-skill-lane-20261207T215511Z.json` records the bare form answering `Skills (26 total)` with the catalogue, not the `accepted args: [name]` refusal. | Met |
 | B | A skill row is reachable from the panel (P3-b) | `crates/codegg-tui/src/components/sidebar.rs` gains `SidebarFocusTarget::Skill`, `SidebarActivation::Skill` and `HoveredElement::Skill`, registers each painted skill row as a focus target and a hit-test target, and the activation opens that skill's report through the new `TuiMsg::Skill` intent. Tests: `skill_rows_are_focusable_and_activate_the_named_skill`. Live: the same receipt records the Session panel painting `Skills (12)` and its git row opening that skill's report — `▸ git · project` and the skill's own description — with the focused row carrying the tooltip `Skill: git — Enter to inspect`. | Met |
 | C | A suggestion needs a threshold; an error needs its reason (#4, #5) | `src/tool/edit.rs::find_similar_block` offers the closest line only within a 30% normalized Levenshtein distance and otherwise names no line; `src/tool/tool_program.rs::ToolProgramTool::execute_impl` surfaces the expression compiler's own diagnostic message. Tests: `failure_hint_requires_a_close_match_and_keeps_context`, `tool_program_expression_compile_error_names_compiler_reason`. | Met |
-| D | A restored session continues (P4) | The rule is established and the hop is not. `eggpool-wire`'s `src/wire/adaptation.rs::validate_tools` refuses a request whose tool-call id is missing, empty, **or already used** — `calls.insert(call_id.to_owned())` must succeed for every tool-call block — so the failing request carries one id twice. The persisted rows hold unique ids; the DTO conversions are one-to-one; the turn runtime builds the provider request solely from the submitted vector; the rollover path drains a matched prefix rather than adding one. The hop is therefore inside the client's restored transcript, and the specific seam that carries it twice is **not yet named**. | **Not met — recorded** |
+| D | A restored session continues (P4) | The hop is named and repaired. `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call` returns without adding a message when the transcript already holds that tool-call id, and without clearing the existing part's output or status; the update paths already addressed the first match by id, so a later result still fills the restored call. Test: `a_repeated_tool_call_id_keeps_one_tool_call_and_a_later_result_fills_it`. Live: the receipt `plans/closure/agent-findings-corrective/receipts/wpd-restored-session-lane-20261208T022255Z.json` records the refusal before the repair — `MalformedSourceRequest at tool_call.id` — and the continuing turn after it, where the restored session's next turn reaches the provider and answers `LANE-2`. | Met |
 | E | A binary read names its remedy (S11.2) | `src/tool/read.rs::ReadTool::execute` reports the first invalid byte offset and names the binary-inspection remedy, and `ReadTool::description` documents the same. Test: `non_utf8_read_error_names_byte_offset_and_binary_remedy`. | Met |
 | — | `.codegg/` retention (S11.8) | Reproduced and recorded. No agent-authored file was deleted to satisfy it, and no retention rule was added. | Recorded |
 
@@ -36,11 +35,15 @@ One commit carries the five repairs and their regression tests. The
 production change is small and local: a catalog flag, a focus target and
 an intent, a distance threshold, a diagnostic message and a byte offset.
 
-**WP-D produced no production change**, deliberately. The evidence that
-would justify a repair — the hop — is absent, and a repair at either
-candidate seam would be a guess about which side owns the transcript.
-The plan's stop condition says exactly this: the defect is recorded with
-the capture that was achieved, and no speculative repair is written.
+**WP-D was recorded before it was repaired**, deliberately. The plan's stop
+condition says that when the duplication cannot be captured at the wire
+boundary with a bounded lane, the defect is recorded with the capture that
+was achieved and no speculative repair is written. That was the state this
+record was first committed in: the hop was not named, so no repair was
+written. The capture was then run, it named the hop, and the repair
+followed at that seam. The production change is one early return in
+`crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`
+and its regression test.
 
 ## 4. Verification executed
 
@@ -95,7 +98,7 @@ inherited from an earlier commit.
   ceiling, and the comment counts before and after are identical.
 - Every lane used an isolated `HOME` under `/private/tmp`.
 
-## 6. The residual, and the capture that would settle it
+## 6. The capture, and what it named
 
 A restored session's next turn is refused by the shared encoder with
 `MalformedSourceRequest at tool_call.id`, while a fresh session in the
@@ -118,9 +121,31 @@ call per painted tool-call part. Both were read and neither duplicates an
 id, so the remaining candidate is a seam that has not been read, or a
 second source that also contributes tool calls.
 
-**The capture.** The tool-call ids in `TurnRunInput.messages_dto`
-immediately before the provider conversion, together with the submit
-route the failing turn used. That is one instrumented lane, not a reading.
+**The capture, run.** The tool-call ids in `TurnRunInput.messages_dto`
+immediately before the provider conversion, taken at three seams — the
+TUI's submit, the daemon's `TurnSubmit` arm and the turn runtime — with the
+submit route named. The instrumentation was temporary and env-gated
+(`CODEGG_WP_D_CAPTURE`), wrote under `/private/tmp`, and every edit of it was
+removed before the repair commit.
+
+**What the capture showed.** The submitted vector carried the id
+`call_5e0bbf9d11354c02867a3a26` in **two tool-call blocks** — `msg[1]` and
+`msg[3]` — each with its own tool-result block. The duplication was already
+present at the client boundary, so the hop was inside the TUI and not in the
+encoder, the daemon or the runtime. The order in the capture named the two
+writers: `tui_restore_loaded rows=2` (the restored transcript, which already
+holds the call) followed by `tui_add_tool_call` for the same id (the replay of
+the session's events, which delivers the same `ToolStarted` again). The
+encoder's rule then refused the request: `MalformedSourceRequest at
+tool_call.id`.
+
+**The repair.** `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`
+returns without adding a message when the transcript already holds that
+tool-call id, and without clearing the existing part's output or status. The
+update paths already addressed the first match by id, so a later result still
+fills the restored call. The wire contract is unchanged: `Subscribe`,
+`from_event_seq` and the daemon's replay-from-zero are the resume contract
+and are not touched.
 
 ## 7. Source verification
 
@@ -151,4 +176,49 @@ failures), and `tests/security_permission` did not compile after
 `src/permission/mod.rs::PermissionResult` gained `DenyWithReason(String)` (now
 295 tests, 0 failures). The package stays **conditionally closed**: WP-D is still
 open, and §6 names the capture that would settle it.
+
+## 9. Dated amendment
+
+2026-12-08 (WP-D repaired, and the closing gate measured) — §1, §2's WP-D
+row, §3 and §6 are superseded: the hop is named, the repair is written, and
+the lane proves it. The capture before the repair is
+`plans/closure/agent-findings-corrective/receipts/wpd-capture-before-20261208T000710Z.txt`
+and the capture after it is
+`plans/closure/agent-findings-corrective/receipts/wpd-capture-after-20261208T022255Z.txt`.
+
+Two observations from the same lane are **recorded, not repaired**, because
+neither is the refusal and neither is named by this plan. The persisted
+assistant text is doubled: the stored part reads `LANE-OKLANE-OK` for a reply
+of `LANE-OK`. The persisted tool call carries `"output": null` and
+`"status": "pending"` for a call that completed, so a restored transcript
+renders it as queued until the replay fills it. Both are daemon persistence
+facts; the repair here is the client's transcript.
+
+§4's gate paragraph is superseded. It read:
+
+> The closing gate is **measured on this tree**: `scripts/verify.sh full` is
+> green on the commit that carries this record. The quick tier's guards,
+> rustfmt, clippy `-D warnings`, the trusted sandbox helper build, the nextest
+> workspace sweep and the bounded feature pass all passed — the workspace
+> sweep ran 18852 tests run: 18852 passed, 12 skipped and the bounded
+> feature pass ran 5661 tests run: 5661 passed (2 leaky), 5 skipped.
+> The log is `/private/tmp/gate-full-6cf620fbe.log`. It is measured here, not
+> inherited from an earlier commit.
+
+It is re-measured on the commit that carries the repair, `f0379e397`:
+`scripts/verify.sh full` is green there, the workspace sweep ran **18853
+tests run: 18853 passed, 12 skipped** in 530.124 s, and the bounded feature
+pass ran **5661 tests run: 5661 passed, 5 skipped** in 99.842 s. The log is
+`/private/tmp/gate-full-f0379e397.log` and the run ended `GATE_EXIT=0`. The
+sweep carries one test more than the run it supersedes because the repair's
+regression test is in it, and the two leaky tests the superseded run reported
+are clean here.
+
+Every acceptance criterion of the plan is met on this tree: the bare `/skill`
+form lists the skills, a panel skill row is a focus target that opens that
+skill, a restored session's new turn reaches the provider, every reproduced
+claim has a regression test, no comment-budget ceiling was raised, no guard
+was weakened and no test was removed, narrowed or ignored. The package is
+**closed**. The `.codegg/` retention row stays **recorded** and is carried to
+the next package, which owns the repair this record does not claim.
 
