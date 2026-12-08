@@ -31,7 +31,15 @@
       "5 text_delta \"DONE-CAP\"",
       "6 finish stop"
     ],
-    "reading": "a single-response turn is clean (2 events), so the doubling was not a second writer of one response. The tool turn made three provider responses where two are needed: the reply after the tool result, then a repeat of the same reply."
+    "reading": "a single-response turn is clean (2 events), so the doubling was not a second writer of one response. The tool turn made three provider responses where two are needed: the reply after the tool result, then a repeat of the same reply.",
+    "pre_fix_durable_row": {
+      "session_id": "9eb87872-bdbc-4ca7-b0e3-3aa3035964c4",
+      "assistant_text_parts": [
+        "DONE-CAP",
+        "DONE-CAP"
+      ],
+      "reading": "the stored row held two text parts, so the Finish boundary was already in force; the duplicate came from a second provider response, not from one response written twice"
+    }
   },
   "cause": {
     "sites": [

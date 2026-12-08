@@ -37,7 +37,7 @@ the plan's closing gate is owed and is not claimed.
 |---|---|---|---|
 | A completed tool call's durable part carries its output | The lane's durable row: `tool_call read status=completed outlen=44`, holding the three read lines | Pass | Read from the session message row, not from the display. |
 | The durable part's status is terminal, not `Pending` | Same row, `status=completed` | Pass | The part still appears once; the result fills the part the call already had. |
-| A completed turn's durable assistant text appears once | The lane's assistant row: `text: I'll read the file first.`, the call, `text: DONE-CAP` | Pass | Pre-fix the same lane displayed `DONE-CAPDONE-CAP` and stored one part containing both. |
+| A completed turn's durable assistant text appears once | The lane's assistant row: `text: I'll read the file first.`, the call, `text: DONE-CAP` | Pass | Pre-fix the same lane displayed `DONE-CAPDONE-CAP`, and its stored row held **two** text parts, one per provider response — the boundary was already separating them, which is how the second response was found. |
 | No second provider request is made for an answered turn | `turn_request_ledger` rows `1` and `2` are the tool turn's two attempts (before and after the tool); row `3` is the continuation prompt | Pass | The pre-fix capture showed a third `text_delta`/`finish` pair for the same turn. |
 | Two provider responses never stitch into one text part | `src/agent/transcript.rs` closes the open buffer on every `ChatEvent::Finish`; `a_second_provider_response_starts_its_own_text_part` | Pass | 34 focused tests pass in that module. |
 | A restored transcript renders the call completed without a replay fill | The session reopened with `-c` after the client closed: the frame shows the completed read call and one `DONE-CAP` | Pass | `a009-resumed-150x45-20261208T1838Z.{png,txt}`. |
@@ -52,7 +52,8 @@ the plan's closing gate is owed and is not claimed.
 - `src/agent/loop.rs` — the recovery arm is gated on that predicate; the result-retention seam pushes `ChatEvent::ToolResult { tool_call_id, content }` with the same bounded, redacted text the path publishes.
 - `src/agent/follow_up.rs` — the same arm and the same push on the follow-up path.
 - `src/agent/transcript.rs` — `build_turn_transcript_with_media` closes the open text buffer on `ChatEvent::Finish` and fills the existing tool-call part by id.
-- `src/agent/turn_completion.rs` — `persist_turn_transcript` carries no capture; `bound_retained_tool_output` is `pub(super)` so both paths bound the stored text identically.
+- `src/agent/turn_completion.rs` — `persist_turn_transcript` carries no capture.
+- `src/agent/loop.rs::bound_retained_tool_output` — `pub(super)`, so the follow-up path bounds the stored text identically instead of keeping its own copy of the rule.
 
 ## 4. Verification executed
 
