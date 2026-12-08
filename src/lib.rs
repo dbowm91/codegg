@@ -102,6 +102,7 @@ pub mod work_plan_eggplan;
 pub mod work_plan_evidence;
 pub mod work_plan_repository_binding;
 pub mod work_plan_todo_sync;
+pub mod workspace_cache;
 
 pub use tts::TtsEngine;
 

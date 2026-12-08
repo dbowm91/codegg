@@ -73,6 +73,21 @@ Deterministic token estimation. See [Related Docs](#related-docs).
 projection pass, preventing a page from being compressed into an inaccessible
 preview.
 
+### The artifact cache's retention
+
+`.codegg/context_artifacts` is machine-written and bounded by the policy
+`src/context/artifact.rs` declares: `MAX_ARTIFACT_AGE_DAYS` (7 days) and
+`MAX_ARTIFACT_TOTAL_BYTES` (100 MB). `gc_context_artifacts_dir` performs the
+reclaim, oldest-first, by the record's own `created_at_ms`.
+
+The policy is applied in production by `src/workspace_cache.rs::gc_workspace_caches`,
+which the daemon calls at the turn boundary — `src/core/daemon_turns.rs`, where
+the turn's authoritative `execution.workspace_root` is bound. The call sits
+behind a cheap gate: a turn that finds no aged file and a cache under the cap
+pays for a directory listing, not for a parse of every artifact. The sweep
+reaches the artifact cache and the test-run log tree and nothing else under
+`.codegg/`.
+
 ### Handle Format
 
 `ctx://tool/{session_id}/{turn_index}/{tool_call_id}`
@@ -321,6 +336,13 @@ cargo test --test tool_programs -- tool_program_context_artifacts
 - [context-ledger.md](context-ledger.md) — this document
 
 ## Source Verification
+
+Verified 2026-12-08 against `src/workspace_cache.rs::gc_workspace_caches`,
+`src/workspace_cache.rs::artifact_cache_needs_gc`,
+`src/context/artifact.rs::gc_context_artifacts_dir`,
+`src/context/artifact.rs::MAX_ARTIFACT_AGE_DAYS`,
+`src/context/artifact.rs::MAX_ARTIFACT_TOTAL_BYTES`, and the turn-boundary
+call in `src/core/daemon_turns.rs`.
 
 Verified 2026-12-04 against `ContextArtifactStore::put_media_bytes`,
 `ContextArtifactStore::get_media_bytes` and `MAX_MEDIA_ARTIFACT_BYTES` in

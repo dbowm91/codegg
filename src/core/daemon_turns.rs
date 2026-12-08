@@ -974,6 +974,18 @@ impl CoreDaemon {
                 // turn. The process admission policy is scoped to it, so the
                 // scope never comes from a request payload.
                 let turn_workspace_root = execution.workspace_root.clone();
+                let reclaimed = crate::workspace_cache::gc_workspace_caches(
+                    &execution.workspace_root,
+                    chrono::Utc::now().timestamp_millis(),
+                );
+                if reclaimed > 0 {
+                    tracing::info!(
+                        session_id = %session_id,
+                        workspace_root = %execution.workspace_root.display(),
+                        reclaimed,
+                        "workspace caches reclaimed",
+                    );
+                }
                 // Pin the resolved root to the log: a turn whose tools
                 // all fail with "not a directory" is otherwise
                 // indistinguishable from a model looping on bad paths.

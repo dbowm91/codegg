@@ -186,4 +186,4 @@ cargo test -p codegg --test command_git -- context_projection_adversarial
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-08: `src/workspace_cache.rs::gc_workspace_caches` and `src/context/artifact.rs::gc_context_artifacts_dir`.

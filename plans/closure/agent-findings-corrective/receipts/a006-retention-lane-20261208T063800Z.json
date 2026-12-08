@@ -1,0 +1,48 @@
+{
+ "milestone": "A006 workspace .codegg/ retention",
+ "lane": "the turn boundary sweep of the artifact cache and the test-run log tree",
+ "observed_at": "2026-12-08T06:38Z",
+ "tree": "feat/auto-20261128-eff72923 at 7983b4165 plus the retention repair",
+ "binary": "target/debug/codegg built from that tree",
+ "environment": {
+  "HOME": "an isolated home under /private/tmp/a006-retention-20261208T063800Z/home",
+  "CODEGG_DAEMON_HOME": "an isolated daemon home under the same root",
+  "workspace": "an isolated scratch workspace with an aged artifact, an aged run directory and three agent-authored files",
+  "provider": "opencode_go/deepseek-v4.1-flash with the key from the acceptance document",
+  "terminal": "150x45",
+  "logging": "RUST_LOG=info, so the daemon's own log carries the sweep's line"
+ },
+ "commands": [
+  "tui-test run --backend xtermjs --cols 150 --rows 45 --cwd <isolated workspace> <binary>",
+  "expect text 'Ask anything' --timeout 60000",
+  "submit a prompt asking for the two parts CEDAR and 88 joined by a hyphen",
+  "expect text 'CEDAR-88' --timeout 300000",
+  "list .codegg/context_artifacts, .codegg/test-runs, .codegg/skills/git, .codegg/agents and .codegg/codegg.jsonc",
+  "create a second aged artifact and a second aged run directory",
+  "submit a prompt asking for the two parts MAPLE and 12 joined by a hyphen",
+  "expect text 'MAPLE-12' --timeout 300000",
+  "list the same five paths again"
+ ],
+ "lane_result": {
+  "status": "observed_pass",
+  "both_turns_completed": "Each prompt asked for a token the prompt itself does not contain ('CEDAR-88' and 'MAPLE-12'), so each answer can only come from the model. Every tui-test step reported exit 0.",
+  "reclaimed": [
+   ".codegg/context_artifacts/aged.json, whose metadata record carries created_at_ms 1 and whose file mtime is 2020-01-01, is gone after the first turn",
+   ".codegg/test-runs/aged-run/, whose only file carries a 2020-01-01 mtime, is gone after the first turn",
+   ".codegg/context_artifacts/aged2.json and .codegg/test-runs/aged-run-2/, created between the two turns and aged the same way, are gone after the second turn"
+  ],
+  "untouched": [
+   ".codegg/skills/git/SKILL.md, dated 2020-01-01, is still present after both turns",
+   ".codegg/agents/build.toml, dated 2020-01-01, is still present after both turns",
+   ".codegg/codegg.jsonc, dated 2020-01-01, is still present after the first turn"
+  ],
+  "the_sweep_is_the_turn_boundary_and_not_a_one_time_bind": "The daemon's own log carries the line 'workspace caches reclaimed' with session_id, workspace_root and reclaimed=2 twice, once per turn. A sweep that ran only when the workspace was first bound could not reclaim the second batch, which was created after the first turn had already run."
+ },
+ "measured_listings": {
+  "before": "plans/closure/agent-findings-corrective/receipts/a006-retention-before-20261208T063800Z.txt",
+  "after_first_turn": "plans/closure/agent-findings-corrective/receipts/a006-retention-after-turn1-20261208T063800Z.txt",
+  "after_second_turn": "plans/closure/agent-findings-corrective/receipts/a006-retention-after-turn2-20261208T063800Z.txt",
+  "frame": "plans/closure/agent-findings-corrective/receipts/a006-retention-150x45-20261208T063800Z.png"
+ },
+ "lane_root": "/private/tmp/a006-retention-20261208T063800Z"
+}

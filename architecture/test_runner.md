@@ -388,6 +388,16 @@ Writing is serialized via `OnceLock<tokio::sync::Mutex<()>>` (`src/test_runner/i
 Atomic writes use a per-process `.tmp` + rename (`write_index_atomic()` in the
 same file).
 
+### The run log tree's retention
+
+The run directories under `.codegg/test-runs/` are machine-written, and they
+are reclaimed oldest-first on the caps `src/context/artifact.rs` declares
+(`MAX_ARTIFACT_AGE_DAYS`, `MAX_ARTIFACT_TOTAL_BYTES`). The sweep is
+`src/workspace_cache.rs::gc_workspace_caches`, called at the daemon's turn
+boundary. The legacy `index.json` is never reclaimed, and a run directory the
+index still points at is protected, so the index never names a directory that
+is gone.
+
 ### Stale completion protection
 
 The TUI `/test` command uses `AsyncUiRequestState` for stale-completion protection.
@@ -448,6 +458,11 @@ cargo test -p codegg --lib core::tests::test_run
 - `architecture/tool_programs.md` — tool program execution (separate subsystem)
 
 ## Source Verification
+
+Verified 2026-12-08 against `src/workspace_cache.rs::gc_workspace_caches`,
+`src/workspace_cache.rs::protected_run_dirs`,
+`src/test_runner/index.rs::load_index` and
+`src/test_runner/index.rs::TestRunIndexEntry::log_dir`.
 
 Verified 2026-10-06 against source. Corrected: `TestRunRequest` 6 → 9 fields
 (added `execution_cwd`, `parent_run_id`, `cancellation`). Line refs (the prior
