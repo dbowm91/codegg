@@ -1,6 +1,6 @@
 # The persisted turn record is truthful (A009)
 
-Status: **closing**. Implemented and observed in a live lane at 150×45 on this environment's daemon and its `opencode_go` connection (`deepseek-v4.1-flash`); the closing gate is owed. See `plans/closure/agent-findings-corrective/008-status.md`.
+Status: **closed**. Implemented and observed in a live lane at 150×45 on this environment's daemon and its `opencode_go` connection (`deepseek-v4.1-flash`); closing full gate green on `39cbe3708`. See `plans/closure/agent-findings-corrective/008-status.md`.
 Repository baseline: `ab490ee0d` on `feat/auto-20261128-eff72923`.
 
 Source record: the owner's acceptance document

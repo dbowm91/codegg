@@ -1,6 +1,6 @@
 # The restored editor state (A008)
 
-Status: **closing**. Implemented and observed in an isolated lane at 150×45 and 240×45; the closing gate is owed. See `plans/closure/agent-findings-corrective/007-status.md`.
+Status: **closed**. Implemented and observed in an isolated lane at 150×45 and 240×45; closing full gate green on `39cbe3708`. See `plans/closure/agent-findings-corrective/007-status.md`.
 Repository baseline: `ab490ee0d` on `feat/auto-20261128-eff72923`.
 
 Source record: the owner's acceptance document

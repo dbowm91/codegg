@@ -1,6 +1,6 @@
 # The screenshot-description condition can be discharged (E012)
 
-Status: **closing**. Implemented 2026-12-08 as the restatement branch: the inventory found no model advertising `supports_vision`, so the condition is restated in capability terms and the absence recorded; the closing gate is owed. See `plans/closure/closure-evidence-completion-corrective/012-status.md`.
+Status: **closed**. Implemented 2026-12-08 as the restatement branch: the inventory found no model advertising `supports_vision`, so the condition is restated in capability terms and the absence recorded; closing quick gate green on `39cbe3708`. See `plans/closure/closure-evidence-completion-corrective/012-status.md`.
 Repository baseline: `ab490ee0d` on `feat/auto-20261128-eff72923`.
 
 Source record: `plans/closure/closure-evidence-completion-corrective/005-status.md`

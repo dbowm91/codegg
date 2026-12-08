@@ -1,6 +1,6 @@
 # Agent-Findings Corrective A009 — Closure Status
 
-Status: **closing**
+Status: **closed**
 
 Source implementation plan: `plans/implementation/agent-findings-corrective/008-persisted-turn-truth.md`
 Source subsystem roadmap: `plans/subsystems/agent-findings-corrective-addendum.md`
@@ -228,6 +228,34 @@ entry by entry.
 `cargo fmt --check` is clean and the focused tests still pass
 (`tool_inspect` 24, `transcript` 34). The only gate still owed is
 `scripts/verify.sh`, which the owner deferred for this session.
+
+
+## Closure (2026-12-08) — the closing gate ran and is green
+
+`scripts/verify.sh full`, the gate the plan names, ran on this tree at
+commit `39cbe3708` and exited 0: the guard tier ran both of its tiers (256
+invocations, 0 failed) including `check_test_assertion_quality.py` and
+`check_test_duplication.py`, clippy was clean under `-D warnings`, the
+workspace sweep reported 18872 passed (1 leaky) / 12 skipped in 434.840s, and the bounded feature pass reported
+5670 passed / 5 skipped in 91.299s.
+
+The gate caught five stale claims of this pass, every one of them a recorded
+assertion of the duplicated post-tool request the fix removed, and none of them
+ever re-run because the gate they belonged to was owed rather than executed.
+`tests/agent_loop/agent_loop_harness.inc` scripted a soft stop *carrying visible
+text* and demanded four provider requests; it now scripts the silent soft stop
+the recovery arm actually serves, and a second test pins the other half — a soft
+stop with visible text is the answer, two requests, no third. Both recorded
+scenarios in `tests/session_replay/` expected a request the loop no longer makes
+(3 → 2 and 4 → 3) while the durable rows they compare were already identical, so
+only the count moved. Both members of `async_background_c006_tool_to_idle_ci`
+waited for a third "origin follow-up" request and then joined a fixture that
+accepts a fixed count; they now assert the origin turn completing on its answer,
+with the resumed turn on the request the loop actually makes.
+
+The status is `closed`. The requirement matrix, the pre-fix and post-fix
+durable rows and the capture that named the duplicate producer stand as
+written; the one item they name as owed — the gate — is discharged here.
 
 ## Source verification
 

@@ -1,6 +1,6 @@
 # Agent-Findings Corrective A010 — Closure Status
 
-Status: **closing**
+Status: **closed**
 
 Source implementation plan: `plans/implementation/agent-findings-corrective/009-acceptance-status-propagation.md`
 Source subsystem roadmap: `plans/subsystems/agent-findings-corrective-addendum.md`
@@ -164,6 +164,20 @@ entry by entry.
 `cargo fmt --check` is clean and the focused tests still pass
 (`tool_inspect` 24, `transcript` 34). The only gate still owed is
 `scripts/verify.sh`, which the owner deferred for this session.
+
+
+## Closure (2026-12-08) — the closing gate ran and is green
+
+`scripts/verify.sh quick`, the gate the plan names for a pass that changes no
+code, ran on this tree at commit `39cbe3708` and exited 0: the 142 read-only
+guards passed, including `check_plan_corpus_read_authority.py` and
+`check_planning_corpus_authority.py`, and the workspace type-check passed.
+`check_doc_budget.py` and `check_first_party_skills.py` report OK.
+
+The status is `closed`. §6's first two unresolved findings are discharged:
+the gate above, and the comment-budget reduction that Correction 1 paid and
+banked. The third — A011 registered and untouched — is the owner's scope
+decision and is not a finding against this pass.
 
 ## Source verification
 

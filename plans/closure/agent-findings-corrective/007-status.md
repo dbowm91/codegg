@@ -1,6 +1,6 @@
 # Agent-Findings Corrective A008 — Closure Status
 
-Status: **closing**
+Status: **closed**
 
 Source implementation plan: `plans/implementation/agent-findings-corrective/007-restored-editor-state.md`
 Source subsystem roadmap: `plans/subsystems/agent-findings-corrective-addendum.md`
@@ -184,6 +184,27 @@ entry by entry.
 `cargo fmt --check` is clean and the focused tests still pass
 (`tool_inspect` 24, `transcript` 34). The only gate still owed is
 `scripts/verify.sh`, which the owner deferred for this session.
+
+
+## Closure (2026-12-08) — the closing gate ran and is green
+
+`scripts/verify.sh full`, the gate the plan names, ran on this tree at
+commit `39cbe3708` and exited 0: the guard tier ran both of its tiers (256
+invocations, 0 failed), clippy was clean under `-D warnings`, the workspace
+sweep reported 18872 passed (1 leaky) / 12 skipped in 434.840s, and the bounded feature pass reported 5670 passed / 5 skipped in 91.299s.
+
+Two defects the gate caught are fixed in the tree it names: four
+`clippy::field_reassign_with_default` errors in this work's own tests, and a
+pre-existing assertion that `is_safe_relative_path` refuses `C:\Windows` —
+it did not on a non-Windows host, where `Path::components` reads the prefix
+as one normal component. The refusal is now lexical on every host, because a
+manifest written on Windows can be read on Unix.
+
+The status is `closed`. Nothing above changes: the requirement matrix, the
+two-width lane evidence and the comment-budget correction stand as written,
+and the one item they name as owed — the gate — is discharged here. The
+closure commit that carries this block changes plans and the registry only,
+so the gate result belongs to the tree it names.
 
 ## Source verification
 

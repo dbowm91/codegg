@@ -1,6 +1,6 @@
 # Closure Evidence Completion Corrective Addendum
 
-Status: active — twelve milestones: E001–E004 and E006–E011 closed; E005 conditionally closed on the screenshot-to-model description, and E012 is ready to discharge or restate that condition. E007's criterion 1 closed on the owner's 2026-12-05 amendment to its plan's §8, which E011 records with the corpus citations and the final gate. E003 and E008–E011 are closed with their own records, and the §12 rows below carry those words.
+Status: active — twelve milestones: E001–E004 and E006–E012 closed; E005 conditionally closed on the screenshot-to-model description, and E012 restated that condition in capability terms. E007's criterion 1 closed on the owner's 2026-12-05 amendment to its plan's §8, which E011 records with the corpus citations and the final gate. E003 and E008–E011 are closed with their own records, and the §12 rows below carry those words.
 
 Long-term references:
 
@@ -341,7 +341,7 @@ The one credential-bound screenshot-to-model receipt may remain owner-blocked; i
 | E009 P004 live gate completion | closed | `plans/implementation/closure-evidence-completion-corrective/009-p004-live-gate-completion.md` | `plans/closure/closure-evidence-completion-corrective/009-status.md` | none — the five gates are observed; WP-B's mechanism is named |
 | E010 browser measurement completion | closed | `plans/implementation/closure-evidence-completion-corrective/010-browser-measurement-completion.md` | `plans/closure/closure-evidence-completion-corrective/010-status.md` | none — the measurements and the two-run transcript are recorded; the model description is E012's |
 | E011 corpus citations and the final gate | closed | `plans/implementation/closure-evidence-completion-corrective/011-corpus-citations-and-final-gate.md` | `plans/closure/closure-evidence-completion-corrective/011-status.md` | none — the citations resolve and the gate is green |
-| E012 screenshot-description condition | closing | `plans/implementation/closure-evidence-completion-corrective/012-screenshot-description-condition.md` | `plans/closure/closure-evidence-completion-corrective/012-status.md` | E005 criterion 10's model description is restated in capability terms and measured absent: no configured model advertises `supports_vision` (18 models on the active connection, every revision at `supports_vision = 0`), so the condition stands and E005 stays `conditionally closed`; the closing gate is owed |
+| E012 screenshot-description condition | closed | `plans/implementation/closure-evidence-completion-corrective/012-screenshot-description-condition.md` | `plans/closure/closure-evidence-completion-corrective/012-status.md` | E005 criterion 10's model description is restated in capability terms and measured absent: no configured model advertises `supports_vision` (18 models on the active connection, every revision at `supports_vision = 0`), so the condition stands and E005 stays `conditionally closed`; closing quick gate green on `39cbe3708` |
 
 ## Source verification
 

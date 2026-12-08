@@ -1,6 +1,6 @@
 # Closure-Evidence Completion E012 — Closure Status
 
-Status: **closing**
+Status: **closed**
 
 Source implementation plan: `plans/implementation/closure-evidence-completion-corrective/012-screenshot-description-condition.md`
 Source subsystem roadmap: `plans/subsystems/closure-evidence-completion-corrective-addendum.md`
@@ -103,6 +103,18 @@ adds no Rust, so the overage is inherited and is owed with the closing gates.
 
 The E012 row moves from `ready` to `closing` and links this record. P005,
 P006, E005 and P003 keep `conditionally closed`.
+
+
+## Closure (2026-12-08) — the closing gate ran and is green
+
+`scripts/verify.sh quick`, the gate the plan names, ran on this tree at
+commit `39cbe3708` and exited 0: the 142 read-only guards passed and the
+workspace type-check passed.
+
+The status is `closed`, and it closes the **restated** condition rather than
+the capability question: §7's second unresolved finding still stands, and
+nothing here pretends a screenshot was described. P005, P006 and E005 keep
+`conditionally closed`; P003 is untouched.
 
 ## Source verification
 
