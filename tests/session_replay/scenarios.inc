@@ -58,8 +58,8 @@ async fn s2_tool_call_matches_its_expectation() {
 
     assert_eq!(run.observed.terminal, "completed");
     assert_eq!(
-        run.observed.request_count, 3,
-        "one tool iteration, the model's answer, and the loop's post-tool continuation"
+        run.observed.request_count, 2,
+        "one tool iteration and the model's answer, with no duplicated post-tool request"
     );
     assert_eq!(
         run.observed.tool_results,
@@ -77,8 +77,8 @@ async fn s3_multi_step_turn_matches_its_expectation() {
 
     assert_eq!(run.observed.terminal, "completed");
     assert_eq!(
-        run.observed.request_count, 4,
-        "two tool iterations, the model's answer, and the post-tool continuation"
+        run.observed.request_count, 3,
+        "two tool iterations and the model's answer, with no duplicated post-tool request"
     );
 
     // The loop's second request is its second iteration. It must carry the

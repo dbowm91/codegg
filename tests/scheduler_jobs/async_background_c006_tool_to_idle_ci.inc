@@ -113,7 +113,7 @@ fn spawn_scripted_openai(
     release_origin: mpsc::Receiver<()>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        for sequence in 1..=4 {
+        for sequence in 1..=3 {
             let (mut stream, _) = listener.accept().expect("accept model request");
             let (request_line, body) = read_http_request(&mut stream);
             assert!(request_line.contains("/chat/completions"));
@@ -149,8 +149,7 @@ fn spawn_scripted_openai(
                         .expect("test releases the originating turn after granting consent");
                     "data: {\"choices\":[{\"delta\":{\"content\":\"Watch registered.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
                 }
-                3 => "data: {\"choices\":[{\"delta\":{\"content\":\"Origin turn complete.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
-                4 => "data: {\"choices\":[{\"delta\":{\"content\":\"Completion reviewed.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+                3 => "data: {\"choices\":[{\"delta\":{\"content\":\"Completion reviewed.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
                 _ => unreachable!(),
             };
             write_sse_response(&mut stream, &response);
@@ -164,7 +163,7 @@ fn spawn_scripted_job_model(
     workdir: String,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        for sequence in 1..=3 {
+        for sequence in 1..=2 {
             let (mut stream, _) = listener.accept().expect("accept model request");
             let (request_line, body) = read_http_request(&mut stream);
             assert!(request_line.contains("/chat/completions"));
@@ -193,7 +192,6 @@ fn spawn_scripted_job_model(
                     format!("data: {call}\n\ndata: [DONE]\n\n")
                 }
                 2 => "data: {\"choices\":[{\"delta\":{\"content\":\"Background command accepted.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
-                3 => "data: {\"choices\":[{\"delta\":{\"content\":\"Origin turn complete.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
                 _ => unreachable!(),
             };
             write_sse_response(&mut stream, &response);
@@ -615,12 +613,6 @@ async fn model_facing_ci_watch_reaches_authenticated_idle_resume_without_injecte
     release_origin_tx
         .send(())
         .expect("release originating model turn");
-    let origin_follow_up = receive_provider_request(&mut provider_rx, 3).await;
-    assert!(origin_follow_up.body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|message| message["content"] == "Watch registered."));
     let origin_done = wait_for_event(&mut live, &owner_filter, |event| {
         event.turn_id.as_deref() == Some(origin.turn_id.as_str())
             && matches!(&event.payload, CoreEvent::TurnCompleted { .. })
@@ -689,7 +681,7 @@ async fn model_facing_ci_watch_reaches_authenticated_idle_resume_without_injecte
     .await
     .expect("continuation intent records its admitted turn");
     assert_eq!(resumed.turn_id.as_deref(), intent.turn_id.as_deref());
-    let resumed_request = receive_provider_request(&mut provider_rx, 4).await;
+    let resumed_request = receive_provider_request(&mut provider_rx, 3).await;
     let resumed_messages = resumed_request.body["messages"].to_string();
     assert!(
         resumed_messages.contains(&notice_summary),
@@ -888,12 +880,6 @@ async fn model_facing_background_bash_completes_via_scheduler_without_autonomous
         tool_content.contains("job_id"),
         "tool result: {tool_content}"
     );
-    let origin_follow_up = receive_provider_request(&mut provider_rx, 3).await;
-    assert!(origin_follow_up.body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|message| message["content"] == "Background command accepted."));
 
     let origin_done = wait_for_event(&mut live, &owner_filter, |event| {
         event.turn_id.as_deref() == Some(origin.turn_id.as_str())
