@@ -663,20 +663,8 @@ pub struct App {
     /// later evidence (catalog refresh, further `ProjectGet`
     /// completions) from re-driving a restore that already succeeded.
     pub manifest_restore_announced: bool,
-    /// The editor locator loaded from the manifest, retained until its owning
-    /// tab is active and its workspace is bound. Consumed by the restore open,
-    /// or cleared by a refused open, a close, a delete or a tab removal.
     pub retained_editor_locator: Option<crate::app::state::manifest::PersistedEditor>,
-    /// Whether this run has already examined the manifest's editor locator.
-    /// A later restore replay must not resurrect a locator that was consumed
-    /// or refused.
     pub manifest_editor_locator_loaded: bool,
-    /// A window position to apply once, to the next successful document open.
-    ///
-    /// Held on the `App` rather than on `EditorState`: opening a document
-    /// brings the target tab's editor state in, and a position stored on the
-    /// outgoing state is parked with the tab it came from. The open completion
-    /// takes it exactly once.
     pub pending_editor_presentation: Option<crate::app::state::editor::EditorPendingPresentation>,
     /// Frontend projection client state (Session Projections M4).
     /// Owns the transport-neutral [`ProjectionClientController`], per-tab

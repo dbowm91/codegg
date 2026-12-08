@@ -193,11 +193,6 @@ fn assistant_parts(
                     text: message.to_string(),
                 });
             }
-            // A provider response ends here. The next response is a separate
-            // assistant message, so its text must not be stitched onto this
-            // one: a run that continues after a completed tool cycle would
-            // otherwise persist "LANE-OKLANE-OK" for two replies of
-            // "LANE-OK".
             ChatEvent::Finish { .. } => flush(&mut parts, &mut open),
         }
     }
@@ -452,9 +447,6 @@ mod tests {
 
     #[test]
     fn a_second_provider_response_starts_its_own_text_part() {
-        // A run that continues after a completed tool cycle makes a second
-        // provider request. The two replies are two assistant messages, so the
-        // stored row must not read as one stitched line.
         let finish = || ChatEvent::Finish {
             stop_reason: Arc::new("stop".to_string()),
             usage: TokenUsage::default(),

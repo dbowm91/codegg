@@ -271,11 +271,6 @@ impl EditorNotice {
     }
 }
 
-/// A window position to apply once, to the next successful open.
-///
-/// The restore path carries the persisted locator here while `DocumentOpen`
-/// is in flight; `apply_editor_opened` takes it after `reset_for_open`, so a
-/// stale completion can never apply it to a different document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorPendingPresentation {
     pub cursor_byte: usize,
@@ -338,9 +333,6 @@ pub struct EditorState {
     /// of its own — and this flag only bounds how long it may outlive intent.
     /// It rides the state, which is parked and restored with its file tab.
     pub provisional_create: bool,
-    /// Set when the attached document was deleted, so the manifest stops
-    /// recording a locator that no longer names a file. Cleared by the next
-    /// open.
     pub locator_suppressed: bool,
     /// Diagnostics, read results, and semantic spans bound to this document
     /// generation. Contains no document text.

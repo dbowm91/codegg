@@ -71,28 +71,19 @@ pub const MAX_PERSISTED_DAEMON_HINT_LEN: usize = 128;
 /// Length cap for preference string values.
 pub const MAX_PERSISTED_PREF_VALUE_LEN: usize = 64;
 
-/// Length cap for the persisted editor locator path. A workspace-relative
-/// path is bounded like every other manifest string; the daemon re-validates
-/// the path it receives.
 pub const MAX_PERSISTED_EDITOR_PATH_LEN: usize = 1024;
 
 /// File name for the persisted manifest inside the TUI state root.
 pub const MANIFEST_FILE_NAME: &str = "tab_manifest.json";
 
-/// File name for the temporary write buffer used during atomic
-/// rename. Suffix `.tmp` is intentional so accidental edits do not
-/// rename a non-JSON file into place.
+/// Temporary write buffer for the atomic rename; the `.tmp` suffix is intentional.
 pub const MANIFEST_TEMP_FILE_NAME: &str = "tab_manifest.json.tmp";
 
-/// Stable order key assigned to a tab when none was recorded. Used
-/// only for deterministic normalization during validation; never
-/// persisted as authoritative.
+/// Fallback order key for deterministic normalization only; never authoritative.
 pub const ORDER_KEY_FALLBACK: &str = "0000-00-00T00:00:00Z#000000";
 
-/// A persisted project tab entry. Records canonical daemon
-/// identity and lightweight presentation intent. The persisted
-/// format deliberately omits frontend-local `ProjectTabId` (it is
-/// regenerated per process) and omits any path or cwd.
+/// A persisted project tab entry: canonical daemon identity and presentation
+/// intent, omitting the frontend-local `ProjectTabId` and any path or cwd.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedProjectTab {
     /// Daemon-typed project id (canonical UUID-shaped string).
@@ -129,47 +120,29 @@ pub struct PersistedProjectTab {
     pub order_key: Option<String>,
 }
 
-/// One persisted editor locator: the workspace-relative file the editor
-/// had open, the offsets `TuiDocumentPresentation` carried, and the
-/// project/workspace the open was bound to.
-///
-/// Presentation intent only. The path is resolved by the daemon against the
-/// owning tab's bound workspace and is never a path authority; an absolute
-/// path or a `..` component is refused when recording and dropped on load.
-/// No file content, selection or undo history is persisted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedEditor {
-    /// Workspace-relative path, as the editor opened it.
     #[serde(default)]
     pub path: Option<String>,
-    /// Daemon-typed project the editor was bound to.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// Daemon-typed workspace the editor was bound to.
     #[serde(default)]
     pub workspace_id: Option<String>,
-    /// Cursor position as a UTF-8 byte offset into the replica.
     #[serde(default)]
     pub cursor_byte: usize,
-    /// First visible line, zero-based.
     #[serde(default)]
     pub viewport_line: usize,
-    /// Helix view mode offset, when the reader had scrolled the view.
     #[serde(default)]
     pub view_scroll: Option<usize>,
 }
 
 impl PersistedEditor {
-    /// Whether the locator names a workspace-relative path this frontend may
-    /// record. A lexical check only; the daemon still authorizes containment.
     pub fn has_safe_path(&self) -> bool {
         self.path.as_deref().is_some_and(is_safe_relative_path)
     }
 }
 
-/// Whether `path` is a non-empty relative path with no parent or root
-/// component. This is a lexical refusal, not containment: the daemon decides
-/// what the path resolves to.
+/// A lexical refusal, not containment: the daemon decides what the path resolves to.
 pub fn is_safe_relative_path(path: &str) -> bool {
     if path.trim().is_empty() {
         return false;
@@ -233,8 +206,6 @@ pub struct TuiWorkspaceManifest {
     /// Bounded presentation preferences.
     #[serde(default)]
     pub preferences: ManifestPreferences,
-    /// The editor the user had open, if any. Additive: old manifests load
-    /// with no editor and restore exactly as they did before.
     #[serde(default)]
     pub editor: Option<PersistedEditor>,
 }
@@ -375,10 +346,7 @@ pub fn validate_manifest(manifest: &mut TuiWorkspaceManifest) -> Result<(), Mani
         bounded_string(manifest.active_session_id.as_deref(), MAX_PERSISTED_ID_LEN)
             .and_then(non_empty);
 
-    // The editor locator is additive presentation intent. Bound its strings
-    // and drop it when it could name an authority path: an absolute path, a
-    // `..` component or a missing path is never restored, and the rest of the
-    // manifest keeps its tabs.
+    // Bound the locator's strings and drop it when it could name an authority path.
     let editor_is_safe = manifest
         .editor
         .as_mut()

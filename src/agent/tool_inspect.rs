@@ -14,15 +14,6 @@ pub(super) fn is_soft_stop_reason(stop_reason: Option<&str>) -> bool {
     matches!(stop_reason, Some("stop" | "end_turn"))
 }
 
-/// Whether a soft stop taken right after tool results leaves the turn
-/// unanswered and therefore earns one bounded recovery request.
-///
-/// A soft stop *with* visible text is the model's answer: a normal completion
-/// after a tool call also reports `stop`, so treating every soft stop as a
-/// recovery candidate asked the provider again after each finished tool turn
-/// and appended the model's repeat to the stored reply. Only a response that
-/// said nothing at all is unanswered; the decision rests on execution
-/// outcomes, not on narration.
 pub(super) fn post_tool_stop_is_unanswered(
     just_executed_tools: bool,
     stop_reason: Option<&str>,
@@ -335,9 +326,6 @@ mod tests {
         assert!(!is_soft_stop_reason(None));
     }
 
-    /// A completed answer after a tool call also reports `stop`, so the
-    /// recovery request must not fire for it: the model already answered, and
-    /// asking again made the stored reply repeat itself.
     #[test]
     fn a_soft_stop_with_visible_text_is_the_answer_not_an_unanswered_turn() {
         assert!(!post_tool_stop_is_unanswered(
@@ -348,9 +336,6 @@ mod tests {
         assert!(!post_tool_stop_is_unanswered(true, Some("stop"), "ok.\n"));
     }
 
-    /// The recovery exists for a response that said nothing at all after tool
-    /// results, which is the case a reader would otherwise see as a turn that
-    /// stopped with no answer.
     #[test]
     fn a_silent_soft_stop_after_tools_earns_one_recovery_request() {
         assert!(post_tool_stop_is_unanswered(true, Some("stop"), ""));
@@ -363,11 +348,9 @@ mod tests {
 
     #[test]
     fn recovery_needs_both_a_soft_stop_and_tool_results() {
-        // A stop that is not soft already carries its own terminal meaning.
         assert!(!post_tool_stop_is_unanswered(true, Some("tool_calls"), ""));
         assert!(!post_tool_stop_is_unanswered(true, Some("length"), ""));
         assert!(!post_tool_stop_is_unanswered(true, None, ""));
-        // Nothing ran, so there is no executed outcome to recover from.
         assert!(!post_tool_stop_is_unanswered(false, Some("stop"), ""));
     }
 

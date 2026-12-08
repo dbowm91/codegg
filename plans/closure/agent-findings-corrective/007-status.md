@@ -157,6 +157,34 @@ both are this pass's:
 Neither finding changes the lane evidence in §2–§4: the tab still reopens at
 both widths with the cursor on the persisted line.
 
+### Correction 2 (2026-12-08) — the comment budget is trimmed and re-banked
+
+The overage Correction 1 measured is paid. It was the comment mass A008 and
+A009 added: the recorded ceilings had no headroom left, so every added line
+was an overage.
+
+The trim removes 140 comment lines across the thirteen files the guard named
+(`app/state/manifest.rs`, `app/state/snapshot.rs`, `app/state/editor.rs`,
+`app/mod.rs`, `app/project_session.rs`, `commands/editor.rs`,
+`commands/manifest_restore.rs`, `commands/project_picker.rs`,
+`commands/sessions.rs`, `src/agent/{tool_inspect,transcript,loop,follow_up}.rs`).
+The rules these comments stated are not lost: the manifest locator contract is
+in `architecture/tui.md` and `docs/tui.md`, and the terminal tool state and the
+response boundary are in `architecture/session.md`. The source keeps the code
+and drops the restatement.
+
+The reduction is banked, never hand-edited:
+`python3 scripts/check_comment_budget.py --bank` recorded 142716 comment lines
+(from 142769), 1274465 words (from 1274482) and ratio 0.1283 (from 0.1295),
+and updated 97 per-file ceilings. None of the 97 rose; the diff was checked
+entry by entry.
+
+`python3 scripts/check_comment_budget.py` now passes, as do
+`check_test_assertion_quality.py` and `check_test_duplication.py`;
+`cargo fmt --check` is clean and the focused tests still pass
+(`tool_inspect` 24, `transcript` 34). The only gate still owed is
+`scripts/verify.sh`, which the owner deferred for this session.
+
 ## Source verification
 
 2026-12-08 — verified against `crates/codegg-tui/src/app/state/manifest.rs` (`PersistedEditor`, `is_safe_relative_path`), `crates/codegg-tui/src/app/state/snapshot.rs` (`snapshot_from_tabs_with_sidebar_and_editor`), `crates/codegg-tui/src/app/mod.rs` (`retained_editor_locator`, `pending_editor_presentation`, `schedule_manifest_save`), `crates/codegg-tui/src/commands/editor.rs` (`apply_pending_editor_presentation`, `apply_editor_opened`), `crates/codegg-tui/src/commands/manifest_restore.rs` (`maybe_restore_editor`), and the lane receipt named in §4.

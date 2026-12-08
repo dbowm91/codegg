@@ -30,13 +30,6 @@ pub fn snapshot_from_tabs_with_sidebar(
     snapshot_from_tabs_with_sidebar_and_editor(tabs, sidebar_visible, None, None)
 }
 
-/// Build a [`PersistedSnapshot`] that also carries the editor locator.
-///
-/// `editor` is the live attachment: its offsets and its daemon-confirmed
-/// project/workspace binding are recorded only while a workspace-scoped
-/// document is attached. `retained` is the locator loaded from disk and not
-/// yet consumed; it keeps the intent across a save that happens before the
-/// owning tab is active. The live attachment wins.
 pub fn snapshot_from_tabs_with_sidebar_and_editor(
     tabs: &ProjectTabs,
     sidebar_visible: Option<bool>,
@@ -75,12 +68,6 @@ pub fn snapshot_from_tabs_with_sidebar_and_editor(
     PersistedSnapshot { manifest }
 }
 
-/// The locator of the live editor attachment, if it is a workspace-scoped
-/// document whose daemon-confirmed binding and offsets can be recorded.
-///
-/// No content, selection, scope root or absolute path is read. The path is
-/// the one the editor opened, lexically checked here; the daemon still owns
-/// containment when the locator is restored.
 fn editor_locator(editor: &crate::app::state::EditorState) -> Option<PersistedEditor> {
     if editor.locator_suppressed {
         return None;

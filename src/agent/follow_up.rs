@@ -695,9 +695,6 @@ impl AgentLoop {
                         media_notices.get(id).map(String::as_str),
                     );
                     let redacted_output = redact_local_paths(&noticed_output, &self.local_paths);
-                    // The run's event vector is what the durable transcript is
-                    // projected from; a delivered result belongs in it or the
-                    // stored call keeps its acceptance-time `Pending`.
                     let (durable_output, _) =
                         super::r#loop::bound_retained_tool_output(&redacted_output);
                     all_events.push(ChatEvent::ToolResult {

@@ -772,13 +772,6 @@ pub(crate) fn open_editor_template_in(
     }
 }
 
-/// Apply a persisted window position to the document that just opened.
-///
-/// Takes the pending value exactly once, so a repeated completion or a later
-/// document cannot inherit it. The cursor is clamped to the replica's byte
-/// length and walked back to a UTF-8 boundary; the viewport and the optional
-/// view-mode offset are clamped to the last line. Nothing here reads or
-/// writes document content.
 pub(crate) fn apply_pending_editor_presentation(app: &mut App) {
     let Some(pending) = app.pending_editor_presentation.take() else {
         return;
@@ -837,8 +830,6 @@ pub(crate) fn apply_editor_opened(
         app.editor_state.operation = None;
         app.editor_state.status = EditorStatus::Closed;
         app.editor_state.detach();
-        // A refused restore opens nothing; do not keep retrying it on every
-        // save, and do not leave the locator in the manifest as if it opened.
         app.retained_editor_locator = None;
         app.schedule_manifest_save();
         leave_editor_view(app);
@@ -2598,7 +2589,6 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
     let Some(tab) = app.ui_state.files.remove_tab(id) else {
         return;
     };
-    // The tab is gone, so a locator that named it is no longer restorable.
     if app
         .retained_editor_locator
         .as_ref()
@@ -2895,9 +2885,6 @@ pub(crate) fn apply_document_deleted(
         app.messages_state.toasts.error(&message);
         return;
     }
-    // A deleted file is not a locator any more. Suppress the live attachment
-    // so a save between the delete and the close cannot re-record it, and drop
-    // a retained locator that named the same path.
     if app.editor_state.path.as_deref() == Some(path.as_str()) && app.editor_state.scope == scope {
         app.editor_state.locator_suppressed = true;
     }
@@ -4231,10 +4218,6 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
     }
     capture_recorded_key(app, key);
-    // An editor-only session changes no `ProjectTabs` state, so the manifest
-    // save must be scheduled here or the cursor/viewport never reaches disk.
-    // The persistence service debounces, so one schedule per moved key is one
-    // write per quiet period.
     let cursor_after = app
         .editor_state
         .session

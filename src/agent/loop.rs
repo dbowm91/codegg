@@ -2396,11 +2396,6 @@ impl AgentLoop {
                 // again at write.
                 let (retained_output, output_truncated) =
                     bound_retained_tool_output(&redacted_output);
-                // The durable transcript is projected from this run's event
-                // vector, so a result the model received belongs in it. A
-                // result that never enters the vector leaves the stored call
-                // at its acceptance-time `Pending` with no output, which is
-                // what a reload of the session then shows.
                 all_events.push(ChatEvent::ToolResult {
                     tool_call_id: Arc::new(id.clone()),
                     content: Arc::new(retained_output.clone()),

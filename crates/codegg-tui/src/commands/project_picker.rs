@@ -154,8 +154,6 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
     // refresh is synchronous and uses the captured tab root; no process
     // directory mutation is involved.
     app.refresh_project_command_registry();
-    // A retained editor locator is only opened by its owning tab; this switch
-    // is one way to reach it, and the guard refuses every other tab.
     crate::commands::manifest_restore::maybe_restore_editor(app);
 
     // Check if the target has a session to load
