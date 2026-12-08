@@ -1,7 +1,7 @@
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -354,6 +354,7 @@ impl ToastManager {
                     .style(Style::default().bg(theme.background)),
             );
 
+            frame.render_widget(Clear, toast_area);
             frame.render_widget(paragraph, toast_area);
             rows_used = rows_used.saturating_add(height);
         }
@@ -651,13 +652,19 @@ mod tests {
             manager.info("body");
             let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test terminal");
             terminal
-                .draw(|frame| manager.render(frame, frame.area(), &theme))
+                .draw(|frame| {
+                    let width = frame.area().width;
+                    for row in 0..frame.area().height {
+                        frame.render_widget(
+                            Paragraph::new("X".repeat(width as usize)),
+                            Rect::new(0, row, width, 1),
+                        );
+                    }
+                    manager.render(frame, Rect::new(0, 0, 40, 10), &theme);
+                })
                 .expect("render toast");
-            let cell = terminal
-                .backend()
-                .buffer()
-                .cell((1, 1))
-                .expect("toast body cell");
+            let buffer = terminal.backend().buffer();
+            let cell = buffer.cell((1, 1)).expect("toast body cell");
             assert_eq!(
                 cell.bg, theme.background,
                 "the toast interior must be opaque so a docked column cannot bleed through it"
@@ -665,6 +672,22 @@ mod tests {
             assert_eq!(
                 cell.fg, theme.foreground,
                 "the toast body keeps the theme's foreground"
+            );
+            let covered = buffer.cell((30, 1)).expect("cell under the toast box");
+            assert_eq!(
+                covered.symbol(),
+                " ",
+                "the toast box must not show the content painted underneath it"
+            );
+            assert_eq!(
+                covered.bg, theme.background,
+                "the cell the toast covers carries the toast's own background"
+            );
+            let outside = buffer.cell((50, 5)).expect("cell outside the toast box");
+            assert_eq!(
+                outside.symbol(),
+                "X",
+                "the toast box clears only the area it owns"
             );
         }
     }

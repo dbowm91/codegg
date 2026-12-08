@@ -641,4 +641,4 @@ member is a filter, not a target). Rendering tests assert on buffers; inject wal
 
 ## Source verification
 
-Checked 2026-12-08: `crates/codegg-tui/src/components/toast.rs::ToastManager::render` and `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`.
+Checked 2026-12-08: `crates/codegg-tui/src/components/toast.rs::ToastManager::render` (clears its area with `ratatui::widgets::Clear`) and `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`.

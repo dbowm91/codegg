@@ -1,0 +1,38 @@
+{
+ "milestone": "A007 the toast's opaque background",
+ "lane": "the toast box over the docked Session panel column",
+ "observed_at": "2026-12-08T06:35Z",
+ "tree": "feat/auto-20261128-eff72923 at 7983b4165 plus the Clear repair",
+ "binary": "target/debug/codegg built from that tree",
+ "environment": {
+  "HOME": "an isolated home under /private/tmp/a007-toast-after2-20261208T063554Z/home",
+  "CODEGG_DAEMON_HOME": "an isolated daemon home under the same root",
+  "workspace": "an isolated scratch workspace carrying only .codegg/codegg.jsonc",
+  "provider": "opencode_go/deepseek-v4.1-flash with the key from the acceptance document",
+  "terminal": "150x45"
+ },
+ "commands": [
+  "tui-test run --backend xtermjs --cols 150 --rows 45 --cwd <isolated workspace> <binary>",
+  "expect text 'Ask anything' --timeout 60000",
+  "submit a long prompt that wraps across the transcript pane and asks for the two parts PINE and 42 joined by a hyphen",
+  "expect text 'PINE-42' --timeout 300000",
+  "submit '/redo' with an empty redo stack",
+  "text --full, cells 0 0 150 20 and screenshot"
+ ],
+ "lane_result": {
+  "status": "observed_pass",
+  "the_turn_completed": "The prompt asked for 'PINE-42', a string the prompt itself does not contain, so the answer can only come from the model. The frame carries 'PINE-42' on the transcript's own line and the Session panel reads 'SPEED (TURN) 12 tok/s', so the turn ran to completion before the toast was raised.",
+  "the_toast_was_raised": "'/redo' with an empty redo stack raised the info toast 'Nothing to redo', which the frame shows in the top right of the transcript pane.",
+  "the_overlap_is_real": "The Session panel occupies columns 120 to 149 and the toast's box spans columns 90 to 149, so the two surfaces overlap for its whole width."
+ },
+ "measurement": {
+  "method": "The cell capture was read for every toast box, identified by its top border, and the cells inside the box's interior (columns 91 to 148) that fall inside the Session panel's span (columns 121 to 148) were counted when they carry one of the panel's own separator glyphs, the middle dot and the en dash.",
+  "before_capture": "plans/closure/agent-findings-corrective/receipts/a007-toast-bleed-before-150x45-20261208T055529Z.png",
+  "after_capture": "plans/closure/agent-findings-corrective/receipts/a007-toast-opaque-150x45-20261208T063554Z.png",
+  "after_frame_text": "plans/closure/agent-findings-corrective/receipts/a007-toast-opaque-150x45-20261208T063554Z.txt",
+  "before": "8 such cells, spread over the three mounted toasts: the info toast's interior carried the panel's 'out -', 'run 2s' and 'read - . write - . new -' fragments inside its own border.",
+  "after": "0 such cells in every mounted toast.",
+  "the_panel_is_not_hidden": "Where no toast covers, the panel still paints: the same capture reads the panel's own CONTEXT, SPEED and CACHE rows below the toast."
+ },
+ "why_a_style_alone_was_not_enough": "ratatui 0.30.2's Block::render calls buf.set_style(area, self.style) over the block's area, which recolours the cells it covers and keeps their symbols. The theme's background also equals the Session panel's background, so the recolour changed nothing a reader could see. The repair renders ratatui::widgets::Clear over the toast's own area before the toast is drawn, and Clear resets each cell it covers."
+}
