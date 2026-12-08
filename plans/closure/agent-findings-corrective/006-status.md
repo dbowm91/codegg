@@ -1,6 +1,6 @@
 # Closure evidence: agent-findings corrective A007 — Closure Status
 
-Status: **closing**
+Status: **closed**
 Source implementation plan: `plans/implementation/agent-findings-corrective/006-toast-opaque-background.md`
 Source subsystem roadmap: `plans/subsystems/agent-findings-corrective-addendum.md`
 Repository baseline reviewed: `7983b4165` (branch `feat/auto-20261128-eff72923`)
@@ -132,3 +132,14 @@ contract surfaces and the lane were checked on this tree. The plan is
 `plans/implementation/agent-findings-corrective/006-toast-opaque-background.md`,
 the contract is `architecture/tui.md`, the skill is
 `.opencode/skills/tui/SKILL.md`, and the lane's receipt is named in §4.
+
+## 7. Closing gate amendment — 2026-12-08
+
+The §4 statement that the closing gate was owed is superseded by this measured result. `scripts/verify.sh full` on `f308a03b2239df1425a3814f8f0ab311b2e18d41` ended with `GATE_EXIT=0` and `Full verification passed.`; the log is `/private/tmp/gate-full-f308a03b.log`.
+
+- Nextest workspace sweep: **18,859 passed, 12 skipped** in 417.290 s.
+- Bounded feature pass: **5,666 passed, 5 skipped** in 88.761 s.
+
+The implementation and test-fixture tree passed the required closing gate; these dated closure-record and registry edits do not change code. No unresolved high- or medium-severity finding remains. A007 is **closed**.
+
+Registry unblock audit: no other registered plan depends on A007, so this closure unblocks nothing.
