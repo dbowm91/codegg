@@ -1,6 +1,6 @@
 # Closure Evidence Completion Corrective Addendum
 
-Status: active — eleven milestones: E001, E002, E004, E006 and E007 closed; E003 and E005 conditionally closed, and each of their conditions is now owned by a registered follow-on milestone: E008 (E003's delivery half), E009 (P004's live gates, the condition E004 records), E010 (E005's transcript and P005's measurements). E007's criterion 1 closed on the owner's 2026-12-05 amendment to its plan's §8, which E011 records with the corpus citations and the final gate. E008–E011 are ready for handoff.
+Status: active — twelve milestones: E001–E004 and E006–E011 closed; E005 conditionally closed on the screenshot-to-model description, and E012 is ready to discharge or restate that condition. E007's criterion 1 closed on the owner's 2026-12-05 amendment to its plan's §8, which E011 records with the corpus citations and the final gate. E003 and E008–E011 are closed with their own records, and the §12 rows below carry those words.
 
 Long-term references:
 
@@ -154,8 +154,9 @@ No new architecture. The target is:
 | E009 P004 live gate completion | E004, whose condition it closes | soft |
 | E010 browser measurement completion | E005, whose condition it closes | soft |
 | E011 corpus citations and the final gate | E007, whose record citations it corrects | soft |
+| E012 screenshot-description condition | E005 and E010, whose condition it acts on | hard |
 
-No hard dependency exists between the eleven. E003 and E006 can land after their soft predecessors without blocking. E008–E011 each amend a record that is already written, so a soft dependency never gates them on another milestone's code.
+No hard dependency exists between E001–E011. E003 and E006 can land after their soft predecessors without blocking. E008–E011 each amend a record that is already written, so a soft dependency never gates them on another milestone's code. E012 depends on E005 and E010 because it acts on their condition; it changes no production code.
 
 ## 7. Milestones
 
@@ -269,6 +270,24 @@ Deliverable boundary: three dated correction blocks, the owner's E007 branch rec
 
 Exit conditions: each cited symbol resolves at the path the record names; each correction quotes the old and the new text; E007's criterion 1 carries branch (i), the owner's 2026-12-05 choice, and the record quotes the plan's Correction 1; `scripts/verify.sh full` is run and reported by stage; any red baseline test is re-measured at `612a575c1`; no receipt file is removed.
 
+### E012 — Screenshot-description condition
+
+Class: capability evidence.
+
+Objective: discharge E005 criterion 10's model-description clause on a live
+vision-capable model, or restate the condition in the terms the tree can test.
+
+Deliverable boundary: a capability inventory, one live description lane if a
+capable model exists, and dated blocks in E005's record and the P005/P006
+registry rows. No capability flag changes, no new provider, and no screenshot
+bytes committed.
+
+Exit conditions: the inventory names every configured model's
+`supports_vision` value and its meaning; either a live receipt records
+the description, or the condition is restated as a configured, credentialed
+model whose `supports_vision` is true, with the absence recorded;
+P005/P006 stay conditionally closed unless the description was obtained.
+
 ## 8. Cross-cutting requirements
 
 - Each plan updates its own source roadmap's §12 row and the registry in the same commit as its implementation.
@@ -313,15 +332,16 @@ The one credential-bound screenshot-to-model receipt may remain owner-blocked; i
 |---|---|---|---|---|
 | E001 status and evidence reconciliation | closed | `plans/implementation/closure-evidence-completion-corrective/001-status-and-evidence-reconciliation.md` | `plans/closure/closure-evidence-completion-corrective/001-status.md` | none |
 | E002 provider selector receipt and guard | closed | `plans/implementation/closure-evidence-completion-corrective/002-provider-selector-receipt-and-guard.md` | `plans/closure/closure-evidence-completion-corrective/002-status.md` | none |
-| E003 session panel readout and editor truth | conditionally closed | `plans/implementation/closure-evidence-completion-corrective/003-session-panel-readout-and-editor-truth.md` | `plans/closure/closure-evidence-completion-corrective/003-status.md` | the live half of P001's criterion 1 — a late attach sees a snapshot with no turn history and no production caller writes a replay checkpoint |
-| E004 snippet acceptance and panel activation | closed | `plans/implementation/closure-evidence-completion-corrective/004-snippet-acceptance-and-panel-activation.md` | `plans/closure/closure-evidence-completion-corrective/004-status.md` | none; P004 stays conditionally closed because four of its gates are test-evidenced only and the ambiguous notice's second id is not legible in either frame |
-| E005 browser local acceptance | conditionally closed | `plans/implementation/closure-evidence-completion-corrective/005-browser-local-acceptance.md` | `plans/closure/closure-evidence-completion-corrective/005-status.md` | criterion 10's first clause: no isolated-lane transcript file is named and no command produced it; the credential-bound description is named, not performed |
+| E003 session panel readout and editor truth | closed | `plans/implementation/closure-evidence-completion-corrective/003-session-panel-readout-and-editor-truth.md` | `plans/closure/closure-evidence-completion-corrective/003-status.md` | none — E008's receipt discharges the live half; the record's §8 (2026-12-07) records it |
+| E004 snippet acceptance and panel activation | closed | `plans/implementation/closure-evidence-completion-corrective/004-snippet-acceptance-and-panel-activation.md` | `plans/closure/closure-evidence-completion-corrective/004-status.md` | none — P004's five live gates are observed by E009 and the toast condition is closed by A007 |
+| E005 browser local acceptance | conditionally closed | `plans/implementation/closure-evidence-completion-corrective/005-browser-local-acceptance.md` | `plans/closure/closure-evidence-completion-corrective/005-status.md` | criterion 10's model description: a configured, credentialed model whose `supports_vision` is true (E012); the transcript clause is met by the E010 two-run transcript |
 | E006 review loop artifact truth | closed | `plans/implementation/closure-evidence-completion-corrective/006-review-loop-artifact-truth.md` | `plans/closure/closure-evidence-completion-corrective/006-status.md` | P006 keeps the same one credential-bound description; D2 answered 2026-12-05 as the attachment name |
 | E007 run survival and transcript guards | closed | `plans/implementation/closure-evidence-completion-corrective/007-run-survival-and-transcript-guards.md` | `plans/closure/closure-evidence-completion-corrective/007-status.md` | none — the owner's 2026-12-05 decision amends the plan's §8 (Correction 1) so the sixth outcome names the client decode error, its only reachable producer; the conversion branch is not claimed as exercised |
-| E008 projection checkpoint delivery | ready for handoff | `plans/implementation/closure-evidence-completion-corrective/008-projection-checkpoint-delivery.md` | — | closes E003's delivery half; no protocol, schema or migration change |
-| E009 P004 live gate completion | ready for handoff | `plans/implementation/closure-evidence-completion-corrective/009-p004-live-gate-completion.md` | — | closes the condition E004's record names; the older-daemon gate needs the 2026-11-27 binary |
-| E010 browser measurement completion | ready for handoff | `plans/implementation/closure-evidence-completion-corrective/010-browser-measurement-completion.md` | — | closes E005's first clause; the model description stays credential-bound |
-| E011 corpus citations and the final gate | ready for handoff | `plans/implementation/closure-evidence-completion-corrective/011-corpus-citations-and-final-gate.md` | — | records the owner's branch (i) for E007's criterion 1 and runs the final gate |
+| E008 projection checkpoint delivery | closed | `plans/implementation/closure-evidence-completion-corrective/008-projection-checkpoint-delivery.md` | `plans/closure/closure-evidence-completion-corrective/008-status.md` | none — the live lane took the `checkpoint_snapshot` branch |
+| E009 P004 live gate completion | closed | `plans/implementation/closure-evidence-completion-corrective/009-p004-live-gate-completion.md` | `plans/closure/closure-evidence-completion-corrective/009-status.md` | none — the five gates are observed; WP-B's mechanism is named |
+| E010 browser measurement completion | closed | `plans/implementation/closure-evidence-completion-corrective/010-browser-measurement-completion.md` | `plans/closure/closure-evidence-completion-corrective/010-status.md` | none — the measurements and the two-run transcript are recorded; the model description is E012's |
+| E011 corpus citations and the final gate | closed | `plans/implementation/closure-evidence-completion-corrective/011-corpus-citations-and-final-gate.md` | `plans/closure/closure-evidence-completion-corrective/011-status.md` | none — the citations resolve and the gate is green |
+| E012 screenshot-description condition | ready | `plans/implementation/closure-evidence-completion-corrective/012-screenshot-description-condition.md` | — | E005 criterion 10's model description: a configured, credentialed model whose `supports_vision` is true |
 
 ## Source verification
 
@@ -330,3 +350,5 @@ The one credential-bound screenshot-to-model receipt may remain owner-blocked; i
 2026-12-05 (follow-on registration) — E008–E011 were registered on the uncommitted `feat/auto-20261128-eff72923` tree. Read for E008: `crates/codegg-core/src/projection_replay/{store,retention,service}.rs`, `crates/codegg-protocol/src/projection/reducer.rs`, `src/core/daemon_refresh.rs::projection_snapshot_for_session`, `src/core/daemon_projection.rs`, `crates/codegg-tui/src/app/render.rs::build_session_vitals`, `tests/projection_replay/retention.inc` and `scripts/codegg_p001_session_frame.py`. Read for E009: `crates/codegg-tui/src/components/{toast,sidebar}.rs`, `crates/codegg-tui/src/commands/snippet.rs` and `plans/closure/session-panel-information-and-snippet/004-status.md`. Read for E010: `crates/codegg-config/src/schema.rs::Config` and `BrowserConfig`, `src/browser/{session,tools}.rs` and the E005 receipt. Read for E011: the three cited records and the receipts tree. The older-build and older-daemon behaviour E009 and E010 describe was measured this date with `~/.cargo/bin/codegg.bak-20261130-175524`, not read.
 
 2026-12-05 (E007 branch (i)) — the owner chose branch (i) after this registration, so E007's criterion 1 is met under the plan's amended §8 rather than a condition left standing. Read back after the edit: `plans/implementation/closure-evidence-completion-corrective/007-run-survival-and-transcript-guards.md` §8's `### Correction 1 (2026-12-05)` and its §10 case 3, and `plans/closure/closure-evidence-completion-corrective/007-status.md`'s header, §2 criterion 1 row, §5 and its own `### Correction 1`. No production or test file changed, and the conversion branch remains unexercised.
+
+2026-12-08 (A008–A011 and E012 registration) — the 2026-12-08 audit of the owner's acceptance document found the corrective work materially complete and the corpus behind it. Five plans are registered: A008 restored editor state (`plans/implementation/agent-findings-corrective/007-restored-editor-state.md`), A009 persisted turn truth (`.../008-persisted-turn-truth.md`), A010 acceptance status propagation (`.../009-acceptance-status-propagation.md`), A011 toolchain failure class (`.../010-toolchain-failure-class.md`) and E012 screenshot-description condition (`plans/implementation/closure-evidence-completion-corrective/012-screenshot-description-condition.md`). Read for A008: `crates/codegg-tui/src/app/state/manifest.rs` (`PersistedProjectTab`, `TuiWorkspaceManifest`), `.../state/restore.rs` (`RestorePlan`, `apply_restore_plan`), `crates/codegg-tui/src/route.rs` and `.../commands/editor.rs::open_editor`. Read for A009: `crates/codegg-core/src/session/message.rs` (`PartData::ToolCall`), `crates/codegg-core/src/session/store.rs` (the append/upsert family), `crates/codegg-tui/src/components/session_vitals.rs` (`CacheVitals`) and the WP-D receipt. Read for A010: the six named records and rows, the harness plan, and the acceptance document's dated blocks. Read for A011: `src/test_runner/types.rs::FailureClass`, `.../runner.rs` (the `toolchain-shim` insertion), `.../parse.rs` and `architecture/test_runner.md`'s variant table. Read for E012: `crates/codegg-providers/src/provider_core.rs::ModelInfo::supports_vision`, `provider_connection_models.supports_vision`, `src/browser/review.rs` (`screenshot_attachment`, `screenshot_withheld`) and ADR-0082's three-state note. No production code, test or guard changed to write these plans.
