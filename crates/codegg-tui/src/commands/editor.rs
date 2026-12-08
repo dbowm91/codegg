@@ -2898,9 +2898,7 @@ pub(crate) fn apply_document_deleted(
     // A deleted file is not a locator any more. Suppress the live attachment
     // so a save between the delete and the close cannot re-record it, and drop
     // a retained locator that named the same path.
-    if app.editor_state.path.as_deref() == Some(path.as_str())
-        && app.editor_state.scope == scope
-    {
+    if app.editor_state.path.as_deref() == Some(path.as_str()) && app.editor_state.scope == scope {
         app.editor_state.locator_suppressed = true;
     }
     if app

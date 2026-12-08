@@ -383,14 +383,10 @@ pub fn validate_manifest(manifest: &mut TuiWorkspaceManifest) -> Result<(), Mani
         .editor
         .as_mut()
         .map(|editor| {
-            editor.path = bounded_string(
-                editor.path.as_deref(),
-                MAX_PERSISTED_EDITOR_PATH_LEN,
-            )
-            .and_then(non_empty);
-            editor.project_id =
-                bounded_string(editor.project_id.as_deref(), MAX_PERSISTED_ID_LEN)
-                    .and_then(non_empty);
+            editor.path = bounded_string(editor.path.as_deref(), MAX_PERSISTED_EDITOR_PATH_LEN)
+                .and_then(non_empty);
+            editor.project_id = bounded_string(editor.project_id.as_deref(), MAX_PERSISTED_ID_LEN)
+                .and_then(non_empty);
             editor.workspace_id =
                 bounded_string(editor.workspace_id.as_deref(), MAX_PERSISTED_ID_LEN)
                     .and_then(non_empty);
@@ -632,10 +628,25 @@ mod tests {
 
     #[test]
     fn is_safe_relative_path_accepts_workspace_paths_and_refuses_authority_paths() {
-        for path in ["src/lib.rs", "README.md", "./src/main.rs", ".codegg/config.toml"] {
-            assert!(is_safe_relative_path(path), "{path} stays workspace-relative");
+        for path in [
+            "src/lib.rs",
+            "README.md",
+            "./src/main.rs",
+            ".codegg/config.toml",
+        ] {
+            assert!(
+                is_safe_relative_path(path),
+                "{path} stays workspace-relative"
+            );
         }
-        for path in ["", " ", "/etc/passwd", "../outside.rs", "a/../../b", "C:\\Windows"] {
+        for path in [
+            "",
+            " ",
+            "/etc/passwd",
+            "../outside.rs",
+            "a/../../b",
+            "C:\\Windows",
+        ] {
             assert!(!is_safe_relative_path(path), "{path} is never recorded");
         }
     }

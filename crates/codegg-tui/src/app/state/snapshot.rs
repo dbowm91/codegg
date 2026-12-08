@@ -243,12 +243,8 @@ mod tests {
         let mut tabs = ProjectTabs::new();
         tabs.add_and_activate(tab("a", Some("p1")));
         let retained = locator("src/lib.rs");
-        let snap = snapshot_from_tabs_with_sidebar_and_editor(
-            &tabs,
-            Some(true),
-            None,
-            Some(&retained),
-        );
+        let snap =
+            snapshot_from_tabs_with_sidebar_and_editor(&tabs, Some(true), None, Some(&retained));
         assert_eq!(snap.manifest.editor, Some(retained));
     }
 
@@ -257,12 +253,8 @@ mod tests {
         let mut tabs = ProjectTabs::new();
         tabs.add_and_activate(tab("a", Some("p1")));
         let retained = locator("../outside.rs");
-        let snap = snapshot_from_tabs_with_sidebar_and_editor(
-            &tabs,
-            Some(true),
-            None,
-            Some(&retained),
-        );
+        let snap =
+            snapshot_from_tabs_with_sidebar_and_editor(&tabs, Some(true), None, Some(&retained));
         assert!(snap.manifest.editor.is_none());
     }
 }

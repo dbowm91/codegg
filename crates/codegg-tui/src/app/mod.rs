@@ -677,8 +677,7 @@ pub struct App {
     /// brings the target tab's editor state in, and a position stored on the
     /// outgoing state is parked with the tab it came from. The open completion
     /// takes it exactly once.
-    pub pending_editor_presentation:
-        Option<crate::app::state::editor::EditorPendingPresentation>,
+    pub pending_editor_presentation: Option<crate::app::state::editor::EditorPendingPresentation>,
     /// Frontend projection client state (Session Projections M4).
     /// Owns the transport-neutral [`ProjectionClientController`], per-tab
     /// inactive summaries, cursor metadata, and artifact read lifecycle.
