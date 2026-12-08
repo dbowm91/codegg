@@ -1828,7 +1828,13 @@ fn composer_row(rows: &[String]) -> usize {
 #[tokio::test(flavor = "current_thread")]
 async fn toast_notifications_box_can_be_placed_without_changing_its_view() {
     let mut app = test_app();
-    app.messages_state.toasts.info("toast-box sentinel");
+    let mut toast = Toast::info("toast-box sentinel");
+    toast.created_at = std::time::Instant::now() - std::time::Duration::from_secs(60);
+    app.messages_state.toasts.add(toast);
+    assert!(
+        app.messages_state.toasts.tick(),
+        "the expired banner leaves retained history"
+    );
     app.ui_state.input_mode = InputMode::Insert;
     for ch in "/toast".chars() {
         app.on_key(plain(ch));
@@ -1871,9 +1877,19 @@ async fn toast_notifications_box_can_be_placed_without_changing_its_view() {
         after.iter().any(|line| line.contains("== Notifications")),
         "the placed panel keeps the Notifications view: {after:?}"
     );
+    let panel_text = after
+        .iter()
+        .filter_map(|line| {
+            let (before_right_border, _) = line.rsplit_once('│')?;
+            let (_, content) = before_right_border.rsplit_once('│')?;
+            Some(content)
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let panel_text = panel_text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        after.iter().any(|line| line.contains("toast-box sentinel")),
-        "the placed panel keeps the same toast content: {after:?}"
+        panel_text.contains("toast-box sentinel"),
+        "the placed panel keeps the same ordered toast content: {after:?}"
     );
     assert!(
         !after.iter().any(|line| line.contains("== Daemon log:")),
