@@ -350,7 +350,8 @@ impl ToastManager {
                 Block::default()
                     .borders(Borders::ALL)
                     .title(title)
-                    .border_style(Style::default().fg(color)),
+                    .border_style(Style::default().fg(color))
+                    .style(Style::default().bg(theme.background)),
             );
 
             frame.render_widget(paragraph, toast_area);
@@ -638,6 +639,34 @@ mod tests {
         manager.error("three");
         manager.success("not painted");
         assert_eq!(manager.rows_for(80), 12);
+    }
+
+    #[test]
+    fn the_toast_box_paints_an_opaque_theme_background() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut manager = ToastManager::new();
+            manager.info("body");
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).expect("test terminal");
+            terminal
+                .draw(|frame| manager.render(frame, frame.area(), &theme))
+                .expect("render toast");
+            let cell = terminal
+                .backend()
+                .buffer()
+                .cell((1, 1))
+                .expect("toast body cell");
+            assert_eq!(
+                cell.bg, theme.background,
+                "the toast interior must be opaque so a docked column cannot bleed through it"
+            );
+            assert_eq!(
+                cell.fg, theme.foreground,
+                "the toast body keeps the theme's foreground"
+            );
+        }
     }
 
     #[test]

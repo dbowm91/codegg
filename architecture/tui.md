@@ -2166,6 +2166,12 @@ takes no row from the composer and cannot move the transcript floor: the
 overlay is bounded by the transcript it covers, painted after the panels so it
 floats over a docked column, and before the dialog so a modal still wins.
 
+The box is opaque. `ToastManager::render` gives the toast's block the theme's
+background, so the column the toast floats over cannot bleed through the
+message: a toast is a box, and a box whose interior shows the surface behind
+it is not a box. The border keeps the level's colour and the body keeps the
+theme's foreground, so the text itself is unchanged.
+
 The box is sized before it paints, so the height estimate and the paint must be the
 same rows: `toast_height` counts with `crate::wrap::wrap_count` and the painter draws
 the rows `crate::wrap::wrap_to_strings` produced. A character count is not a row count
@@ -9135,6 +9141,8 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
 
 Verified the transcript's tool-call identity on 2026-12-08 against `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running` and the shared encoder's `src/wire/adaptation.rs::validate_tools`, and with the restored-session lane whose receipt is `plans/closure/agent-findings-corrective/receipts/wpd-restored-session-lane-20261208T022255Z.json`.
+
+Verified the toast's opaque background on 2026-12-08 against `crates/codegg-tui/src/components/toast.rs::ToastManager::render`, the block style it gives the toast's own box, and the paint order that puts the toast after the panels and before the dialog in `crates/codegg-tui/src/app/render.rs::App::render`.
 
 Verified Session panel turn-vitals fallback on 2026-12-05 against `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
 
