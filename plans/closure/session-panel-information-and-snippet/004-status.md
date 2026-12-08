@@ -1,6 +1,6 @@
 # Session Panel Milestone P004 — Closure Status
 
-Status: conditionally closed — E009's five gates are observed: the panel distinguishes an unanswered list from a verified empty; the 2026-11-27 protocol-v2 daemon paints `snippets unavailable` in the box and in the panel, by the current client's own three-second list timeout, because that build has no unknown-tag refusal path and silently ignores the request; two clients produce a real compare-and-set conflict and the record survives a re-list; `Tab` moves title → body → title and both body bounds refuse with their sentences at both widths; and the ambiguous notice paints its count and both identifiers at both widths. One cosmetic defect is recorded rather than fixed: the toast box paints no background, so the sidebar bleeds through the notice. See `plans/closure/closure-evidence-completion-corrective/009-status.md`.
+Status: closed — E009's five gates remain observed as this record states, and the one cosmetic defect it recorded rather than fixed (the toast box painting no background, so the sidebar bled through the notice) was repaired by A007 and measured from 8 bleeding cells to 0 in a live lane. See `plans/closure/agent-findings-corrective/006-status.md` and the dated block at the end of this record.
 
 Source implementation plan: plans/implementation/session-panel-information-and-snippet/004-snippet-store-and-box.md
 Accepted store contract: plans/adrs/ADR-0081-user-snippets-are-a-daemon-owned-store.md
@@ -292,3 +292,19 @@ receipt’s booleans; one boolean is corrected against its frame. The earlier no
 
 
 The full gate caught nine `clippy::explicit_auto_deref` errors in `crates/codegg-core/src/snippets/mod.rs` — the store's own helper calls wrote `&mut **tx` where `&mut tx` coerces through `ImmediateWrite`'s `DerefMut` — and two `clippy::question_mark` findings in `crates/codegg-tui/src/components/dialogs/snippet.rs`. All eleven were fixed in production; no assertion changed.
+
+## Header corrected (2026-12-08)
+
+The first status line said, in part, quoted:
+
+````text
+Status: conditionally closed — E009's five gates are observed: … One cosmetic defect is recorded rather than fixed: the toast box paints no background, so the sidebar bleeds through the notice. See `plans/closure/closure-evidence-completion-corrective/009-status.md`.
+````
+
+It now reads:
+
+````text
+Status: closed — E009's five gates remain observed as this record states, and the one cosmetic defect it recorded rather than fixed (the toast box painting no background, so the sidebar bled through the notice) was repaired by A007 and measured from 8 bleeding cells to 0 in a live lane. See `plans/closure/agent-findings-corrective/006-status.md` and the dated block at the end of this record.
+````
+
+Reason: A007 owns the repair and its closure record is `plans/closure/agent-findings-corrective/006-status.md`, whose status is **closed** and whose §4 measures the bleeding cells at **8 before** and **0 after** in the live lane `plans/closure/agent-findings-corrective/receipts/a007-toast-lane-20261208T063554Z.json`. The defect this record recorded rather than fixed is therefore no longer outstanding, and E009's five gates are unaffected. Earlier sections are not rewritten.

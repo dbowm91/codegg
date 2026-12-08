@@ -1,6 +1,6 @@
 # Agent Harness Capability and Output Clarity Corrective — Verified Findings
 
-Status: ready for handoff
+Status: implemented — the five verified findings landed on 2026-12-06 and are verified in the tree by `plans/closure/agent-harness-capability-corrective/001-status.md`.
 
 Repository baseline: fcd8b8e52 on feat/auto-20261128-eff72923 (2026-12-05).
 

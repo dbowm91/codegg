@@ -1,6 +1,6 @@
 # The corpus states the status the evidence supports (A010)
 
-Status: **ready**. Registered 2026-12-08.
+Status: **closing**. Implemented 2026-12-08: the three record headers, the registry rows, the harness record and the acceptance document's block are in place; the closing gate is owed. See `plans/closure/agent-findings-corrective/009-status.md`.
 Repository baseline: `ab490ee0d` on `feat/auto-20261128-eff72923`.
 
 Source record: the 2026-12-08 read-only audit of the owner's acceptance

@@ -1,6 +1,6 @@
 # Session Panel Milestone P001 — Closure Status
 
-Status: conditionally closed — criterion 1 is NOT DEMONSTRATED. The captured frames’ optional rows (LAST TURN, HIT/READ/NEW, SPEED (TURN)) are absent, and the receipt never recorded the in-memory projection snapshot/revision, so the cause is unknown. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The vitals unit defect the P001 investigation found in `crates/codegg-tui/src/app/render.rs::App::build_session_vitals` — milliseconds rendered as seconds, and a token rate derived from the wrong unit — is fixed in production and covered by a regression, but it does not supply criterion 1’s evidence.
+Status: closed — criterion 1 is demonstrated: E008's live lane painted every optional vitals row and the receipt records `criterion_1_met: true` with an empty `failures` list and an empty `missing_rows` list. See the dated block at the end of this record.
 
 Source implementation plan:
 - `plans/implementation/session-panel-information-and-snippet/001-panel-vitals-and-truthful-metrics.md`
@@ -154,3 +154,19 @@ Two test names this record cites no longer exist, so those citations are histori
 - `uppercase_j_and_k_reorder_only_inside_the_selected_section_block` is now `uppercase_j_and_k_reorder_within_the_selected_sections`, renamed under the flat selected-list model D1 chose on 2026-12-05.
 
 Neither rename narrows a claim: the first adds the reducer to the path under test, and the second drops a block boundary the code never enforced. Both new names pass on this tree.
+
+## Header corrected (2026-12-08)
+
+The first status line said, quoted:
+
+````text
+Status: conditionally closed — criterion 1 is NOT DEMONSTRATED. The captured frames’ optional rows (LAST TURN, HIT/READ/NEW, SPEED (TURN)) are absent, and the receipt never recorded the in-memory projection snapshot/revision, so the cause is unknown. The orchestrator’s `quick` gate is discharged: the `scripts/verify.sh quick` tier of `CARGO_BUILD_JOBS=2 scripts/verify.sh full` exited 0 on this tree. The vitals unit defect the P001 investigation found in `crates/codegg-tui/src/app/render.rs::App::build_session_vitals` — milliseconds rendered as seconds, and a token rate derived from the wrong unit — is fixed in production and covered by a regression, but it does not supply criterion 1’s evidence.
+````
+
+It now reads:
+
+````text
+Status: closed — criterion 1 is demonstrated: E008's live lane painted every optional vitals row and the receipt records `criterion_1_met: true` with an empty `failures` list and an empty `missing_rows` list. See the dated block at the end of this record.
+````
+
+Reason: E008's receipt `plans/closure/session-panel-information-and-snippet/receipts/p001-session-frame-20261207T055411Z-397.json` records `criterion_1_met: true`, an empty `failures` list and an empty `missing_rows` list, and a `result` carrying `cache_row_observed`, `completed_answer_observed` and `completed_turn_status_observed` with a completed durable turn receipt. Its `result` also names `checkpoint_seq` 7 and a 11790-byte snapshot. The receipt has **no** `snapshot_revision` key, so this record claims no revision. The frames it names are the two P001 frames at 150×45 and 240×45, and E003's own §8 reads them the same way. The registry row repeated the superseded word and was corrected in the same pass. Earlier sections are not rewritten.

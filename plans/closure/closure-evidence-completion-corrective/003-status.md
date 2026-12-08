@@ -1,6 +1,6 @@
 # Closure Evidence Completion E003 — Session Panel Readout and Editor Truth Closure Status
 
-Status: conditionally closed — criteria 3, 4, 5 and 6 are met and criterion 1's render half is proven by a test that now drives the reducer, but criterion 1's live half is not met and criterion 2 is only partly met. The condition is §5: the panel reads `ProjectionClient::active_snapshot()`, and a late attach to a daemon whose projection stream has no checkpoint is served a snapshot with no turn history, so the frames cannot show a completed turn's rows. That is a delivery and measurement gap in the product, not a render defect.
+Status: closed — every criterion this record names is met, and the condition §5 named was discharged on 2026-12-07. See §8 and the dated block below.
 
 Source implementation plan: `plans/implementation/closure-evidence-completion-corrective/003-session-panel-readout-and-editor-truth.md`
 Source subsystem roadmap: `plans/subsystems/closure-evidence-completion-corrective-addendum.md#7-milestones`
@@ -135,6 +135,22 @@ and the lane's database carries a `projection_checkpoint` row at
 were not about this milestone's own scope are unchanged; the three above are
 the ones this milestone discharges. The closure record is
 `plans/closure/closure-evidence-completion-corrective/008-status.md`.
+
+## 9. Header corrected (2026-12-08)
+
+The first status line said, quoted:
+
+````text
+Status: conditionally closed — criteria 3, 4, 5 and 6 are met and criterion 1's render half is proven by a test that now drives the reducer, but criterion 1's live half is not met and criterion 2 is only partly met. The condition is §5: the panel reads `ProjectionClient::active_snapshot()`, and a late attach to a daemon whose projection stream has no checkpoint is served a snapshot with no turn history, so the frames cannot show a completed turn's rows. That is a delivery and measurement gap in the product, not a render defect.
+````
+
+It now reads:
+
+````text
+Status: closed — every criterion this record names is met, and the condition §5 named was discharged on 2026-12-07. See §8 and the dated block below.
+````
+
+Reason: §8 records the discharge and cites the same receipt this block names — `plans/closure/session-panel-information-and-snippet/receipts/p001-session-frame-20261207T055411Z-397.json` with `criterion_1_met: true` and empty `failures` and `missing_rows` lists, the lane's `projection_checkpoint` row at `checkpoint_seq` 7 with a 11790-byte snapshot, and the production writer `src/core/daemon_refresh.rs::checkpoint_terminal_projection`. The registry's E003 row already read `closed`; the header was the only word that disagreed. Earlier sections are not rewritten.
 
 ## Source verification
 
