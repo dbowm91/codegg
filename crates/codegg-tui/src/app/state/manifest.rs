@@ -144,7 +144,7 @@ impl PersistedEditor {
 
 /// A lexical refusal, not containment: the daemon decides what the path resolves to.
 pub fn is_safe_relative_path(path: &str) -> bool {
-    if path.trim().is_empty() || has_windows_prefix(path) {
+    if path.trim().is_empty() || has_windows_drive_or_unc_prefix(path) {
         return false;
     }
     let mut has_normal = false;
@@ -160,10 +160,7 @@ pub fn is_safe_relative_path(path: &str) -> bool {
     has_normal
 }
 
-/// A manifest can be written on another platform, so a Windows drive or UNC
-/// prefix is refused lexically on every host: `Path::components` only
-/// recognizes it when the host itself is Windows.
-fn has_windows_prefix(path: &str) -> bool {
+fn has_windows_drive_or_unc_prefix(path: &str) -> bool {
     if path.starts_with(r"\\") {
         return true;
     }

@@ -9176,7 +9176,7 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 ## Source verification
 
 Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
-Verified the editor locator's refusal set on 2026-12-08 against `crates/codegg-tui/src/app/state/manifest.rs::is_safe_relative_path` and `crates/codegg-tui/src/app/state/manifest.rs::has_windows_prefix`, and re-measured `cargo test -p codegg-tui --lib manifest` (23 passed).
+Verified the editor locator's refusal set on 2026-12-08 against `crates/codegg-tui/src/app/state/manifest.rs::is_safe_relative_path` and `crates/codegg-tui/src/app/state/manifest.rs::has_windows_drive_or_unc_prefix`, and re-measured `cargo test -p codegg-tui --lib manifest` (23 passed).
 
 Verified the transcript's tool-call identity on 2026-12-08 against `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running` and the shared encoder's `src/wire/adaptation.rs::validate_tools`, and with the restored-session lane whose receipt is `plans/closure/agent-findings-corrective/receipts/wpd-restored-session-lane-20261208T022255Z.json`.
 
