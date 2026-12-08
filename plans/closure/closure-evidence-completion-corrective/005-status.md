@@ -1,6 +1,6 @@
 # Closure Evidence Completion E005 — Browser Local Acceptance Closure Status
 
-Status: conditionally closed — criteria 1–9 have local evidence at the scope the E005 receipt records, and criterion 10 is the one owner-blocked, credential-bound condition: no provider credential was available, so no screenshot-to-model description and no model-driven iteration was performed. This condition is named, not claimed. Two further items from P005's own §15 are likewise unrecorded and named: the measured browser launch time, and the older-build `[browser]` configuration answer with its dependency-warning measurement.
+Status: conditionally closed — criteria 1–9 and criterion 10's transcript-artifact clause have local evidence at the scope this record's receipts name. The criterion 10 model-description and model-driven-iteration clause is the single remaining condition, restated on 2026-12-08 in capability terms rather than credential terms: a configured, credentialed model whose `ModelInfo.supports_vision` is true. The active configured connection (`opencodego2`, `other:opencode_go`) is credentialed and publishes 18 models; every persisted `supports_vision` value is false, which `crates/codegg-providers/src/openai_compatible.rs` defines as "not advertised by discovery" and ADR-0082 records as unknown, never incapable. No screenshot-to-model description and no model-driven iteration is claimed. P005's launch, idle-close, dependency-warning and older-build measurements are recorded in `plans/closure/agent-media-and-browser/receipts/P005-measurements-2026-12-05.md`.
 
 Source implementation plan: `plans/implementation/closure-evidence-completion-corrective/005-browser-local-acceptance.md`
 Source subsystem roadmap: `plans/subsystems/closure-evidence-completion-corrective-addendum.md#7-milestones`
@@ -101,6 +101,34 @@ Corrected criterion 10 text:
 ````
 
 Reason: The two commands and observed outputs are transcribed in the named receipt. `tests/agent_loop/agent_loop_harness.inc::browser_act_approval_records_grant_deny_and_pending_args` is the approval run; `src/browser/tools.rs::live_browser_tool_navigates_and_stores_a_screenshot_artifact` is the screenshot run. These were two separate runs, not a provider-backed lane. No credential was available or used. Earlier historical sections are not rewritten.
+
+### Correction 2 (2026-12-08) — the credential reason is obsolete; the condition is restated in capability terms
+
+Previous first status line, quoted:
+
+````text
+Status: conditionally closed — criteria 1–9 have local evidence at the scope the E005 receipt records, and criterion 10 is the one owner-blocked, credential-bound condition: no provider credential was available, so no screenshot-to-model description and no model-driven iteration was performed. This condition is named, not claimed. Two further items from P005's own §15 are likewise unrecorded and named: the measured browser launch time, and the older-build `[browser]` configuration answer with its dependency-warning measurement.
+````
+
+New first status line:
+
+````text
+Status: conditionally closed — criteria 1–9 and criterion 10's transcript-artifact clause have local evidence at the scope this record's receipts name. The criterion 10 model-description and model-driven-iteration clause is the single remaining condition, restated on 2026-12-08 in capability terms rather than credential terms: a configured, credentialed model whose `ModelInfo.supports_vision` is true. The active configured connection (`opencodego2`, `other:opencode_go`) is credentialed and publishes 18 models; every persisted `supports_vision` value is false, which `crates/codegg-providers/src/openai_compatible.rs` defines as "not advertised by discovery" and ADR-0082 records as unknown, never incapable. No screenshot-to-model description and no model-driven iteration is claimed. P005's launch, idle-close, dependency-warning and older-build measurements are recorded in `plans/closure/agent-media-and-browser/receipts/P005-measurements-2026-12-05.md`.
+````
+
+Previous criterion 10 text, quoted:
+
+````text
+**Criterion 10 — transcript artifact met; model description credential-bound.** The transcript artifact is `plans/closure/agent-media-and-browser/receipts/E010-two-run-transcript-2026-12-05.md`. It names two separate credential-free runs, not one isolated agent lane: the live approval harness recorded the pending `browser_act` events with `args=None`, the grant result and the denial/no-op result; the screenshot run recorded attachment `browser-screenshot.png`, its durable handle, byte size and digest. Met for the transcript-artifact clause. The model description and model-driven iteration remain credential-bound and are not claimed.
+````
+
+Corrected criterion 10 text:
+
+````text
+**Criterion 10 — transcript artifact met; model description restated in capability terms.** The transcript artifact is `plans/closure/agent-media-and-browser/receipts/E010-two-run-transcript-2026-12-05.md`. It names two separate credential-free runs, not one isolated agent lane: the live approval harness recorded the pending `browser_act` events with `args=None`, the grant result and the denial/no-op result; the screenshot run recorded attachment `browser-screenshot.png`, its durable handle, byte size and digest. Met for the transcript-artifact clause. The model description and model-driven iteration are now the exact condition "a configured, credentialed model whose `ModelInfo.supports_vision` is true"; the 2026-12-08 inventory found no such model and records every false as ADR-0082's unknown state. No description is claimed.
+````
+
+Reason: The stated reason — no provider credential was available — is obsolete: `codegg auth status` reports an `opencode_go` API-key credential, and the active `opencodego2` connection is credentialed. The condition itself is not discharged. The 2026-12-08 capability inventory found zero rows with `supports_vision = 1` across every configured connection and persisted revision. `crates/codegg-providers/src/openai_compatible.rs` encodes an unadvertised capability as `false`, and `crates/codegg-providers/src/provider_core.rs::ModelInfo::image_discovery` maps only `true` to a positive fact, so ADR-0082's unknown state applies and no model is called incapable. The inventory, its query, and the credential status are in `plans/closure/closure-evidence-completion-corrective/receipts/e012-capability-inventory-20261208.json`. Earlier historical sections are not rewritten.
 
 ## Source verification
 
