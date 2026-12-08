@@ -87,14 +87,12 @@ A skill earns its place by being **loadable when it is needed** and
 Rust 1.89+, edition 2021.
 
 ```bash
-scripts/verify.sh quick   # canonical sanity: rustfmt, the generated-asset
-                          # checks, the guards in run_guards(), and a
-                          # workspace check
-scripts/verify.sh full    # quick + clippy (-D warnings) + the trusted sandbox
-                          # helper build (the sandboxed integration tests load
-                          # it from the profile directory) + nextest workspace
-                          # sweep (profile ci) + bounded feature pass
-scripts/verify.sh scoped  # quick's guards + only the tests the change affects
+scripts/verify.sh quick   # iteration gate (<3 min): fmt, generated assets,
+                          # the read-only `plain` guards, workspace type-check
+scripts/verify.sh full    # pre-push gate: every guard with its self-tests,
+                          # clippy -D warnings, sandbox-helper build, nextest
+                          # sweep (profile ci), bounded feature pass
+scripts/verify.sh scoped  # quick's guard tier + only the affected tests
 cargo fmt                 # rustfmt: max_width 100, 4-space; non-Rust files 2-space
 ```
 
@@ -182,8 +180,10 @@ scripts/verify.sh scoped [base-ref]  # quick's guards + affected tests only
 A guard that runs only when somebody remembers it protects nothing, so the
 guards whose defects fail **silently** are wired into `run_guards()` and CI,
 and each carries a `--self-test` that injects the defect and proves rejection.
-**CI is a strict subset of quick** — it runs nothing quick does not — so a green
-CI run does not imply a green `quick`. Re-derive rather than trust a list:
+**CI is a strict subset of `full`** — it runs nothing `full` does not — so a
+green CI run does not imply a green `full`. `quick` runs the read-only
+`plain` tier and `full` adds the self-tests; a guard change earns the tier
+that proves the guard. Re-derive rather than trust a list:
 
 ```bash
 diff <(awk '/^run_guards\(\)/,/^}/' scripts/verify.sh | grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' | sort -u) \

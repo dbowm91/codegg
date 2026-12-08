@@ -9,44 +9,38 @@ total; command output at a specific revision is the authoritative count.
 ## Canonical Verification Commands
 
 ```bash
-scripts/verify.sh quick    # cheap sanity for ordinary iteration
-scripts/verify.sh full     # broad verification before handoff or release
+scripts/verify.sh quick    # iteration gate: read-only guards + workspace check
+scripts/verify.sh full     # pre-push gate: every guard, clippy, full suite
 ```
 
 ### `verify.sh quick`
 
-1. `cargo fmt --check --all`
-2. `generate_builtin_agents.py --check`
-3. `check-core-boundary.sh`
-4. `check-client-boundary.sh`
-5. `check-desktop-boundary.sh`
-6. `check_sandbox_contract.py`
-7. `check_execution_ownership.py`
-8. `check_tui_project_authority.py`
-9. `check_tui_editor_text_authority.py`
-10. `check_http_route_disposition.py`
-11. `check_audit_coverage.py`
-12. `check_scheduler_bypass.py`
-13. `check_provider_wire_boundary.py`
-14. `check_provider_wire_cutover.py`
-15. `check_openai_endpoint_composition.py`
-16. `check_provider_catalog_consistency.py`
-17. `check_provider_resilience_ownership.py`
-18. `check_eggwork_target_routing.py`
-19. `check_eggwork_target_routing.py --self-test`
-20. `cargo check --workspace --all-targets --locked`
+The iteration gate, bounded at roughly three minutes on a warm tree:
 
-Quick runs **20** steps (19 checks plus the workspace `cargo check`). The
-boundary and provider-wire guards were added after this list was first
-written; `scripts/verify.sh` is the authority.
+1. **The `plain` guard tier** — read-only, mutually independent guards, run
+   concurrently (`GUARD_JOBS`, default 4). The tier is not enumerated here:
+   `python3 scripts/run_guards.py --list < <(sed -n "/^run_guards()/,/^}/p"
+   scripts/verify.sh)` reads the recorded set, and a hand-maintained copy of
+   this list drifted twice.
+2. `cargo check --workspace --locked` — the library and binary targets.
+
+Measured on a warm tree: the 142 plain guards take ~50 s, and `cargo check`
+costs 1 s with fresh fingerprints or ~13 s after an edit in the root crate.
 
 ### `verify.sh full`
 
-Runs quick first, then:
+The pre-push gate:
 
-1. `cargo clippy --workspace --all-targets --locked -- -D warnings`
-2. `cargo nextest run --workspace --locked --profile ci`
-3. `cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile ci`
+1. Every guard, in both tiers (`plain` concurrent, `self-test` serial).
+2. `cargo clippy --workspace --all-targets --locked -- -D warnings`. The
+   workspace type-check `quick` performs is not repeated here: clippy covers
+   the same targets, and running both is two full traversals of one graph.
+3. The trusted sandbox helper, built and copied into the profile `deps`
+   directory the sandboxed integration tests load it from.
+4. `cargo nextest run --workspace --locked --profile ci`.
+5. The bounded feature pass: `-p codegg --features
+   server,plugins,lsp-test-support --profile subset --lib --test
+   lsp_test_support --test server_feature`.
 
 Both modes set `CARGO_BUILD_JOBS=2` by default. Test execution runs
 under nextest profile `ci` (see below); plain `cargo test` broad runs
@@ -1456,9 +1450,10 @@ and that failure names the region that landed on the wrong row.
 
 ## Guard catalogue
 
-`scripts/check_*` are the repository's static guards. `scripts/verify.sh quick`
-runs the set inside `run_guards()`; CI runs a strict subset of it. Two rules
-follow from that: a guard nothing runs protects nothing, and a guard that cannot
+`scripts/check_*` are the repository's static guards. `scripts/verify.sh`
+records the set inside `run_guards()`, tiered: `quick` runs the read-only
+`plain` tier, `full` runs both tiers, and CI runs a strict subset of `full`.
+Two rules follow from that: a guard nothing runs protects nothing, and a guard that cannot
 fail on an injected defect is not evidence. So a guard whose defect fails
 **silently** is wired into both, carries a `--self-test` that injects the
 defect and proves rejection, and is never weakened to make a tree pass.
@@ -1472,9 +1467,9 @@ diff <(awk '/^run_guards\(\)/,/^}/' scripts/verify.sh | grep -oE 'scripts/check[
      <(grep -oE 'scripts/check[-_][a-z0-9_.-]+\.(py|sh)' .github/workflows/ci.yml | sort -u)
 ```
 
-Every line the first list has and the second lacks is a quick-only guard; that
+Every line the first list has and the second lacks is a local-only guard; that
 is expected. A guard in neither list is a guard nothing runs. CI is a strict
-subset by policy, so a green CI run does not imply a green `quick`.
+subset by policy, so a green CI run does not imply a green `full`.
 
 ### Reading Rust source
 
@@ -1634,6 +1629,17 @@ Corrected:
   `check_provider_resilience_ownership.py`, and
   `check_eggwork_target_routing.py`. Verified against the `==> ` echo order in
   `scripts/verify.sh:50`-`:107`.
+Re-verified 2026-12-08 for the verification tiers: `run_guards()` now records
+each guard as a `<tier> <command>` line and pipes that list to
+`scripts/run_guards.py`, which runs the read-only `plain` tier concurrently
+and the `self-test` tier serially. Re-derived at this revision: 142 `plain`
+and 114 `--self-test` invocations over 143 distinct scripts, 0 unwired, 0
+missing paths, 18 guards in no hosted step. Measured on the maintainer
+machine, warm tree: `plain` 50.4 s, `self-test` 189.2 s, `quick` 53.9 s end
+to end (~67 s after an edit in the root crate). The 2026-10-06 and
+2026-12-03 passes stand for everything they covered; the step list they
+quoted is now read from the recorded tiers instead.
+
 - **CI step list 13 → 14 steps.** Added the TUI editor text-authority guard
   between the TUI project authority and HTTP route disposition guards
   (`.github/workflows/ci.yml:110`).
