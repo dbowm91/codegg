@@ -3,7 +3,10 @@
 //! Snapshots are intentionally read-only projections: nothing in the
 //! `ProjectTabs` collection is mutated by snapshotting.
 
-use crate::app::state::manifest::{ManifestPreferences, PersistedProjectTab, TuiWorkspaceManifest};
+use crate::app::state::manifest::{
+    is_safe_relative_path, ManifestPreferences, PersistedEditor, PersistedProjectTab,
+    TuiWorkspaceManifest,
+};
 use crate::app::state::persistence::PersistedSnapshot;
 use crate::app::state::project_tabs::ProjectTabs;
 
@@ -23,6 +26,22 @@ pub fn snapshot_from_tabs(tabs: &ProjectTabs) -> PersistedSnapshot {
 pub fn snapshot_from_tabs_with_sidebar(
     tabs: &ProjectTabs,
     sidebar_visible: Option<bool>,
+) -> PersistedSnapshot {
+    snapshot_from_tabs_with_sidebar_and_editor(tabs, sidebar_visible, None, None)
+}
+
+/// Build a [`PersistedSnapshot`] that also carries the editor locator.
+///
+/// `editor` is the live attachment: its offsets and its daemon-confirmed
+/// project/workspace binding are recorded only while a workspace-scoped
+/// document is attached. `retained` is the locator loaded from disk and not
+/// yet consumed; it keeps the intent across a save that happens before the
+/// owning tab is active. The live attachment wins.
+pub fn snapshot_from_tabs_with_sidebar_and_editor(
+    tabs: &ProjectTabs,
+    sidebar_visible: Option<bool>,
+    editor: Option<&crate::app::state::EditorState>,
+    retained: Option<&PersistedEditor>,
 ) -> PersistedSnapshot {
     let ordered = tabs.ordered();
     let mut manifest = TuiWorkspaceManifest {
@@ -49,7 +68,41 @@ pub fn snapshot_from_tabs_with_sidebar(
 
     manifest.preferences = ManifestPreferences { sidebar_visible };
 
+    manifest.editor = editor
+        .and_then(editor_locator)
+        .or_else(|| retained.filter(|locator| locator.has_safe_path()).cloned());
+
     PersistedSnapshot { manifest }
+}
+
+/// The locator of the live editor attachment, if it is a workspace-scoped
+/// document whose daemon-confirmed binding and offsets can be recorded.
+///
+/// No content, selection, scope root or absolute path is read. The path is
+/// the one the editor opened, lexically checked here; the daemon still owns
+/// containment when the locator is restored.
+fn editor_locator(editor: &crate::app::state::EditorState) -> Option<PersistedEditor> {
+    if editor.locator_suppressed {
+        return None;
+    }
+    let session = editor.session.as_ref()?;
+    let info = session.attachment_info()?;
+    if info.scope != codegg_protocol::document::DocumentScope::Workspace {
+        return None;
+    }
+    let path = editor.path.clone().unwrap_or(info.relative_path);
+    if !is_safe_relative_path(&path) {
+        return None;
+    }
+    let presentation = session.presentation();
+    Some(PersistedEditor {
+        path: Some(path),
+        project_id: Some(info.project_id),
+        workspace_id: Some(info.workspace_id),
+        cursor_byte: presentation.cursor_byte,
+        viewport_line: presentation.viewport_line,
+        view_scroll: presentation.view_scroll,
+    })
 }
 
 /// Build an empty snapshot. Used on startup before any tabs have
@@ -172,5 +225,44 @@ mod tests {
     fn empty_snapshot_is_default() {
         let snap = empty_snapshot();
         assert!(snap.manifest.ordered_tabs.is_empty());
+    }
+
+    fn locator(path: &str) -> crate::app::state::manifest::PersistedEditor {
+        crate::app::state::manifest::PersistedEditor {
+            path: Some(path.to_string()),
+            project_id: Some("proj-a".into()),
+            workspace_id: Some("ws-a".into()),
+            cursor_byte: 7,
+            viewport_line: 2,
+            view_scroll: None,
+        }
+    }
+
+    #[test]
+    fn a_retained_locator_survives_a_snapshot_without_an_open_editor() {
+        let mut tabs = ProjectTabs::new();
+        tabs.add_and_activate(tab("a", Some("p1")));
+        let retained = locator("src/lib.rs");
+        let snap = snapshot_from_tabs_with_sidebar_and_editor(
+            &tabs,
+            Some(true),
+            None,
+            Some(&retained),
+        );
+        assert_eq!(snap.manifest.editor, Some(retained));
+    }
+
+    #[test]
+    fn an_unsafe_retained_locator_is_never_written() {
+        let mut tabs = ProjectTabs::new();
+        tabs.add_and_activate(tab("a", Some("p1")));
+        let retained = locator("../outside.rs");
+        let snap = snapshot_from_tabs_with_sidebar_and_editor(
+            &tabs,
+            Some(true),
+            None,
+            Some(&retained),
+        );
+        assert!(snap.manifest.editor.is_none());
     }
 }

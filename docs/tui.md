@@ -387,6 +387,8 @@ Use `/terminal` to open an interactive terminal. Its `attach`, `resume`, `show`,
 
 Use `/files` or `Ctrl+T` to browse the active workspace; the keys are in [Browsing files](#browsing-files). The editor has its own Normal and Insert modes. Press `Space` in the editor for the menu of keys it offers, and `Space ?` for its command palette. LSP setup and diagnostics are covered in [docs/LSP.md](LSP.md).
 
+The editor tab survives a restart. Closing the TUI and starting it again in the same home reopens the file you were editing and puts the cursor and the viewport back where they were. The remembered value is a workspace-relative path plus the cursor position — never the file's contents and never an absolute path — and it is restored only for the project and workspace the file was opened in. The TUI does not decide which directory that is: the daemon still authorizes the open, so a file that has since been moved or is no longer inside the workspace opens nothing.
+
 ## Browsing files
 
 `Ctrl+T` opens a tree pane beside the editor; `/files` opens the same navigator as a box you can dock into the side panel with `Shift+L`. Both read the same navigation and the same selection, so the keys below mean the same thing in both. The **filter** is the one thing they do not share: the Ctrl+T pane's filter lives in the app's tree state and the `/files` box keeps its own.

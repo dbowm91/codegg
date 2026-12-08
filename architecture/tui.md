@@ -7992,6 +7992,38 @@ correcting is deliberate: the user may have meant to resume the older project,
 and discarding their restored tabs would be the opposite mistake — what is
 never acceptable is the two disagreeing invisibly.
 
+**The editor locator is persisted, and it is not a path authority.** The
+manifest carries an optional `editor` locator —
+`crates/codegg-tui/src/app/state/manifest.rs::PersistedEditor` — holding a
+workspace-relative `path`, the daemon-confirmed `project_id` and
+`workspace_id`, and the presentation offsets `cursor_byte`,
+`viewport_line` and `view_scroll`. It never holds file content and never an
+absolute path: `is_safe_relative_path` refuses an absolute path and a `..`
+component at load, and the bounding keeps the tabs while dropping the
+locator. The locator is recorded from `attachment_info()` only while the
+attachment's scope is `DocumentScope::Workspace`, so a global-scope document
+and an unsaved buffer are never persisted.
+
+The restore ordering is the part that has to hold.
+`crates/codegg-tui/src/commands/manifest_restore.rs::maybe_restore_editor`
+opens only when the locator's `project_id` and `workspace_id` match the
+**active** tab and that tab's `workspace_root` is bound; otherwise it retains
+the locator and issues no request, and the tab-switch, session-activation and
+project-picker seams retry it. The open itself is one `open_editor` naming
+`DocumentScope::Workspace`, so the daemon's `DocumentOpen` remains the only
+containment authority — the TUI resolves no root and joins no path.
+
+The presentation is applied after the open settles, and it waits on `App`
+rather than on `EditorState`: opening a document calls `activate_center_tab`,
+which swaps the target tab's own `EditorState` in, so a position queued on
+the outgoing state is parked with the tab it came from and the completion
+finds nothing to apply. `App::pending_editor_presentation` is taken exactly
+once by `apply_pending_editor_presentation` after `reset_for_open`, with the
+byte clamped to a UTF-8 boundary and the line clamped to the last line. A
+refused open clears the retained locator so the next save does not re-record
+a file that did not open, and a delete suppresses the live locator before the
+close.
+
 **Focus and layout.** The layout split degrades to the full-width editor on a
 narrow terminal rather than producing a degenerate pane. While the tree is
 focused it claims a strict subset of keys — `j`/`k` to move, `Ctrl+d`/`Ctrl+u`

@@ -49,7 +49,10 @@ pub use chat::{
 };
 pub use diagnostics::TuiDiagnostics;
 pub use dialog::DialogState;
-pub use editor::{EditorNotice, EditorNoticeSeverity, EditorOperation, EditorState, EditorStatus};
+pub use editor::{
+    EditorNotice, EditorNoticeSeverity, EditorOperation, EditorPendingPresentation, EditorState,
+    EditorStatus,
+};
 pub use execution_context::{
     resolve_active as resolve_active_execution_context, ProjectExecutionContext,
 };

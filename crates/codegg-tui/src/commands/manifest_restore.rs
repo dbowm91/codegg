@@ -78,6 +78,16 @@ pub(crate) fn apply_manifest_restore(app: &mut App) {
     // Record the daemon instance hint for diagnostic purposes.
     app.manifest_daemon_hint = manifest.daemon_instance_hint.clone();
 
+    // The editor locator is examined once per run. A later restore replay
+    // must not resurrect one this run already consumed or refused.
+    if !app.manifest_editor_locator_loaded {
+        app.retained_editor_locator = manifest
+            .editor
+            .clone()
+            .filter(|locator| locator.has_safe_path());
+        app.manifest_editor_locator_loaded = true;
+    }
+
     if manifest.ordered_tabs.is_empty() {
         tracing::debug!(
             target: "codegg::tui::manifest",
@@ -249,6 +259,61 @@ fn record_launch_override(app: &mut App, root: &std::path::Path) {
     app.messages_state.toasts.warning(&message);
 }
 
+/// Open the retained editor locator once its owning tab is active and its
+/// workspace root is bound.
+///
+/// The locator is presentation intent, not authority: the path is passed to
+/// the existing workspace-scope opener and the daemon's `DocumentOpen` decides
+/// containment. A locator whose project/workspace is not the active tab is
+/// retained and opens nothing; the user reaches it by activating that tab.
+/// The open is asynchronous, so the window position rides
+/// `App::pending_editor_presentation` and is applied after `reset_for_open`.
+pub(crate) fn maybe_restore_editor(app: &mut App) {
+    let Some(locator) = app.retained_editor_locator.clone() else {
+        return;
+    };
+    let (Some(path), Some(project_id), Some(workspace_id)) = (
+        locator.path.clone(),
+        locator.project_id.clone(),
+        locator.workspace_id.clone(),
+    ) else {
+        app.retained_editor_locator = None;
+        return;
+    };
+    let Some(tab) = app.project_tabs.active() else {
+        return;
+    };
+    if tab.project_id.as_deref() != Some(project_id.as_str())
+        || tab.workspace_id.as_deref() != Some(workspace_id.as_str())
+    {
+        return;
+    }
+    // The binding is the daemon-resolved root, never the process cwd. Until
+    // it lands, keep the locator and issue no request.
+    if tab.workspace_root.is_none() {
+        return;
+    }
+
+    app.retained_editor_locator = None;
+    let pending = crate::app::state::EditorPendingPresentation {
+        cursor_byte: locator.cursor_byte,
+        viewport_line: locator.viewport_line,
+        view_scroll: locator.view_scroll,
+    };
+    if app.editor_state.is_open()
+        && app.editor_state.path.as_deref() == Some(path.as_str())
+        && app.editor_state.scope == codegg_protocol::document::DocumentScope::Workspace
+    {
+        // The tab switch already brought this attachment back; apply the
+        // window once rather than issuing a second open.
+        app.pending_editor_presentation = Some(pending);
+        crate::commands::editor::apply_pending_editor_presentation(app);
+        return;
+    }
+    app.pending_editor_presentation = Some(pending);
+    crate::commands::editor::open_editor(app, &path);
+}
+
 /// Apply a [`RestorePlan`] to the TUI. The plan's pending heavy
 /// load is routed through the existing view-switch coordinator so
 /// the heavy session view is loaded exactly once.
@@ -298,6 +363,12 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
     // Persist the normalized manifest. The TUI's existing save
     // scheduling will debounce and write.
     app.schedule_manifest_save();
+
+    // The restored tab's workspace binding is now on the tab. Open the
+    // editor before session activation takes the app into its loading state,
+    // which `project_execution_context` refuses; if the root is not bound yet,
+    // the activation completion retries.
+    maybe_restore_editor(app);
 
     // Resolve the persisted session through the daemon before binding it.
     if let Some(session_id) = heavy_target

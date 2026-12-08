@@ -245,6 +245,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     app.editor_state.operation = Some(EditorOperation::Open);
     app.editor_state.status = EditorStatus::Opening;
     app.editor_state.clear_notice();
+    app.editor_state.locator_suppressed = false;
     app.editor_state.path = Some(path.clone());
     app.editor_state.scope = scope;
 
@@ -771,6 +772,35 @@ pub(crate) fn open_editor_template_in(
     }
 }
 
+/// Apply a persisted window position to the document that just opened.
+///
+/// Takes the pending value exactly once, so a repeated completion or a later
+/// document cannot inherit it. The cursor is clamped to the replica's byte
+/// length and walked back to a UTF-8 boundary; the viewport and the optional
+/// view-mode offset are clamped to the last line. Nothing here reads or
+/// writes document content.
+pub(crate) fn apply_pending_editor_presentation(app: &mut App) {
+    let Some(pending) = app.pending_editor_presentation.take() else {
+        return;
+    };
+    let Some(session) = app.editor_state.session.as_mut() else {
+        return;
+    };
+    let Some(snapshot) = session.try_snapshot() else {
+        return;
+    };
+    let len = snapshot.len_bytes();
+    let max_line = snapshot.len_lines().saturating_sub(1);
+    let mut cursor = pending.cursor_byte.min(len);
+    while cursor > 0 && !snapshot.is_byte_boundary(cursor) {
+        cursor -= 1;
+    }
+    let presentation = session.presentation_mut();
+    presentation.cursor_byte = cursor;
+    presentation.viewport_line = pending.viewport_line.min(max_line);
+    presentation.view_scroll = pending.view_scroll.map(|value| value.min(max_line));
+}
+
 /// Apply a completed `DocumentOpen`; a failure detaches the session entirely,
 /// because the editor must never show a partially populated buffer and the
 /// controller holds no attachment of its own after a failed open.
@@ -807,6 +837,10 @@ pub(crate) fn apply_editor_opened(
         app.editor_state.operation = None;
         app.editor_state.status = EditorStatus::Closed;
         app.editor_state.detach();
+        // A refused restore opens nothing; do not keep retrying it on every
+        // save, and do not leave the locator in the manifest as if it opened.
+        app.retained_editor_locator = None;
+        app.schedule_manifest_save();
         leave_editor_view(app);
         app.messages_state
             .toasts
@@ -821,6 +855,9 @@ pub(crate) fn apply_editor_opened(
     if let Some(session) = app.editor_state.session.as_mut() {
         session.presentation_mut().reset_for_open();
     }
+    apply_pending_editor_presentation(app);
+    app.editor_state.locator_suppressed = false;
+    app.schedule_manifest_save();
     // D1: the unnamed register is seeded from the system clipboard **once**,
     // at open, so `p` pastes what the reader copied in another application.
     // The seed is here because the App layer owns the clipboard; the buffer
@@ -2561,6 +2598,16 @@ pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
     let Some(tab) = app.ui_state.files.remove_tab(id) else {
         return;
     };
+    // The tab is gone, so a locator that named it is no longer restorable.
+    if app
+        .retained_editor_locator
+        .as_ref()
+        .and_then(|locator| locator.path.as_deref())
+        == Some(tab.path.as_str())
+    {
+        app.retained_editor_locator = None;
+    }
+    app.schedule_manifest_save();
     let Some(state) = tab.parked else {
         return;
     };
@@ -2848,6 +2895,23 @@ pub(crate) fn apply_document_deleted(
         app.messages_state.toasts.error(&message);
         return;
     }
+    // A deleted file is not a locator any more. Suppress the live attachment
+    // so a save between the delete and the close cannot re-record it, and drop
+    // a retained locator that named the same path.
+    if app.editor_state.path.as_deref() == Some(path.as_str())
+        && app.editor_state.scope == scope
+    {
+        app.editor_state.locator_suppressed = true;
+    }
+    if app
+        .retained_editor_locator
+        .as_ref()
+        .and_then(|locator| locator.path.as_deref())
+        == Some(path.as_str())
+    {
+        app.retained_editor_locator = None;
+    }
+    app.schedule_manifest_save();
     if crate::commands::agent_editor::is_agent_config_path(&path, scope) {
         super::agents::refresh_assets_for_session(
             app,
@@ -4133,6 +4197,16 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) -> bool {
         .then(|| current_local_editor_revision(app))
         .flatten();
     let viewport_before = current_viewport_line(app);
+    let cursor_before = app
+        .editor_state
+        .session
+        .as_ref()
+        .map(|session| session.presentation().cursor_byte);
+    let view_scroll_before = app
+        .editor_state
+        .session
+        .as_ref()
+        .and_then(|session| session.presentation().view_scroll);
     let consumed = dispatch_editor_key(app, key);
     // A scroll moves the viewport the semantic-token range covers, so it
     // re-asks on the same quiet period an edit uses. Arming replaces the
@@ -4159,6 +4233,26 @@ pub(crate) fn handle_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
     }
     capture_recorded_key(app, key);
+    // An editor-only session changes no `ProjectTabs` state, so the manifest
+    // save must be scheduled here or the cursor/viewport never reaches disk.
+    // The persistence service debounces, so one schedule per moved key is one
+    // write per quiet period.
+    let cursor_after = app
+        .editor_state
+        .session
+        .as_ref()
+        .map(|session| session.presentation().cursor_byte);
+    let view_scroll_after = app
+        .editor_state
+        .session
+        .as_ref()
+        .and_then(|session| session.presentation().view_scroll);
+    if cursor_before != cursor_after
+        || viewport_before != current_viewport_line(app)
+        || view_scroll_before != view_scroll_after
+    {
+        app.schedule_manifest_save();
+    }
     consumed
 }
 

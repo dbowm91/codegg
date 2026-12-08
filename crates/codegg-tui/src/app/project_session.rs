@@ -208,6 +208,9 @@ impl App {
                 }
             }
             crate::commands::primary_projection::bind_active_session(self);
+            // Activating the tab that owns the retained editor locator is how
+            // the user reaches it. If the tab is not the owner, nothing opens.
+            crate::commands::manifest_restore::maybe_restore_editor(self);
         }
         switched
     }

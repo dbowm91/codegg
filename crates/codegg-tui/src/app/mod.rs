@@ -663,6 +663,22 @@ pub struct App {
     /// later evidence (catalog refresh, further `ProjectGet`
     /// completions) from re-driving a restore that already succeeded.
     pub manifest_restore_announced: bool,
+    /// The editor locator loaded from the manifest, retained until its owning
+    /// tab is active and its workspace is bound. Consumed by the restore open,
+    /// or cleared by a refused open, a close, a delete or a tab removal.
+    pub retained_editor_locator: Option<crate::app::state::manifest::PersistedEditor>,
+    /// Whether this run has already examined the manifest's editor locator.
+    /// A later restore replay must not resurrect a locator that was consumed
+    /// or refused.
+    pub manifest_editor_locator_loaded: bool,
+    /// A window position to apply once, to the next successful document open.
+    ///
+    /// Held on the `App` rather than on `EditorState`: opening a document
+    /// brings the target tab's editor state in, and a position stored on the
+    /// outgoing state is parked with the tab it came from. The open completion
+    /// takes it exactly once.
+    pub pending_editor_presentation:
+        Option<crate::app::state::editor::EditorPendingPresentation>,
     /// Frontend projection client state (Session Projections M4).
     /// Owns the transport-neutral [`ProjectionClientController`], per-tab
     /// inactive summaries, cursor metadata, and artifact read lifecycle.
@@ -1384,6 +1400,9 @@ impl App {
             manifest_daemon_hint: None,
             restore_project_details: std::collections::HashMap::new(),
             manifest_restore_announced: false,
+            retained_editor_locator: None,
+            manifest_editor_locator_loaded: false,
+            pending_editor_presentation: None,
             projection_client: crate::app::state::ProjectionClientState::new(),
             presence: crate::app::state::PresenceState::new(),
             observer: crate::app::state::ObserverState::new(),
@@ -1942,6 +1961,9 @@ impl App {
             manifest_daemon_hint: None,
             restore_project_details: std::collections::HashMap::new(),
             manifest_restore_announced: false,
+            retained_editor_locator: None,
+            manifest_editor_locator_loaded: false,
+            pending_editor_presentation: None,
             projection_client: crate::app::state::ProjectionClientState::new(),
             presence: crate::app::state::PresenceState::new(),
             observer: crate::app::state::ObserverState::new(),
@@ -4058,10 +4080,12 @@ impl App {
     /// set model, set agent, etc.). The persistence service
     /// debounces, deduplicates, and writes atomically.
     pub fn schedule_manifest_save(&mut self) {
-        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar;
-        let snap = snapshot_from_tabs_with_sidebar(
+        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar_and_editor;
+        let snap = snapshot_from_tabs_with_sidebar_and_editor(
             &self.project_tabs,
             Some(self.ui_state.sidebar_visible),
+            Some(&self.editor_state),
+            self.retained_editor_locator.as_ref(),
         );
         self.manifest_persistence.schedule_save(snap);
     }
@@ -4074,12 +4098,14 @@ impl App {
     pub fn flush_manifest(
         &mut self,
     ) -> Result<bool, crate::app::state::persistence::PersistenceError> {
-        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar;
+        use crate::app::state::snapshot::snapshot_from_tabs_with_sidebar_and_editor;
         // Refresh the snapshot first so the on-disk file matches
         // the in-memory state at flush time.
-        let snap = snapshot_from_tabs_with_sidebar(
+        let snap = snapshot_from_tabs_with_sidebar_and_editor(
             &self.project_tabs,
             Some(self.ui_state.sidebar_visible),
+            Some(&self.editor_state),
+            self.retained_editor_locator.as_ref(),
         );
         self.manifest_persistence.schedule_force_save(snap);
         self.manifest_persistence.flush()

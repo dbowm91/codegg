@@ -71,6 +71,11 @@ pub const MAX_PERSISTED_DAEMON_HINT_LEN: usize = 128;
 /// Length cap for preference string values.
 pub const MAX_PERSISTED_PREF_VALUE_LEN: usize = 64;
 
+/// Length cap for the persisted editor locator path. A workspace-relative
+/// path is bounded like every other manifest string; the daemon re-validates
+/// the path it receives.
+pub const MAX_PERSISTED_EDITOR_PATH_LEN: usize = 1024;
+
 /// File name for the persisted manifest inside the TUI state root.
 pub const MANIFEST_FILE_NAME: &str = "tab_manifest.json";
 
@@ -124,6 +129,64 @@ pub struct PersistedProjectTab {
     pub order_key: Option<String>,
 }
 
+/// One persisted editor locator: the workspace-relative file the editor
+/// had open, the offsets `TuiDocumentPresentation` carried, and the
+/// project/workspace the open was bound to.
+///
+/// Presentation intent only. The path is resolved by the daemon against the
+/// owning tab's bound workspace and is never a path authority; an absolute
+/// path or a `..` component is refused when recording and dropped on load.
+/// No file content, selection or undo history is persisted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedEditor {
+    /// Workspace-relative path, as the editor opened it.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Daemon-typed project the editor was bound to.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// Daemon-typed workspace the editor was bound to.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Cursor position as a UTF-8 byte offset into the replica.
+    #[serde(default)]
+    pub cursor_byte: usize,
+    /// First visible line, zero-based.
+    #[serde(default)]
+    pub viewport_line: usize,
+    /// Helix view mode offset, when the reader had scrolled the view.
+    #[serde(default)]
+    pub view_scroll: Option<usize>,
+}
+
+impl PersistedEditor {
+    /// Whether the locator names a workspace-relative path this frontend may
+    /// record. A lexical check only; the daemon still authorizes containment.
+    pub fn has_safe_path(&self) -> bool {
+        self.path.as_deref().is_some_and(is_safe_relative_path)
+    }
+}
+
+/// Whether `path` is a non-empty relative path with no parent or root
+/// component. This is a lexical refusal, not containment: the daemon decides
+/// what the path resolves to.
+pub fn is_safe_relative_path(path: &str) -> bool {
+    if path.trim().is_empty() {
+        return false;
+    }
+    let mut has_normal = false;
+    for component in Path::new(path).components() {
+        match component {
+            std::path::Component::Normal(_) => has_normal = true,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    has_normal
+}
+
 /// Bounded presentation preferences. The manifest only carries UI
 /// intent that is safe to remember across restarts; nothing in
 /// `preferences` may influence daemon authority decisions.
@@ -170,6 +233,10 @@ pub struct TuiWorkspaceManifest {
     /// Bounded presentation preferences.
     #[serde(default)]
     pub preferences: ManifestPreferences,
+    /// The editor the user had open, if any. Additive: old manifests load
+    /// with no editor and restore exactly as they did before.
+    #[serde(default)]
+    pub editor: Option<PersistedEditor>,
 }
 
 impl Default for TuiWorkspaceManifest {
@@ -182,6 +249,7 @@ impl Default for TuiWorkspaceManifest {
             active_project_id: None,
             active_session_id: None,
             preferences: ManifestPreferences::default(),
+            editor: None,
         }
     }
 }
@@ -306,6 +374,32 @@ pub fn validate_manifest(manifest: &mut TuiWorkspaceManifest) -> Result<(), Mani
     manifest.active_session_id =
         bounded_string(manifest.active_session_id.as_deref(), MAX_PERSISTED_ID_LEN)
             .and_then(non_empty);
+
+    // The editor locator is additive presentation intent. Bound its strings
+    // and drop it when it could name an authority path: an absolute path, a
+    // `..` component or a missing path is never restored, and the rest of the
+    // manifest keeps its tabs.
+    let editor_is_safe = manifest
+        .editor
+        .as_mut()
+        .map(|editor| {
+            editor.path = bounded_string(
+                editor.path.as_deref(),
+                MAX_PERSISTED_EDITOR_PATH_LEN,
+            )
+            .and_then(non_empty);
+            editor.project_id =
+                bounded_string(editor.project_id.as_deref(), MAX_PERSISTED_ID_LEN)
+                    .and_then(non_empty);
+            editor.workspace_id =
+                bounded_string(editor.workspace_id.as_deref(), MAX_PERSISTED_ID_LEN)
+                    .and_then(non_empty);
+            editor.has_safe_path()
+        })
+        .unwrap_or(false);
+    if !editor_is_safe {
+        manifest.editor = None;
+    }
 
     // Reject any tab that has neither a project_id nor any other
     // identifying field. An empty tab entry cannot be restored and
@@ -473,5 +567,87 @@ mod tests {
         let root = PathBuf::from("/tmp/codegg-tui");
         let p = default_manifest_path(&root);
         assert_eq!(p, PathBuf::from("/tmp/codegg-tui/tab_manifest.json"));
+    }
+
+    fn an_editor_locator(path: &str) -> PersistedEditor {
+        PersistedEditor {
+            path: Some(path.to_string()),
+            project_id: Some("proj-a".into()),
+            workspace_id: Some("ws-a".into()),
+            cursor_byte: 42,
+            viewport_line: 3,
+            view_scroll: Some(1),
+        }
+    }
+
+    #[test]
+    fn manifest_round_trips_with_an_editor_locator() {
+        let mut m = TuiWorkspaceManifest::default();
+        m.editor = Some(an_editor_locator("src/lib.rs"));
+        let json = serde_json::to_string(&m).unwrap();
+        let back: TuiWorkspaceManifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, m);
+        assert_eq!(
+            back.editor.and_then(|editor| editor.path),
+            Some("src/lib.rs".to_string())
+        );
+    }
+
+    #[test]
+    fn an_old_manifest_loads_without_an_editor() {
+        let json = r#"{
+            "schema_version": 1,
+            "ordered_tabs": [],
+            "preferences": {}
+        }"#;
+        let m: TuiWorkspaceManifest = serde_json::from_str(json).unwrap();
+        assert!(m.editor.is_none());
+    }
+
+    #[test]
+    fn an_absolute_editor_path_is_dropped_and_the_tabs_survive() {
+        let mut m = TuiWorkspaceManifest::default();
+        m.editor = Some(an_editor_locator("/etc/passwd"));
+        m.ordered_tabs.push(PersistedProjectTab {
+            project_id: Some("proj-a".into()),
+            workspace_id: None,
+            session_id: None,
+            label_hint: None,
+            selected_model_id: None,
+            selected_agent: None,
+            order_key: None,
+        });
+        validate_manifest(&mut m).unwrap();
+        assert!(m.editor.is_none());
+        assert_eq!(m.ordered_tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_parent_component_editor_path_is_dropped() {
+        let mut m = TuiWorkspaceManifest::default();
+        m.editor = Some(an_editor_locator("../outside.rs"));
+        validate_manifest(&mut m).unwrap();
+        assert!(m.editor.is_none());
+    }
+
+    #[test]
+    fn is_safe_relative_path_accepts_workspace_paths_and_refuses_authority_paths() {
+        for path in ["src/lib.rs", "README.md", "./src/main.rs", ".codegg/config.toml"] {
+            assert!(is_safe_relative_path(path), "{path} stays workspace-relative");
+        }
+        for path in ["", " ", "/etc/passwd", "../outside.rs", "a/../../b", "C:\\Windows"] {
+            assert!(!is_safe_relative_path(path), "{path} is never recorded");
+        }
+    }
+
+    #[test]
+    fn an_editor_locator_without_a_path_is_dropped() {
+        let mut m = TuiWorkspaceManifest::default();
+        m.editor = Some(PersistedEditor {
+            path: None,
+            ..an_editor_locator("src/lib.rs")
+        });
+        validate_manifest(&mut m).unwrap();
+        assert!(m.editor.is_none());
     }
 }

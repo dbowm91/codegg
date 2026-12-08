@@ -228,6 +228,9 @@ pub(crate) fn apply_session_activated(
         return;
     };
     app.set_session_with_workspace_root(session, Some(root));
+    // The activation supplied the daemon-resolved root; a retained editor
+    // locator whose tab had no root at restore time can now open.
+    crate::commands::manifest_restore::maybe_restore_editor(app);
 }
 
 /// Apply a `SessionRefreshed` completion.
