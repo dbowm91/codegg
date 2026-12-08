@@ -54,7 +54,7 @@ Modes:
 
 Guard tiers:
   plain       read-only, mutually independent, run concurrently
-              (GUARD_JOBS, default 4)
+              (GUARD_JOBS, default min(8, cores))
   self-test   injects a defect into a mirror of the tree and proves the
               guard rejects it; serial; part of full and the hosted job
 
@@ -79,7 +79,10 @@ run_guards() {
     local tier="all"
     local hosted=""
     local argument
-    local jobs="${GUARD_JOBS:-4}"
+    local jobs_args=()
+    if [ -n "${GUARD_JOBS:-}" ]; then
+        jobs_args=(--jobs "$GUARD_JOBS")
+    fi
     for argument in "$@"; do
         case "$argument" in
             --ci) hosted="--ci" ;;
@@ -87,8 +90,8 @@ run_guards() {
             *) echo "Error: unknown guard tier '$argument'" >&2; exit 2 ;;
         esac
     done
-    echo "==> guards (tier: $tier, jobs: $jobs)"
-    python3 "$REPO_ROOT/scripts/run_guards.py" --tier "$tier" --jobs "$jobs" $hosted <<'GUARDS'
+    echo "==> guards (tier: $tier, jobs: ${GUARD_JOBS:-auto})"
+    python3 "$REPO_ROOT/scripts/run_guards.py" --tier "$tier" ${jobs_args[@]+"${jobs_args[@]}"} $hosted <<'GUARDS'
 plain cargo fmt --check --all  # local-only
 plain python3 scripts/generate_builtin_agents.py --check
 plain python3 scripts/generate_subagent_names.py --check

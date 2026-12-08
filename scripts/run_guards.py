@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import os
 import subprocess
 import sys
 import time
@@ -87,13 +88,22 @@ def _report(command: str, code: int, output: str, seconds: float, verbose: bool)
     return ok
 
 
+def _default_jobs() -> int:
+    """Concurrent plain guards: bounded by the machine, not a memory budget.
+
+    Guards are short-lived Python scans, so past eight the launch overhead
+    dominates and the slowest guard, not the count, is the critical path.
+    """
+    return min(8, os.cpu_count() or 4)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tier", choices=TIERS + ("all",), default="all")
     parser.add_argument(
         "--jobs",
         type=int,
-        default=4,
+        default=_default_jobs(),
         help="concurrent plain guards (self-tests always run serially)",
     )
     parser.add_argument("--ci", action="store_true", help="only the hosted subset")

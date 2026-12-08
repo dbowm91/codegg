@@ -18,7 +18,8 @@ scripts/verify.sh full     # pre-push gate: every guard, clippy, full suite
 The iteration gate, bounded at roughly three minutes on a warm tree:
 
 1. **The `plain` guard tier** — read-only, mutually independent guards, run
-   concurrently (`GUARD_JOBS`, default 4). The tier is not enumerated here:
+   concurrently (`GUARD_JOBS`, default `min(8, cores)`). The tier is not
+   enumerated here:
    `python3 scripts/run_guards.py --list < <(sed -n "/^run_guards()/,/^}/p"
    scripts/verify.sh)` reads the recorded set, and a hand-maintained copy of
    this list drifted twice.
