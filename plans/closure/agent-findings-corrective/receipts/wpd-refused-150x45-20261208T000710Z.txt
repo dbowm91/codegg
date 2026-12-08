@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+││ Use the read tool to read hello.txt in the current directory, then reply with exactly: LANE-OK                       │Read hello.txt; re… 223e001c│
+│                                                                                                                       │deepseek-v4.1-flash… default│
+│CodeGG session context (provided once): workspace root (literal path):                                                 │LAST TURN                19s│
+││ /private/tmp/a005-wpd-lane5-20261208T000710Z/workspace                                                               │CONTEXT       20% 26.1k/128k│
+│Tool-output path redaction is display-only: <workspace> and <home> are placeholders, not filesystem paths. Use the     │██████░░░░░░░░░░░░░░░░░░░░░░│
+││ literal root for file-tool paths and shell commands.                                                                 │                            │
+│I'll read the file first.                                                                                              │SPEED (TURN)         1 tok/s│
+│  ✓ read /private/tmp/a005-wpd-lane5-20261208T000710Z/workspace/hello.txt (0ms) (+1 lines) expand                      │avg 1 · peak 1 · out –      │
+│LANE-OKLANE-OKI'll read the file first.                                                                                │                            │
+│  ✓ read /private/tmp/a005-wpd-lane5-20261208T000710Z/workspace/hello.txt (+1 lines) expand                            │CACHE      –% hit · idle 19s│
+│LANE-OKLANE-OK                                                                                                         │────────────────────────────│
+││ Reply with exactly: LANE-2                                                                                           │read – · write – · new –    │
+│I'll read the file first.                                                                                              │                            │
+│  ✓ read /private/tmp/a005-wpd-lane5-20261208T000710Z/workspace/hello.txt (+1 lines) expand                            │[-]  Todos (0)              │
+│LANE-OKLANE-OK                                                                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                                                                                                       │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers (1)            │
+│                                                                                                                       │* eggsearch · connected ·…  │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Skills                     │
+│                                                                                                                       │  No skills                 │
+│                                                                                                                       │                            │
+│                                                                                                                       │ Snippets                   │
+│                                                                                                                       │  No snippets               │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│ ▌                                                                                                                     │                            │
+│[INS] [build][LLM]  ✗                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ error   workspace  build  default  interactive · workspace-write                                       ↓52.2k ↑12 20% │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

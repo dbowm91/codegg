@@ -1,0 +1,51 @@
+{
+ "milestone": "A005 provential surface corrections",
+ "lane": "WP-D: a restored session continues",
+ "observed_at": "2026-12-08T02:22Z",
+ "tree": "feat/auto-20261128-eff72923, the working tree carrying the add_tool_call repair",
+ "binary": "target/debug/codegg built from that tree",
+ "environment": {
+  "HOME": "an isolated home under /private/tmp/a005-wpd-lane5-20261208T022255Z/home",
+  "CODEGG_DAEMON_HOME": "an isolated daemon home under the same root",
+  "workspace": "an isolated scratch workspace carrying one file (hello.txt)",
+  "provider": "opencode_go/deepseek-v4.1-flash with the key from the acceptance document",
+  "terminal": "150x45"
+ },
+ "commands": [
+  "tui-test run --backend xtermjs --cols 150 --rows 45 --cwd <isolated workspace> <binary>",
+  "submit 'Use the read tool to read hello.txt in the current directory, then reply with exactly: LANE-OK'",
+  "expect text 'LANE-OK' --timeout 300000",
+  "close the client, keep the daemon running",
+  "tui-test run ... (the restarted client, the same isolated home and daemon)",
+  "submit 'Reply with exactly: LANE-2'",
+  "text --full and screenshot: the restored session's continuing turn"
+ ],
+ "capture": {
+  "instrumentation": "temporary and env-gated (CODEGG_WP_D_CAPTURE): the tool-call ids and tool-result ids in TurnRunInput.messages_dto immediately before the provider conversion, taken at the client, the daemon arm and the turn runtime. Every instrumentation edit was removed before the commit.",
+  "before": "plans/closure/agent-findings-corrective/receipts/wpd-capture-before-20261208T000710Z.txt",
+  "after": "plans/closure/agent-findings-corrective/receipts/wpd-capture-after-20261208T022255Z.txt"
+ },
+ "lane_result": {
+  "status": "observed_pass",
+  "the_defect": "The restored session's next turn was refused by the shared encoder. The daemon log records: wire_encode: shared provider request encoding failed: MalformedSourceRequest at tool_call.id (source None -> target None).",
+  "the_hop": "The capture shows the id call_5e0bbf9d11354c02867a3a26 in TWO tool-call blocks of the submitted vector: msg[1] and msg[3], each followed by its own tool-result block. The duplication is already present at the client boundary, so the hop is inside the TUI: the restored transcript (SessionMessagesLoad) already holds the call, the replayed event stream delivers the same ToolStarted again, and add_tool_call pushed a second transcript message for it.",
+  "after_the_repair": "The same lane on the repaired tree submits a vector with ONE tool-call block (msg[1]) and one tool-result block (msg[2]) for the id, the daemon log holds no MalformedSourceRequest, and the restored session's turn reaches the provider and answers LANE-2.",
+  "evidence": [
+   "plans/closure/agent-findings-corrective/receipts/wpd-refused-150x45-20261208T000710Z.png",
+   "plans/closure/agent-findings-corrective/receipts/wpd-refused-150x45-20261208T000710Z.txt",
+   "plans/closure/agent-findings-corrective/receipts/wpd-continued-150x45-20261208T022255Z.png",
+   "plans/closure/agent-findings-corrective/receipts/wpd-continued-150x45-20261208T022255Z.txt",
+   "plans/closure/agent-findings-corrective/receipts/wpd-restored-150x45-20261208T022255Z.png",
+   "plans/closure/agent-findings-corrective/receipts/wpd-restored-150x45-20261208T022255Z.txt"
+  ]
+ },
+ "criteria": {
+  "WP-D a restored session continues": "met by this lane; the full gate on the commit that carries the repair is the remaining condition for closing A005"
+ },
+ "limits": [
+  "The lane is 150x45 only.",
+  "The provider key is not recorded in this receipt.",
+  "The isolated run directory is left on disk and is not committed.",
+  "Two further observations are recorded, not repaired: the persisted assistant text is doubled, and the persisted tool call carries output null and status pending."
+ ]
+}

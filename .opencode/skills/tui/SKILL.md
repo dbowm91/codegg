@@ -635,9 +635,10 @@ instead of claiming an empty session. Keep the live-event pre-install queue boun
 only after installation. Never route projection events through `AppMode` or the raw session event
 subscription.
 
+
 Integration tests are families: run `cargo test -p codegg-tui --test tui_render -- <member>` (a
 member is a filter, not a target). Rendering tests assert on buffers; inject wall-clock time.
 
 ## Source verification
 
-Checked 2026-12-07: `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
+Checked 2026-12-08: `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call` and `crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`.

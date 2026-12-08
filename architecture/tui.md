@@ -3900,6 +3900,26 @@ across the whole `App` (including a time predicate for the undo prompt), so
 a key that named every field would be as wide as the derivation. M001 leaves
 that derivation in place and records it as deferred.
 
+#### The transcript's tool-call identity
+
+The transcript holds **one tool call per tool-call id**.
+`crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`
+returns without adding a message when the transcript already holds that id,
+and the update paths address the first match by id
+(`crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running`,
+`crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`),
+so a later result still fills the restored call.
+
+The reason is a wire rule rather than a style preference. The shared encoder
+(`eggpool-wire`'s `src/wire/adaptation.rs::validate_tools`) refuses a request
+whose tool-call id is already used, so two tool-call blocks carrying one id
+make the provider request unrepresentable and the turn fails before it reaches
+the provider. A restored session's next turn therefore depends on the restored
+transcript and the replayed event stream agreeing about which calls have
+already been made: the durable transcript carries the call, and the replay of
+the session's events carries it again. Adding it twice put one id in two
+tool-call blocks and refused every turn in the restored session.
+
 #### The transcript's retention
 
 The primary transcript is **unbounded**: every message the session received
@@ -9113,6 +9133,8 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 ## Source verification
 
 Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
+
+Verified the transcript's tool-call identity on 2026-12-08 against `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::update_tool_call`, `crates/codegg-tui/src/components/messages.rs::MessagesWidget::mark_tool_call_running` and the shared encoder's `src/wire/adaptation.rs::validate_tools`, and with the restored-session lane whose receipt is `plans/closure/agent-findings-corrective/receipts/wpd-restored-session-lane-20261208T022255Z.json`.
 
 Verified Session panel turn-vitals fallback on 2026-12-05 against `crates/codegg-tui/src/app/state/session.rs::CompletedTurnVitals`, `crates/codegg-tui/src/app/mod.rs::App::apply_core_event`, and `crates/codegg-tui/src/app/render.rs::App::build_session_vitals`.
 

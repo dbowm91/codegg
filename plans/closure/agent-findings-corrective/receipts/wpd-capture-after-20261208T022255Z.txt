@@ -1,0 +1,17 @@
+tui_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b messages=1
+daemon_turn_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b messages=1
+turn_runtime session=309d5654-47aa-4748-bb87-0ff6da7db30b turn=turn-8c03287e-f41b-4244-988f-32954c4ab76d messages=1
+tui_restore_loaded rows=0 messages_after=1
+tui_add_tool_call id=call_79ce2727643249e3b411f526 messages_before=1
+tui_restore_loaded rows=2 messages_after=2
+tui_add_tool_call id=call_79ce2727643249e3b411f526 messages_before=2
+tui_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b messages=4
+tui_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b msg[1] tool_call call_79ce2727643249e3b411f526
+tui_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b msg[2] tool_result call_79ce2727643249e3b411f526
+tui_add_tool_call id=call_79ce2727643249e3b411f526 messages_before=3
+daemon_turn_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b messages=4
+daemon_turn_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b msg[1] tool_call call_79ce2727643249e3b411f526
+daemon_turn_submit session=309d5654-47aa-4748-bb87-0ff6da7db30b msg[2] tool_result call_79ce2727643249e3b411f526
+turn_runtime session=309d5654-47aa-4748-bb87-0ff6da7db30b turn=turn-21c0771a-faca-44fc-b1c0-73429e767c87 messages=4
+turn_runtime session=309d5654-47aa-4748-bb87-0ff6da7db30b turn=turn-21c0771a-faca-44fc-b1c0-73429e767c87 msg[1] tool_call call_79ce2727643249e3b411f526
+turn_runtime session=309d5654-47aa-4748-bb87-0ff6da7db30b turn=turn-21c0771a-faca-44fc-b1c0-73429e767c87 msg[2] tool_result call_79ce2727643249e3b411f526

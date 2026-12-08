@@ -1208,6 +1208,14 @@ impl MessagesWidget {
     }
 
     pub fn add_tool_call(&mut self, id: String, name: String, input: serde_json::Value) {
+        if self.messages.iter().any(|message| {
+            message
+                .parts
+                .iter()
+                .any(|part| matches!(part, MsgPart::ToolCall { id: part_id, .. } if part_id == &id))
+        }) {
+            return;
+        }
         let was_at_bottom = self.is_at_bottom();
         let input_str = serde_json::to_string_pretty(&input).unwrap_or_default();
         self.messages.push(UIMessage {
@@ -6539,6 +6547,89 @@ mod tests {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn a_repeated_tool_call_id_keeps_one_tool_call_and_a_later_result_fills_it() {
+        let mut widget = MessagesWidget::default();
+        widget.set_width(60);
+        widget.add_tool_call(
+            "t1".into(),
+            "read".into(),
+            serde_json::json!({"path": "a.rs"}),
+        );
+        widget.update_tool_call(
+            "t1",
+            "file body".into(),
+            codegg::session::message::ToolStatus::Completed,
+            Some(5),
+            Some(0),
+            Some(1),
+        );
+        widget.add_tool_call(
+            "t1".into(),
+            "read".into(),
+            serde_json::json!({"path": "a.rs"}),
+        );
+
+        assert_eq!(
+            widget.messages.len(),
+            1,
+            "a repeated tool-call id must not add a second transcript message"
+        );
+        let Some(MsgPart::ToolCall { output, status, .. }) = widget.messages[0].parts.first()
+        else {
+            panic!(
+                "expected a tool-call part, got {:?}",
+                widget.messages[0].parts
+            );
+        };
+        assert_eq!(
+            output.as_str(),
+            "file body",
+            "the repeated id must not clear the result the first call produced"
+        );
+        assert_eq!(
+            *status,
+            codegg::session::message::ToolStatus::Completed,
+            "the repeated id must not reset the status the first call reached"
+        );
+
+        widget.update_tool_call(
+            "t1",
+            "file body again".into(),
+            codegg::session::message::ToolStatus::Completed,
+            Some(6),
+            Some(0),
+            Some(1),
+        );
+        assert_eq!(
+            widget.messages.len(),
+            1,
+            "a later result for the same id must fill the first match, not add a message"
+        );
+        let Some(MsgPart::ToolCall { output, .. }) = widget.messages[0].parts.first() else {
+            panic!(
+                "expected a tool-call part, got {:?}",
+                widget.messages[0].parts
+            );
+        };
+        assert_eq!(
+            output.as_str(),
+            "file body again",
+            "a later result must reach the first match for that id"
+        );
+
+        widget.add_tool_call(
+            "t2".into(),
+            "read".into(),
+            serde_json::json!({"path": "b.rs"}),
+        );
+        assert_eq!(
+            widget.messages.len(),
+            2,
+            "a new tool-call id must still append its own message"
+        );
     }
 
     /// Regression: a tool result must repaint the message it landed on.

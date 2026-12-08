@@ -1,0 +1,23 @@
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d messages=1
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d messages=1
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-fa6b7d38-7230-4a27-a475-491fcd3a4dd7 messages=1
+tui_restore_loaded rows=0 messages_after=1
+tui_add_tool_call id=call_5e0bbf9d11354c02867a3a26 messages_before=2
+tui_restore_loaded rows=2 messages_after=2
+tui_add_tool_call id=call_5e0bbf9d11354c02867a3a26 messages_before=2
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d messages=6
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[1] tool_call call_5e0bbf9d11354c02867a3a26
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[2] tool_result call_5e0bbf9d11354c02867a3a26
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[3] tool_call call_5e0bbf9d11354c02867a3a26
+tui_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[4] tool_result call_5e0bbf9d11354c02867a3a26
+tui_add_tool_call id=call_5e0bbf9d11354c02867a3a26 messages_before=5
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d messages=6
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[1] tool_call call_5e0bbf9d11354c02867a3a26
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[2] tool_result call_5e0bbf9d11354c02867a3a26
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[3] tool_call call_5e0bbf9d11354c02867a3a26
+daemon_turn_submit session=223e001c-8389-4430-bad6-b1c1193ba48d msg[4] tool_result call_5e0bbf9d11354c02867a3a26
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-5ca29de3-d71f-4e53-871f-8c92070b4c6b messages=6
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-5ca29de3-d71f-4e53-871f-8c92070b4c6b msg[1] tool_call call_5e0bbf9d11354c02867a3a26
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-5ca29de3-d71f-4e53-871f-8c92070b4c6b msg[2] tool_result call_5e0bbf9d11354c02867a3a26
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-5ca29de3-d71f-4e53-871f-8c92070b4c6b msg[3] tool_call call_5e0bbf9d11354c02867a3a26
+turn_runtime session=223e001c-8389-4430-bad6-b1c1193ba48d turn=turn-5ca29de3-d71f-4e53-871f-8c92070b4c6b msg[4] tool_result call_5e0bbf9d11354c02867a3a26
