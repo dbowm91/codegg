@@ -193,7 +193,12 @@ fn assistant_parts(
                     text: message.to_string(),
                 });
             }
-            ChatEvent::Finish { .. } => {}
+            // A provider response ends here. The next response is a separate
+            // assistant message, so its text must not be stitched onto this
+            // one: a run that continues after a completed tool cycle would
+            // otherwise persist "LANE-OKLANE-OK" for two replies of
+            // "LANE-OK".
+            ChatEvent::Finish { .. } => flush(&mut parts, &mut open),
         }
     }
 
@@ -443,6 +448,33 @@ mod tests {
         assert!(matches!(&parts[0], PartData::Reasoning { reasoning } if reasoning == "hmm"));
         assert!(matches!(&parts[1], PartData::Text { text } if text == "answer"));
         assert!(matches!(&parts[2], PartData::Reasoning { reasoning } if reasoning == "oh"));
+    }
+
+    #[test]
+    fn a_second_provider_response_starts_its_own_text_part() {
+        // A run that continues after a completed tool cycle makes a second
+        // provider request. The two replies are two assistant messages, so the
+        // stored row must not read as one stitched line.
+        let finish = || ChatEvent::Finish {
+            stop_reason: Arc::new("stop".to_string()),
+            usage: TokenUsage::default(),
+        };
+        let transcript = build_turn_transcript(
+            "sess",
+            "run1",
+            "go",
+            &[
+                ChatEvent::TextDelta(Arc::new("LANE-OK".to_string())),
+                finish(),
+                ChatEvent::TextDelta(Arc::new("LANE-OK".to_string())),
+                finish(),
+            ],
+        );
+
+        let parts = transcript_parts(&transcript.entries);
+        assert_eq!(parts.len(), 2, "each response keeps its own text part");
+        assert!(matches!(&parts[0], PartData::Text { text } if text == "LANE-OK"));
+        assert!(matches!(&parts[1], PartData::Text { text } if text == "LANE-OK"));
     }
 
     #[test]

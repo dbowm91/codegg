@@ -1,0 +1,134 @@
+{
+  "plan": "plans/implementation/agent-findings-corrective/008-persisted-turn-truth.md",
+  "recorded_at": "2026-12-08T18:39:00Z",
+  "repository_baseline": "ce8d8f666",
+  "lane": {
+    "shape": "this environment's daemon and its durable opencode_go connection; the owner directed this shape after the isolated-home shape could not resolve a provider connection",
+    "daemon_id": "codegg-3d87ec7c",
+    "daemon_pid": 38565,
+    "workspace": "/private/tmp/a009fix-20261208T1832Z/workspace",
+    "session_id": "980f4e29-a96a-4aa7-88a2-02cfed8086e5",
+    "model": "deepseek-v4.1-flash",
+    "effort": "high",
+    "model_source": "chosen in the session model picker; the request ledger records the model each attempt actually used",
+    "terminal": "150x45",
+    "credential": "a credential is present in this environment's store; its contents were never read, printed or recorded"
+  },
+  "diagnostic_capture": {
+    "seam": "src/agent/turn_completion.rs::persist_turn_transcript",
+    "gate": "CODEGG_A009_CAPTURE",
+    "lifetime": "temporary; removed before the commit and verified absent from the tree",
+    "pre_fix_events": [
+      "=== run boundary: 2 events",
+      "0 text_delta \"LANE-CAP\"",
+      "1 finish stop",
+      "=== run boundary: 7 events",
+      "0 tool_call call_17cb77564c274ee2823bca91",
+      "1 finish tool_calls",
+      "2 tool_result call_17cb77564c274ee2823bca91 len=44",
+      "3 text_delta \"DONE-CAP\"",
+      "4 finish stop",
+      "5 text_delta \"DONE-CAP\"",
+      "6 finish stop"
+    ],
+    "reading": "a single-response turn is clean (2 events), so the doubling was not a second writer of one response. The tool turn made three provider responses where two are needed: the reply after the tool result, then a repeat of the same reply."
+  },
+  "cause": {
+    "sites": [
+      "src/agent/loop.rs",
+      "src/agent/follow_up.rs"
+    ],
+    "predicate_before": "just_executed_tools && is_soft_stop_reason(stop_reason) && autonomy.continuation_allowed()",
+    "why_it_fired": "is_soft_stop_reason matches \"stop\", which is also the stop reason of a normal completed answer, so every tool turn that answered normally earned one extra provider request and the model's repeat was appended to the stored reply",
+    "predicate_after": "src/agent/tool_inspect.rs::post_tool_stop_is_unanswered(just_executed_tools, stop_reason, visible_text): a soft stop with visible text is the answer, so only a response that said nothing at all after tool results is unanswered",
+    "branch": "the plan's WP-B allows deleting a duplicate producer when the trace shows one"
+  },
+  "durable_rows_after_the_fix": [
+    {
+      "role": "user",
+      "parts": [
+        "text: the DONE-CAP prompt plus the once-only session context block"
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        "text: I'll read the file first.",
+        "tool_call read status=completed outlen=44",
+        "text: DONE-CAP"
+      ]
+    },
+    {
+      "role": "user",
+      "parts": [
+        "text: Reply with exactly TWO-CAP and nothing else."
+      ]
+    },
+    {
+      "role": "assistant",
+      "parts": [
+        "text: TWO-CAP"
+      ]
+    }
+  ],
+  "request_ledger": [
+    {
+      "turn_index": 1,
+      "attempt_index": 0,
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "outcome": "ok"
+    },
+    {
+      "turn_index": 2,
+      "attempt_index": 0,
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "outcome": "ok"
+    },
+    {
+      "turn_index": 3,
+      "attempt_index": 0,
+      "model": "deepseek-v4.1-flash",
+      "effort": "high",
+      "outcome": "ok"
+    }
+  ],
+  "request_count_reading": "the first turn's two provider requests are turns 1 and 2 of the ledger; the third ledger turn is the continuation prompt. No third request exists for the tool turn.",
+  "frames": [
+    {
+      "path": "receipts/a009-turn-150x45-20261208T1836Z.png",
+      "text": "receipts/a009-turn-150x45-20261208T1836Z.txt",
+      "shows": "the tool turn before the client restart: text, the completed read call, DONE-CAP once"
+    },
+    {
+      "path": "receipts/a009-resumed-150x45-20261208T1838Z.png",
+      "text": "receipts/a009-resumed-150x45-20261208T1838Z.txt",
+      "shows": "the same session reopened with -c after the client closed: the transcript restored with the call still completed, DONE-CAP once, then a continuation reply TWO-CAP once"
+    }
+  ],
+  "focused_tests": [
+    {
+      "command": "cargo test -p codegg --lib --locked tool_inspect",
+      "result": "24 passed; 0 failed",
+      "covers": "post_tool_stop_is_unanswered: a completed answer is not unanswered, a silent soft stop is, and recovery needs both a soft stop and tool results"
+    },
+    {
+      "command": "cargo test -p codegg --lib --locked transcript",
+      "result": "34 passed; 0 failed",
+      "covers": "a_second_provider_response_starts_its_own_text_part and the tool-result placement tests"
+    }
+  ],
+  "instrumentation_removal": "grep -rn CODEGG_A009_CAPTURE --include=*.rs over the worktree returns nothing after the removal commit",
+  "cache_write_disposition": {
+    "wire_carries_it": "crates/codegg-providers/src/wire.rs test fixture constructs eggpool_wire CanonicalUsage with cache_read_input_tokens, cache_creation_input_tokens and cache_write_input_tokens",
+    "dropped_at": "crates/codegg-providers/src/wire.rs::token_usage maps only cached_input_tokens into TokenUsage::cached_tokens; provider_core.rs::TokenUsage has no write field",
+    "downstream": "codegg-protocol/src/projection/dto.rs::TurnProjection carries cached_tokens only; crates/codegg-tui/src/components/session_vitals.rs::CacheVitals is { read_tokens, new_tokens, hit_percentage } and paint hardcodes the write column as a dash",
+    "disposition": "accepted absence: reaching the panel needs a new projection wire field, which the plan's stop conditions exclude; no value changed and no field invented"
+  },
+  "not_run": [
+    "scripts/verify.sh quick",
+    "scripts/verify.sh full",
+    "cargo nextest"
+  ]
+}

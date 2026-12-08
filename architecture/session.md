@@ -859,6 +859,32 @@ pub struct MessageData {
 **ToolStatus** (`session/message.rs:78`):
 `Pending` (default), `Running`, `Completed`, `Error`
 
+**A completed turn's tool part is written terminal, not pending.** The durable
+transcript is projected once per run from that run's `ChatEvent` vector
+(`src/agent/transcript.rs::build_turn_transcript_with_media`), so the vector
+has to carry the outcome as well as the call. `src/agent/loop.rs` pushes a
+`ChatEvent::ToolResult` for each delivered result at the point the result is
+retained and published, on both the main loop and the follow-up path, and
+`build_turn_transcript_with_media` fills the existing
+`PartData::ToolCall { output, status }` it recorded for that call id rather
+than appending a second part. A call with no result in the vector stays
+`Pending`, which is truthful: the run ended without an outcome.
+
+A provider response is a part boundary, and the loop does not request a
+response it does not need. The builder closes its open text buffer on every
+`ChatEvent::Finish`, so a run that makes a second provider request after a
+completed tool cycle stores each reply as its own `PartData::Text` rather
+than one concatenated string. The post-tool recovery request is gated on
+`src/agent/tool_inspect.rs::post_tool_stop_is_unanswered`: a soft stop with
+visible text is the answer, so only a response that said nothing at all after
+tool results earns the extra request. Treating every `stop` as a recovery
+candidate asked the provider again after each finished tool turn, and the
+model's repeat is what a reload then showed twice.
+
+The output written is the bounded, redacted text the same path retains and
+publishes, so a reload shows what the model was given rather than an
+unbounded tool payload.
+
 **SessionAnalytics** (`session/models.rs:160`):
 ```rust
 pub struct SessionAnalytics {

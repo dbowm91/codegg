@@ -46,8 +46,8 @@ pub(super) use super::loop_output::redact_local_paths;
 pub use super::loop_output::AgentLoopTerminalOutput;
 pub(super) use super::tool_inspect::{
     extract_bash_command, extract_git_invocation, extract_git_subcommand,
-    extract_path_from_tool_call, is_file_modifying_tool, is_soft_stop_reason, is_test_command,
-    parse_mcp_tool_name, tool_outcome_is_success, truncate_test_event_preview,
+    extract_path_from_tool_call, is_file_modifying_tool, is_test_command, parse_mcp_tool_name,
+    post_tool_stop_is_unanswered, tool_outcome_is_success, truncate_test_event_preview,
     ToolPermissionOutcome, ToolTimeoutConfig,
 };
 
@@ -127,7 +127,7 @@ pub struct ExecutedToolOutcomes {
 }
 
 /// Cut one tool output to the loop's retention bound, marking the cut.
-fn bound_retained_tool_output(output: &str) -> (String, bool) {
+pub(super) fn bound_retained_tool_output(output: &str) -> (String, bool) {
     if output.len() <= MAX_RETAINED_TOOL_OUTPUT_BYTES {
         return (output.to_owned(), false);
     }
@@ -2033,9 +2033,11 @@ impl AgentLoop {
 
             if tool_calls.is_empty() {
                 // Recovery for an empty tool-call response relies on execution outcomes, not narration.
-                if just_executed_tools
-                    && is_soft_stop_reason(processor.stop_reason())
-                    && autonomy.continuation_allowed()
+                if post_tool_stop_is_unanswered(
+                    just_executed_tools,
+                    processor.stop_reason(),
+                    processor.text(),
+                ) && autonomy.continuation_allowed()
                 {
                     if let Some(msg) = processor.to_assistant_message() {
                         self.services.context_tracker.add_message(&msg);
@@ -2394,6 +2396,15 @@ impl AgentLoop {
                 // again at write.
                 let (retained_output, output_truncated) =
                     bound_retained_tool_output(&redacted_output);
+                // The durable transcript is projected from this run's event
+                // vector, so a result the model received belongs in it. A
+                // result that never enters the vector leaves the stored call
+                // at its acceptance-time `Pending` with no output, which is
+                // what a reload of the session then shows.
+                all_events.push(ChatEvent::ToolResult {
+                    tool_call_id: Arc::new(id.clone()),
+                    content: Arc::new(retained_output.clone()),
+                });
                 self.retain_executed_tool_outcome(
                     id,
                     tool_name.clone(),

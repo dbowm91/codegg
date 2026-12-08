@@ -8,7 +8,7 @@
 use super::context_runtime::ContextPackObservationPhase;
 use super::loop_output::redact_local_paths;
 use super::r#loop::AgentLoop;
-use super::tool_inspect::{is_soft_stop_reason, tool_outcome_is_success};
+use super::tool_inspect::{post_tool_stop_is_unanswered, tool_outcome_is_success};
 use crate::agent::coordinator::TurnPhase;
 use crate::agent::processor::EventProcessor;
 use crate::agent::progress_recovery::AutonomyState;
@@ -589,9 +589,11 @@ impl AgentLoop {
                 }
 
                 if tool_calls.is_empty() {
-                    if just_executed_tools
-                        && is_soft_stop_reason(processor.stop_reason())
-                        && autonomy.continuation_allowed()
+                    if post_tool_stop_is_unanswered(
+                        just_executed_tools,
+                        processor.stop_reason(),
+                        processor.text(),
+                    ) && autonomy.continuation_allowed()
                     {
                         if let Some(msg) = processor.to_assistant_message() {
                             request.messages.push(msg);
@@ -693,6 +695,15 @@ impl AgentLoop {
                         media_notices.get(id).map(String::as_str),
                     );
                     let redacted_output = redact_local_paths(&noticed_output, &self.local_paths);
+                    // The run's event vector is what the durable transcript is
+                    // projected from; a delivered result belongs in it or the
+                    // stored call keeps its acceptance-time `Pending`.
+                    let (durable_output, _) =
+                        super::r#loop::bound_retained_tool_output(&redacted_output);
+                    all_events.push(ChatEvent::ToolResult {
+                        tool_call_id: std::sync::Arc::new(id.clone()),
+                        content: std::sync::Arc::new(durable_output),
+                    });
                     crate::bus::global::GlobalEventBus::publish(AppEvent::ToolResult {
                         tool_id: id.clone(),
                         tool_name,
