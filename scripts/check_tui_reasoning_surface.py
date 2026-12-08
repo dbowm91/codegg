@@ -68,7 +68,6 @@ proves the guard rejects it, so a green run is not vacuous.
 from __future__ import annotations
 
 import re
-import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -76,6 +75,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import guard_tree  # noqa: E402  (path is set above)
 import rust_test_scan  # noqa: E402  (path is set above)
 
 # The one module that may own the activity indicator's frame table, frame
@@ -443,13 +443,7 @@ def _self_test() -> int:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             tree = tmp / "tree"
-            shutil.copytree(
-                REPO_ROOT,
-                tree,
-                ignore=shutil.ignore_patterns(
-                    ".git", "target", "node_modules", "__pycache__"
-                ),
-            )
+            guard_tree.mirror(tree)
             mutate(tree)
             results = {
                 "one frame table": check_one_frame_table(tree),
